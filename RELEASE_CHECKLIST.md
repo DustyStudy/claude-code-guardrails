@@ -45,6 +45,12 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   plain `npm update`, `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`, `composer update`,
   `uv sync --upgrade` (stay inside declared ranges; the change shows in the lockfile diff), `cargo add`
   (cargo not a covered tool), `gem update`, `pipx upgrade-all`.
+- D6 (2026-12-01) Owner: "do what you recommend... highest security... but don't slow down our work".
+  Deny (round 2): lockfile-off or requirement settings written to `.npmrc`/`pip.conf` by Write/Edit;
+  setting `NPM_CONFIG_USERCONFIG`/`GLOBALCONFIG`, `--userconfig`, `PIP_CONFIG_FILE`, `npm_config_force`;
+  grouped `-L` flags. Keep the three glued-value relaxations (`-e.`, `-v1.2.3`, `-pfoo@1.2.3`) with
+  must-deny tests for VCS/URL/range forms. Leave and document: conda `env create -f` / `--file`
+  (normal setup from a reviewed file), names built at run time, `runpy`.
 
 ## Integration log
 
