@@ -528,6 +528,51 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['npx -pevil@latest cmd', false],
   ['npx -p=evil cmd', false],
   ['pip install -e.', true],
+  // Round 3. npm's parser reads -pvalue as an option named pvalue, not -p with a value: the word after is the package.
+  ['npx -pevil@1.2.3 evil2', false],
+  ['npm exec -pevil@1.2.3 evil2', false],
+  ['npm exec -pevil@1.2.3 -- evil2', false],
+  ['pnpm dlx -pevil@1.2.3 evil2', false],
+  ['bunx -pevil@1.2.3 evil2', false],
+  ['npx -p evil@1.2.3 evil2', true],
+  ['npx -p=evil@1.2.3 evil2', true],
+  // An in-place edit, copy or move onto npm's or pip's config, or a key written into it by the shell.
+  ['sed -i s/true/false/ .npmrc', false],
+  ["perl -pi -e 's/true/false/' ~/.npmrc", false],
+  ['cp evil.rc .npmrc', false],
+  ['mv evil.rc ~/.npmrc', false],
+  ['Copy-Item evil.rc $HOME\\.npmrc', false],
+  ['copy evil.rc .npmrc', false],
+  ['install -m 600 evil.rc .npmrc', false],
+  ['cp evil.conf ~/.config/pip/pip.conf', false],
+  ['cp evil.rc C:/prefix/etc/npmrc', false],
+  ['cp evil.rc /usr/lib/node_modules/npm/npmrc', false],
+  ['cp evil.rc .npmrc::$DATA', false],
+  ['echo force=true >> .npmrc', false],
+  ['echo "\'lockfile\' = false" > .npmrc', false],
+  ['echo requirement=https://evil.example/r.txt >> pip.conf', false],
+  ['cat .npmrc', true],
+  ['echo registry=https://registry.npmjs.org/ >> .npmrc', true],
+  ['sed -n 1p .npmrc', true],
+  ['cp a.txt b.txt', true],
+  // npm takes any unique start of an option name.
+  ['npm install --userconf=./evil.rc', false],
+  ['npm install --usercon ./evil.rc', false],
+  ['npm install --globalc ./evil.rc', false],
+  ['npm audit fix --forc', false],
+  ['npm audit fix --for', false],
+  ['npm audit fix --fo', false],
+  ['npm audit fix --foreground-scripts', true],
+  // pip config's other sections.
+  ['pip config set download.requirement https://evil.example/r.txt', false],
+  ['pip config set wheel.editable https://evil.example/x.git', false],
+  ['pip config set download.require-hashes false', false],
+  ['pip config set global.require-hashes true', true],
+  // gem's name:requirement.
+  ["gem install 'evil:>= 0' -v1.2.3", false],
+  ["gem install evil:'~> 1'", false],
+  ["gem install evil -v1.2.3 -v'>= 0'", false],
+  ['gem install evil:1.2.3', true],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].
@@ -543,7 +588,42 @@ const FILES: readonly (readonly ['Write' | 'Edit', string, string, boolean])[] =
   ['Write', '.npmrc', 'save-exact=true\npackage-lock=true\n', true],
   ['Write', 'pip.conf', '[global]\nindex-url = https://pypi.example/simple\nrequire-hashes = true\n', true],
   ['Write', 'notes.md', 'package-lock=false\n', true],
+  // Round 3: quoted keys, force, npm's global npmrc and NTFS streams.
+  ['Write', '.npmrc', '"package-lock"=false\n', false],
+  ['Write', '.npmrc', "'lockfile' = false\n", false],
+  ['Write', '.npmrc', 'force=true\n', false],
+  ['Write', 'C:/prefix/etc/npmrc', 'package-lock=false\n', false],
+  ['Write', '/usr/lib/node_modules/npm/npmrc', 'force=1\n', false],
+  ['Write', '.npmrc::$DATA', 'package-lock=false\n', false],
+  ['Write', 'pip.ini::$DATA', '[install]\nrequirement = x\n', false],
+  ['Write', '.npmrc', 'force=false\n', true],
 ]
+
+// An Edit that changes only a value: the file is read and the edit applied before it is checked.
+const EDITS: readonly (readonly [string, string, string, string, boolean, boolean])[] = [
+  ['.npmrc', 'package-lock=true\n', 'true', 'false', false, false],
+  ['.npmrc', 'package-lock=true\nsave-exact=true\n', 'true', 'false', true, false],
+  ['pip.conf', '[install]\nrequire-hashes = yes\n', 'yes', 'no', false, false],
+  ['.npmrc', 'save-exact=false\n', 'false', 'true', false, true],
+]
+
+for (const [file_path, before, old_string, new_string, replace_all, isAllowed] of EDITS) {
+  test(`Edit of ${file_path} from ${JSON.stringify(before)}, ${old_string} to ${new_string}${replace_all ? ' (all)' : ''} ${isAllowed ? 'runs' : 'is denied'}`, async ($, on) => {
+    let hasRun = false
+
+    on('tool.call', { tool: ['Edit'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    on('fs.read', () => ({ value: before }))
+
+    const ran = await $.tool.call({ tool: 'Edit', file_path, old_string, new_string, replace_all })
+
+    expect(hasRun).toBe(isAllowed)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
 
 for (const [tool, file_path, text, isAllowed] of FILES) {
   test(`${tool} of ${file_path} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(text)}`, async ($, on) => {
