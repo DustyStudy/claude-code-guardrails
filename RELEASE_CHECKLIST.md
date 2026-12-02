@@ -51,6 +51,13 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   grouped `-L` flags. Keep the three glued-value relaxations (`-e.`, `-v1.2.3`, `-pfoo@1.2.3`) with
   must-deny tests for VCS/URL/range forms. Leave and document: conda `env create -f` / `--file`
   (normal setup from a reviewed file), names built at run time, `runpy`.
+- D7 (2026-12-01) Owner: "Yes, fix them" on the cheap known gaps. Fix: any shell write to
+  `.npmrc`/`npmrc`/`pip.conf`/`pip.ini`; an install next to a variable name built at run time; code fed to
+  an interpreter on stdin (parser); `source <(...)` (parser); `composer --repository` with a non-local URL;
+  pnpm/yarn option abbreviations; inline interpreter code that runs pip or npm installs. Stay open (need
+  run-time values or would block normal work): file contents (`source file`, `f < file`, script files),
+  program and arguments both filled in by the shell, conda `env create -f`/`--file`,
+  `pip install -e .` with `-i`/`-f`.
 
 ## Integration log
 
