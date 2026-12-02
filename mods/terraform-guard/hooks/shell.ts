@@ -5,6 +5,11 @@
 // - invocations(source, binary): the argument list of every call to `binary`. It THROWS Unreadable when the line cannot be read
 //   (over 64 KB, nested too deeply, too costly to read), so a guard that does not catch it denies through its own .catch. A
 //   wrapper's call (sudo, uv run, ssh host) gives the program it runs; the wrapper's own call too when `binary` names the wrapper.
+//   An interpreter's call (python, node, ruby, perl, php, deno, bun, expect, tclsh, lua, osascript; first or after a wrapper)
+//   ends with the code it reads on stdin, one word per source, after its written arguments: each heredoc body (python - <<EOF),
+//   each here-string's text (python <<< "..."), and for a pipe into it (echo "..." | python) the piped command's arguments joined
+//   by spaces, then that command's own heredoc bodies and here-strings (cat <<EOF | ruby). After a wrapper (sudo python - <<EOF)
+//   these words are split on whitespace like the wrapper's other arguments. Input from a file or a program (python < f, cat f | python) is not read.
 // - unreadable(source): the reason invocations would throw, or undefined; for a guard that wants to say why it denies.
 // - DYNAMIC: the last argument of a call whose arguments are not all written out: a $( ), ` `, PowerShell ( ) or brace sequence
 //   stood among them, so the shell can add any word there. A guard that reads flags or positions must deny a call it would deny
@@ -217,7 +222,7 @@ const encodedScript = (base64: string, state: State): string => {
     script += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
   }
 
-  if (/[\0\uFDD0-\uFDD2]/.test(script)) {
+  if (/[\0\uFDD0-\uFDD2\uFDD5]/.test(script)) {
     throw refuse()
   }
 
@@ -236,6 +241,20 @@ const WORK = 1 << 24
 const OPEN = '\uFDD0'
 const CLOSE = '\uFDD1'
 const COMMA = '\uFDD2'
+// Marks where a heredoc stood, around its number in State.bodies: a noncharacter, refused in the input.
+const BODY = '﷕'
+// Programs that run code they read on stdin: what reaches it is handed to guards as their last words.
+const CODE_READER = /^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|expect|tclsh|wish|lua|osascript)(\.exe)?$/i
+// A command's stdin text: its heredoc bodies and here-strings (<<< x, <<<x).
+const stdinOf = (command: Command | undefined): string[] =>
+  command === undefined
+    ? []
+    : [
+        ...command.stdin,
+        ...command.raw.flatMap((raw, at) =>
+          /^\d*<<<$/.test(raw) ? [command.words[at + 1] ?? ''] : /^\d*<<</.test(raw) ? [(command.words[at] ?? '').replace(/^\d*<<</, '')] : [],
+        ),
+      ]
 const PAIR = new RegExp(`${OPEN}([^${OPEN}${CLOSE}]*)${CLOSE}`)
 // bash's {a..c} and {1..9..2}: the words it stands for are not worked out, it is marked like a substitution.
 const SEQUENCE = new RegExp(`${OPEN}(?:-?\\d+\\.\\.-?\\d+|[A-Za-z]\\.\\.[A-Za-z])(?:\\.\\.-?\\d+)?${CLOSE}`, 'g')
@@ -252,9 +271,9 @@ const ESCAPE: Record<Shell, string> = { bash: '\\', powershell: '`', cmd: '^' }
 // isAnsi: whether this reading takes $'...' as bash does. A shell without it (an older dash) reads a $ and plain quotes, and a \'
 // closes there what it does not close in bash, so a line that holds one is read both ways.
 // isReader: the whole command defines a function or alias that may read its input as a script (definesReader).
-type State = { left: number; seen: Map<string, string[][]>; isAnsi: boolean; isReader: boolean }
+type State = { left: number; seen: Map<string, string[][]>; isAnsi: boolean; isReader: boolean; bodies: string[] }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
-type Command = { raw: string[]; words: string[]; dynamic: number[]; isPiped: boolean }
+type Command = { raw: string[]; words: string[]; dynamic: number[]; isPiped: boolean; stdin: string[] }
 
 const spend = (state: State, cost: number) => {
   state.left -= cost
@@ -500,7 +519,7 @@ const substitute = (text: string, hasBackticks: boolean, nested: (body: string) 
 // Takes out comments and heredoc bodies, read left to right with the quotes, so a quote in a comment opens nothing and a << in
 // quotes, a comment or arithmetic (echo '<<EOF', ;# <<EOF, $((1<<2))) starts no heredoc. A body is data unless a shell runs it.
 const cut = (text: string, shell: Shell, state: State, nested: (body: string) => void): string => {
-  const waiting: [string, string][] = []
+  const waiting: [string, string, number][] = []
   let out = ''
   let lineAt = 0
   let isWordStart = true
@@ -532,7 +551,9 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
     const opener = char === '<' && text[at - 1] !== '<' && !isArithmetic ? OPENER.exec(text) : null
 
     if (opener !== null) {
-      waiting.push([opener[1] ?? '', opener[2] ?? ''])
+      // A mark where the heredoc stood, so lex can hand its body to the command as stdin.
+      waiting.push([opener[1] ?? '', opener[2] ?? '', state.bodies.push('') - 1])
+      out += ` ${BODY}${state.bodies.length - 1}${BODY}`
       at += opener[0].length
       isWordStart = false
       continue
@@ -544,7 +565,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
       let from = at
       let resume = at
 
-      for (const [quote, tag] of waiting.splice(0)) {
+      for (const [quote, tag, id] of waiting.splice(0)) {
         // The body ends at the first line that starts with the tag: never later than bash ends it, so no command hides in a body.
         const close = new RegExp(`^[ \\t]*${tag}\\b`, 'gm')
         close.lastIndex = from + 1
@@ -558,6 +579,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
         }
 
         const body = text.slice(from + 1, Math.max(from + 1, ends.index - 1))
+        state.bodies[id] = body
         let after = ends.index + ends[0].length
 
         resume = after
@@ -620,7 +642,7 @@ const decode = (inner: string) =>
             : (NAMED[code] ?? (/[\\'"?]/.test(code) ? code : `\\${code}`)),
     )
     // A decoded character must not pass for one of the parser's own marks.
-    .replace(/[\0\uFDD0-\uFDD2]/g, '\uFFFD')
+    .replace(/[\0\uFDD0-\uFDD2\uFDD5]/g, '\uFFFD')
 
 // Every word a brace list stands for, as bash expands it: -{a,b} is -a -b. A pair with no comma inside is no list, and bash
 // leaves its braces as written: {-a,-var={x}} is -a -var={x}.
@@ -646,7 +668,7 @@ const expand = (word: string, state: State, out: string[] = []): string[] => {
 // on, quotes and escapes gone. ; | & and a newline end a command, and so do ( ) ` and a brace that is no list: a group, or a
 // PowerShell script block.
 const lex = (text: string, shell: Shell, state: State): Command[] => {
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false })
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
@@ -751,6 +773,13 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
     } else if (char === '&' || (char === '`' && shell !== 'powershell')) {
       endWord()
       endCommand(false)
+    } else if (char === BODY) {
+      // A heredoc's mark: its body is the command's stdin, not a word.
+      const close = text.indexOf(BODY, at + 1)
+
+      endWord()
+      command.stdin.push(state.bodies[Number(text.slice(at + 1, close))] ?? '')
+      at = close < 0 ? text.length : close
     } else if (char === '\0') {
       endWord()
       command.dynamic.push(command.words.length)
@@ -933,6 +962,20 @@ const read = (source: string, depth: number, state: State): string[][] => {
         }
       }
 
+      // An interpreter, first or after a wrapper, gets the code it reads on stdin as words at its end: each heredoc body and
+      // here-string, and the arguments of the command piped into it with that command's own (cat <<EOF | ruby). Only when it
+      // reads its code there: a `-`, or no word but flags (node task.mjs <<EOF reads data).
+      const readerAt = CODE_READER.test(kept[0] ?? '') ? 0 : WRAPPER_NAME.test(kept[0] ?? '') ? kept.findIndex(word => CODE_READER.test(word)) : -1
+      const readerArgs = readerAt < 0 ? [] : kept.slice(readerAt + 1)
+
+      if (readerAt >= 0 && (readerArgs.includes('-') || readerArgs.every(word => word.startsWith('-')))) {
+        const before = commands[i - 1]
+        const fed = [...stdinOf(commands[i]), ...(before?.isPiped ? [before.words.slice(1).join(' '), ...stdinOf(before)] : [])].filter(Boolean)
+
+        spend(state, fed.join('').length)
+        placed.push(...fed)
+      }
+
       if (isFed) {
         placed.push(DYNAMIC)
 
@@ -978,11 +1021,11 @@ const commandsOf = (source: string): string[][] => {
         throw new Unreadable('the command is longer than 64 KB')
       }
 
-      if (/[\0\uFDD0-\uFDD2]/.test(source)) {
+      if (/[\0\uFDD0-\uFDD2\uFDD5]/.test(source)) {
         throw new Unreadable('the command holds a character no command line uses')
       }
 
-      last = { source, commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: definesReader(source) }) }
+      last = { source, commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: definesReader(source), bodies: [] }) }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
     }

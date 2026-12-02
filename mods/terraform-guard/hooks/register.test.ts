@@ -485,6 +485,23 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`python -c "print(1)"; terraform plan`, true],
   ['node build.js && terraform apply tfplan', true],
   ['pwsh -NoProfile -ExecutionPolicy Bypass -File plan.ps1', true],
+  // Round 2: code an interpreter reads on stdin, and a process substitution a shell or source reads as its script.
+  ["python - <<'EOF'\nimport os; os.system('terraform destroy -auto-approve')\nEOF", false],
+  [`python3 <<< "import os; os.system('terraform destroy -auto-approve')"`, false],
+  [`echo "import os; os.system('terraform destroy -auto-approve')" | python`, false],
+  [`printf "require('child_process').execSync('terraform destroy -auto-approve')" | node`, false],
+  ["cat <<EOF | ruby\nsystem('terraform destroy -auto-approve')\nEOF", false],
+  ["node - < /dev/stdin <<EOF\nrequire('child_process').execSync('terraform destroy -auto-approve')\nEOF", false],
+  ["sudo python3 - <<'EOF'\nimport os; os.system('terraform apply -auto-approve')\nEOF", false],
+  ["source <(echo 'terraform destroy -auto-approve')", false],
+  [". <(printf 'terraform destroy -auto-approve')", false],
+  ["bash <(echo 'terraform apply -auto-approve')", false],
+  ["python - <<EOF\nprint(1)\nEOF", true],
+  ["echo 'print(1)' | python", true],
+  ["cat <<EOF > notes.txt\nterraform destroy -auto-approve\nEOF", true],
+  ["echo 'terraform destroy -auto-approve' | grep -c destroy", true],
+  ['source <(kubectl completion bash)', true],
+  ['diff <(terraform show -no-color a.tfplan) <(terraform show -no-color b.tfplan)', true],
 ]
 
 // Forms only the shared parser (shell.ts) can read: each is denied once the parser reads it as the shell does.
