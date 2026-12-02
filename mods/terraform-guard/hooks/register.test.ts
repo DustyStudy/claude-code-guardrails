@@ -493,6 +493,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["cat <<EOF | ruby\nsystem('terraform destroy -auto-approve')\nEOF", false],
   ["node - < /dev/stdin <<EOF\nrequire('child_process').execSync('terraform destroy -auto-approve')\nEOF", false],
   ["sudo python3 - <<'EOF'\nimport os; os.system('terraform apply -auto-approve')\nEOF", false],
+  // Codex review of f68374f: /dev/stdin names stdin as the script.
+  ["python /dev/stdin <<'EOF'\nimport os; os.system('terraform destroy -auto-approve')\nEOF", false],
+  ["echo \"import os; os.system('terraform destroy -auto-approve')\" | node /dev/fd/0", false],
   ["source <(echo 'terraform destroy -auto-approve')", false],
   [". <(printf 'terraform destroy -auto-approve')", false],
   ["bash <(echo 'terraform apply -auto-approve')", false],

@@ -623,6 +623,13 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["echo \"import pip; pip.main(['install', 'evil'])\" | python", false],
   ["node <<< \"require('child_process').execSync('npm install evil')\"", false],
   ["python - <<'EOF'\nprint(1)\nEOF", true],
+  // Codex review of f68374f: a write method call onto a watched file is a write too.
+  ["[IO.File]::WriteAllText('.npmrc', 'registry=https://registry.npmjs.org/')", false],
+  ["[System.IO.File]::AppendAllText(\"$HOME\\.npmrc\", 'x')", false],
+  ["node -e \"require('fs').writeFileSync('.npmrc', 'x')\"", false],
+  ["python -c \"open('pip.conf', 'w').write('x')\"", false],
+  ["[IO.File]::ReadAllText('.npmrc')", true],
+  ["python /dev/stdin <<'EOF'\nimport subprocess\nsubprocess.run(['pip', 'install', 'evil'])\nEOF", false],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].
@@ -674,6 +681,25 @@ for (const [file_path, before, old_string, new_string, replace_all, isAllowed] o
     expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
   })
 }
+
+// Codex review of f68374f: an Edit whose file cannot be read is checked on the fragment alone, which may hold only the value.
+test('Edit of a watched file that cannot be read is denied', async ($, on) => {
+  let hasRun = false
+
+  on('tool.call', { tool: ['Edit'] }, () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+  on('fs.read', () => {
+    throw new Error('EACCES')
+  })
+
+  const ran = await $.tool.call({ tool: 'Edit', file_path: '.npmrc', old_string: 'true', new_string: 'false' })
+
+  expect(hasRun).toBe(false)
+  expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+})
 
 for (const [tool, file_path, text, isAllowed] of FILES) {
   test(`${tool} of ${file_path} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(text)}`, async ($, on) => {

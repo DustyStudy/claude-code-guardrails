@@ -549,9 +549,8 @@ the real limits on what a command can do.
   create -f`, `conda env update` and `conda install --file` run (setup from
   a file in the repo); `pip install -e .` also with `-i`/`-f` runs, and
   resolves the project's dependencies unpinned; a config file written by
-  a script or a program the guard does not list (`node -e
-  "fs.writeFileSync('.npmrc', ...)"`) and a variable name built with
-  `[char]` outside the setters it reads are not caught; `cargo add`,
+  a script file, or whose name is built at run time, and a variable name
+  built with `[char]` outside the setters it reads are not caught; `cargo add`,
   `gem update` and `pipx upgrade-all` run. Denied though harmless: `npx tsc` unless pinned
   or run with `--no-install`, an install with a substitution anywhere
   (`npm install --prefix "$(pwd)/web"`), a substitution before the verb, a

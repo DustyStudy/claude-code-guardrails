@@ -968,7 +968,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       const readerAt = CODE_READER.test(kept[0] ?? '') ? 0 : WRAPPER_NAME.test(kept[0] ?? '') ? kept.findIndex(word => CODE_READER.test(word)) : -1
       const readerArgs = readerAt < 0 ? [] : kept.slice(readerAt + 1)
 
-      if (readerAt >= 0 && (readerArgs.includes('-') || readerArgs.every(word => word.startsWith('-')))) {
+      // /dev/stdin and fd 0 name stdin as the script (python /dev/stdin <<EOF).
+      if (readerAt >= 0 && (readerArgs.some(word => /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) || readerArgs.every(word => word.startsWith('-')))) {
         const before = commands[i - 1]
         const fed = [...stdinOf(commands[i]), ...(before?.isPiped ? [before.words.slice(1).join(' '), ...stdinOf(before)] : [])].filter(Boolean)
 

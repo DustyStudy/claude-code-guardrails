@@ -630,13 +630,16 @@ const COPIES =
 // A redirection onto one: > .npmrc, >> ~/.npmrc, *> $HOME\.npmrc, > .npmrc::$DATA.
 const REDIRECTED = /(?<!-)>\|?\s*["']?[^\s"';&|<>()]*(\.?npmrc|pip\.(conf|ini))(::?[^\s"';&|<>()\\/:]*)?(?![\w.-])/i
 const IN_PLACE = /^(.*[\\/])?(sed|perl)(\.exe)?$/i
+// A write or append method onto one: [IO.File]::WriteAllText('.npmrc', ...), fs.writeFileSync('.npmrc'), open('pip.conf', 'w').
+// shortcut: the file is matched anywhere in the command, so writing another file beside a mention of .npmrc is denied too.
+const WRITE_CALL = /(\.|::)(write|append|create|copy|move|replace)\w*\s*\(|\bopen\s*\([^()]*,\s*["'][rbt]*[wax+]/i
 // An argument that ends in one, whatever comes before: bash reads $HOME\.npmrc as $HOME.npmrc, PowerShell as a path.
 const names = (args: Args) => args.some(arg => /(\.?npmrc|pip\.(conf|ini))(::?[^\\/:]*)?$/i.test(arg))
 // Read again in place, so a path the shell finishes ($HOME\.npmrc) keeps its written part.
 const calls = (command: string, binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
 const shellConfigWrite = (command: string, unquoted: string) =>
   [command, unquoted].some(text => CONFIG_NAME.test(text)) &&
-  ([command, unquoted].some(text => CONFIG_KEY.test(text) || REDIRECTED.test(text)) ||
+  ([command, unquoted].some(text => CONFIG_KEY.test(text) || REDIRECTED.test(text) || WRITE_CALL.test(text)) ||
     calls(command, COPIES).some(names) ||
     calls(command, IN_PLACE).some(args => names(args) && args.some(arg => /^(-[a-zA-Z]*i|--in-place)/.test(arg))))
 
@@ -645,12 +648,13 @@ export const register: Register = on => {
     const text = String((e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source) ?? '')
     const file = String((e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path) ?? '')
     const isWatched = NPMRC.test(file) || PIP_CONF.test(file)
-    // An Edit may change only a value (true to false): the file is read and the edit applied. A file that cannot be read leaves the text.
-    const whole = e.tool === 'Edit' && isWatched ? await $.fs.read(file).then(String, () => undefined) : undefined
+    // An Edit may change only a value (true to false): the file is read and the edit applied. One that cannot be read is denied, as
+    // its fragment alone cannot be judged (Edit needs the file to exist, so a missing one fails anyway).
+    const whole = e.tool === 'Edit' && isWatched ? await $.fs.read(file).then(String, () => undefined) : ''
     const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
-    const edited = whole === undefined ? undefined : isAll ? whole.split(old).join(text) : whole.replace(old, () => text)
+    const edited = whole === undefined || e.tool !== 'Edit' ? whole : isAll ? whole.split(old).join(text) : whole.replace(old, () => text)
 
-    return isWatched && [text, edited].some(written => written !== undefined && configWrite(file, written))
+    return isWatched && (edited === undefined || [text, edited].some(written => configWrite(file, written)))
       ? { deny: `${$.plugin.name}: this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.` }
       : next(e)
   }).catch(($, e, next) =>

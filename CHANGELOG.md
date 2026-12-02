@@ -24,7 +24,8 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   joined too. Code an interpreter reads on stdin (`python - <<EOF`,
   `python3 <<< "..."`, `echo "..." | node`) reaches the guards as that
   interpreter's arguments, as `python -c` code does, when the interpreter
-  takes its code from stdin (a bare `-` or only flags). Newly denied though
+  takes its code from stdin (a bare `-`, `/dev/stdin`, `/dev/fd/0` or only
+  flags). Newly denied though
   harmless: such stdin text that only mentions a denied command.
 - terraform-guard 0.6.4: a destroy answered through `>(...)`, `coproc` or
   `-RedirectStandardInput` is fed; `TF_CLI_ARGS` is found when split by
@@ -82,7 +83,11 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   interpreter runs that installs (`pip.main`, `pip._internal`,
   `runpy.run_module('pip')`, `subprocess.run(['pip', 'install', ...])`,
   `execSync('npm install x')`, `system('gem install x')`), also fed on
-  stdin, is denied. Newly denied though harmless: any shell write to those
+  stdin, is denied. A write or append method call in a command that names
+  one of those files (`[IO.File]::WriteAllText('.npmrc', ...)`,
+  `fs.writeFileSync`, `open('pip.conf', 'w')`) is a write too, and an Edit
+  of one whose file cannot be read is denied. Newly denied though harmless:
+  any write method call beside a mention of those files; any shell write to those
   files (`echo registry=... >> .npmrc`) and any copy that names one
   (`cp .npmrc .npmrc.bak`); `export $X=` or the `Env:` drive with any
   package-tool call, `python script.py` too; interpreter code that only
