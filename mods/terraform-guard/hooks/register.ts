@@ -132,9 +132,10 @@ const calls = (command: string) => [
   ...namedByShell(command).filter(args => args.some(word => VERB.test(word))),
 ]
 
-// Interpreters that run code from their arguments (python -c, node -e, expect -c): code that names a terraform program and then
-// apply or destroy is not read, it is denied. Two searches, not one pattern, so the work stays linear.
-// shortcut: code fed on stdin (python - <<EOF, echo ... | node) and a script file are not read; read them if that bites.
+// Interpreters that run code from their arguments (python -c, node -e, expect -c) or from stdin, which the parser hands on as
+// their last words (python - <<EOF, echo ... | node): code that names a terraform program and then apply or destroy is not
+// read, it is denied. Two searches, not one pattern, so the work stays linear.
+// shortcut: a script file, and stdin from a file or a program (python < f, cat f | python), are not read; read them if that bites.
 const INTERPRETER = /^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|expect|tclsh|wish|lua|osascript)(\.exe)?$/i
 const runsVerb = (code: string) => {
   const at = code.search(/(?<![\w.-])(terraform|tofu|terragrunt)(?![\w-])/i)
@@ -169,7 +170,8 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     }
   }
 
-  if (invocations(command, INTERPRETER).some(args => args.some(runsVerb))) {
+  // Joined: after a wrapper (sudo python -c, sudo python - <<EOF) the parser splits the code into words.
+  if (invocations(command, INTERPRETER).some(args => runsVerb(args.join(' ')))) {
     return `inline code that names terraform and apply or destroy runs it where this guard cannot read it. Run it from the shell. ${HOW}`
   }
 

@@ -721,6 +721,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['powershell -enc YQB3AHMAIABpAGEAbQAgAGQAZQBsAGUAdABlAC0AcgBvAGwAZQAgAC0ALQByAG8AbABlAC0AbgBhAG0AZQAgAHgA', false],
   ['uv run aws sts get-caller-identity', true],
   ['ssh h aws s3 ls', true],
+  // Round 2: code an interpreter reads on stdin, and a process substitution a shell or source reads as its script.
+  ["python - <<EOF\nimport boto3\nboto3.client('iam').delete_role(RoleName='x')\nEOF", false],
+  [`echo "import boto3; boto3.client('iam').delete_role(RoleName='x')" | python3`, false],
+  ["source <(echo 'aws iam delete-role --role-name x')", false],
+  ["bash <(printf 'aws iam delete-role --role-name x')", false],
+  [". <(echo 'aws iam delete-role --role-name x')", false],
+  ["python - <<EOF\nprint(1)\nEOF", true],
+  ["echo 'print(1)' | python", true],
+  ['source <(kubectl completion bash)', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
