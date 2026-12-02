@@ -27,7 +27,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C8 | Hostile review of secret-allow-guard, tf-lint (Codex), terraform-guard, supply-chain-guard (Opus); confirmed findings fixed with must-deny tests or accepted by owner | PASS | Codex x3 (secret-allow + tf-lint; parser + terraform; rounds 3-4 + stdin), Opus x2 (terraform + supply-chain; supply-chain diff). Every confirmed finding fixed with a must-deny test seen failing first; residuals accepted by owner (D5-D7) |
 | C9 | Build/release surface review: workflow permissions and pins, manifests, managed-settings example, test runner cannot report a false pass | PASS | Opus review at 4e541f3: no defects; test-all.mjs exits 1 on an inverted case and on a missing test file |
 | C10 | README updated (pinned Claude Code version, Still open, test results) | PASS | README: 2.1.328 pin, limits, Still open, test results for eac9cf5 |
-| C11 | Merge to `main`, tag `v0.10.2`, GitHub release | BLOCKED | Needs owner approval (merge to default branch and publishing a release) |
+| C11 | Merge to `main`, tag `v0.10.2`, GitHub release | OPEN | Owner approved 2026-12-01 ("I approve") |
 
 ## Decisions
 

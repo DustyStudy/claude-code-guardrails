@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.2 (2026-12-01)
+
 Fixes from the review of 0.10.1. Every line closes a way past a guard or a
 documented gap; nothing that was denied now runs, except the three
 glued-option readings listed under supply-chain-guard. Mods: aws-guard
