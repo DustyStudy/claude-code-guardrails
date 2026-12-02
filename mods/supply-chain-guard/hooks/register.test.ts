@@ -618,6 +618,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['python -c "import sys; print(sys.version)"', true],
   ['node -e "console.log(1)"', true],
   ["node -e \"require('child_process').execSync('npm ci')\"", true],
+  // The same code fed on stdin, which the parser now hands over as the interpreter's arguments.
+  ["python - <<'EOF'\nimport subprocess\nsubprocess.run(['pip', 'install', 'evil'])\nEOF", false],
+  ["echo \"import pip; pip.main(['install', 'evil'])\" | python", false],
+  ["node <<< \"require('child_process').execSync('npm install evil')\"", false],
+  ["python - <<'EOF'\nprint(1)\nEOF", true],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].
