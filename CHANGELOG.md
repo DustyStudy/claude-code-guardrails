@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+Fixes from the review of 0.10.1. Every line closes a way past a guard or a
+documented gap; nothing that was denied now runs, except the three
+glued-option readings listed under supply-chain-guard. Mods: aws-guard
+0.8.4, secret-read-guard 0.6.4, supply-chain-guard 0.5.4, terraform-guard
+0.6.4, tf-lint 0.10.1 (secret-allow-guard unchanged at 0.6.1).
+
+- Shared parser (aws-guard, secret-read-guard, supply-chain-guard,
+  terraform-guard): `uv`, `poetry`, `conda`, `mamba`, `micromamba`, `pixi`,
+  `pipenv`, `hatch`, `pdm`, `rye`, `gsudo`, `ssh` and `sshpass` are followed
+  as wrappers, past their own flags and subcommand (`uv run terraform
+  destroy -auto-approve`, `conda run -n x ...`, `ssh host 'terraform
+  destroy -auto-approve'`); a guard that looks for the runner itself still
+  sees it. `pwsh`/`powershell -EncodedCommand` (any prefix, `-ec`, `-`,
+  `--` or `/`, value after `:`) is decoded and read as a script; a value
+  that does not decode is denied. This closes aws-guard's base64
+  `-EncodedCommand` gap. Newly denied though harmless: a quoted remote
+  command over `ssh` that cannot be read, and a stray `-e` after `pwsh`
+  under a wrapper whose next word is not base64.
+- terraform-guard 0.6.4: a destroy answered through `>(...)`, `coproc` or
+  `-RedirectStandardInput` is fed; `TF_CLI_ARGS` is found when split by
+  quotes or escapes (`TF_CLI_ARG''S_destroy`, `$'TF_CLI_ARG\x53_destroy'`);
+  an apply or destroy is denied when the same command sets a variable whose
+  name is built at run time (`export $N=`, `SetEnvironmentVariable($n, ...)`,
+  the `Env:` drive); inline code given to python, node, perl, ruby, expect
+  and similar that names terraform, tofu or terragrunt and then apply or
+  destroy is denied. Newly denied though harmless: `>(`, `coproc` or
+  `RedirectStandardInput` anywhere in a command with a destroy;
+  `Get-ChildItem Env:` or `export FOO=a$(x)` with an apply or destroy;
+  inline code that mentions `terraform apply tfplan`.
+- supply-chain-guard 0.5.4: `python -m pip.__main__`; a short option with
+  its value attached (`uvx -wevil`, `uv run -w=evil`); the npm lockfile
+  turned off through `.npmrc` text or a split variable name; `PIP_REQUIREMENT`,
+  `PIP_EDITABLE` and `pip config set` of a requirement; `pipx runpip` and
+  `pipx reinstall`; `composer r` and `composer create-project` without an
+  exact version; `gem install -v` with a range; `npm audit fix --force`;
+  `--latest`/`-L` updates (`pnpm update --latest`, `yarn upgrade --latest`,
+  `bun update --latest`); `pip download` and `pip wheel` of a named
+  package without `--require-hashes`. Plain `npm update`, `pnpm update`,
+  `yarn upgrade`, `bun update`, `poetry update`, `composer update` and
+  `uv sync --upgrade` still run. Now allowed, read as each tool reads them:
+  `pip install -e.`, `gem install x -v1.2.3`, `npx -pfoo@1.2.3 cmd`.
+  Newly denied though harmless: any text setting `package-lock=` or
+  `lockfile=` to other than true (a commit message, a grep), any mention of
+  setting `PIP_REQUIREMENT` or `PIP_EDITABLE`, `gem install x -v '~> 1.0'`.
+
 - tf-lint 0.10.1: a key piped to `tee` through `|&`, or through `sudo`
   with flags (`| sudo -E -u root tee /etc/creds`), is now read as a file
   write and denied.
