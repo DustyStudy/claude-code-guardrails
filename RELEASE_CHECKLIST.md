@@ -18,7 +18,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | # | Criterion (pass/fail check) | Status | Evidence / blocker |
 |---|---|---|---|
 | C1 | `npm ci && npm test` passes on Windows from a fresh clone of the release candidate | PASS | Fresh clone at eac9cf5, Node 24.22.1, Claude Code 2.1.328: 1,382 / 176 / 2,256 / 1,165 / 1,052 / 792 = 6,823 pass, 0 fail, copies match; T09/T10 339/211 ms; 3m55s |
-| C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | PR #94: passed at 907daa5 and 6f1b682 (rerun; first run a one-off Linux load flake, see log); pending on final head |
+| C2 | CI "Mod tests" (Linux) passes on the release PR | PASS | PR #94 at eac9cf5 (release candidate code): Mod tests pass; later commits are docs only. One earlier Linux load flake at 6f1b682 passed on rerun |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor (and CodeQL) | PASS | PR #94 at eac9cf5: Gitleaks, Checkov, Trivy, zizmor, CodeQL (actions, js-ts) pass |
 | C4 | Dependency updates reviewed: claude-code 2.1.328 from registry.npmjs.org with lockfile integrity; harden-runner SHA = v2.23.0 tag; no new egress host needed | PASS | Opus build-surface review at 4e541f3 (see log); egress needs confirmed by C2 |
 | C5 | No existing deny relaxed vs 0a3f3ce; any new harmless denies listed in CHANGELOG/README | PASS | Intended relaxations only, each hostile-reviewed: `pip install -e.`, `gem install x -v1.2.3`, `gem install evil:1.2.3` (exact readings). Codex: 1 deny-to-allow in 2,754 cases (907daa5 vs f68374f) = `gem install evil:1.2.3`; the Opus review of 0a3f3ce..HEAD found the `npx -p` relaxation, reverted in 030a392. Harmless new denies listed in CHANGELOG and README |
@@ -131,7 +131,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 ## Resume here
 
 Release candidate: `release/v0.10.2` at eac9cf5 (code); later commits are docs only. Draft PR #94.
-Every criterion passes except C2 (Linux CI on the final head, pending) and C11 (merge, tag, release: needs
+Every criterion passes except C11 (merge, tag, release: needs
 the owner's approval). After approval: rename `## Unreleased` to `## 0.10.2 (<date>)` in CHANGELOG, mark
 PR #94 ready, squash-merge, tag `v0.10.2` on the merge commit, create the GitHub release; #91 and #92 then
 close. Cleanup: implementer worktrees under `C:\repos\claude-code-guardrails\.claude\worktrees\` and
