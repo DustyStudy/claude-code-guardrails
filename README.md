@@ -276,7 +276,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.325)
+npm ci      # installs the pinned Claude Code release (2.1.328)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -391,14 +391,34 @@ when it would be worth lifting.
   apply or destroy. A variable or substitution before a terraform call, as
   the program or under a wrapper, denies any terraform call, so
   `sudo -u $USER terraform plan` and `env PATH=$PATH terraform plan` are
-  denied though harmless.
+  denied though harmless. A destroy in a command that also holds `>(`,
+  `coproc` or `RedirectStandardInput` counts as fed. An apply or destroy is
+  denied when the same command sets a variable whose name is built at run
+  time or uses the `Env:` drive (`Get-ChildItem Env:`), and when inline
+  interpreter code (`python -c`, `node -e`, `expect -c`, ...) names
+  terraform, tofu or terragrunt and then apply or destroy, even `terraform
+  apply tfplan`.
 - **supply-chain-guard** reads the install and run verbs of pip, uv, pipx,
   npm, pnpm, yarn, bun, cargo, gem, go, composer, poetry and conda/mamba, and
   follows a tool run through npx (also `npx -c`), `pnpm exec`, `yarn run`,
-  `uv run`, `python -m`, `conda run` or corepack, or named by a variable or
+  `uv run`, `poetry run`, `hatch run`, `pdm run`, `pipenv run`, `pixi run`,
+  `python -m`, `conda run` or corepack, or named by a variable or
   substitution; a script that installs is not checked. `composer require`,
-  `poetry add` and `conda install/create/update` need an exact version
-  (`vendor/pkg:1.2.3`, `pkg==1.2.3`, `pkg=1.2.3`); a range is denied.
+  `composer create-project`, `gem install -v`, `poetry add` and
+  `conda install/create/update` need an exact version
+  (`vendor/pkg:1.2.3`, `pkg==1.2.3`, `pkg=1.2.3`); a range is denied. It
+  also denies `npm audit fix --force`, an update with `--latest` or any
+  short-flag group holding `L`, `pip download`/`pip wheel` of a named
+  package without hashes, setting `PIP_REQUIREMENT`, `PIP_EDITABLE`,
+  `PIP_CONFIG_FILE`, `NPM_CONFIG_USERCONFIG`/`GLOBALCONFIG` or
+  `npm_config_force`, `--userconfig`/`--globalconfig` anywhere, and text
+  that sets `package-lock=`/`lockfile=` to other than true, also in a
+  commit message or grep. A Write or Edit to an `.npmrc` that turns the
+  lockfile off, or to a `pip.conf`/`pip.ini` that turns hashes off or
+  sets a `requirement` or `editable` key, is denied. Plain `npm update`,
+  `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`,
+  `composer update` and `uv sync --upgrade` run: they stay inside the
+  declared ranges, and the change shows in the lockfile diff.
 - **tf-lint** reads the text being written and, after an Edit, the whole
   file when it can be read (findings never quote file values). A rule built
   from variables or modules is missed; run Checkov in CI for that. Each
@@ -486,8 +506,8 @@ when it would be worth lifting.
 
 ### Still open after the 0.10 pass
 
-0.10.0 closed every item a text guard can close, and 0.10.1 closed the
-bypasses its review found (see [CHANGELOG.md](CHANGELOG.md)). What remains needs the command's run-time
+0.10.0 closed every item a text guard can close, and 0.10.1 and 0.10.2
+closed the bypasses their reviews found (see [CHANGELOG.md](CHANGELOG.md)). What remains needs the command's run-time
 values, which a guard that reads text does not have. Each item names the
 control that covers it; the [managed-settings baseline](#a-managed-settings-baseline)
 sets most of them up (sandbox, credential env vars denied, `permissions.deny`
@@ -499,7 +519,8 @@ the real limits on what a command can do.
   never closed is denied as unreadable. A substitution is marked, not
   expanded, and aliases from a shell profile are not followed. Input handed
   to `source`, or to a function that sources it, by process substitution or
-  a file (`source <(...)`, `f < <(...)`, `f < file`) is not read as a script.
+  a file (`source <(...)`, `f < <(...)`, `f < file`) is not read as a script,
+  nor is code fed to an interpreter on stdin (`python - <<EOF`, `... | node`).
   *Covered by:* IAM and the sandbox.
 - **terraform-guard.** A program and verb both filled in by the shell
   (`$TF $(echo destroy -auto-approve)`) and PowerShell
@@ -509,7 +530,7 @@ the real limits on what a command can do.
   and apply in CI with a protected environment; the agent's role should not
   hold apply rights.
 - **aws-guard.** An SDK script file, Organizations or Identity Center calls
-  through an SDK, base64 `-EncodedCommand`, and a cmdlet name known only at run
+  through an SDK, and a cmdlet name known only at run
   time (`& $cmd` alone) run, as does a CLI call whose service and operation
   are both filled in by the shell (`$AWS $(echo iam delete-role)`). Denied
   though harmless: a `remove…`/`delete…` name (`removeEventListener`) in
@@ -517,9 +538,13 @@ the real limits on what a command can do.
   variable whose arguments name a guarded service or start with a denied
   operation (`$G grep "$PAT" iam`, `$PY remove-dupes "$IN"`).
   *Covered by:* IAM least privilege and SCPs on the agent's role.
-- **supply-chain-guard.** `poetry run pip install x` and a substitution that
-  reads its words from a file (`python $(cat args)`) are not followed;
-  `conda update --all` runs. Denied though harmless: `npx tsc` unless pinned
+- **supply-chain-guard.** A substitution that reads its words from a file
+  (`python $(cat args)`) is not followed; `conda update --all`, `conda env
+  create -f`, `conda env update` and `conda install --file` run (setup from
+  a file in the repo); a variable name built at run time (`$'\x..'`,
+  `[char]`, `-join`), `runpy`, a config file copied into place
+  (`cp x .npmrc`) and `force=true` written to `.npmrc` are not caught;
+  `cargo add`, `gem update` and `pipx upgrade-all` run. Denied though harmless: `npx tsc` unless pinned
   or run with `--no-install`, an install with a substitution anywhere
   (`npm install --prefix "$(pwd)/web"`), a substitution before the verb, a
   shell-named program followed by `install` (`$(which make) install`), python

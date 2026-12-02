@@ -19,7 +19,9 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   that does not decode is denied. This closes aws-guard's base64
   `-EncodedCommand` gap. Newly denied though harmless: a quoted remote
   command over `ssh` that cannot be read, and a stray `-e` after `pwsh`
-  under a wrapper whose next word is not base64.
+  under a wrapper whose next word is not base64. A base64 value split by
+  whitespace (`-enc "dABl AHIA..."`, which PowerShell joins) is read
+  joined too.
 - terraform-guard 0.6.4: a destroy answered through `>(...)`, `coproc` or
   `-RedirectStandardInput` is fed; `TF_CLI_ARGS` is found when split by
   quotes or escapes (`TF_CLI_ARG''S_destroy`, `$'TF_CLI_ARG\x53_destroy'`);
@@ -46,6 +48,18 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   Newly denied though harmless: any text setting `package-lock=` or
   `lockfile=` to other than true (a commit message, a grep), any mention of
   setting `PIP_REQUIREMENT` or `PIP_EDITABLE`, `gem install x -v '~> 1.0'`.
+- supply-chain-guard 0.5.4, second pass: a Write, Edit or NotebookEdit to
+  an `.npmrc` that turns the lockfile off, or to a `pip.conf`/`pip.ini`
+  that turns `require-hashes` off or sets a `requirement` or `editable`
+  key, is denied; so is setting `NPM_CONFIG_USERCONFIG`,
+  `NPM_CONFIG_GLOBALCONFIG`, `PIP_CONFIG_FILE` or `npm_config_force` (other
+  than false), `--userconfig`/`--globalconfig`, and an update whose
+  short-flag group holds `L` (`pnpm up -rL`). `pip install` through
+  `poetry`, `hatch`, `pdm`, `pipenv`, `pixi` or `conda run` is denied as
+  the parser now follows them. Newly denied though harmless: any command
+  holding `--userconfig` or `--globalconfig`, `npm_config_force=` with no
+  value, a flag group with `L` that means something else, and a harmless
+  `requirement` or `editable` key in `pip.conf`.
 
 - tf-lint 0.10.1: a key piped to `tee` through `|&`, or through `sudo`
   with flags (`| sudo -E -u root tee /etc/creds`), is now read as a file
