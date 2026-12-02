@@ -158,6 +158,8 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     ...invocations(command, EXPORT, true).flatMap(args => args.filter(word => /^TF_CLI_ARGS/i.test(word))),
   ]
   const isInjected = sets.some(set => APPROVES.test(cooked(set)))
+  // Once per command: inside the loop it rescanned the whole command for every apply (64 KB of applies took ~2 s).
+  const isDynamic = setsDynamicName(command)
 
   for (const args of namedByShell(command)) {
     // A word the shell fills in before the program, under a wrapper or as the program, can add arguments or another subcommand
@@ -197,7 +199,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
       return `TF_CLI_ARGS is set from a $, backtick or brace the shell fills in, which can add -auto-approve to ${args[verbAt]}. Write its value out. ${HOW}`
     }
 
-    if (setsDynamicName(command)) {
+    if (isDynamic) {
       return `an environment variable whose name is built at run time can be TF_CLI_ARGS, which can add -auto-approve to ${args[verbAt]}. Write its name out. ${HOW}`
     }
 

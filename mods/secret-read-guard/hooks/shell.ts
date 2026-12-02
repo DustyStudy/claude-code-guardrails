@@ -893,7 +893,20 @@ const read = (source: string, depth: number, state: State): string[][] => {
           const flag = encodedFlag(word)
 
           if (flag !== undefined) {
-            nested(encodedScript(flag.value ?? tokens[i + 1] ?? '', state), isFed, fedBy)
+            const value = flag.value ?? tokens[i + 1] ?? ''
+            const after = flag.value === undefined ? i + 2 : i + 1
+            let end = after
+
+            while (end < tokens.length && /^[A-Za-z0-9+/=]+$/.test(tokens[end] ?? '')) {
+              end++
+            }
+
+            nested(encodedScript(value, state), isFed, fedBy)
+
+            // PowerShell drops whitespace inside a base64 value (-enc "dABl AHIA..."), which the split above cut apart.
+            if (end > after) {
+              nested(encodedScript([value, ...tokens.slice(after, end)].join(''), state), isFed, fedBy)
+            }
           }
         })
       }

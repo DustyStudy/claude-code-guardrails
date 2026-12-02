@@ -469,6 +469,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['pwsh -ec:dABlAHIAcgBhAGYAbwByAG0AIABkAGUAcwB0AHIAbwB5ACAALQBhAHUAdABvAC0AYQBwAHAAcgBvAHYAZQA=', false],
   ['cmd /c "powershell /enc dABlAHIAcgBhAGYAbwByAG0AIABkAGUAcwB0AHIAbwB5ACAALQBhAHUAdABvAC0AYQBwAHAAcgBvAHYAZQA="', false],
   ['pwsh -enc not-base64!', false],
+  // Codex review of 2fce63e: PowerShell drops whitespace inside a base64 value, so a quoted value split on spaces still runs.
+  ['pwsh -EncodedCommand "dABlAHIA cgBhAGYAbwByAG0AIABkAGUAcwB0AHIAbwB5ACAALQBhAHUAdABvAC0AYQBwAHAAcgBvAHYAZQA="', false],
+  ['pwsh -enc "dABlAHIAcgBhAGYA bwByAG0AIABkAGUAcwB0AHIAbwB5ACAALQBhAHUAdABvAC0A YQBwAHAAcgBvAHYAZQA="', false],
   ['uv run -- terraform destroy -auto-approve', false],
   ["ssh host 'terraform destroy -auto-approve'", false],
   ['pixi run -e prod terraform destroy -auto-approve', false],
