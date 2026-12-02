@@ -17,16 +17,16 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 
 | # | Criterion (pass/fail check) | Status | Evidence / blocker |
 |---|---|---|---|
-| C1 | `npm ci && npm test` passes on Windows from a fresh clone of the release candidate | OPEN | |
-| C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | |
-| C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor (and CodeQL) | OPEN | |
+| C1 | `npm ci && npm test` passes on Windows from a fresh clone of the release candidate | PASS | Fresh clone at eac9cf5, Node 24.22.1, Claude Code 2.1.328: 1,382 / 176 / 2,256 / 1,165 / 1,052 / 792 = 6,823 pass, 0 fail, copies match; T09/T10 339/211 ms; 3m55s |
+| C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | PR #94: passed at 907daa5 and 6f1b682 (rerun; first run a one-off Linux load flake, see log); pending on final head |
+| C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor (and CodeQL) | PASS | PR #94 at eac9cf5: Gitleaks, Checkov, Trivy, zizmor, CodeQL (actions, js-ts) pass |
 | C4 | Dependency updates reviewed: claude-code 2.1.328 from registry.npmjs.org with lockfile integrity; harden-runner SHA = v2.23.0 tag; no new egress host needed | PASS | Opus build-surface review at 4e541f3 (see log); egress needs confirmed by C2 |
-| C5 | No existing deny relaxed vs 0a3f3ce; any new harmless denies listed in CHANGELOG/README | OPEN | |
-| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.10.2 | OPEN | Bumps match (aws 0.8.4, secret-read 0.6.4, supply-chain 0.5.4, terraform 0.6.4, tf-lint 0.10.1; secret-allow 0.6.1 unchanged). Heading renamed at tag time |
+| C5 | No existing deny relaxed vs 0a3f3ce; any new harmless denies listed in CHANGELOG/README | PASS | Intended relaxations only, each hostile-reviewed: `pip install -e.`, `gem install x -v1.2.3`, `gem install evil:1.2.3` (exact readings). Codex: 1 deny-to-allow in 2,754 cases (907daa5 vs f68374f) = `gem install evil:1.2.3`; the Opus review of 0a3f3ce..HEAD found the `npx -p` relaxation, reverted in 030a392. Harmless new denies listed in CHANGELOG and README |
+| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.10.2 | PASS | aws 0.8.4, secret-read 0.6.4, supply-chain 0.5.4, terraform 0.6.4, tf-lint 0.10.1, secret-allow 0.6.1 (unchanged); Unreleased becomes 0.10.2 at tag time (C11) |
 | C7 | `shell.ts` copies byte-identical; fail-closed `.catch` and 4-tool coverage intact | PASS | `npm test` copy check at 4e828de; new supply-chain Write/Edit handler has the deny `.catch` |
-| C8 | Hostile review of secret-allow-guard, tf-lint (Codex), terraform-guard, supply-chain-guard (Opus); confirmed findings fixed with must-deny tests or accepted by owner | OPEN | |
+| C8 | Hostile review of secret-allow-guard, tf-lint (Codex), terraform-guard, supply-chain-guard (Opus); confirmed findings fixed with must-deny tests or accepted by owner | PASS | Codex x3 (secret-allow + tf-lint; parser + terraform; rounds 3-4 + stdin), Opus x2 (terraform + supply-chain; supply-chain diff). Every confirmed finding fixed with a must-deny test seen failing first; residuals accepted by owner (D5-D7) |
 | C9 | Build/release surface review: workflow permissions and pins, manifests, managed-settings example, test runner cannot report a false pass | PASS | Opus review at 4e541f3: no defects; test-all.mjs exits 1 on an inverted case and on a missing test file |
-| C10 | README updated (pinned Claude Code version, Still open, test results) | OPEN | fd2cf44 (limits, still open, 2.1.328); test results after C1 |
+| C10 | README updated (pinned Claude Code version, Still open, test results) | PASS | README: 2.1.328 pin, limits, Still open, test results for eac9cf5 |
 | C11 | Merge to `main`, tag `v0.10.2`, GitHub release | BLOCKED | Needs owner approval (merge to default branch and publishing a release) |
 
 ## Decisions
@@ -69,6 +69,9 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | 32decdd, 1bce146, 4b39e4d | Merge supply-chain-guard 0.5.4 (rounds 1, 2), terraform-guard 0.6.4 + parser | at 1bce146 all pass |
 | d414290 | G2 perf hoist, G3 split base64 | terraform-guard 1,016 / 0 |
 | 4e828de | Runner must-deny tests (D5) | Full: 1,366 / 176 / 2,256 / 974 / 1,016 / 792, 0 fail, copies match |
+| 6f1b682 | Merge supply-chain round 3 (review findings) | CI Mod tests failed once on Linux ("the file did not load", supply-chain-guard, no report after 29.5 s); rerun on the same commit passed; local Windows 1,066 pass in 44 s. Recorded as a one-off flake |
+| 4bc40a9, a630075, f68374f | Merge parser stdin (D7), supply-chain round 4 (D7), stdin install tests | Full: 1,382 / 176 / 2,256 / 1,152 / 1,048 / 792, 0 fail |
+| eac9cf5 | G4-G6 (Codex review of f68374f) | 15 must-deny cases failed first; full 1,382 / 176 / 2,256 / 1,165 / 1,052 / 792, 0 fail. Release candidate |
 
 ## Security review log
 
@@ -110,11 +113,26 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   - G3 bypass: a base64 `-EncodedCommand` value split by whitespace (PowerShell joins it). CONFIRMED on the
     engine (4 fails), fixed; terraform-guard 1,016 / 0.
   - Codex's own engine runs hit EPERM on temp fixtures; its regression check covered terraform-guard only.
-- Opus hostile review of supply-chain-guard `0a3f3ce..HEAD` (relaxations, new denies): running.
+- Opus hostile review of supply-chain-guard `0a3f3ce..HEAD` (relaxations, new denies): one real relaxation,
+  `npx -pevil@1.2.3 evil2` (npm does not read a glued `-p`), CONFIRMED on the engine and reverted; 7 bypasses
+  of the new denies CONFIRMED (value-only Edit, `sed -i`/`cp`, `::$DATA`, quoted keys, global `npmrc`, npm
+  option prefixes, `force`, pip `download`/`wheel` sections) plus gem `name:req`: all fixed in 030a392.
+- Owner D7 items fixed with must-deny tests seen failing: parser stdin code (6fec25e, 14 cases), supply-chain
+  round 4 (0f40033, 56 cases). `source <(...)` was already denied (kept as tests).
+- Codex (gpt-6.2-astra, read-only) on `907daa5..f68374f`: 1 deny-to-allow in 2,754 cases, the intended
+  `gem install evil:1.2.3`. Engine fixtures hit EPERM, so its probes ran the hooks directly in Node.
+  Three gaps, CONFIRMED on the engine (15 failing cases) and fixed in eac9cf5:
+  - G4 a write method call onto a watched config file (`[IO.File]::WriteAllText('.npmrc', ...)`,
+    `fs.writeFileSync`, `open('pip.conf', 'w')`).
+  - G5 `python /dev/stdin <<EOF`, `node /dev/fd/0` not read as stdin code.
+  - G6 an Edit of a watched file that cannot be read was judged on its fragment alone; now denied.
+  - Perf: supply-chain callback 19 ms at 64 KB; new write-call regex 0-1 ms on 64 KB adversarial input.
 
 ## Resume here
 
-Done: all fixes merged on `release/v0.10.2` (4e828de, docs fd2cf44), integrated `npm test` at 4e828de
-all pass (1,366 / 176 / 2,256 / 974 / 1,016 / 792), draft PR #94 open.
-Next: supply-chain-guard review result -> fix any confirmed finding -> fresh-clone `npm ci && npm test`
-on the final commit (C1) -> PR #94 CI (C2, C3) -> README test results (C10) -> report. C11 needs owner.
+Release candidate: `release/v0.10.2` at eac9cf5 (code); later commits are docs only. Draft PR #94.
+Every criterion passes except C2 (Linux CI on the final head, pending) and C11 (merge, tag, release: needs
+the owner's approval). After approval: rename `## Unreleased` to `## 0.10.2 (<date>)` in CHANGELOG, mark
+PR #94 ready, squash-merge, tag `v0.10.2` on the merge commit, create the GitHub release; #91 and #92 then
+close. Cleanup: implementer worktrees under `C:\repos\claude-code-guardrails\.claude\worktrees\` and
+`C:\repos\ccg-v0102` can be removed after the merge. No AWS resources were created.

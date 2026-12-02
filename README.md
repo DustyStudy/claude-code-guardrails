@@ -293,20 +293,20 @@ fails if the copies drift apart.
 
 ### Latest test results
 
-0.10.1 release candidate, Windows 11, Claude Code 2.1.325 (the pinned dev
-release), `npm ci && npm test` from a fresh clone: all 6 mods pass, 6,276 tests, 0
-failures; the four `shell.ts` copies match. Every new deny was first written
-as a failing test. The 60 KB timing tests run in under 400 ms against a 1 s
-limit.
+0.10.2 release candidate (eac9cf5), Windows 11, Node 24.22.1, Claude Code 2.1.328
+(the pinned dev release), `npm ci && npm test` from a fresh clone: all 6 mods pass,
+6,823 tests, 0 failures; the four `shell.ts` copies match. Every new deny was
+first written as a failing test. The 60 KB timing tests run in under 400 ms
+against a 1 s limit.
 
 | Mod | Tests |
 |---|---|
-| aws-guard | 1,350 |
+| aws-guard | 1,382 |
 | secret-allow-guard | 176 |
 | secret-read-guard | 2,256 |
-| supply-chain-guard | 786 |
-| terraform-guard | 918 |
-| tf-lint | 790 |
+| supply-chain-guard | 1,165 |
+| terraform-guard | 1,052 |
+| tf-lint | 792 |
 
 The tests run each guard through Claude Code's engine with mocked tool
 calls and a mocked file listing. secret-read-guard's folder listing was also
