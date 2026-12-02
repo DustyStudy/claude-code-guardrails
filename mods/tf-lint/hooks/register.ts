@@ -54,7 +54,7 @@ const secretIn = (text: string) =>
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
 // The tools that hand a command line to a shell, and the parts of one that write a file. 2>&1, >&-, -> and >= are not
-// redirections; >&file and =>file are. tee counts only as a command after a pipe, not in a filename like tee.log.
+// redirections; >&file and =>file are. tee counts only as a command after a pipe (|& too, and sudo with flags), not in a filename like tee.log.
 // aws configure set and npm config set write a credentials file with no redirection. So do New-Item -Value, the aliases sc, ac
 // and ni where a command starts, dd of=, a call to a write or append method: [IO.File]::WriteAllText(, open().write(,
 // fs.writeFileSync(, and a file opened to write (print(..., file=open('f', 'w'))). Set-Item and si count unless the path is
@@ -62,7 +62,7 @@ const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
 const WRITES =
-  /(?<!-)>>?(?!=|&[\d-])|\|\s*(?:sudo\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']/i
+  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']/i
 // sed -i and perl -pi edit a file in place, and git config writes one. Each is two words anywhere in the command, read apart.
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- tf-lint 0.10.1: a key piped to `tee` through `|&`, or through `sudo`
+  with flags (`| sudo -E -u root tee /etc/creds`), is now read as a file
+  write and denied.
+- Build: Claude Code dev dependency 2.1.325 to 2.1.328 (#92),
+  step-security/harden-runner 2.22.4 to 2.23.0 (#91); the repo's
+  `.claude/settings.json` turns off commit and PR attribution (#93).
+
 ## 0.10.1 (2026-11-25)
 
 Fixes from the reviews of 0.10.0 and of this release's own changes. Every
