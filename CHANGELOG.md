@@ -2,6 +2,107 @@
 
 ## Unreleased
 
+## 0.10.2 (2026-12-01)
+
+Fixes from the review of 0.10.1. Every line closes a way past a guard or a
+documented gap; nothing that was denied now runs, except the three
+glued-option readings listed under supply-chain-guard. Mods: aws-guard
+0.8.4, secret-read-guard 0.6.4, supply-chain-guard 0.5.4, terraform-guard
+0.6.4, tf-lint 0.10.1 (secret-allow-guard unchanged at 0.6.1).
+
+- Shared parser (aws-guard, secret-read-guard, supply-chain-guard,
+  terraform-guard): `uv`, `poetry`, `conda`, `mamba`, `micromamba`, `pixi`,
+  `pipenv`, `hatch`, `pdm`, `rye`, `gsudo`, `ssh` and `sshpass` are followed
+  as wrappers, past their own flags and subcommand (`uv run terraform
+  destroy -auto-approve`, `conda run -n x ...`, `ssh host 'terraform
+  destroy -auto-approve'`); a guard that looks for the runner itself still
+  sees it. `pwsh`/`powershell -EncodedCommand` (any prefix, `-ec`, `-`,
+  `--` or `/`, value after `:`) is decoded and read as a script; a value
+  that does not decode is denied. This closes aws-guard's base64
+  `-EncodedCommand` gap. Newly denied though harmless: a quoted remote
+  command over `ssh` that cannot be read, and a stray `-e` after `pwsh`
+  under a wrapper whose next word is not base64. A base64 value split by
+  whitespace (`-enc "dABl AHIA..."`, which PowerShell joins) is read
+  joined too. Code an interpreter reads on stdin (`python - <<EOF`,
+  `python3 <<< "..."`, `echo "..." | node`) reaches the guards as that
+  interpreter's arguments, as `python -c` code does, when the interpreter
+  takes its code from stdin (a bare `-`, `/dev/stdin`, `/dev/fd/0` or only
+  flags). Newly denied though
+  harmless: such stdin text that only mentions a denied command.
+- terraform-guard 0.6.4: a destroy answered through `>(...)`, `coproc` or
+  `-RedirectStandardInput` is fed; `TF_CLI_ARGS` is found when split by
+  quotes or escapes (`TF_CLI_ARG''S_destroy`, `$'TF_CLI_ARG\x53_destroy'`);
+  an apply or destroy is denied when the same command sets a variable whose
+  name is built at run time (`export $N=`, `SetEnvironmentVariable($n, ...)`,
+  the `Env:` drive); inline code given to python, node, perl, ruby, expect
+  and similar that names terraform, tofu or terragrunt and then apply or
+  destroy is denied. Newly denied though harmless: `>(`, `coproc` or
+  `RedirectStandardInput` anywhere in a command with a destroy;
+  `Get-ChildItem Env:` or `export FOO=a$(x)` with an apply or destroy;
+  inline code that mentions `terraform apply tfplan`.
+- supply-chain-guard 0.5.4: `python -m pip.__main__`; a short option with
+  its value attached (`uvx -wevil`, `uv run -w=evil`); the npm lockfile
+  turned off through `.npmrc` text or a split variable name; `PIP_REQUIREMENT`,
+  `PIP_EDITABLE` and `pip config set` of a requirement; `pipx runpip` and
+  `pipx reinstall`; `composer r` and `composer create-project` without an
+  exact version; `gem install -v` with a range; `npm audit fix --force`;
+  `--latest`/`-L` updates (`pnpm update --latest`, `yarn upgrade --latest`,
+  `bun update --latest`); `pip download` and `pip wheel` of a named
+  package without `--require-hashes`. Plain `npm update`, `pnpm update`,
+  `yarn upgrade`, `bun update`, `poetry update`, `composer update` and
+  `uv sync --upgrade` still run. Now allowed, read as each tool reads them:
+  `pip install -e.`, `gem install x -v1.2.3`, `npx -pfoo@1.2.3 cmd`.
+  Newly denied though harmless: any text setting `package-lock=` or
+  `lockfile=` to other than true (a commit message, a grep), any mention of
+  setting `PIP_REQUIREMENT` or `PIP_EDITABLE`, `gem install x -v '~> 1.0'`.
+- supply-chain-guard 0.5.4, second pass: a Write, Edit or NotebookEdit to
+  an `.npmrc` that turns the lockfile off, or to a `pip.conf`/`pip.ini`
+  that turns `require-hashes` off or sets a `requirement` or `editable`
+  key, is denied; so is setting `NPM_CONFIG_USERCONFIG`,
+  `NPM_CONFIG_GLOBALCONFIG`, `PIP_CONFIG_FILE` or `npm_config_force` (other
+  than false), `--userconfig`/`--globalconfig`, and an update whose
+  short-flag group holds `L` (`pnpm up -rL`). `pip install` through
+  `poetry`, `hatch`, `pdm`, `pipenv`, `pixi` or `conda run` is denied as
+  the parser now follows them. Newly denied though harmless: any command
+  holding `--userconfig` or `--globalconfig`, `npm_config_force=` with no
+  value, a flag group with `L` that means something else, and a harmless
+  `requirement` or `editable` key in `pip.conf`.
+- supply-chain-guard 0.5.4, from the review of the first two passes: a
+  glued `-p` is not read as a value for npm, pnpm, yarn or bun, as npm
+  does not read it (`npx -pevil@1.2.3 evil2` runs `evil2`; denied again);
+  an Edit of a watched config file is checked on the file it produces, so
+  changing only `true` to `false` is caught; `npmrc` without a dot (npm's
+  global and builtin files), NTFS `::$DATA` paths, quoted keys and `force`
+  in an npmrc are read; `pip config set` of the `download` and `wheel`
+  sections; npm option prefixes (`--userconf`, `--forc`); every `gem -v`
+  and a `name:requirement` must be exact (`gem install evil:1.2.3` now
+  runs). Then, from the known gaps: any shell write, copy, move or in-place
+  edit that names `.npmrc`, `npmrc`, `pip.conf` or `pip.ini` is denied
+  whatever its text; a variable whose name is built at run time (`export
+  $N=`, `$'...\x70...'`, `SetEnvironmentVariable($n, ...)`, the `Env:`
+  drive) beside any package-tool call is denied; `composer --repository`
+  must be a local path; `--latest` is read from any unique prefix; code an
+  interpreter runs that installs (`pip.main`, `pip._internal`,
+  `runpy.run_module('pip')`, `subprocess.run(['pip', 'install', ...])`,
+  `execSync('npm install x')`, `system('gem install x')`), also fed on
+  stdin, is denied. A write or append method call in a command that names
+  one of those files (`[IO.File]::WriteAllText('.npmrc', ...)`,
+  `fs.writeFileSync`, `open('pip.conf', 'w')`) is a write too, and an Edit
+  of one whose file cannot be read is denied. Newly denied though harmless:
+  any write method call beside a mention of those files; any shell write to those
+  files (`echo registry=... >> .npmrc`) and any copy that names one
+  (`cp .npmrc .npmrc.bak`); `export $X=` or the `Env:` drive with any
+  package-tool call, `python script.py` too; interpreter code that only
+  mentions an install, pinned or not; `composer` with a remote
+  `--repository` and an exact version; `pnpm update --lat`.
+
+- tf-lint 0.10.1: a key piped to `tee` through `|&`, or through `sudo`
+  with flags (`| sudo -E -u root tee /etc/creds`), is now read as a file
+  write and denied.
+- Build: Claude Code dev dependency 2.1.325 to 2.1.328 (#92),
+  step-security/harden-runner 2.22.4 to 2.23.0 (#91); the repo's
+  `.claude/settings.json` turns off commit and PR attribution (#93).
+
 ## 0.10.1 (2026-11-25)
 
 Fixes from the reviews of 0.10.0 and of this release's own changes. Every

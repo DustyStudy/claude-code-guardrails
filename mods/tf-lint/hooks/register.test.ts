@@ -524,7 +524,10 @@ const CALLS: readonly (readonly [string, Record<string, unknown> & { tool: strin
   ['Bash writing a key with >&file', { tool: 'Bash', command: `echo ${KEY} >&creds.txt` }, /AWS access key into a file/],
   ['Bash writing a key with =>file', { tool: 'Bash', command: `echo ${KEY}=>creds.txt` }, /AWS access key into a file/],
   ['Bash piping a key to sudo tee', { tool: 'Bash', command: `echo ${KEY} | sudo tee /etc/creds` }, /AWS access key into a file/],
-  ['Bash with a key and only stderr folded', { tool: 'Bash', command: `echo ${KEY} 2>&1 | grep -c AKIA` }, null],
+  // 0.10.2 review: |& and sudo's own flags hid the tee.
+  ['Bash piping a key and stderr to tee', { tool: 'Bash', command: `echo ${KEY} |& tee creds.txt` }, /AWS access key into a file/],
+  ['Bash piping a key to sudo -E tee', { tool: 'Bash', command: `echo ${KEY} | sudo -E -u root tee /etc/creds` }, /AWS access key into a file/],
+  ['Bash with a key and only stderr folded',{ tool: 'Bash', command: `echo ${KEY} 2>&1 | grep -c AKIA` }, null],
   ['Bash grepping a key in a tee.log', { tool: 'Bash', command: `grep -c ${KEY} tee.log` }, null],
   ['the terminal appending a token', { tool: 'mcp__terminal__run_in_terminal', command: `echo ${TOKEN} >> .env` }, /command would write a private key/],
   ['Monitor appending a token', { tool: 'Monitor', command: `echo ${TOKEN} >> .env` }, /command would write a private key/],

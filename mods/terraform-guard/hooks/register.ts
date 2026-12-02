@@ -32,6 +32,19 @@ const SET = /TF_CLI_ARGS\w*(?:[\\`^]\r?[\s\S]|"[^"]*"|'[^']*'|[^;&|\n])*/gi
 const APPROVES = /-auto-approve(?!=(0|f|false)\b)/i
 // The value as the shell hands it on: quotes, escapes and line continuations gone (-auto-appr\ove, -auto-"approve").
 const cooked = (set: string) => set.replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '')
+// A name set at run time can be TF_CLI_ARGS: export $N=..., export "${N}"=..., [Environment]::SetEnvironmentVariable('TF_CLI_'+'ARGS', ...),
+// and any use of PowerShell's Env: drive (New-Item -Path Env: -Name (...)), read with quotes and escapes gone.
+// shortcut: Get-ChildItem Env: with an apply or destroy is denied too; read the cmdlet if that bites.
+const EXPORT = /^(export|declare|typeset|local|readonly)$/
+const DYNAMIC_ENV = /SetEnvironmentVariable\s*\((?!\s*\w+\s*,)|(?<![$\w{])env:/i
+const setsDynamicName = (command: string) =>
+  DYNAMIC_ENV.test(cooked(command)) ||
+  invocations(command, EXPORT, true).some(args =>
+    args.some((word, i) =>
+      // A whole word the shell fills in names the variable too (export $(printf ...)), unless it is a value (FOO=$(pwd)).
+      word === DYNAMIC ? !(args[i - 1] ?? '').endsWith('=') : !word.startsWith('-') && /[$\0]/.test(word.split('=')[0] ?? ''),
+    ),
+  )
 // What the shell fills in or expands is not read: $FLAGS, $(...), $'\x2d...', ` `, and env TF_CLI_ARGS=-auto-{,approve}.
 // shortcut: the whole command that sets it is searched, so TF_CLI_ARGS=-no-color terraform apply $PLAN is denied too; read only the value if that bites.
 const FILLED = /[$`{]/
@@ -54,6 +67,9 @@ const isFed = (command: string) => {
 
   return (
     command.includes('<') ||
+    // Input with no < or | written: a process substitution written into (echo yes > >(terraform destroy)), a coproc's input, and
+    // PowerShell's Start-Process -RedirectStandardInput or a process's StartInfo.RedirectStandardInput, any prefix of it.
+    /[>]\(|\bcoproc\b|RedirectStandardI/i.test(cooked(command)) ||
     [...command.matchAll(PIPE)].some(pipe => {
       if (grouped) return true
       ENDS.lastIndex = pipe.index + 1
@@ -116,7 +132,18 @@ const calls = (command: string) => [
   ...namedByShell(command).filter(args => args.some(word => VERB.test(word))),
 ]
 
-type Inherited = { all?: string; apply?: string; destroy?: string }
+// Interpreters that run code from their arguments (python -c, node -e, expect -c) or from stdin, which the parser hands on as
+// their last words (python - <<EOF, echo ... | node): code that names a terraform program and then apply or destroy is not
+// read, it is denied. Two searches, not one pattern, so the work stays linear.
+// shortcut: a script file, and stdin from a file or a program (python < f, cat f | python), are not read; read them if that bites.
+const INTERPRETER = /^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|expect|tclsh|wish|lua|osascript)(\.exe)?$/i
+const runsVerb = (code: string) => {
+  const at = code.search(/(?<![\w.-])(terraform|tofu|terragrunt)(?![\w-])/i)
+
+  return at >= 0 && /(?<![\w-])(apply|destroy)(?![\w-])/i.test(code.slice(at))
+}
+
+type Inherited ={ all?: string; apply?: string; destroy?: string }
 
 const refusal = (command: string, env: Inherited = {}): string | undefined => {
   const unread = unreadable(command)
@@ -125,8 +152,15 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     return `${unread}, so it is not run. Write it more simply.`
   }
 
-  const sets = command.match(SET) ?? []
+  // Read as written, with quotes and escapes gone, and as export gets its words (export TF_CLI_ARG''S_destroy=..., $'TF_CLI_ARG\x53').
+  const sets = [
+    ...(command.match(SET) ?? []),
+    ...(cooked(command).match(SET) ?? []),
+    ...invocations(command, EXPORT, true).flatMap(args => args.filter(word => /^TF_CLI_ARGS/i.test(word))),
+  ]
   const isInjected = sets.some(set => APPROVES.test(cooked(set)))
+  // Once per command: inside the loop it rescanned the whole command for every apply (64 KB of applies took ~2 s).
+  const isDynamic = setsDynamicName(command)
 
   for (const args of namedByShell(command)) {
     // A word the shell fills in before the program, under a wrapper or as the program, can add arguments or another subcommand
@@ -134,6 +168,11 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     if (args.some(word => BINARY.test(word.replaceAll('\0', '')))) {
       return `a $VAR or $( ) before terraform, under a wrapper or as the program, can add its arguments or subcommand. Write it out. ${HOW}`
     }
+  }
+
+  // Joined: after a wrapper (sudo python -c, sudo python - <<EOF) the parser splits the code into words.
+  if (invocations(command, INTERPRETER).some(args => runsVerb(args.join(' ')))) {
+    return `inline code that names terraform and apply or destroy runs it where this guard cannot read it. Run it from the shell. ${HOW}`
   }
 
   for (const args of calls(command)) {
@@ -160,6 +199,10 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
 
     if (sets.some(set => FILLED.test(set))) {
       return `TF_CLI_ARGS is set from a $, backtick or brace the shell fills in, which can add -auto-approve to ${args[verbAt]}. Write its value out. ${HOW}`
+    }
+
+    if (isDynamic) {
+      return `an environment variable whose name is built at run time can be TF_CLI_ARGS, which can add -auto-approve to ${args[verbAt]}. Write its name out. ${HOW}`
     }
 
     const rest = args.slice(verbAt + 1)
