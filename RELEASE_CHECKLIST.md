@@ -38,6 +38,13 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   the release PR carries one integrated, tested candidate; #91 and #92 close when it merges.
 - D4 Fable is not used (owner's global rule); hostile reviews go to Codex (gpt-6.2-astra, read-only) and
   Opus reviewers.
+- D5 (2026-12-01) Owner: "Lets fix what you recommend" on the left-open supply-chain items. Deny:
+  `npm audit fix --force`; `--latest` updates (`pnpm update --latest`/`-L`, `yarn upgrade --latest`,
+  `bun update --latest`); `pip download`/`pip wheel` of a named package without hashes;
+  `hatch/pdm/pipenv/pixi/poetry run pip install` (via the parser's runner list). Keep allowed and document:
+  plain `npm update`, `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`, `composer update`,
+  `uv sync --upgrade` (stay inside declared ranges; the change shows in the lockfile diff), `cargo add`
+  (cargo not a covered tool), `gem update`, `pipx upgrade-all`.
 
 ## Integration log
 
