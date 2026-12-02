@@ -3,7 +3,8 @@
 //
 // What a guard gets:
 // - invocations(source, binary): the argument list of every call to `binary`. It THROWS Unreadable when the line cannot be read
-//   (over 64 KB, nested too deeply, too costly to read), so a guard that does not catch it denies through its own .catch.
+//   (over 64 KB, nested too deeply, too costly to read), so a guard that does not catch it denies through its own .catch. A
+//   wrapper's call (sudo, uv run, ssh host) gives the program it runs; the wrapper's own call too when `binary` names the wrapper.
 // - unreadable(source): the reason invocations would throw, or undefined; for a guard that wants to say why it denies.
 // - DYNAMIC: the last argument of a call whose arguments are not all written out: a $( ), ` `, PowerShell ( ) or brace sequence
 //   stood among them, so the shell can add any word there. A guard that reads flags or positions must deny a call it would deny
@@ -19,7 +20,7 @@
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
-  /^(bash|sh|zsh|dash|ksh|fish|busybox|eval|env|xargs|find|nice|ionice|stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|time|timeout|nohup|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell)(\.exe)?$/i
+  /^(bash|sh|zsh|dash|ksh|fish|busybox|eval|env|xargs|find|nice|ionice|stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|time|timeout|nohup|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass)(\.exe)?$/i
 // What can stand before a command's first word: VAR=x, !, a keyword, a redirection, PowerShell's dot call and `$out =`.
 const LEAD = /^(\w+=.*|!|\.|if|then|else|elif|do|while|until|\d*[<>].*|(\[[^\]]*\])*\$[\w:.{}[\]]*|[-+*/%]?=)$/
 // PowerShell's assignment written as one word: $out=terraform runs terraform.
@@ -184,6 +185,44 @@ const marked = (words: readonly string[], replaced: readonly string[], start: nu
 
 // A wrapper counts by its name wherever it is installed: /bin/bash, /usr/bin/env, C:\...\pwsh.exe.
 const WRAPPER_NAME = new RegExp(String.raw`^(.*[\\/])?${WRAPPER.source.slice(1)}`, 'i')
+
+// PowerShell's -EncodedCommand, by any prefix it takes (-e, -en, -enc, -ec), with - -- or /, its value next or after a colon.
+const POWERSHELL = /^(.*[\\/])?(pwsh|powershell)(\.exe)?$/i
+const encodedFlag = (word: string): { value?: string } | undefined => {
+  const [, name = '', value] = /^(?:--?|\/)([a-z]+)(?::([\s\S]*))?$/i.exec(word) ?? []
+  const lower = name.toLowerCase()
+
+  return lower !== '' && (lower === 'ec' || 'encodedcommand'.startsWith(lower)) ? { value } : undefined
+}
+// Its value: base64 of the script as UTF-16LE. One that does not decode cleanly is refused, not passed.
+const encodedScript = (base64: string, state: State): string => {
+  const refuse = () => new Unreadable('a PowerShell -EncodedCommand cannot be decoded')
+  let bytes: string
+
+  spend(state, base64.length + 1)
+
+  try {
+    bytes = atob(base64)
+  } catch {
+    throw refuse()
+  }
+
+  if (bytes.length % 2 !== 0) {
+    throw refuse()
+  }
+
+  let script = ''
+
+  for (let i = 0; i < bytes.length; i += 2) {
+    script += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+  }
+
+  if (/[\0\uFDD0-\uFDD2]/.test(script)) {
+    throw refuse()
+  }
+
+  return script
+}
 
 /** Thrown for a command line the parser cannot read. A guard must deny it. */
 export class Unreadable extends Error {}
@@ -845,6 +884,18 @@ const read = (source: string, depth: number, state: State): string[][] => {
         for (const word of (readsAll ? words : words.slice(from + 1)).filter(one => /\s/.test(one))) {
           nested(word.replace(/^(--?[\w-]+=|<<<)/, ''), isFed, fedBy)
         }
+
+        // A PowerShell it runs with -EncodedCommand runs the decoded script (pwsh -enc ..., Start-Process pwsh -ArgumentList '-enc','...').
+        const shellAt = kept.findIndex(word => POWERSHELL.test(word))
+        const tokens = shellAt < 0 ? [] : kept.slice(shellAt + 1).flatMap(word => word.split(/[\s,]+/)).filter(Boolean)
+
+        tokens.forEach((word, i) => {
+          const flag = encodedFlag(word)
+
+          if (flag !== undefined) {
+            nested(encodedScript(flag.value ?? tokens[i + 1] ?? '', state), isFed, fedBy)
+          }
+        })
       }
 
       if (feeds) {
@@ -964,16 +1015,22 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
     }
 
     const names = placed.map(word => word.replaceAll('\0', ''))
-    const at = WRAPPER_NAME.test(names[0] ?? '') ? names.findIndex((name, i) => i > 0 && binary.test(name)) : binary.test(names[0] ?? '') ? 0 : -1
+    // The program a wrapper runs, and the wrapper's own call when it is the binary asked for (uv add x, poetry add x).
+    const ats = new Set([
+      binary.test(names[0] ?? '') ? 0 : -1,
+      WRAPPER_NAME.test(names[0] ?? '') ? names.findIndex((name, i) => i > 0 && binary.test(name)) : -1,
+    ])
 
-    if (at < 0) {
-      continue
+    for (const at of ats) {
+      if (at < 0) {
+        continue
+      }
+
+      const rest = inPlace ? placed.slice(at + 1) : names.slice(at + 1).filter((_, i) => placed[at + 1 + i] !== DYNAMIC)
+      const args = at > 0 ? rest.flatMap(word => word.split(/[\s,]+/)).filter(Boolean) : rest
+
+      found.push((inPlace ? placed.slice(0, at) : placed).some(isUnread) ? [...args, DYNAMIC] : args)
     }
-
-    const rest = inPlace ? placed.slice(at + 1) : names.slice(at + 1).filter((_, i) => placed[at + 1 + i] !== DYNAMIC)
-    const args = at > 0 ? rest.flatMap(word => word.split(/[\s,]+/)).filter(Boolean) : rest
-
-    found.push((inPlace ? placed.slice(0, at) : placed).some(isUnread) ? [...args, DYNAMIC] : args)
   }
 
   return found

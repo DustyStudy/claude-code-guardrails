@@ -712,6 +712,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["python3 - <<'EOF'\nimport boto3\nprint(boto3.client('iam').list_roles())\nEOF", true],
   [`python -Ic "import boto3; print(boto3.resource('s3').Bucket('b').name)"`, true],
   ['python tool.py; echo delete_role boto3', true],
+  // Found in the v0.10.2 review: runners and PowerShell's base64 script (aws iam delete-role --role-name x).
+  ['uv run aws iam delete-role --role-name x', false],
+  ['ssh h aws iam delete-role --role-name x', false],
+  ['gsudo aws iam delete-role --role-name x', false],
+  ['hatch run aws iam delete-role --role-name x', false],
+  ['pwsh -EncodedCommand YQB3AHMAIABpAGEAbQAgAGQAZQBsAGUAdABlAC0AcgBvAGwAZQAgAC0ALQByAG8AbABlAC0AbgBhAG0AZQAgAHgA', false],
+  ['powershell -enc YQB3AHMAIABpAGEAbQAgAGQAZQBsAGUAdABlAC0AcgBvAGwAZQAgAC0ALQByAG8AbABlAC0AbgBhAG0AZQAgAHgA', false],
+  ['uv run aws sts get-caller-identity', true],
+  ['ssh h aws s3 ls', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
