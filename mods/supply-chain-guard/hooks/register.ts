@@ -196,7 +196,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
       // npm audit fix --force and update --latest move past the ranges package.json declares.
       if (
         (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
-        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--latest(=(?!false$).*)?)$/.test(arg)))
+        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--lat(e(st?)?)?(=(?!false$).*)?)$/.test(arg)))
       ) {
         return true
       }
@@ -321,14 +321,25 @@ const goInstall = named(
 // go run takes one package, then that program's arguments. Without a version it is built from go.mod and go.sum.
 const goRun = named(GO, /^run$/, ({ words: [target = ''] }) => target.includes('@') && !GO_PINNED.test(target))
 // An exact version: evil/x:* and evil/x:^1.0 take whatever is newest. composer r is require.
-const COMPOSER = options('-d|--working-dir')
+const COMPOSER = options('-d|--working-dir|--repository|--repo')
 const COMPOSER_EXACT = /^[^:=\s]+[:=]v?\d+\.\d+\.\d[\w.+-]*$/
-const composerRequire = named(COMPOSER, /^(r|req(u|ui|uir|uire)?)$/, ({ words }) => words.some(word => !COMPOSER_EXACT.test(word)))
+// A repository named on the command line serves whatever it likes under an exact version: only a path on this machine counts.
+const isRemoteRepository = ({ values }: ReturnType<typeof parse>) =>
+  values.some(([option, repository]) => /^--repo/.test(option) && !LOCAL.test(repository) && !new RegExp(`^\\s*[{${MARK}][^{}]*"type"\\s*:\\s*"path"`).test(repository))
+const composerRequire = named(
+  COMPOSER,
+  /^(r|req(u|ui|uir|uire)?)$/,
+  parsed => isRemoteRepository(parsed) || parsed.words.some(word => !COMPOSER_EXACT.test(word)),
+)
 // create-project vendor/x [directory] [version] fetches the package and runs its scripts.
 const composerCreate = named(
   COMPOSER,
   options(short('create-project', 2)),
-  ({ words: [name = '', , version = ''] }) => !COMPOSER_EXACT.test(name) && !/^v?\d+\.\d+\.\d[\w.+-]*$/.test(version),
+  parsed => {
+    const [name = '', , version = ''] = parsed.words
+
+    return isRemoteRepository(parsed) || (!COMPOSER_EXACT.test(name) && !/^v?\d+\.\d+\.\d[\w.+-]*$/.test(version))
+  },
 )
 const composer: Check = args => composerRequire(args) || composerCreate(args)
 
@@ -502,6 +513,33 @@ const CONFIG_ENV =
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
 
+// A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
+// SetEnvironmentVariable($n, ...) or ('a'+'b', ...), and any use of PowerShell's Env: drive, read with quotes and escapes gone.
+// The idea of terraform-guard's setsDynamicName, copied: mods do not share code beyond shell.ts.
+const EXPORT = /^(export|declare|typeset|local|readonly)$/
+const DYNAMIC_ENV = /SetEnvironmentVariable\s*\((?!\s*\w+\s*,)|(?<![$\w{])env:/i
+const setsDynamicName = (command: string) =>
+  DYNAMIC_ENV.test(command.replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '')) ||
+  invocations(command, EXPORT, true).some(args =>
+    args.some((word, i) =>
+      // A whole word the shell fills in names the variable too (export $(printf ...)), unless it is a value (FOO=$(pwd)).
+      word === DYNAMIC ? !(args[i - 1] ?? '').endsWith('=') : !word.startsWith('-') && /[$\0]/.test(word.split('=')[0] ?? ''),
+    ),
+  )
+
+// Code an interpreter runs that installs: pip.main(['install', ...]), runpy.run_module('pip'), subprocess.run(['pip', 'install']),
+// execSync('npm install x'), system('gem install x'). Every argument word is read, so print('pip install') is denied too.
+const INTERPRETER = /^(.*[\\/])?((python|pypy)w?[\d.]*|py|ipython[\d.]*|node|nodejs|deno|bun|ruby|perl|php[\d.]*)(\.exe)?$/i
+const CODE_INSTALL =
+  /\bpip[\d.]*['",\s\])]+(install|download|wheel)\b|\bpip\.(main\s*\(|_internal)|run_module\s*\(\s*['"]pip|\b(npm|pnpm|yarn|bun|uv|poetry|gem|composer|cargo|conda|pipx)['",\s]+(install|i|add|exec|x|dlx|update|up|upgrade|create|init|require|sync|pip)['",\s]+[\w@.-]|\b(npx|pnpx|bunx|uvx)['",\s]+[\w@.-]/i
+const installsInCode = (command: string) =>
+  invocations(command, INTERPRETER).some(args => {
+    const code = args.join(' ')
+
+    // python -m pip install is pip's own call, read by its check; --require-hashes pins what pip installs.
+    return !args.some(arg => /^-[a-ln-zA-Z]*m/.test(arg)) && CODE_INSTALL.test(code) && !/--require-hashes/.test(code)
+  })
+
 const denies = (check: Check, args: Args) => {
   try {
     return check(args)
@@ -524,10 +562,19 @@ const refusal = (command: string): string | undefined => {
     return `${unread}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`
   }
 
-  const texts = [command, joined(command)]
+  // And what export and declare set as the shell decodes it: export $'npm_config_\x70ackage_lock'=false.
+  const texts = [command, joined(command), ...invocations(command, EXPORT).map(args => args.join(' '))]
 
   if (texts.some(text => NO_LOCK_ENV.test(text))) {
     return `npm_config_package_lock or package-lock=false turns the lockfile off. Install from the lockfile (npm ci), or give the user the exact command to run themselves with the \`!\` prefix.`
+  }
+
+  if (setsDynamicName(command) && invocations(command, ANY).length > 0) {
+    return `this sets a variable whose name the shell builds at run time, beside a package tool: it can be npm_config_package_lock or PIP_REQUIREMENT. Name the variable, or give the user the exact command to run themselves with the \`!\` prefix.`
+  }
+
+  if (installsInCode(command)) {
+    return `code handed to an interpreter installs a package no lockfile or hash pins. Run the install as its own command, or give the user the exact command to run themselves with the \`!\` prefix.`
   }
 
   if (shellConfigWrite(command, joined(command))) {
@@ -577,7 +624,11 @@ const configWrite = (file: string, text: string) =>
 const CONFIG_NAME = /(?<![\w.-])(\.?npmrc|pip\.(conf|ini))(?![\w.-])/i
 const CONFIG_KEY =
   /(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable)["']?\s*[=:]))/i
-const COPIES = /^(.*[\\/])?(cp|mv|ln|install|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren)(\.exe)?$/i
+// Every writer too, whatever the text: printf 'package-lock\075false' > .npmrc builds the key where no regex can read it.
+const COPIES =
+  /^(.*[\\/])?(cp|mv|ln|install|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren|tee|tee-object|set-content|add-content|out-file|sc|ac|new-item|ni|dd)(\.exe)?$/i
+// A redirection onto one: > .npmrc, >> ~/.npmrc, *> $HOME\.npmrc, > .npmrc::$DATA.
+const REDIRECTED = /(?<!-)>\|?\s*["']?[^\s"';&|<>()]*(\.?npmrc|pip\.(conf|ini))(::?[^\s"';&|<>()\\/:]*)?(?![\w.-])/i
 const IN_PLACE = /^(.*[\\/])?(sed|perl)(\.exe)?$/i
 // An argument that ends in one, whatever comes before: bash reads $HOME\.npmrc as $HOME.npmrc, PowerShell as a path.
 const names = (args: Args) => args.some(arg => /(\.?npmrc|pip\.(conf|ini))(::?[^\\/:]*)?$/i.test(arg))
@@ -585,7 +636,7 @@ const names = (args: Args) => args.some(arg => /(\.?npmrc|pip\.(conf|ini))(::?[^
 const calls = (command: string, binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
 const shellConfigWrite = (command: string, unquoted: string) =>
   [command, unquoted].some(text => CONFIG_NAME.test(text)) &&
-  ([command, unquoted].some(text => CONFIG_KEY.test(text)) ||
+  ([command, unquoted].some(text => CONFIG_KEY.test(text) || REDIRECTED.test(text)) ||
     calls(command, COPIES).some(names) ||
     calls(command, IN_PLACE).some(args => names(args) && args.some(arg => /^(-[a-zA-Z]*i|--in-place)/.test(arg))))
 
