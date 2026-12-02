@@ -1,6 +1,6 @@
 # Release checklist: v0.10.2
 
-Release branch: `release/v0.10.2` (from `origin/main` 0a3f3ce), worktree `C:\repos\ccg-v0102`. Draft PR: _pending_
+Release branch: `release/v0.10.2` (from `origin/main` 0a3f3ce), worktree `C:\repos\ccg-v0102`. Draft PR: #94
 Goal: take the open Dependabot updates (#91 harden-runner 2.23.0, #92 Claude Code 2.1.328), review the
 mods and build surface that had the least review in 0.10.x, and fix every confirmed in-scope bypass or
 defect. The v0.10.1 checklist is in git history (`git show v0.10.1:RELEASE_CHECKLIST.md`).
@@ -20,13 +20,13 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C1 | `npm ci && npm test` passes on Windows from a fresh clone of the release candidate | OPEN | |
 | C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor (and CodeQL) | OPEN | |
-| C4 | Dependency updates reviewed: claude-code 2.1.328 from registry.npmjs.org with lockfile integrity; harden-runner SHA = v2.23.0 tag; no new egress host needed | OPEN | |
+| C4 | Dependency updates reviewed: claude-code 2.1.328 from registry.npmjs.org with lockfile integrity; harden-runner SHA = v2.23.0 tag; no new egress host needed | PASS | Opus build-surface review at 4e541f3 (see log); egress needs confirmed by C2 |
 | C5 | No existing deny relaxed vs 0a3f3ce; any new harmless denies listed in CHANGELOG/README | OPEN | |
-| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.10.2 | OPEN | |
-| C7 | `shell.ts` copies byte-identical; fail-closed `.catch` and 4-tool coverage intact | OPEN | |
+| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.10.2 | OPEN | Bumps match (aws 0.8.4, secret-read 0.6.4, supply-chain 0.5.4, terraform 0.6.4, tf-lint 0.10.1; secret-allow 0.6.1 unchanged). Heading renamed at tag time |
+| C7 | `shell.ts` copies byte-identical; fail-closed `.catch` and 4-tool coverage intact | PASS | `npm test` copy check at 4e828de; new supply-chain Write/Edit handler has the deny `.catch` |
 | C8 | Hostile review of secret-allow-guard, tf-lint (Codex), terraform-guard, supply-chain-guard (Opus); confirmed findings fixed with must-deny tests or accepted by owner | OPEN | |
-| C9 | Build/release surface review: workflow permissions and pins, manifests, managed-settings example, test runner cannot report a false pass | OPEN | |
-| C10 | README updated (pinned Claude Code version, Still open, test results) | OPEN | |
+| C9 | Build/release surface review: workflow permissions and pins, manifests, managed-settings example, test runner cannot report a false pass | PASS | Opus review at 4e541f3: no defects; test-all.mjs exits 1 on an inverted case and on a missing test file |
+| C10 | README updated (pinned Claude Code version, Still open, test results) | OPEN | fd2cf44 (limits, still open, 2.1.328); test results after C1 |
 | C11 | Merge to `main`, tag `v0.10.2`, GitHub release | BLOCKED | Needs owner approval (merge to default branch and publishing a release) |
 
 ## Decisions
@@ -59,6 +59,9 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | 0a3f3ce | Baseline (`origin/main`) | Main CI green |
 | a2ae51b, 4e541f3 | Merge #91 (harden-runner 2.23.0), #92 (claude-code 2.1.328) | Windows, 2.1.328: 1,350 / 176 / 2,256 / 786 / 918 pass, 0 fail (same as 0.10.1); tf-lint 790 + 2 new G1 tests failing |
 | 1d97950 | tf-lint 0.10.1 (G1), CHANGELOG Unreleased | tf-lint 792 pass, 0 fail |
+| 32decdd, 1bce146, 4b39e4d | Merge supply-chain-guard 0.5.4 (rounds 1, 2), terraform-guard 0.6.4 + parser | at 1bce146 all pass |
+| d414290 | G2 perf hoist, G3 split base64 | terraform-guard 1,016 / 0 |
+| 4e828de | Runner must-deny tests (D5) | Full: 1,366 / 176 / 2,256 / 974 / 1,016 / 792, 0 fail, copies match |
 
 ## Security review log
 
@@ -81,12 +84,30 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   - supply-chain-guard: `python -m pip.__main__`; glued `-wVALUE` in uv/uvx; `package-lock=false` via
     `.npmrc` or a split env name; `PIP_REQUIREMENT`/`PIP_EDITABLE`; missed verbs (pipx runpip/reinstall,
     composer r/create-project, conda env create/update, `--file`, gem `-v` ranges).
-  - Owner decision, not changed: updates with no package named (`npm update`, `uv sync --upgrade`,
-    `poetry update`, `composer update`, `npm audit fix --force`), `pip download`/`wheel`, `cargo add`,
-    `hatch/pdm/pipenv/pixi run pip install`.
+  - Sent to the owner, settled by D5 and D6.
+- Implementer results (each must-deny test written first and seen failing on the engine):
+  - terraform-guard + parser (2fce63e): all 5 candidates CONFIRMED. Fixed: fed destroy (`>(`, `coproc`,
+    `-RedirectStandardInput`), hidden/built `TF_CLI_ARGS` names, 13 runners as wrappers (aws-guard only
+    missed `gsudo`), `-EncodedCommand` (closes aws-guard's documented gap), inline interpreter code.
+    RESIDUAL: code fed to an interpreter on stdin. terraform-guard 926 pass / 44 fail before, 1,012 / 0 after.
+  - supply-chain-guard round 1 (cdff8bd, 4f03be6): 16 candidates CONFIRMED and fixed, plus D5 items.
+    RESIDUAL by design: conda `env create -f`/`--file`. Relaxed (correct readings): `pip install -e.`,
+    `gem install x -v1.2.3`, `npx -pfoo@1.2.3 cmd`.
+  - supply-chain-guard round 2 (892165a, D6): `.npmrc`/`pip.conf` writes 7/7 CONFIRMED, config overrides
+    10 CONFIRMED, grouped `-L` CONFIRMED; 8 hostile forms of the relaxations already denied, kept as tests.
+- Codex (gpt-6.2-astra, read-only) on `1d97950..2fce63e` (parser + terraform-guard): no deny-to-allow
+  regression found (old parser already searched every word after a wrapper). Two findings, both fixed in
+  d414290:
+  - G2 perf: `setsDynamicName` rescanned the command per apply, 64 KB of distinct applies 22 ms -> 1,954 ms.
+    Hoisted to once per command.
+  - G3 bypass: a base64 `-EncodedCommand` value split by whitespace (PowerShell joins it). CONFIRMED on the
+    engine (4 fails), fixed; terraform-guard 1,016 / 0.
+  - Codex's own engine runs hit EPERM on temp fixtures; its regression check covered terraform-guard only.
+- Opus hostile review of supply-chain-guard `0a3f3ce..HEAD` (relaxations, new denies): running.
 
 ## Resume here
 
-Waiting on: two implementer worktrees (terraform-guard + shell.ts; supply-chain-guard). Then merge both
-into `release/v0.10.2`, reconcile supply-chain-guard to 0.5.4, CHANGELOG/README, independent review of
-`0a3f3ce..HEAD`, fresh-clone `npm test`, draft PR, CI.
+Done: all fixes merged on `release/v0.10.2` (4e828de, docs fd2cf44), integrated `npm test` at 4e828de
+all pass (1,366 / 176 / 2,256 / 974 / 1,016 / 792), draft PR #94 open.
+Next: supply-chain-guard review result -> fix any confirmed finding -> fresh-clone `npm ci && npm test`
+on the final commit (C1) -> PR #94 CI (C2, C3) -> README test results (C10) -> report. C11 needs owner.
