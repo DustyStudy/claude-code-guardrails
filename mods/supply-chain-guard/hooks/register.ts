@@ -99,7 +99,7 @@ const runsUnpinned = (args: Args, valued: RegExp, from: RegExp, also = NEVER) =>
 }
 
 const PIP = options(
-  '-r|--requirement|-c|--constraint|-e|--editable|-t|--target|-i|--index-url|--extra-index-url|-f|--find-links|--retries|--timeout|--proxy|--cache-dir|--trusted-host|--log|--python|--platform|--python-version|--implementation|--abi|--root|--prefix|--src|--upgrade-strategy|-C|--config-settings|--no-binary|--only-binary|--progress-bar|--root-user-action|--report|--use-feature|--use-deprecated|--exists-action|--cert|--client-cert|--keyring-provider|--global-option|--index|--default-index',
+  '-r|--requirement|-c|--constraint|-e|--editable|-d|--dest|-w|--wheel-dir|-t|--target|-i|--index-url|--extra-index-url|-f|--find-links|--retries|--timeout|--proxy|--cache-dir|--trusted-host|--log|--python|--platform|--python-version|--implementation|--abi|--root|--prefix|--src|--upgrade-strategy|-C|--config-settings|--no-binary|--only-binary|--progress-bar|--root-user-action|--report|--use-feature|--use-deprecated|--exists-action|--cert|--client-cert|--keyring-provider|--global-option|--index|--default-index',
 )
 // pip options known to take no value: only after one of these (or a value) is the next option read as an option.
 const PIP_FLAG =
@@ -129,7 +129,8 @@ const pip: Check = args =>
       return !isHashed || isRemote
     }
 
-    if (verb !== 'install') {
+    // pip download and pip wheel fetch what they name as install does.
+    if (!/^(install|download|wheel)$/.test(verb)) {
       return false
     }
 
@@ -138,13 +139,14 @@ const pip: Check = args =>
       return false
     }
 
-    const editable = values.filter(([option]) => /^(-e|--editable)$/.test(option))
+    // pip wheel . builds a path as -e installs one.
+    const local = [...values.filter(([option]) => /^(-e|--editable)$/.test(option)).map(([, path]) => path), ...(verb === 'install' ? [] : words)]
 
     // -e exempts a path on this machine and nothing beside it: not a git+ URL, a package name, or a requirements file.
     return !(
-      editable.length > 0 &&
-      words.length === 0 &&
-      editable.every(([, path]) => LOCAL.test(path)) &&
+      local.length > 0 &&
+      (verb !== 'install' || words.length === 0) &&
+      local.every(path => LOCAL.test(path)) &&
       !values.some(([option]) => /^(-r|--requirement)$/.test(option)) &&
       flags.every(flag => PIP_FLAG.test(flag))
     )
@@ -184,6 +186,14 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
 
       if (runs.test(verb)) {
         return run(rest)
+      }
+
+      // npm audit fix --force and update --latest move past the ranges package.json declares.
+      if (
+        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--force(=(?!false$).*)?)$/.test(arg))) ||
+        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-L|--latest(=(?!false$).*)?)$/.test(arg)))
+      ) {
+        return true
       }
 
       if (/^(c|config|set)$/.test(verb)) {

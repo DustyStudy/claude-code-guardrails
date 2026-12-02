@@ -462,6 +462,31 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['composer create-project laravel/laravel app 11.0.3', true],
   ['composer create-project laravel/laravel:11.0.3 app', true],
   ['gem install rake -v "= 13.2.1"', true],
+  // npm audit fix --force installs major versions past the declared ranges.
+  ['npm audit fix --force', false],
+  ['npm audit fix -f', false],
+  ['npm audit fix', true],
+  ['npm audit', true],
+  // An update that ignores the declared ranges.
+  ['pnpm update --latest', false],
+  ['pnpm up -L', false],
+  ['yarn upgrade --latest', false],
+  ['bun update --latest', false],
+  ['pnpm update', true],
+  ['yarn upgrade', true],
+  ['bun update', true],
+  ['poetry update', true],
+  ['composer update', true],
+  ['uv sync --upgrade', true],
+  // pip download and pip wheel fetch what they name, like pip install.
+  ['pip download evil', false],
+  ['pip wheel evil', false],
+  ['python -m pip download evil', false],
+  ['pip download -d out evil', false],
+  ['pip download -r reqs.txt', false],
+  ['pip download -r reqs.txt --require-hashes', true],
+  ['pip wheel -e .', true],
+  ['pip wheel .', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
