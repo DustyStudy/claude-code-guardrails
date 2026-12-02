@@ -191,7 +191,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
       // npm audit fix --force and update --latest move past the ranges package.json declares.
       if (
         (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--force(=(?!false$).*)?)$/.test(arg))) ||
-        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-L|--latest(=(?!false$).*)?)$/.test(arg)))
+        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--latest(=(?!false$).*)?)$/.test(arg)))
       ) {
         return true
       }
@@ -479,6 +479,10 @@ const NO_LOCK_ENV =
   /(?<![\w-])npm_config_(package[-_]lock|lockfile)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>]|["']?true\b)|(?<![\w-])(package[-_]lock|lockfile)\s*=(?!\s*["']?true\b)/i
 // pip reads PIP_REQUIREMENT and PIP_EDITABLE, and install.requirement in its config, as -r and -e: beside an exempt pip install -e .
 const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global)\.(requirement|editable)(?![\w-]))/i
+// Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
+// Only an assignment counts: X=, $env:X =, SetEnvironmentVariable('X', Set-Item Env:X value; echo $X reads it.
+const CONFIG_ENV =
+  /(?<![\w-])(npm_config_(user|global)config|pip_config_file)(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])npm_config_force(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)config\b/i
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
@@ -511,6 +515,10 @@ const refusal = (command: string): string | undefined => {
     return `npm_config_package_lock or package-lock=false turns the lockfile off. Install from the lockfile (npm ci), or give the user the exact command to run themselves with the \`!\` prefix.`
   }
 
+  if (texts.some(text => CONFIG_ENV.test(text))) {
+    return `a userconfig, globalconfig or PIP_CONFIG_FILE the guard cannot read, or npm_config_force, can turn the lockfile or hashes off. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`
+  }
+
   if (texts.some(text => PIP_ENV.test(text))) {
     return `PIP_REQUIREMENT, PIP_EDITABLE or pip's install.requirement adds packages to every pip install. Name them on the command line with --require-hashes, or give the user the exact command to run themselves with the \`!\` prefix.`
   }
@@ -534,7 +542,25 @@ const refusal = (command: string): string | undefined => {
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
 
+// What a write to npm's or pip's config file would turn off: package-lock=false in .npmrc, require-hashes = no or a
+// requirement or editable key in pip.conf or pip.ini.
+const configWrite = (file: string, text: string) =>
+  (/(^|[\\/])\.npmrc$/i.test(file) && /^[ \t]*(package[-_]lock|lockfile)[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)/im.test(text)) ||
+  (/(^|[\\/])pip\.(conf|ini)$/i.test(file) &&
+    /^[ \t]*(require[-_]hashes[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable)[ \t]*[=:])/im.test(text))
+
 export const register: Register = on => {
+  on('tool.call', { tool: ['Write', 'Edit', 'NotebookEdit'] }, ($, e, next) => {
+    const text = e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source
+    const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
+
+    return configWrite(String(file ?? ''), String(text ?? ''))
+      ? { deny: `${$.plugin.name}: this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.` }
+      : next(e)
+  }).catch(($, e, next) =>
+    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
+  )
+
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: SHELL_TOOLS }, ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
