@@ -10,6 +10,9 @@ const options = (names: string) => new RegExp(`^(${names})$`)
 
 // An argument list as its words, its flags, and the values of the options that take one (--opt value, --opt=value, -ovalue, -o=value).
 // An option the table does not list leaves its value as a word, so the install reads as naming a package: a gap in a table denies.
+// The option tables of npm, pnpm, yarn and bun, whose parsers read -pvalue as an option named pvalue: there the word after is
+// still the package. pip, uv, gem, cargo, composer, poetry and conda read it as -p with a value.
+const NOPT = new WeakSet<RegExp>()
 const parse = (args: Args, valued: RegExp, isFirstWordLast = false) => {
   const words: string[] = []
   const at: number[] = []
@@ -19,7 +22,8 @@ const parse = (args: Args, valued: RegExp, isFirstWordLast = false) => {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? ''
-    const [, option, attached] = /^(--[\w-]+)=([\s\S]*)$/.exec(arg) ?? (valued.test(arg) ? [] : /^(-\w)=?([\s\S]+)$/.exec(arg)) ?? []
+    const [, option, attached] =
+      /^(--[\w-]+)=([\s\S]*)$/.exec(arg) ?? (valued.test(arg) ? [] : /^(-\w)=([\s\S]*)$/.exec(arg) ?? (NOPT.has(valued) ? [] : /^(-\w)([\s\S]+)$/.exec(arg))) ?? []
 
     if (hasEnded || !arg.startsWith('-')) {
       words.push(arg)
@@ -167,6 +171,7 @@ const setsNoLock = (rest: Args) =>
 const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
   const valued = options(valuedNames)
   const runValued = options(`${valuedNames}|-p|--package|-c|--call`)
+  NOPT.add(valued).add(runValued)
   const run: Check = args => runsUnpinned(args, runValued, PACKAGE)
   const check = (args: Args, nested = 0): boolean => {
     const isLockless = args.some(arg => NO_LOCK.test(arg))
@@ -190,7 +195,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
 
       // npm audit fix --force and update --latest move past the ranges package.json declares.
       if (
-        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--force(=(?!false$).*)?)$/.test(arg))) ||
+        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
         (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--latest(=(?!false$).*)?)$/.test(arg)))
       ) {
         return true
@@ -287,11 +292,21 @@ const cargo = named(
   ({ words, flags }) => words.length > 0 && !flags.includes('--locked'),
 )
 // -v takes a requirement: '>= 0' and '~> 1.0' take whatever is newest; 1.2.3 and '= 1.2.3' are exact.
+const GEM_EXACT = /^(=\s*)?\d[\w.-]*$/
 const gem = named(
   options('-v|--version|-i|--install-dir|-n|--bindir|-s|--source|-P|--trust-policy|--platform'),
   /^i(n|ns|nst|nsta|nstal|nstall)?$/,
-  ({ words, values }) =>
-    words.length > 0 && !values.some(([option, version]) => /^(-v|--version)$/.test(option) && /^(=\s*)?\d[\w.-]*$/.test(version)),
+  ({ words, values }) => {
+    const versions = values.filter(([option]) => /^(-v|--version)$/.test(option)).map(([, version]) => version)
+    const isPinned = versions.length > 0 && versions.every(version => GEM_EXACT.test(version))
+
+    // gem install x:1.2.3 names its own version, and -v does not change it.
+    return words.some(word => {
+      const colon = word.indexOf(':')
+
+      return colon < 0 ? !isPinned : !GEM_EXACT.test(word.slice(colon + 1))
+    })
+  },
 )
 const GO = options('-o|-C|-ldflags|-gcflags|-asmflags|-tags|-mod|-modfile|-p|-pkgdir|-buildmode|-compiler|-overlay|-toolexec|-exec')
 const GO_PINNED = /^[^@\s]+@v\d+\.\d+\.\d[\w.+-]*$/
@@ -478,11 +493,11 @@ const pythonNamed = (command: string) =>
 const NO_LOCK_ENV =
   /(?<![\w-])npm_config_(package[-_]lock|lockfile)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>]|["']?true\b)|(?<![\w-])(package[-_]lock|lockfile)\s*=(?!\s*["']?true\b)/i
 // pip reads PIP_REQUIREMENT and PIP_EDITABLE, and install.requirement in its config, as -r and -e: beside an exempt pip install -e .
-const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global)\.(requirement|editable)(?![\w-]))/i
+const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global|download|wheel)\.((requirement|editable)(?![\w-])|require[-_]hashes(\s+|\s*=\s*)["']?(false|no|off|0)\b))/i
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
 // Only an assignment counts: X=, $env:X =, SetEnvironmentVariable('X', Set-Item Env:X value; echo $X reads it.
 const CONFIG_ENV =
-  /(?<![\w-])(npm_config_(user|global)config|pip_config_file)(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])npm_config_force(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)config\b/i
+  /(?<![\w-])(npm_config_(user|global)config|pip_config_file)(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])npm_config_force(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
@@ -515,6 +530,10 @@ const refusal = (command: string): string | undefined => {
     return `npm_config_package_lock or package-lock=false turns the lockfile off. Install from the lockfile (npm ci), or give the user the exact command to run themselves with the \`!\` prefix.`
   }
 
+  if (shellConfigWrite(command, joined(command))) {
+    return `this edits, copies onto or sets a key in npm's or pip's config, which can turn the lockfile or hashes off. Give the user the exact change to make themselves.`
+  }
+
   if (texts.some(text => CONFIG_ENV.test(text))) {
     return `a userconfig, globalconfig or PIP_CONFIG_FILE the guard cannot read, or npm_config_force, can turn the lockfile or hashes off. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`
   }
@@ -542,19 +561,45 @@ const refusal = (command: string): string | undefined => {
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
 
-// What a write to npm's or pip's config file would turn off: package-lock=false in .npmrc, require-hashes = no or a
-// requirement or editable key in pip.conf or pip.ini.
+// npm's config (.npmrc, and npmrc with no dot in its global and builtin folders) and pip's, with an NTFS stream (.npmrc::$DATA).
+const NPMRC = /(^|[\\/])\.?npmrc(::?[^\\/:]*)?$/i
+const PIP_CONF = /(^|[\\/])pip\.(conf|ini)(::?[^\\/:]*)?$/i
+// What a write to one would turn off: package-lock=false or force=true in an npmrc, require-hashes = no or a requirement or
+// editable key in pip.conf or pip.ini. A key may be quoted.
 const configWrite = (file: string, text: string) =>
-  (/(^|[\\/])\.npmrc$/i.test(file) && /^[ \t]*(package[-_]lock|lockfile)[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)/im.test(text)) ||
-  (/(^|[\\/])pip\.(conf|ini)$/i.test(file) &&
-    /^[ \t]*(require[-_]hashes[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable)[ \t]*[=:])/im.test(text))
+  (NPMRC.test(file) &&
+    /^[ \t]*["']?((package[-_]lock|lockfile)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|force["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$))/im.test(text)) ||
+  (PIP_CONF.test(file) &&
+    /^[ \t]*["']?(require[-_]hashes["']?[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable)["']?[ \t]*[=:])/im.test(text))
+
+// The same in a command: a config file named beside a key it would set (echo force=true >> .npmrc), or edited in place, copied or
+// moved onto, where the text cannot be read (sed -i, cp x .npmrc).
+const CONFIG_NAME = /(?<![\w.-])(\.?npmrc|pip\.(conf|ini))(?![\w.-])/i
+const CONFIG_KEY =
+  /(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable)["']?\s*[=:]))/i
+const COPIES = /^(.*[\\/])?(cp|mv|ln|install|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren)(\.exe)?$/i
+const IN_PLACE = /^(.*[\\/])?(sed|perl)(\.exe)?$/i
+// An argument that ends in one, whatever comes before: bash reads $HOME\.npmrc as $HOME.npmrc, PowerShell as a path.
+const names = (args: Args) => args.some(arg => /(\.?npmrc|pip\.(conf|ini))(::?[^\\/:]*)?$/i.test(arg))
+// Read again in place, so a path the shell finishes ($HOME\.npmrc) keeps its written part.
+const calls = (command: string, binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
+const shellConfigWrite = (command: string, unquoted: string) =>
+  [command, unquoted].some(text => CONFIG_NAME.test(text)) &&
+  ([command, unquoted].some(text => CONFIG_KEY.test(text)) ||
+    calls(command, COPIES).some(names) ||
+    calls(command, IN_PLACE).some(args => names(args) && args.some(arg => /^(-[a-zA-Z]*i|--in-place)/.test(arg))))
 
 export const register: Register = on => {
-  on('tool.call', { tool: ['Write', 'Edit', 'NotebookEdit'] }, ($, e, next) => {
-    const text = e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source
-    const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
+  on('tool.call', { tool: ['Write', 'Edit', 'NotebookEdit'] }, async ($, e, next) => {
+    const text = String((e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source) ?? '')
+    const file = String((e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path) ?? '')
+    const isWatched = NPMRC.test(file) || PIP_CONF.test(file)
+    // An Edit may change only a value (true to false): the file is read and the edit applied. A file that cannot be read leaves the text.
+    const whole = e.tool === 'Edit' && isWatched ? await $.fs.read(file).then(String, () => undefined) : undefined
+    const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
+    const edited = whole === undefined ? undefined : isAll ? whole.split(old).join(text) : whole.replace(old, () => text)
 
-    return configWrite(String(file ?? ''), String(text ?? ''))
+    return isWatched && [text, edited].some(written => written !== undefined && configWrite(file, written))
       ? { deny: `${$.plugin.name}: this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.` }
       : next(e)
   }).catch(($, e, next) =>
