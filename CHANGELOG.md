@@ -21,7 +21,11 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   command over `ssh` that cannot be read, and a stray `-e` after `pwsh`
   under a wrapper whose next word is not base64. A base64 value split by
   whitespace (`-enc "dABl AHIA..."`, which PowerShell joins) is read
-  joined too.
+  joined too. Code an interpreter reads on stdin (`python - <<EOF`,
+  `python3 <<< "..."`, `echo "..." | node`) reaches the guards as that
+  interpreter's arguments, as `python -c` code does, when the interpreter
+  takes its code from stdin (a bare `-` or only flags). Newly denied though
+  harmless: such stdin text that only mentions a denied command.
 - terraform-guard 0.6.4: a destroy answered through `>(...)`, `coproc` or
   `-RedirectStandardInput` is fed; `TF_CLI_ARGS` is found when split by
   quotes or escapes (`TF_CLI_ARG''S_destroy`, `$'TF_CLI_ARG\x53_destroy'`);
@@ -60,6 +64,30 @@ glued-option readings listed under supply-chain-guard. Mods: aws-guard
   holding `--userconfig` or `--globalconfig`, `npm_config_force=` with no
   value, a flag group with `L` that means something else, and a harmless
   `requirement` or `editable` key in `pip.conf`.
+- supply-chain-guard 0.5.4, from the review of the first two passes: a
+  glued `-p` is not read as a value for npm, pnpm, yarn or bun, as npm
+  does not read it (`npx -pevil@1.2.3 evil2` runs `evil2`; denied again);
+  an Edit of a watched config file is checked on the file it produces, so
+  changing only `true` to `false` is caught; `npmrc` without a dot (npm's
+  global and builtin files), NTFS `::$DATA` paths, quoted keys and `force`
+  in an npmrc are read; `pip config set` of the `download` and `wheel`
+  sections; npm option prefixes (`--userconf`, `--forc`); every `gem -v`
+  and a `name:requirement` must be exact (`gem install evil:1.2.3` now
+  runs). Then, from the known gaps: any shell write, copy, move or in-place
+  edit that names `.npmrc`, `npmrc`, `pip.conf` or `pip.ini` is denied
+  whatever its text; a variable whose name is built at run time (`export
+  $N=`, `$'...\x70...'`, `SetEnvironmentVariable($n, ...)`, the `Env:`
+  drive) beside any package-tool call is denied; `composer --repository`
+  must be a local path; `--latest` is read from any unique prefix; code an
+  interpreter runs that installs (`pip.main`, `pip._internal`,
+  `runpy.run_module('pip')`, `subprocess.run(['pip', 'install', ...])`,
+  `execSync('npm install x')`, `system('gem install x')`), also fed on
+  stdin, is denied. Newly denied though harmless: any shell write to those
+  files (`echo registry=... >> .npmrc`) and any copy that names one
+  (`cp .npmrc .npmrc.bak`); `export $X=` or the `Env:` drive with any
+  package-tool call, `python script.py` too; interpreter code that only
+  mentions an install, pinned or not; `composer` with a remote
+  `--repository` and an exact version; `pnpm update --lat`.
 
 - tf-lint 0.10.1: a key piped to `tee` through `|&`, or through `sudo`
   with flags (`| sudo -E -u root tee /etc/creds`), is now read as a file

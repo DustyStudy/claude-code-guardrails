@@ -413,9 +413,14 @@ when it would be worth lifting.
   `PIP_CONFIG_FILE`, `NPM_CONFIG_USERCONFIG`/`GLOBALCONFIG` or
   `npm_config_force`, `--userconfig`/`--globalconfig` anywhere, and text
   that sets `package-lock=`/`lockfile=` to other than true, also in a
-  commit message or grep. A Write or Edit to an `.npmrc` that turns the
-  lockfile off, or to a `pip.conf`/`pip.ini` that turns hashes off or
-  sets a `requirement` or `editable` key, is denied. Plain `npm update`,
+  commit message or grep. A Write or Edit that leaves an `.npmrc` or
+  `npmrc` with the lockfile off or `force` on, or a `pip.conf`/`pip.ini`
+  with hashes off or a `requirement` or `editable` key, is denied, and so
+  is any shell write, copy, move or in-place edit that names one of those
+  files (`cp .npmrc .npmrc.bak` too). Also denied: a variable whose name
+  is built at run time beside any package-tool call, `composer` with a
+  remote `--repository`, and interpreter code (`-c`, `-e` or stdin) that
+  installs or only mentions an install. Plain `npm update`,
   `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`,
   `composer update` and `uv sync --upgrade` run: they stay inside the
   declared ranges, and the change shows in the lockfile diff.
@@ -519,8 +524,9 @@ the real limits on what a command can do.
   never closed is denied as unreadable. A substitution is marked, not
   expanded, and aliases from a shell profile are not followed. Input handed
   to `source`, or to a function that sources it, by process substitution or
-  a file (`source <(...)`, `f < <(...)`, `f < file`) is not read as a script,
-  nor is code fed to an interpreter on stdin (`python - <<EOF`, `... | node`).
+  a file (`f < <(...)`, `f < file`, `source file`) is not read as a script,
+  nor is interpreter code that comes from a file or from a pipe longer than
+  one step (`python < f`, `cat f | python`, `echo ... | tee x | python`).
   *Covered by:* IAM and the sandbox.
 - **terraform-guard.** A program and verb both filled in by the shell
   (`$TF $(echo destroy -auto-approve)`) and PowerShell
@@ -541,10 +547,12 @@ the real limits on what a command can do.
 - **supply-chain-guard.** A substitution that reads its words from a file
   (`python $(cat args)`) is not followed; `conda update --all`, `conda env
   create -f`, `conda env update` and `conda install --file` run (setup from
-  a file in the repo); a variable name built at run time (`$'\x..'`,
-  `[char]`, `-join`), `runpy`, a config file copied into place
-  (`cp x .npmrc`) and `force=true` written to `.npmrc` are not caught;
-  `cargo add`, `gem update` and `pipx upgrade-all` run. Denied though harmless: `npx tsc` unless pinned
+  a file in the repo); `pip install -e .` also with `-i`/`-f` runs, and
+  resolves the project's dependencies unpinned; a config file written by
+  a script or a program the guard does not list (`node -e
+  "fs.writeFileSync('.npmrc', ...)"`) and a variable name built with
+  `[char]` outside the setters it reads are not caught; `cargo add`,
+  `gem update` and `pipx upgrade-all` run. Denied though harmless: `npx tsc` unless pinned
   or run with `--no-install`, an install with a substitution anywhere
   (`npm install --prefix "$(pwd)/web"`), a substitution before the verb, a
   shell-named program followed by `install` (`$(which make) install`), python
