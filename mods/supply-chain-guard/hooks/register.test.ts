@@ -106,6 +106,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['uv run --with evil python x.py', false],
   ['uv run pip install evil', false],
   ['uv run python -m pip install evil', false],
+  // 0.10.2: the parser follows these runners (D5).
+  ['poetry run pip install evil', false],
+  ['hatch run pip install evil', false],
+  ['pdm run pip install evil', false],
+  ['pipenv run pip install evil', false],
+  ['pixi run pip install evil', false],
+  ['conda run -n env pip install evil', false],
+  ['hatch run pytest', true],
+  ['poetry run pytest -q', true],
   ['uv pip sync requirements.txt', false],
   // A package the shell fills in is one the guard cannot see: read as named.
   ['npm install $(echo evil)', false],
