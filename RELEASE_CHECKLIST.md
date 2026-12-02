@@ -44,13 +44,36 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | Commit | Change | Tests |
 |---|---|---|
 | 0a3f3ce | Baseline (`origin/main`) | Main CI green |
-| a2ae51b, 4e541f3 | Merge #91 (harden-runner 2.23.0), #92 (claude-code 2.1.328) | running |
+| a2ae51b, 4e541f3 | Merge #91 (harden-runner 2.23.0), #92 (claude-code 2.1.328) | Windows, 2.1.328: 1,350 / 176 / 2,256 / 786 / 918 pass, 0 fail (same as 0.10.1); tf-lint 790 + 2 new G1 tests failing |
+| 1d97950 | tf-lint 0.10.1 (G1), CHANGELOG Unreleased | tf-lint 792 pass, 0 fail |
 
 ## Security review log
 
-_pending_
+- Codex (gpt-6.2-astra, read-only) on secret-allow-guard + tf-lint at 4e541f3:
+  - G1 tf-lint: `|& tee` and `sudo -E -u root tee` not read as file writes, so a key written that way
+    passed. CONFIRMED on the engine (2 must-deny tests failed at 4e541f3), fixed in 1d97950 (tf-lint 0.10.1).
+  - MultiEdit skips tf-lint's secret check: NOT A BYPASS. Claude Code 2.1.328 has no MultiEdit tool
+    (`sdk-tools.d.ts` lists FileEdit, FileWrite, NotebookEdit only).
+  - secret-allow-guard warns, does not deny: matches its README contract. Not a defect.
+  - PLAUSIBLE, not confirmed: tf-lint JSON lint is quadratic in nesting depth; the deep-JSON fixture passes.
+- Opus reviewer, build/release surface at 4e541f3: no defects. Action SHAs match tags (harden-runner
+  aebdcf61 = v2.23.0); lockfile hosts all registry.npmjs.org with sha512; claude-code postinstall makes
+  no network calls; `test-all.mjs` exits 1 on an inverted test and on a missing test file. Note taken:
+  CHANGELOG Unreleased was empty (fixed in 1d97950).
+- Opus reviewer, terraform-guard + supply-chain-guard at 4e541f3: no engine run (the machine's own guards
+  blocked its shell writes of test text). Code-traced PLAUSIBLE findings handed to two implementers:
+  - terraform-guard/parser: destroy fed by `-RedirectStandardInput`, `> >(...)` or `coproc`; split
+    `TF_CLI_ARGS` names; runners not followed (`uv run`, `poetry run`, `conda run`, `gsudo`, `ssh`, ...);
+    `-EncodedCommand`; inline interpreter code.
+  - supply-chain-guard: `python -m pip.__main__`; glued `-wVALUE` in uv/uvx; `package-lock=false` via
+    `.npmrc` or a split env name; `PIP_REQUIREMENT`/`PIP_EDITABLE`; missed verbs (pipx runpip/reinstall,
+    composer r/create-project, conda env create/update, `--file`, gem `-v` ranges).
+  - Owner decision, not changed: updates with no package named (`npm update`, `uv sync --upgrade`,
+    `poetry update`, `composer update`, `npm audit fix --force`), `pip download`/`wheel`, `cargo add`,
+    `hatch/pdm/pipenv/pixi run pip install`.
 
 ## Resume here
 
-Waiting on: full test run at 4e541f3, Codex review (secret-allow-guard, tf-lint), Opus reviews
-(build surface; terraform-guard + supply-chain-guard).
+Waiting on: two implementer worktrees (terraform-guard + shell.ts; supply-chain-guard). Then merge both
+into `release/v0.10.2`, reconcile supply-chain-guard to 0.5.4, CHANGELOG/README, independent review of
+`0a3f3ce..HEAD`, fresh-clone `npm test`, draft PR, CI.
