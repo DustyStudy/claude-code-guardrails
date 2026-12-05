@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- README: the install snippets pin v0.10.2 (they pinned v0.7.0).
+
 ## 0.10.2 (2026-12-01)
 
 Fixes from the review of 0.10.1. Every line closes a way past a guard or a
