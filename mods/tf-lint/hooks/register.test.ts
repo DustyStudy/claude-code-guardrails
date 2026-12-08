@@ -533,6 +533,11 @@ const WRITERS: readonly (readonly [string, string, RegExp | null])[] = [
   ['a region set in a credentials file under a long temp path', 'AWS_SHARED_CREDENTIALS_FILE=C:/Users/dev/AppData/Local/Temp/claude/s/720520375861/.aws/credentials aws configure set region us-gov-west-1 --profile gov', null],
   ['a commit message naming the secret key and a long temp path', `git commit -m "Stop logging aws_secret_access_${'key'} from C:/Users/dev/AppData/Local/Temp/claude/s/720520375861/run.log"`, null],
   ['gh api with an ordinary body', 'gh api repos/o/r/issues/1/comments -f body="LGTM, merging after CI"', null],
+  // Found by the Codex review (Dec 8): a value with three or more / passed as a path.
+  ['sed -i swapping in a secret value with three / between | delimiters', `sed -i 's|CHANGEME|${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi|' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i swapping in a secret value with three escaped /', `sed -i 's/CHANGEME/${'wJalrXUt'}\\/nFEMI\\/K7MD\\/ENGbPxRfiCYabcdefghi/' ~/.aws/credentials`, /AWS access key into a file/],
+  ['printf with a secret value of three / as its own word', `printf 'aws_secret_access_${'key'}=%s\\n' ${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i on the credentials file beside a long relative path', 'sed -i s/a/b/ ~/.aws/credentials modules/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
   ['a token-free text piped to gh gist create', 'echo notes | gh gist create -', null],
 ]
 
@@ -611,6 +616,54 @@ for (const [name, before, old_string, new_string, replace_all, isDenied] of EDIT
   })
 }
 
+// Found by the Codex review (Dec 8): a file that cannot be read must not leave the Edit read from its text alone.
+test('an Edit whose file cannot be read is denied', async ($, on) => {
+  let hasRun = false
+  on('tool.call', { tool: ['Edit'] }, () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+  on('fs.read', () => {
+    throw new Error('EACCES')
+  })
+  on('fs.exists', () => ({ value: true }))
+
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'creds.ini', old_string: 'CHANGEME', new_string: K })
+
+  expect(hasRun).toBe(false)
+  expect(ran.deny).toMatch(/could not read creds\.ini/)
+})
+
+test('an Edit whose file can be neither read nor checked is denied', async ($, on) => {
+  on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
+  on('fs.read', () => {
+    throw new Error('EIO')
+  })
+
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'creds.ini', old_string: 'CHANGEME', new_string: K })
+
+  expect(ran.deny).toMatch(/its guard failed/)
+})
+
+test('an Edit that creates a new file runs', async ($, on) => {
+  let hasRun = false
+  on('tool.call', { tool: ['Edit'] }, () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', () => ({ value: false }))
+
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'new.ini', old_string: '', new_string: 'region = us-gov-west-1' })
+
+  expect(hasRun).toBe(true)
+  expect(ran.deny).toBe(undefined)
+})
+
 test('an Edit replacing every a in a 64 KB file of secret key names is read in under a second', async ($, on) => {
   on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
   on('fs.read', () => ({ value: `secret_${'key'} = a  `.repeat(3_500) }))
@@ -677,7 +730,7 @@ const SHELL_SLOW: readonly (readonly [string, string])[] = [
   ['64 KB of redirects to .tf files', `x ${'>a.tf'.repeat(13_000)}`],
   ['96 KB of tee parts', `echo x ${'| tee a'.repeat(14_000)} > a.tf`],
   ['90 KB of WriteAllText calls', `${'::WriteAllText(a.tf '.repeat(4_500)}`],
-  ['80 KB of path-like 40-character runs beside the credentials file', `sed -i x ~/.aws/${'config'} ${'Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/St0/ '.repeat(2_000)}`],
+  ['80 KB of path-like 40-character runs beside the credentials file', `sed -i x ~/.aws/${'config'} ${'./Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/St0/ '.repeat(2_000)}`],
 ]
 
 for (const [name, command] of SHELL_SLOW) {
@@ -822,6 +875,7 @@ for (const tool of ['Write', 'Edit'] as const) {
       on('fs.read', () => {
         throw new Error('ENOENT')
       })
+      on('fs.exists', () => ({ value: false }))
 
       const call =
         tool === 'Write'
