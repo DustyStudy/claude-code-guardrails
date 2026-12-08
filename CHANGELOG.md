@@ -34,6 +34,8 @@ are most likely to notice are the first three lines below.
   dashes, here-strings, `[scriptblock]::Create`, `-ArgumentList` before
   `-FilePath` and a splat are read; cmd's `%V%` and `!V!` count as a fill.
   A function-name pattern no longer takes seconds on a long line of dots.
+  A long line of thousands of words is no longer re-read once per program a
+  guard looks for, so a 64 KB command is checked in about a third of the time.
 - terraform-guard: denies a `TF_CLI_ARGS` value built in pieces (`+=`, `[0]=`,
   PowerShell `+`, `[char]`, `-replace`, `-join`) or written by `printf -v`,
   `read` or a nameref, and `eval "$N=..."` under `set -a`, on a command with
