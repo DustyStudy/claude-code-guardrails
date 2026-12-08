@@ -719,6 +719,21 @@ const DENIED = [
   'F=.env; cat $F',
   "$f = '.env'; Get-Content $f",
   'gtimeout 5 cat .env',
+  // Hostile review of the parser change.
+  'cat${IFS[0]}.env',
+  'cat${PS4:1}.env',
+  'F=.env; cat ${F:-}',
+  "echo ${ echo '}'; cat .env; echo '}'; }",
+  'echo "\\`"\ncat .env\necho "\\`"',
+  "echo \\$[\ncat <<'EOF'\nit's\nEOF\ncat .env # '",
+  'kubectl -n app exec pod -- cat .env',
+  'docker-compose exec app cat .env',
+  'set -- .env; cat "$@"',
+  'a=(.env); cat "${a[@]}"',
+  "$f = @('.env'); Get-Content $f",
+  "Set-Variable -Name f -Value '.env'; Get-Content $f",
+  "env -vvvS'cat .env'",
+  'cross-env X=1 cat .env',
 ] as const
 
 // Ordinary work: runs.
@@ -1089,6 +1104,11 @@ const ALLOWED = [
   'F=README.md; cat $F',
   'gh api repos/o/r/issues -F title=x -F body=@body.md',
   "$p = @{ Path = 'README.md' }; Get-Content @p",
+  // Hostile review of the parser change.
+  'kubectl -n app logs pod',
+  'docker exec app ls /app',
+  'F=README.md; head -n 5 $F',
+  "cat <<'EOF' > notes.md\nRun `make` then `make test`\nEOF",
 ] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

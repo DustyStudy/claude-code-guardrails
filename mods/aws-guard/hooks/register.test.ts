@@ -754,6 +754,27 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['echo ${ aws iam delete-role --role-name x; }', false],
   ['docker run --rm -v $(pwd):/w amazon/aws-cli s3 ls', true],
   ['R=us-east-1; aws s3 ls --region $R', true],
+  // Hostile review of the parser change: other ways to build the splat, a dash PowerShell takes for -, more ways to look a
+  // cmdlet up, containers with their own options, and the parser's quote misreadings.
+  ["$p = @{'InstanceId'='i-1'; 'Terminate'=$true}; Stop-EC2Instance @p", false],
+  ["$p = [ordered]@{InstanceId='i-1'; Terminate=$true}; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p.Terminate = $true; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p['Terminate'] = $true; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p += @{Terminate=$true}; Stop-EC2Instance @p", false],
+  ['Stop-EC2Instance -InstanceId i-1 \u2013Terminate', false],
+  ["$p = @{Region='us-east-1'}; Get-EC2Instance @p", true],
+  ['& (Get-Command Remove-IAMRole -CommandType Cmdlet) -RoleName x', false],
+  ['& (gcm Remove-IAMRol*) -RoleName x', false],
+  ['& (Get-Command -Name:Remove-IAMRole) -RoleName x', false],
+  ["& $ExecutionContext.InvokeCommand.GetCommand('Remove-IAMRole','Cmdlet') -RoleName x", false],
+  ['New-Item -Path Alias:rr -Value Remove-IAMRole; rr -RoleName x', false],
+  ['Set-Item Alias:rr Remove-IAMRole; rr -RoleName x', false],
+  ['kubectl -n ops exec pod -- aws iam delete-role --role-name x', false],
+  ['docker-compose exec tools aws iam delete-role --role-name x', false],
+  ['kubectl -n ops get pods', true],
+  ['aws${IFS[0]}iam${IFS[0]}delete-role${IFS[0]}--role-name${IFS[0]}x', false],
+  ["echo ${ echo '}'; aws iam delete-role --role-name x; echo '}'; }", false],
+  ['echo "\\`"\naws iam delete-role --role-name x\necho "\\`"', false],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
