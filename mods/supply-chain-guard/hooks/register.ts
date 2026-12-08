@@ -49,8 +49,9 @@ const parse = (args: Args, valued: RegExp, isFirstWordLast = false) => {
 // Stands where the shell puts words the guard cannot see: a $( ), a backtick, a PowerShell ( ), a brace list, what xargs appends.
 // One character, so a reading that puts it in never grows past the parser's limit.
 const MARK = '\uE000'
-// A word the shell fills in can be any words: a verb, a tool's name, or both with a package after.
-const isFilled = (word: string) => word.includes(MARK) || /^\$[\w{]/.test(word)
+// A word the shell fills in can be any words: a verb, a tool's name, or both with a package after. Anywhere in the word, and the
+// special parameters too: npm i${X:-} evil, npm "$@". No verb or tool name holds a $.
+const isFilled = (word: string) => word.includes(MARK) || /\$[\w{@*#?!$(-]/.test(word)
 
 /** Thrown where the verb or the tool is the shell's to fill in: read as an install. */
 class Filled extends Error {}
@@ -93,11 +94,15 @@ const runsUnpinned = (args: Args, valued: RegExp, from: RegExp, also = NEVER) =>
   const named = values.filter(([option]) => from.test(option) || also.test(option)).map(([, value]) => value)
   // With --package or --from the word is a command inside that package, not a package.
   const targets = values.some(([option]) => from.test(option)) ? named : [...named, ...words]
+  // The last of --no and --yes wins: npx --no-install --yes x installs x.
+  const isNoInstall = /^--no(-install)?$/.test([...flags].reverse().find(flag => /^(--no(-install)?|-y|--yes(=(?!false$).*)?)$/.test(flag)) ?? '')
+  // A registry or index named here serves whatever it likes under an exact version: only a path on this machine counts.
+  const isRemoteIndex = values.some(([option, index]) => /^(--registry|-i|--index-url|--extra-index-url|--index|--default-index)$/.test(option) && !LOCAL.test(index))
 
   return (
     // npm exec -c "pip install x": the string is a command line of its own.
     values.some(([option, line]) => /^(-c|--call)$/.test(option) && refusal(line) !== undefined) ||
-    (!flags.some(flag => /^--no(-install)?$/.test(flag)) && targets.some(target => !PINNED.test(target))) ||
+    (!isNoInstall && (isRemoteIndex || targets.some(target => !PINNED.test(target)))) ||
     handsTo((words[0] ?? '').split('@')[0] ?? '', args.slice((at[0] ?? args.length) + 1), 0)
   )
 }
@@ -156,33 +161,37 @@ const pip: Check = args =>
     )
   })
 
-// --package-lock=false, =0 and =null all turn it off: anything but =true counts.
-const NO_LOCK = /^--no-(package-lock|lockfile)$|^--(package-lock|lockfile)=(?!true$)/
+// --package-lock=false, =0 and =null all turn it off: anything but =true counts. shrinkwrap is npm's alias for package-lock.
+const NO_LOCK = /^--no-(package-lock|lockfile|shrinkwrap)$|^--(package-lock|lockfile|shrinkwrap)=(?!true$)/
+// npm's parser also reads `--package-lock false` as a value.
+const isLockless = (args: Args) => args.some((arg, i) => NO_LOCK.test(arg) || (/^--(package-lock|lockfile|shrinkwrap)$/.test(arg) && args[i + 1] === 'false'))
 const PACKAGE = /^(-p|--package)$/
 // npm config set package-lock false, npm set package-lock=false: anything but true turns it off for every later install.
 const setsNoLock = (rest: Args) =>
   rest.some((arg, i) => {
-    const [key, , value = rest[i + 1]] = /^(package-lock|lockfile)(?:=(.*))?$/.exec(arg) ?? []
+    const [key, , value = rest[i + 1]] = /^(package-lock|lockfile|shrinkwrap)(?:=(.*))?$/.exec(arg) ?? []
 
     return key !== undefined && value !== 'true'
   })
 
 // A package named on the command line comes from the registry as it is today, not from a lockfile.
-const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
+const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false) => {
   const valued = options(valuedNames)
   const runValued = options(`${valuedNames}|-p|--package|-c|--call`)
   NOPT.add(valued).add(runValued)
   const run: Check = args => runsUnpinned(args, runValued, PACKAGE)
   const check = (args: Args, nested = 0): boolean => {
-    const isLockless = args.some(arg => NO_LOCK.test(arg))
+    const isLockOff = isLockless(args)
 
     // yarn --no-lockfile: no verb is an install.
-    if (isLockless && parse(args, valued).words.length === 0) {
+    if (isLockOff && parse(args, valued).words.length === 0) {
       return true
     }
 
-    return readings(args, valued).some(([verb, rest]) => {
+    return readings(args, valued).some(([written, rest]) => {
       const { words, at } = parse(rest, valued)
+      // npm reads installTest as install-test.
+      const verb = isCamel ? written.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`) : written
 
       // yarn global add, yarn workspace web add, yarn workspaces foreach add: the verb comes after.
       if (nested < 2 && /^(global|workspaces?)$/.test(verb)) {
@@ -193,10 +202,10 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
         return run(rest)
       }
 
-      // npm audit fix --force and update --latest move past the ranges package.json declares.
+      // npm audit fix --force and update --latest move past the ranges package.json declares. An option before the verb counts too.
       if (
-        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && rest.some(arg => /^(-f|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
-        (/^(up|update|upgrade)$/.test(verb) && rest.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--lat(e(st?)?)?(=(?!false$).*)?)$/.test(arg)))
+        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && args.some(arg => /^(-f|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
+        (/^(up|update|upgrade)$/.test(verb) && args.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--lat(e(st?)?)?(=(?!false$).*)?)$/.test(arg)))
       ) {
         return true
       }
@@ -205,10 +214,15 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp) => {
         return (verb === 'set' || words[0] === 'set') && setsNoLock(rest)
       }
 
+      // yarn plugin import loads code into every later yarn call: only a file on this machine is pinned.
+      if (verb === 'plugin' && words[0] === 'import') {
+        return words.slice(1).some(word => !LOCAL.test(word))
+      }
+
       // pnpm exec pip install x, yarn run pip install x, and pnpm's own fallback, pnpm pip install x: the program is read as its own command.
       return /^(exec|run|run-script)$/.test(verb)
         ? handsTo(words[0] ?? '', rest.slice((at[0] ?? rest.length) + 1), 0)
-        : (installs.test(verb) && (words.length > 0 || isLockless)) || handsTo(verb, rest, 0)
+        : (installs.test(verb) && (words.length > 0 || isLockOff)) || handsTo(verb, rest, 0)
     })
   }
 
@@ -224,6 +238,7 @@ const npm = js(
     `i|it|add|ln|${short('install-test', 2)}|${short('isntall', 2)}|${short('update', 2)}|${short('upgrade', 3)}|${short('udpate', 2)}|${short('link', 3)}|${short('init', 3)}|${short('innit', 3)}|${short('create', 2)}`,
   ),
   options(`x|${short('exec', 3)}`),
+  true,
 )
 const pnpm = js('--filter|-F|-C|--dir|--registry|--loglevel|--store-dir|--reporter', /^(i|install|add|up|update|upgrade|create)$/, /^dlx$/)
 const yarn = js('--cwd|--network-timeout|--registry|--modules-folder|--cache-folder|--mutex', /^(install|add|up|upgrade|create)$/, /^dlx$/)
@@ -285,17 +300,30 @@ const named =
   args =>
     readings(args, valued).some(([verb, rest]) => verbs.test(verb) && isUnpinned(parse(rest, valued)))
 
-// --git is not listed, so its URL is a word: a crate from anywhere but --path needs --locked.
+// A crate from anywhere but --path needs --locked and one exact version: crate@1.2.3, --version 1.2.3 or =1.2.3, or a git
+// commit (--rev and its full hash). --locked alone pins only the crate's own dependencies, not the crate.
+const CARGO_EXACT = /^=?\d+\.\d+\.\d[\w.+-]*$/
 const cargo = named(
-  options('--path|--root|--target-dir|-j|--jobs|--profile|--features|-F|--version|--vers|--bin|--example|--target|--registry|--index|--config|-Z'),
+  options('--path|--root|--target-dir|-j|--jobs|--profile|--features|-F|--version|--vers|--bin|--example|--target|--registry|--index|--config|-Z|--git|--rev|--tag|--branch'),
   /^install$/,
-  ({ words, flags }) => words.length > 0 && !flags.includes('--locked'),
+  ({ words, flags, values }) => {
+    const value = (option: RegExp) => values.filter(([name]) => option.test(name)).map(([, given]) => given)
+    const git = value(/^--git$/)
+    const versions = value(/^--vers(ion)?$/)
+    const isPinned =
+      git.length > 0
+        ? value(/^--rev$/).some(rev => /^[0-9a-f]{40}$/i.test(rev))
+        : words.every(word => (versions.length > 0 ? versions.every(version => CARGO_EXACT.test(version)) : CARGO_EXACT.test(word.split('@')[1] ?? '')))
+
+    return (words.length > 0 || git.length > 0) && !(flags.includes('--locked') && isPinned)
+  },
 )
 // -v takes a requirement: '>= 0' and '~> 1.0' take whatever is newest; 1.2.3 and '= 1.2.3' are exact.
 const GEM_EXACT = /^(=\s*)?\d[\w.-]*$/
 const gem = named(
   options('-v|--version|-i|--install-dir|-n|--bindir|-s|--source|-P|--trust-policy|--platform'),
-  /^i(n|ns|nst|nsta|nstal|nstall)?$/,
+  // gem exec fetches the gem it runs, as npx does.
+  /^i(n|ns|nst|nsta|nstal|nstall)?$|^ex(ec?)?$/,
   ({ words, values }) => {
     const versions = values.filter(([option]) => /^(-v|--version)$/.test(option)).map(([, version]) => version)
     const isPinned = versions.length > 0 && versions.every(version => GEM_EXACT.test(version))
@@ -309,7 +337,8 @@ const gem = named(
   },
 )
 const GO = options('-o|-C|-ldflags|-gcflags|-asmflags|-tags|-mod|-modfile|-p|-pkgdir|-buildmode|-compiler|-overlay|-toolexec|-exec')
-const GO_PINNED = /^[^@\s]+@v\d+\.\d+\.\d[\w.+-]*$/
+// The go and toolchain modules take a bare or go-prefixed release: go@1.22.0, toolchain@go1.22.1.
+const GO_PINNED = /^[^@\s]+@v\d+\.\d+\.\d[\w.+-]*$|^(go|toolchain)@(go)?\d+\.\d+\.\d+(rc\d+)?$/
 // go get x@none removes a module.
 // go get -u moves every dependency to its newest version, whatever it names.
 const goInstall = named(
@@ -351,9 +380,8 @@ const poetry = named(
 )
 // conda install pkg=1.2.3, with a channel (conda-forge::) and a build (=py311_0) allowed; --file names what to install.
 const CONDA = options('-n|--name|-p|--prefix|-c|--channel|--file|--repodata-fn|--solver|-r|--root-prefix|--cwd')
-const condaInstall = named(CONDA, /^(install|create|update|upgrade)$/, ({ words }) =>
-  words.some(word => !/^([\w.-]+::)?[\w.-]+==?\d+\.\d+\.\d[\w.=+-]*$/.test(word)),
-)
+const CONDA_EXACT = /^([\w.-]+::)?[\w.-]+==?\d+\.\d+\.\d[\w.=+-]*$/
+const condaInstall = named(CONDA, /^(install|create|update|upgrade)$/, ({ words }) => words.some(word => !CONDA_EXACT.test(word)))
 // conda run -n x pip install y: the program is read as its own command.
 const conda: Check = (args, depth = 0) =>
   condaInstall(args) ||
@@ -363,6 +391,84 @@ const conda: Check = (args, depth = 0) =>
     return verb === 'run' && handsTo(words[0] ?? '', rest.slice((at[0] ?? rest.length) + 1), depth)
   })
 
+// pipenv install and pdm add, like poetry add: a name with an exact version, or a path on this machine (-e too). rye add the same.
+const isUnpinnedName = (word: string) => !PINNED.test(word) && !LOCAL.test(word)
+const addsUnpinned = ({ words, values }: ReturnType<typeof parse>) =>
+  words.some(isUnpinnedName) || values.some(([option, path]) => /^(-e|--editable)$/.test(option) && !LOCAL.test(path))
+const pipenv = named(options('--python|-r|--requirements|-e|--editable|--categories|--extra-pip-args|-i|--index|--pypi-mirror'), /^install$/, addsUnpinned)
+const pdm = named(options('-G|--group|-e|--editable|-p|--project|-L|--lockfile|--venv|--save-strategy|--update-strategy|-k|--skip'), /^add$/, addsUnpinned)
+// --git and --url are not listed, so what they name is a word, and no pinned name.
+const rye = named(options('--features|--optional|--pyproject|--path|--tag|--rev|--branch'), /^add$/, addsUnpinned)
+// pixi add takes a conda spec (x==1.2.3, x=1.2.3) or a PyPI one; pixi exec fetches what it runs, as npx does.
+const PIXI = options('--manifest-path|-p|--platform|-f|--feature|-s|--spec|-c|--channel|-e|--environment')
+const pixi: Check = args =>
+  readings(args, PIXI).some(([verb, rest]) =>
+    verb === 'exec'
+      ? runsUnpinned(rest, PIXI, /^(-s|--spec)$/)
+      : verb === 'add' && parse(rest, PIXI).words.some(word => !CONDA_EXACT.test(word) && isUnpinnedName(word)),
+  )
+// bundle add x needs one exact --version; --git and --github fetch whatever the branch holds.
+const bundle = named(
+  options('-v|--version|-g|--group|-s|--source|--git|--github|--branch|--ref|--path|--require|--glob'),
+  /^add$/,
+  ({ words, values }) => {
+    const versions = values.filter(([option]) => /^(-v|--version)$/.test(option)).map(([, version]) => version)
+
+    return (
+      values.some(([option, path]) => /^--(git|github)$/.test(option) || (option === '--path' && !LOCAL.test(path))) ||
+      (words.length > 0 && !values.some(([option]) => option === '--path') && !(versions.length > 0 && versions.every(version => GEM_EXACT.test(version))))
+    )
+  },
+)
+// deno add, install and run fetch npm:, jsr: and URL specifiers; one with an exact version is pinned, as npx pkg@1.2.3 is.
+const DENO = options('-c|--config|--import-map|-L|--log-level|--lock|--cert|--location|--seed|-n|--name|--root|--ext|--entrypoint')
+const SPECIFIER = /^(npm|jsr):/i
+const deno: Check = (args, depth = 0) =>
+  pmScript(args, depth) ||
+  readings(args, DENO).some(([verb, rest]) => {
+    const isRun = /^(run|x)$/.test(verb)
+    const { words } = parse(rest, DENO, isRun)
+    const isUnpinned = (word: string) => !PINNED.test(word.replace(SPECIFIER, ''))
+
+    return verb === 'add'
+      ? words.some(isUnpinned)
+      : (isRun || /^(i|install)$/.test(verb)) && words.some(word => /^(npm|jsr|https?):/i.test(word) && isUnpinned(word))
+  })
+// volta install takes a tool and its exact version: node@20.11.1.
+const volta = named(NEVER, /^install$/, ({ words }) => words.some(word => !PINNED.test(word)))
+// node npm-cli.js install x: npm's, npx's, pnpm's or yarn's own entry script is that tool.
+const PM_SCRIPT = /(^|[\\/])((npm|npx)-cli\.js|pnpm\.[cm]?js|yarn[-\w.]*\.[cm]?js)$/i
+const pmScript: Check = (args, depth = 0) => {
+  const at = args.findIndex(arg => PM_SCRIPT.test(arg))
+
+  return at >= 0 && handsTo(args[at] ?? '', args.slice(at + 1), depth)
+}
+// PowerShell's gallery and NuGet: one exact version, [1.2.3] or 1.2.3. Without one the newest is taken, and a module runs code on
+// import, a NuGet package through its build targets. Find-Module x | Install-Module names nothing here and is no different.
+const NUGET_EXACT = /^\[?\d+\.\d+\.\d[\w.+-]*\]?$/
+const psInstall: Check = args =>
+  !args.some((arg, i) => {
+    const [isVersion, attached] = /^-(?:required)?version(?::(.*))?$/i.exec(arg) ?? []
+
+    return isVersion !== undefined && NUGET_EXACT.test(attached ?? args[i + 1] ?? '')
+  })
+const DOTNET = options('-v|--version|-s|--source|-f|--framework|--package-directory|--tool-path|--configfile|--add-source|-a|--arch|--verbosity|--tool-manifest|-p|--project')
+// dotnet add [project] package x, dotnet package add x, dotnet tool install x.
+const dotnet: Check = args =>
+  readings(args, DOTNET).some(([verb, rest]) => {
+    const { words, values } = parse(rest, DOTNET)
+    const isInstall =
+      verb === 'add' ? words.slice(0, 2).includes('package') : verb === 'package' ? words[0] === 'add' : verb === 'tool' && /^(install|update)$/.test(words[0] ?? '')
+
+    return isInstall && !values.some(([option, version]) => /^(-v|--version)$/.test(option) && NUGET_EXACT.test(version))
+  })
+// nuget install packages.config installs the versions the file pins.
+const nuget: Check = args =>
+  readings(args, NEVER).some(
+    ([verb, rest]) =>
+      /^install$/i.test(verb) && !/\.config$/i.test(rest[0] ?? '') && !rest.some((arg, i) => /^-version$/i.test(arg) && NUGET_EXACT.test(rest[i + 1] ?? '')),
+  )
+
 // shortcut: the install and run verbs of these tools; poetry run and a script that installs are not read. Upgrade if those come into use.
 const TOOLS: readonly (readonly [string, Check, string?])[] = [
   ['pip', pip, String.raw`pip(-?\d[\d.]*)?`],
@@ -370,11 +476,11 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   ['uv', uv],
   ['uvx', uvx],
   ['pipx', pipx],
-  ['npm', npm.check],
-  ['pnpm', pnpm.check],
-  ['yarn', yarn.check],
+  ['npm', npm.check, String.raw`npm|npm-cli\.js`],
+  ['pnpm', pnpm.check, String.raw`pnpm|pnpm\.[cm]?js`],
+  ['yarn', yarn.check, String.raw`yarn|yarn[-\w.]*\.[cm]?js`],
   ['bun', bun.check],
-  ['npx', npm.run],
+  ['npx', npm.run, String.raw`npx|npx-cli\.js`],
   ['pnpx', pnpm.run],
   ['bunx', bun.run],
   ['corepack', corepack],
@@ -386,15 +492,26 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   // poetry self add x installs into poetry's own environment.
   ['poetry', args => poetry(args.filter(arg => arg !== 'self'))],
   ['conda', conda, 'conda|mamba|micromamba'],
+  ['pipenv', pipenv],
+  ['pdm', pdm],
+  ['rye', rye],
+  ['pixi', pixi],
+  ['bundle', bundle, 'bundler?'],
+  ['deno', deno],
+  ['volta', volta],
+  ['node', pmScript, 'node|nodejs'],
+  ['Install-Module', psInstall, 'install-module|inmo|install-script|install-psresource|save-module|save-script|save-psresource'],
+  ['dotnet', dotnet],
+  ['nuget', nuget],
 ]
 const bin = (name: string) => new RegExp(String.raw`^(.*[\\/])?(${name})(\.exe|\.cmd|\.bat|\.ps1)?$`, 'i')
 const BINARIES = [
   ...TOOLS.map(([label, check, name = label]) => [label, check, bin(name)] as const),
   // $(which pip) install x, sudo $NPM install x: a program the shell names can be any of the tools.
-  // Not the runners (npx, uvx), which would deny every such program ($EDITOR notes.txt): `toolNamed` reads $(echo npx) pkg.
+  // Not the runners (npx, uvx) or Install-Module, which would deny every such program ($EDITOR notes.txt): `toolNamed` reads $(echo npx) pkg.
   [
     'a program the shell names',
-    (args: Args) => TOOLS.some(([label, check]) => !/^(npx|pnpx|bunx|uvx)$/.test(label) && check(args)),
+    (args: Args) => TOOLS.some(([label, check]) => !/^(npx|pnpx|bunx|uvx|Install-Module)$/.test(label) && check(args)),
     bin(String.raw`${MARK}|\$\{?\w+\}?`),
   ] as const,
 ]
@@ -502,7 +619,7 @@ const pythonNamed = (command: string) =>
 // lockfile. Set as VAR=x, ${env:VAR} = x, SetEnvironmentVariable('VAR','x') or Set-Item Env:VAR x.
 // .npmrc takes package-lock=false (pnpm's lockfile=false) too: echo package-lock=false > .npmrc.
 const NO_LOCK_ENV =
-  /(?<![\w-])npm_config_(package[-_]lock|lockfile)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>]|["']?true\b)|(?<![\w-])(package[-_]lock|lockfile)\s*=(?!\s*["']?true\b)/i
+  /(?<![\w-])npm_config_(package[-_]lock|lockfile|shrinkwrap)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>]|["']?true\b)|(?<![\w-])(package[-_]lock|lockfile|shrinkwrap)\s*=(?!\s*["']?true\b)/i
 // pip reads PIP_REQUIREMENT and PIP_EDITABLE, and install.requirement in its config, as -r and -e: beside an exempt pip install -e .
 const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global|download|wheel)\.((requirement|editable)(?![\w-])|require[-_]hashes(\s+|\s*=\s*)["']?(false|no|off|0)\b))/i
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
@@ -540,6 +657,36 @@ const installsInCode = (command: string) =>
     return !args.some(arg => /^-[a-ln-zA-Z]*m/.test(arg)) && CODE_INSTALL.test(code) && !/--require-hashes/.test(code)
   })
 
+// A download handed straight to a shell or an interpreter runs code nothing pins: curl x | sh, irm x | iex, bash <(curl x),
+// sh -c "$(curl x)", iex (irm x). An interpreter given a script or -m (curl x | python -m json.tool) reads no code from the pipe.
+// shortcut: text-level and one pipe step, once the parser sees a download run; curl x | tee f | sh, and a download kept in a
+// variable first, are not read.
+const FETCHER = /^(.*[\\/])?(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|new-object)(\.exe)?$/i
+const FETCH =String.raw`((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(\.exe)?|new-object\s+[\w.]*webclient)(?![\w-])`
+const FETCHES = new RegExp(String.raw`(?<![\w-])${FETCH}`, 'i')
+const SHELL = String.raw`(ba|z|da|k)?sh|pwsh|powershell|iex|invoke-expression`
+const CODE_FROM_PIPE = new RegExp(
+  String.raw`^\s*(sudo(\s+-\S+)*\s+)?(\S*[\\/])?((?<shell>${SHELL})|(python|pypy)[\d.]*|node|perl|ruby)(\.exe)?(?![\w.-])(?<rest>.*)$`,
+  'is',
+)
+const SUBSTITUTED = new RegExp(
+  String.raw`(?<![\w.-])(${SHELL}|source|eval|\.|(python|pypy)[\d.]*|node|perl|ruby)(\.exe)?(\s+-\w+)*\s*(["']\s*)?(<\(|\$\(|\x60|\()\s*(\(\s*)*(sudo\s+)?${FETCH}`,
+  'i',
+)
+const runsDownload = (text: string) => {
+  // Each stage, with the separator after it: a | that is not ||.
+  const stages = text.split(/(\|\||[;&|\n])/)
+
+  return (
+    SUBSTITUTED.test(text) ||
+    stages.some((stage, i) => {
+      const next = stages[i + 1] === '|' ? CODE_FROM_PIPE.exec(stages[i + 2] ?? '') : null
+
+      return next !== null && FETCHES.test(stage) && (next.groups?.shell !== undefined || /^(\s+-\S*)*[\s)]*$/.test(next.groups?.rest ?? ''))
+    })
+  )
+}
+
 const denies = (check: Check, args: Args) => {
   try {
     return check(args)
@@ -575,6 +722,10 @@ const refusal = (command: string): string | undefined => {
 
   if (installsInCode(command)) {
     return `code handed to an interpreter installs a package no lockfile or hash pins. Run the install as its own command, or give the user the exact command to run themselves with the \`!\` prefix.`
+  }
+
+  if (invocations(command, FETCHER).length > 0 && [command, joined(command)].some(runsDownload)) {
+    return `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`
   }
 
   if (shellConfigWrite(command, joined(command))) {
@@ -615,7 +766,7 @@ const PIP_CONF = /(^|[\\/])pip\.(conf|ini)(::?[^\\/:]*)?$/i
 // editable key in pip.conf or pip.ini. A key may be quoted.
 const configWrite = (file: string, text: string) =>
   (NPMRC.test(file) &&
-    /^[ \t]*["']?((package[-_]lock|lockfile)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|force["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$))/im.test(text)) ||
+    /^[ \t]*["']?((package[-_]lock|lockfile|shrinkwrap)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|force["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$))/im.test(text)) ||
   (PIP_CONF.test(file) &&
     /^[ \t]*["']?(require[-_]hashes["']?[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable)["']?[ \t]*[=:])/im.test(text))
 
