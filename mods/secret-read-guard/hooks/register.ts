@@ -649,9 +649,10 @@ const dumpsEnv = ([program, ...args]: readonly string[]) => {
 }
 const LONE_STRING = /(^|[;{}\n]|&&|\|\|)([ \t]*)(["'])\w+\3(?=[ \t]*(?:$|[;{}\r\n]|&&|\|\|))/g
 // -OutVariable and the other common parameters that keep a call's output: function f { "env" }; f -ov x; ssh host $x.
-// The ( is matched before its lookbehind is read, so a long run of blanks is read once.
+// The ( is matched before its lookbehind is read, so a long run of blanks is read once. A comma makes an array, and one at a
+// line's end carries the call onto the next line: docker exec app,<newline>'env' runs docker exec app env in Windows PowerShell 5.1.
 const CAPTURES =
-  /(?<!\|)\|(?!\|)|(?<!&)&(?!&)|[>=]|(?:^|[\s;{}])\.(?=[\s$(])|(?<![\w-])-(?:[opeiw]v|\w*variable)(?![\w-])|\((?<!\b(?:if|elseif|switch|while|for|foreach)[ \t]*\()/i
+  /(?<!\|)\|(?!\|)|(?<!&)&(?!&)|[>=,]|(?:^|[\s;{}])\.(?=[\s$(])|(?<![\w-])-(?:[opeiw]v|\w*variable)(?![\w-])|\((?<!\b(?:if|elseif|switch|while|for|foreach)[ \t]*\()/i
 // Code handed to an interpreter that prints every variable. One by name (os.environ['X'], process.env.X) runs.
 const ENV_CODE: readonly (readonly [RegExp, RegExp])[] = [
   [bin('python|python3|py'), /os\.environ(?!\s*\[|\.get\()/],
@@ -1546,6 +1547,11 @@ const readParts = (command: string) => {
 }
 // Only PowerShell's own lone strings are dropped: one inside a quoted run is text handed on, often a script bash runs
 // (bash -c with a line that is only a quoted program name).
+// The quote scan above is bash's reading, not PowerShell's: a # comment, a ` or \ escape, a here-string, a $( or ${ inside a
+// string, or a curly quote can put it out of step (# it"s before bash -c "...'env'..."), so none of those may be present. Nor may
+// a program that runs text as a script, in case another misreading is missed.
+const UNALIGNED =
+  /[#`\\‘-„]|@["']|\$[({]|(?<![\w-])(bash|sh|zsh|dash|ksh|fish|wsl|pwsh|powershell|cmd|ssh|iex|invoke-expression|invoke-command|icm|start-process|saps|start)(\.exe)?(?![\w-])/i
 const dropLoneStrings = (command: string) => {
   const starts = new Set([...command.matchAll(QUOTED)].map(({ index }) => index))
 
@@ -1562,7 +1568,7 @@ const dumpsAll = (command: string, tool: string) =>
     // redirection, assignment or parentheses but an if's or switch's own (`"env" | iex`, `& "env"`, `$x = if (1) { "env" }`,
     // `ssh host (f)`).
     const statements =
-      tool === 'PowerShell' && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' ')))
+      tool === 'PowerShell' && !UNALIGNED.test(command) && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' ')))
         ? statementsOf(dropLoneStrings(command))
         : statementsOf(command)
 
@@ -1866,25 +1872,28 @@ export const register: Register = on => {
     if (found === undefined && world.asked.size > MAX_LISTED) {
       found = 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.'
     } else if (found === undefined && world.asked.size > 0) {
-      // A folder that is not there holds nothing to this check: the wildcard is judged by its text alone, as before. One that is
-      // there but cannot be listed (or cannot be told apart) is unchecked, so the call is denied.
+      // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
+      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too.
+      // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
+      // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
+      // folder and lets a credential file through.
       // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name), its names matched in lower case.
-      // The calls are written whole, $.fs.list( and $.fs.exists(: the host lets a mod make only the calls it finds in its source.
+      // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
         const path = dir === norm(cwd) ? cwd : written
 
         try {
           return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
         } catch {
-          return (await $.fs.exists(path).catch(() => true)) ? undefined : []
+          return undefined
         }
       }
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
 
       found = [...files.values()].some(names => names === undefined)
-        ? 'it names a wildcard in a folder that could not be listed to check for a credential file. Name the files instead.'
+        ? 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.'
         : [...files.values()].some(names => names!.length > MAX_ENTRIES)
-          ? 'it names a wildcard in a folder with more files than are checked for a credential file. Name the files instead.'
+          ? 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.'
           : denial(e.tool, written, { ...world, files: files as Map<string, string[]>, globs: new Map() })
     }
 

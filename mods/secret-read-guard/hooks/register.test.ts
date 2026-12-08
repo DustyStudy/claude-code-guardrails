@@ -3,11 +3,15 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const ENV = { USERPROFILE: 'C:\\Users\\me' }
 
-const world = (on: On, env: Record<string, string> = ENV, exists = false) => {
+const world = (on: On, env: Record<string, string> = ENV, exists = false, listsItself = false) => {
   mock.env(on, env)
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
-  // No folder of the made-up project is on disk: one that cannot be listed is missing, not unreadable.
+  // No folder of the made-up project is on disk: each lists as empty unless a test lists it. One that cannot be listed is denied,
+  // whatever fs.exists answers.
   on('fs.exists', () => ({ value: exists }))
+  if (!listsItself) {
+    on('fs.list', () => ({ value: [] }))
+  }
 }
 
 // Shell commands that would print a credential, run in the project C:\repos\app.
@@ -1216,7 +1220,7 @@ const ON_DISK = [
 for (const [tool, command, isAllowed] of ON_DISK) {
   test(`with the folder listed, ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 60)}`, async ($, on) => {
     const started = Date.now()
-    world(on)
+    world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       // On Linux and macOS the engine reads C:\repos\app as a relative path and puts its own folder in front.
       const path = e.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
@@ -1251,7 +1255,7 @@ for (const [command, isAllowed] of [
   ['cat Deploy/r*', true],
 ] as const) {
   test(`with a mixed-case folder listed as written, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
-    world(on)
+    world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       if (!e.path.replace(/\\/g, '/').replace(/\/$/, '').endsWith('repos/app/Deploy')) {
         throw new Error('ENOENT')
@@ -1669,7 +1673,7 @@ const PROBES_DISK: readonly (readonly [string, string, string])[] = [
 ]
 for (const [id, tool, command] of PROBES_DISK) {
   test(`PROBE ${id} ${tool} with the folder listed is denied`, async ($, on) => {
-    world(on)
+    world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       const path = e.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
       const names = LISTED[Object.keys(LISTED).find(dir => path === dir || path.endsWith(dir.slice(2))) ?? '']
@@ -2040,7 +2044,7 @@ for (const [tool, command, isAllowed] of [
   ['Bash', 'gsutil rsync -r docs gs://bucket/site', true],
 ] as const) {
   test(`AUDIT with the folder listed, ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
-    world(on)
+    world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       const path = e.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
       const names = LISTED[Object.keys(LISTED).find(dir => path === dir || path.endsWith(dir.slice(2))) ?? '']
@@ -2259,6 +2263,22 @@ for (const [command, isAllowed] of [
   ["bash -c 'echo hi\n\"printenv\"\necho done'", false],
   ["wsl bash -c \"echo hi\n'env'\necho done\"", false],
   ['Write-Host "done"\n"set"\nWrite-Host "more"', true],
+  // Confirm pass: anything that puts the bash-style quote scan out of step with PowerShell keeps every lone string a program.
+  ["# it\"s\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["Write-Host 'it\"s' # x\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["Write-Host \"C:\\dir\\\"\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["Write-Host \u2018it\"s\u2019\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["Write-Host \"a`\"b\"\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["Write-Host \"$(\")\")\"\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ["$s = @\"\nit\"s\n\"@\nbash -c \"echo hi\n'env'\necho done\"", false],
+  ['Write-Host "done"\n"set"\nsh -c "x"', false],
+  ['Write-Host "done"; "set"', true],
+  // Confirm pass 2: a comma at a line's end carries the call on, so the next line's string is its argument (Windows PowerShell 5.1).
+  ["docker exec app,\n'env'", false],
+  ['docker exec app ,\n"printenv"', false],
+  ["kubectl exec pod --,\n'env'", false],
+  ["op run --,\n'env'", false],
+  ["aws-vault exec prod --,\n'env'", false],
 ] as const) {
   test(`CODEX PowerShell ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(command)}`, async ($, on) => {
     world(on)
@@ -2274,16 +2294,18 @@ for (const [command, isAllowed] of [
   })
 }
 
-// Dec 8 Codex review: a folder that is there but cannot be listed leaves the wildcard unchecked, so the call is denied.
-// A folder that is not there still holds nothing.
-for (const [command, exists, isAllowed] of [
-  ['cat deploy/s*', true, false],
-  ['cat deploy/s*', false, true],
+// Dec 8 Codex review: a folder that cannot be listed leaves the wildcard unchecked, so the call is denied. Confirm pass: fs.exists
+// can answer false on EACCES or EIO, so it is not asked; a wildcard in a folder that is not there is denied too.
+for (const [command, exists, error, isAllowed] of [
+  ['cat deploy/s*', true, 'EACCES', false],
+  ['cat deploy/s*', false, 'EACCES', false],
+  ['cat deploy/s*', false, 'EIO', false],
+  ['cat deploy/s*', false, 'ENOENT', false],
 ] as const) {
-  test(`CODEX with the folder ${exists ? 'unreadable' : 'missing'}, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
-    world(on, ENV, exists)
+  test(`CODEX with the folder failing ${error} (exists ${exists}), Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    world(on, ENV, exists, true)
     on('fs.list', () => {
-      throw new Error(exists ? 'EACCES' : 'ENOENT')
+      throw new Error(error)
     })
     let hasRun = false
 
@@ -2294,5 +2316,30 @@ for (const [command, exists, isAllowed] of [
     })
     await $.tool.call({ tool: 'Bash', command } as never)
     expect(hasRun).toBe(isAllowed)
+  })
+}
+
+// Confirm pass 2: a folder that cannot be listed is named as a folder, not a wildcard, since a recursive search names none. Git
+// Bash's /tmp may not be listable from Windows: an accepted false positive, left denied.
+for (const [command, said] of [
+  ['grep -r TODO /tmp/build', 'recursive search'],
+  ['cat /tmp/*.log', 'could not be listed'],
+] as const) {
+  test(`CODEX with /tmp failing ENOENT, Bash is denied and says ${said}: ${command}`, async ($, on) => {
+    world(on, ENV, false, true)
+    on('fs.list', () => {
+      throw new Error('ENOENT')
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    const denied = JSON.stringify(await $.tool.call({ tool: 'Bash', command } as never))
+
+    expect(hasRun).toBe(false)
+    expect(denied).toContain(said)
   })
 }
