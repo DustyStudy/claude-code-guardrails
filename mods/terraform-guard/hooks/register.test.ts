@@ -964,6 +964,15 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ['echo ${x:-; terraform plan', false],
   ['terraform apply "${PLAN:-${DEFAULT}}"', true],
   ['echo "${x:-"a b"}"; terraform plan', true],
+  // Codex review of dd759c6: a container's global options with separate values push exec past the first few words.
+  ['kubectl --context prod --namespace app --kubeconfig k exec tfpod -- terraform destroy -auto-approve', false],
+  ['docker --context x --host y --tlsverify --tlscacert ca.pem exec tf terraform destroy -auto-approve', false],
+  ['docker --context x --host y container exec tf terraform destroy -auto-approve', false],
+  ['kubectl -n terraform apply -f x.yaml', true],
+  ['kubectl --context prod --namespace app --kubeconfig k logs terraform', true],
+  ['docker logs env', true],
+  // ... and a quoted value with a long run of blanks and no comma is split in linear time (64 KB).
+  [`a="x${' '.repeat(64_000)}y"; terraform plan`, true],
 ]
 
 test('namedByShell gives the arguments of a program the shell names', () => {
