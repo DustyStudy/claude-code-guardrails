@@ -549,6 +549,18 @@ const WRITERS: readonly (readonly [string, string, RegExp | null])[] = [
   ['perl -pi swapping in a slashed secret value between - delimiters', `perl -pi -e 's-CHANGEME-${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi-' ~/.aws/credentials`, /AWS access key into a file/],
   ['sed -i on the credentials file beside a long home path', 'sed -i s/a/b/ ~/.aws/credentials ~/work/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
   ['sed -i on the credentials file beside a long variable path', 'sed -i s/a/b/ ~/.aws/credentials $HOME/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
+  // Found by the hostile confirm review (Dec 8): GNU sed's I and M address flags, a key behind a stripped folder, and paths
+  // with /s in them read as sed scripts.
+  ['sed -i with an I-flagged address and a slashed secret value', `sed -i '/CHANGEME/Is.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed redirecting with an I-flagged address and a slashed secret value', `sed '/CHANGEME/Is.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' creds.in > ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with an M-flagged address and a slashed secret value', `sed -i '/CHANGEME/Ms.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with a \\%re% address and a slashed secret value', `sed -i '\\%CHANGEME%s.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with a range, ! and a block around a slashed secret value', `sed -i '1,/x/I!{s.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.}' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with a slashed secret value glued to text and an escaped letter delimiter', `sed -i 'saCHANGEMEaxyzwJ\\alrXUt/nFEMI/K7MD/ENGbPxRfiCY\\abcdefghia' ~/.aws/credentials`, /AWS access key into a file/],
+  ['a slashed secret value behind a stripped relative folder', `v=x/${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi; printf '%s' "\${v#x/}" >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['a slashed secret value behind a stripped absolute folder', `v=/x/${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi; printf '%s' "\${v#/x/}" >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i on the credentials file beside a long relative path with a lower-case subnets folder', 'sed -i s/a/b/ ~/.aws/credentials modules/Network/Vpc2/subnets/Private/Route3/Tables/mains.txt', null],
+  ['a copy of the AWS config file under a src folder', 'cat ~/.aws/config > /Users/devops/src/Infra2/backups/awsconfig.bak', null],
 ]
 
 // Found in 0.10: an Edit's text holds only the :sub; the role and its provider are in the file around it.
@@ -784,6 +796,11 @@ const SHELL_SLOW: readonly (readonly [string, string])[] = [
   ['80 KB of path-like 40-character runs beside the credentials file', `sed -i x ~/.aws/${'config'} ${'./Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/St0/ '.repeat(2_000)}`],
   // Found by the Codex confirm pass (Dec 8): each run in one long word re-read the whole word.
   ['one 84 KB slashed word beside the credentials file', `sed -i x ~/.aws/credentials ./${'Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/Tu01.'.repeat(2_100)}`],
+  // The sed script head and the trailing key characters, each read once per word.
+  ['a 64 KB unclosed sed address beside the credentials file', `sed -i x ~/.aws/credentials /${'a\\/'.repeat(21_000)}`],
+  ['a 64 KB unclosed \\%re% address beside the credentials file', `sed -i x ~/.aws/credentials \\%${'a\\%'.repeat(21_000)}`],
+  ['a 64 KB sed script of short parts beside the credentials file', `sed -i x ~/.aws/credentials s.${'Ab1.'.repeat(16_000)}`],
+  ['a 64 KB word of key characters beside the credentials file', `sed -i x ~/.aws/credentials ./${'Ab1/'.repeat(16_000)}`],
 ]
 
 for (const [name, command] of SHELL_SLOW) {
