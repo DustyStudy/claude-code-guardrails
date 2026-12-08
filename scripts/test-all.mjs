@@ -76,9 +76,12 @@ const run = mod => {
 // twice). That one message is retried once; every assertion failure and any other error stays fatal.
 const failed = mods.filter(mod => {
   let result = run(mod)
-  const output = `${result.stdout}${result.stderr}`
-  // Only a run that reported no test results: a run with any pass or fail count is never retried.
-  if (result.status !== 0 && /did not load/.test(output) && !/^\s*\d+ (pass|fail)\b/m.test(output)) {
+  const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
+  // Only a run in which no test passed and at most the load error failed; any other report stays fatal.
+  const loadOnly = lines.some(line => line.includes('did not load'))
+    && !lines.some(line => line.startsWith('(pass)') || /^[1-9]\d* pass\b/.test(line) || /^([2-9]|\d{2,}) fail\b/.test(line))
+    && lines.filter(line => line.startsWith('(fail)')).length <= 1
+  if (result.status !== 0 && loadOnly) {
     console.error(`retrying ${mod}: the engine did not load its test file`)
     result = run(mod)
   }
