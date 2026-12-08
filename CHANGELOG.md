@@ -173,6 +173,18 @@ are most likely to notice are the first three lines below.
 - tf-lint (from the Codex review): an Edit of a file that exists but cannot be
   read is denied, and a 40-character key with slashes counts as a path only
   when it is a whole path word.
+- Shared parser (from the Codex confirm pass): `oc rsh` is followed into the
+  program it runs, and a line that names the same program in many places is
+  read within a word budget per call (past it, the line is denied).
+- secret-read-guard (from the Codex confirm pass): a PowerShell line ending in
+  a comma keeps the quoted word on the next line as a program, and the message
+  for an unlistable folder names a recursive search as well as a wildcard.
+- tf-lint (from the Codex confirm pass): a key hidden in a sed or perl `s`
+  command with any delimiter or an `I`/`M` address flag is denied, a key
+  behind a stripped folder prefix is denied, an Edit whose file cannot be
+  read is denied (no `exists` fallback), and long path words are checked in
+  linear time. A key split or ended by a shell escape or line continuation,
+  or followed by a `$VAR` that may expand to nothing, is read whole.
 - repo: `test-all.mjs` retries only a run that reported no test results.
 - repo: Claude Code dev dependency 2.1.328 to 2.1.332 (Dependabot #95).
 - repo: RELEASE_CHECKLIST.md marks v0.10.2 released.

@@ -665,8 +665,10 @@ the real limits on what a command can do.
   escaped JSON strings in `.tf.json` are not checked for OIDC trust or
   wildcard principals. A bare secret value written by a shell command that
   names neither the secret key nor the credentials or config file passes;
-  so does a value with three or more `/` (read as a path; about 2% of
-  keys). Key writes through other publishers (`curl -d`, `glab`, `git notes`)
+  so does a value with three or more `/` (about 2% of keys) inside a
+  path-shaped word whose suffix the shell strips later (`${v%.t}`, `cut`),
+  after a space inside a sed script (`s/X/ <value>/`), or in an `s` command
+  after another sed command in the same word (`y/a/b/;s/X/<value>/`). Key writes through other publishers (`curl -d`, `glab`, `git notes`)
   pass; only `git commit` and `tag`, `gh` and `cp` from stdin are read.
   Terraform written from a shell is read for up to 8 named files per
   command; a file named through a variable, `~` or a `cd` into another

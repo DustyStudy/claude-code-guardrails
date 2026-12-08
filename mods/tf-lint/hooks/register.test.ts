@@ -561,6 +561,12 @@ const WRITERS: readonly (readonly [string, string, RegExp | null])[] = [
   ['a slashed secret value behind a stripped absolute folder', `v=/x/${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi; printf '%s' "\${v#/x/}" >> ~/.aws/credentials`, /AWS access key into a file/],
   ['sed -i on the credentials file beside a long relative path with a lower-case subnets folder', 'sed -i s/a/b/ ~/.aws/credentials modules/Network/Vpc2/subnets/Private/Route3/Tables/mains.txt', null],
   ['a copy of the AWS config file under a src folder', 'cat ~/.aws/config > /Users/devops/src/Infra2/backups/awsconfig.bak', null],
+  // Found by the final review (Dec 8): a \ or an empty $VAR after or inside a key, which the shell drops.
+  ['a slashed secret value ended by a line continuation', `printf 'aws_secret_access_key = %s' ${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi\\\n >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['a secret value split by a shell escape', `printf 'aws_secret_access_key = %s' ${'wJalrXUtnFEMI'}\\K7MDENGbPxRfiCYabcdefghi123 >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['a slashed secret value followed by an empty variable', `printf 'aws_secret_access_key = %s' ${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi\$Z >> ~/.aws/credentials`, /AWS access key into a file/],
+  ['a copy of the AWS config file to a Windows path', 'cat ~/.aws/config > C:\\Users\\devops\\src\\Infra2\\backups\\awsconfig.bak', null],
+  ['a copy of the AWS config file to a path with an escaped space', 'cat ~/.aws/config > /Users/devops/My\\ Backups/Infra2/awsconfig.bak', null],
 ]
 
 // Found in 0.10: an Edit's text holds only the :sub; the role and its provider are in the file around it.

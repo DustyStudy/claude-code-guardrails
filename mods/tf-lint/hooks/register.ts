@@ -101,6 +101,7 @@ const BARE_SECRET = new RegExp(String.raw`(?<![A-Za-z0-9+])${SECRET_BODY}(?![A-Z
 const KEY_CHAR = /[A-Za-z0-9/+]/
 // A path starts at /, ~/, ./, ../, $VAR/, %VAR%\, a drive (C:/, C:\) or a plain first folder (modules/), then holds only path
 // characters; a \ before a / is sed's escape, not a separator.
+const WINDOWS_PATH = /^(?:[A-Za-z]:\\|%\w+%\\|\.{1,2}\\|\$\{?\w+\}?\\|\\\\)/
 const PATH_WORD = /^(?:~?\/|\.{1,2}[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/]|[A-Za-z]:[\\/]|\w[\w-]*\/)(?:[\w.~$+%/-]|\\(?!\/))*$/
 // A word that starts as a sed or perl s command: an optional attached -e, an address or two (3, $, 1~2, /re/ or \%re% with
 // the I and M flags, ,+N), ! and {, then s and its delimiter. Anchored, so each word is read once and a path with /src or
@@ -127,8 +128,15 @@ const bareSecret = (command: string) =>
       return true
     }
 
+    // Outside a Windows path a \ is a shell escape or a line continuation, so the shell writes the word without it: a key
+    // split by escapes (Ab3d\Ef...) or ended by one is read whole, with no path exemption.
+    if (!WINDOWS_PATH.test(word) && word.includes('\\') && new RegExp(BARE_SECRET.source).test(word.replace(/\\/g, ''))) {
+      return true
+    }
+
     // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value; the escape keeps the word from being a path.
-    const plain = word.replace(/\\(?=\/)/g, '')
+    // A $VAR or ${...} may expand to nothing, so it is not a character after the run.
+    const plain = word.replace(/\\(?=\/)/g, '').replace(/\$(?:\{[^}]*\}|\w+)/g, '')
     const runs = [...plain.matchAll(BARE_SECRET)]
     const isPath = runs.length > 0 && PATH_WORD.test(word)
     // Where the word's trailing key characters start: a run that reaches them has no non-key character after it. Found once
