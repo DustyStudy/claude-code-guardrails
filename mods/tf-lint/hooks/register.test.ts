@@ -403,6 +403,15 @@ const FLAGS: readonly (readonly [string, string, string, RegExp | null | undefin
   ['a depends_on naming an IAM access key in .tf.json', 'iam.tf.json', '{ "resource": { "aws_iam_user": { "ci": { "name": "ci", "depends_on": ["aws_iam_access_key.ci"] } } } }', null],
   ['a db_pass variable without sensitive', 'variables.tf', 'variable "db_pass" {\n  type = string\n}\nvariable "admin-pass" {}', /variable "db_pass" without sensitive = true; and declares variable "admin-pass" without sensitive = true/],
   ['names that only hold pass', 'variables.tf', 'variable "passthrough" {}\nvariable "bypass_cache" {}\nvariable "compass_mode" {}\nvariable "pass_count" {}', null],
+  // Found by the hostile review of the audit fixes (Dec 8).
+  ['a db_passwd variable without sensitive', 'variables.tf', 'variable "db_passwd" {\n  type = string\n}', /variable "db_passwd" without sensitive = true/],
+  ['a policy that denies the AWS-managed keys by alias', 'scp.tf', 'data "aws_iam_policy_document" "deny_managed_keys" {\n  statement {\n    effect    = "Deny"\n    actions   = ["kms:Encrypt", "kms:GenerateDataKey*"]\n    resources = ["*"]\n    condition {\n      test     = "ForAnyValue:StringEquals"\n      variable = "kms:ResourceAliases"\n      values   = ["alias/aws/s3", "alias/aws/ebs"]\n    }\n  }\n}', null],
+  ['a policy in .tf.json that denies the AWS-managed keys by alias', 'scp.tf.json', '{ "data": { "aws_iam_policy_document": { "d": { "statement": [{ "condition": [{ "variable": "kms:ResourceAliases", "values": ["alias/aws/s3"] }] }] } } } }', null],
+  ['a lookup of the AWS-managed S3 key alias', 'kms.tf', 'data "aws_kms_alias" "s3" {\n  name = "alias/aws/s3"\n}', /AWS-managed key/],
+  ['the AWS-managed key as an SQS kms_master_key_id in .tf.json', 'q.tf.json', '{ "resource": { "aws_sqs_queue": { "q": { "kms_master_key_id": "alias/aws/s3" } } } }', /AWS-managed key/],
+  ['a GovCloud remote state read without FIPS', 'data.tf', 'data "terraform_remote_state" "net" {\n  backend = "s3"\n  config = {\n    bucket = "state"\n    key    = "net.tfstate"\n    region = "us-gov-west-1"\n  }\n}', /GovCloud S3 backend without use_fips_endpoint = true/],
+  ['a GovCloud remote state read with FIPS', 'data.tf', 'data "terraform_remote_state" "net" {\n  backend = "s3"\n  config = {\n    bucket            = "state"\n    region            = "us-gov-west-1"\n    use_fips_endpoint = true\n  }\n}', null],
+  ['a GovCloud remote state read in .tf.json without FIPS', 'data.tf.json', '{ "data": { "terraform_remote_state": { "net": { "backend": "s3", "config": { "bucket": "state", "region": "us-gov-west-1" } } } } }', /GovCloud S3 backend/],
   ['a GovCloud S3 backend without FIPS', 'backend.tf', 'terraform {\n  backend "s3" {\n    bucket = "state"\n    key    = "a.tfstate"\n    region = "us-gov-west-1"\n  }\n}', /GovCloud S3 backend without use_fips_endpoint = true/],
   ['a GovCloud S3 backend with FIPS', 'backend.tf', 'terraform {\n  backend "s3" {\n    bucket            = "state"\n    region            = "us-gov-west-1"\n    use_fips_endpoint = true\n  }\n}', null],
   ['a commercial S3 backend', 'backend.tf', 'terraform {\n  backend "s3" {\n    bucket = "state"\n    region = "us-east-1"\n  }\n}', null],
@@ -510,6 +519,21 @@ const WRITERS: readonly (readonly [string, string, RegExp | null])[] = [
   ['git commit with an ordinary message', 'git commit -am "pin the aws provider to 5.x"', null],
   ['gh creating a PR from a body file', 'gh pr create --title "Fix the lint" --body-file body.md', null],
   ['cp /dev/stdin with ordinary text', 'echo lunch | cp /dev/stdin notes.txt', null],
+  // Found by the hostile review of the audit fixes (Dec 8).
+  ['sed -i swapping in a secret value with an escaped /', `sed -i 's/CHANGEME/${'wJalrXUtnFEMI'}\\/K7MDENGbPxRfiCYabcdefghijk/' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i swapping a secret value into the file the credentials variable names', `sed -i "s/CHANGEME/${K}/" "$AWS_SHARED_CREDENTIALS_FILE"`, /AWS access key into a file/],
+  ['sed -i swapping a secret value into the AWS config file', `sed -i 's/CHANGEME/${K}/' ~/.aws/config`, /AWS access key into a file/],
+  ['a -replace of a secret value into the credentials variable file', `(Get-Content $env:AWS_SHARED_CREDENTIALS_FILE) -replace 'CHANGEME','${K}' | Set-Content $env:AWS_SHARED_CREDENTIALS_FILE`, /AWS access key into a file/],
+  ['gh api posting a token in a comment', `gh api repos/o/r/issues/1/comments -f body="key is ${TOKEN}"`, /private key or API token into a file/],
+  ['a token piped to gh gist create', `echo ${TOKEN} | gh gist create --public -`, /private key or API token into a file/],
+  ['gh release notes with a key', `gh release create v1 --notes "${KEY}"`, /AWS access key into a file/],
+  ['gh pr comment with an attached -b', `gh pr comment 1 -b"key is ${TOKEN}"`, /private key or API token into a file/],
+  ['a key piped into cp /dev/fd/0', `echo ${KEY} | cp /dev/fd/0 creds.txt`, /AWS access key into a file/],
+  ['a key piped into cp "/dev/stdin"', `echo ${KEY} | cp "/dev/stdin" creds.txt`, /AWS access key into a file/],
+  ['a region set in a credentials file under a long temp path', 'AWS_SHARED_CREDENTIALS_FILE=C:/Users/dev/AppData/Local/Temp/claude/s/720520375861/.aws/credentials aws configure set region us-gov-west-1 --profile gov', null],
+  ['a commit message naming the secret key and a long temp path', `git commit -m "Stop logging aws_secret_access_${'key'} from C:/Users/dev/AppData/Local/Temp/claude/s/720520375861/run.log"`, null],
+  ['gh api with an ordinary body', 'gh api repos/o/r/issues/1/comments -f body="LGTM, merging after CI"', null],
+  ['a token-free text piped to gh gist create', 'echo notes | gh gist create -', null],
 ]
 
 // Found in 0.10: an Edit's text holds only the :sub; the role and its provider are in the file around it.
@@ -608,12 +632,26 @@ const SHELL_TF: readonly (readonly [string, string, RegExp | null])[] = [
   ['grep for a hardcoded partition into a text file', "grep -rn 'arn:aws:' modules/*.tf > hits.txt", null],
   ['terraform fmt with stderr folded', 'terraform fmt main.tf 2>&1 | tail -3', null],
   ['sed -i fixing a partition', "sed -i 's/arn:aws:/arn:${data.aws_partition.current.partition}:/' main.tf", null],
+  // Found by the hostile review of the audit fixes (Dec 8): the usual PowerShell forms, and searches that are not writes.
+  ['Set-Content with -Encoding before -Path', `Set-Content -Encoding utf8 -Path sg.tf -Value @'\n${SSH_OPEN}\n'@`, /writes Terraform whose text opens port 22 /],
+  ['New-Item with -ItemType before -Path', `New-Item -ItemType File -Path sg.tf -Value @'\n${SSH_OPEN}\n'@`, /opens port 22 /],
+  ['a here-string piped to Out-File with -Encoding', `@'\n${SSH_OPEN}\n'@ | Out-File -Encoding utf8 sg.tf`, /opens port 22 /],
+  ['.NET WriteAllText to a .tf file', `[IO.File]::WriteAllText('sg.tf', @'\n${SSH_OPEN}\n'@)`, /opens port 22 /],
+  ['tee --append to a .tf file', `echo '${SSH_OPEN}' | tee --append sg.tf`, /opens port 22 /],
+  ['grep for a hardcoded partition in scripts/iam.tf', "grep -n 'arn:aws:' scripts/iam.tf", null],
+  ['grep for a hardcoded partition in accounts.tf', 'grep -n "arn:aws:" accounts.tf', null],
+  ['Select-String for a hardcoded partition', "Select-String -Pattern 'arn:aws:' -Path scripts/iam.tf", null],
+  ['grep for a hardcoded partition in a .tf file into a text file', "grep -n 'arn:aws:' iam.tf > hits.txt", null],
 ]
 
 for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']) {
   for (const [name, command, expected] of SHELL_TF) {
     test(`${tool}: ${name} ${expected === null ? 'adds no warning' : 'is linted'}`, async ($, on) => {
       on('tool.call', () => ({ result: {} as never }))
+      // The files are not there: each row is read from its command alone.
+      on('fs.read', () => {
+        throw new Error('ENOENT')
+      })
 
       const ran = await $.tool.call({ tool, command } as never)
       const context = (ran.context ?? []).join('\n')
@@ -629,15 +667,67 @@ for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_term
   }
 }
 
-test('a 64 KB shell write to a .tf file is linted in under a second', async ($, on) => {
-  on('tool.call', () => ({ result: {} as never }))
+// Shapes that made the old .tf write pattern scan to the end of the run from every word start: seconds at 100 KB.
+const SHELL_SLOW: readonly (readonly [string, string])[] = [
+  ['a 64 KB shell write to a .tf file', `cat > main.tf <<'EOF'\n${'tee >'.repeat(13_000)}\nEOF`],
+  ['an echo of 100 KB of sc.', `echo ${'sc.'.repeat(34_000)}`],
+  ['a 128 KB heredoc of /ac to a text file', `cat > notes.txt <<'EOF'\n${'/ac'.repeat(43_000)}\nEOF`],
+  ['a 100 KB run ending .tf written to a .tf file', `cat > main.tf <<'EOF'\n${'sc.'.repeat(34_000)}x.tf\nEOF`],
+  ['100 KB of .tf words in a write', `echo ${'a.tf '.repeat(20_000)} > notes.txt`],
+  ['64 KB of redirects to .tf files', `x ${'>a.tf'.repeat(13_000)}`],
+  ['96 KB of tee parts', `echo x ${'| tee a'.repeat(14_000)} > a.tf`],
+  ['90 KB of WriteAllText calls', `${'::WriteAllText(a.tf '.repeat(4_500)}`],
+  ['80 KB of path-like 40-character runs beside the credentials file', `sed -i x ~/.aws/${'config'} ${'Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/St0/ '.repeat(2_000)}`],
+]
 
-  const started = Date.now()
-  const ran = await $.tool.call({ tool: 'Bash', command: `cat > main.tf <<'EOF'\n${'tee >'.repeat(13_000)}\nEOF` } as never)
+for (const [name, command] of SHELL_SLOW) {
+  test(`${name} is read in under a second`, async ($, on) => {
+    on('tool.call', () => ({ result: {} as never }))
+    on('fs.read', () => {
+      throw new Error('ENOENT')
+    })
 
-  expect(ran.deny).toBe(undefined)
-  expect(Date.now() - started < 1000).toBe(true)
-})
+    const started = Date.now()
+    const ran = await $.tool.call({ tool: 'Bash', command } as never)
+
+    expect(ran.deny).toBe(undefined)
+    expect(Date.now() - started < 1000).toBe(true)
+  })
+}
+
+// A shell command that edits a .tf file in place is linted on the file, read before and after it runs, for what it added.
+// [name, command, file before, file after, expected]
+const SHELL_FILES: readonly (readonly [string, string, string, string, RegExp | null])[] = [
+  ['sed -i turning FIPS off', "sed -i 's/use_fips_endpoint = true/use_fips_endpoint = false/' providers.tf", 'provider "aws" {\n  region            = "us-gov-west-1"\n  use_fips_endpoint = true\n}', 'provider "aws" {\n  region            = "us-gov-west-1"\n  use_fips_endpoint = false\n}', /use_fips_endpoint = true/],
+  ['perl -pi opening SSH to the world', "perl -pi -e 's/10\\.0\\.0\\.0\\/8/0.0.0.0\\/0/' sg.tf", SSH_OPEN.replace('0.0.0.0/0', '10.0.0.0/8'), SSH_OPEN, /opens port 22 /],
+  ['sed -i turning FIPS on', "sed -i 's/use_fips_endpoint = false/use_fips_endpoint = true/' providers.tf", 'provider "aws" {\n  region            = "us-gov-west-1"\n  use_fips_endpoint = false\n}', 'provider "aws" {\n  region            = "us-gov-west-1"\n  use_fips_endpoint = true\n}', null],
+  ['grep of a file that hardcodes a partition into a text file', "grep -n 'arn:aws:' iam.tf > hits.txt", 'role = "arn:aws:iam::1:role/x"', 'role = "arn:aws:iam::1:role/x"', null],
+]
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const [name, command, before, after, expected] of SHELL_FILES) {
+    test(`${tool}: ${name} ${expected === null ? 'adds no warning' : 'is linted'}`, async ($, on) => {
+      let hasRun = false
+      on('tool.call', () => {
+        hasRun = true
+
+        return { result: {} as never }
+      })
+      on('fs.read', () => ({ value: hasRun ? after : before }))
+
+      const ran = await $.tool.call({ tool, command } as never)
+      const context = (ran.context ?? []).join('\n')
+
+      expect(ran.deny).toBe(undefined)
+
+      if (expected === null) {
+        expect(context).toBe('')
+      } else {
+        expect(context).toMatch(expected)
+      }
+    })
+  }
+}
 
 test('a 64 KB slash-separated run beside the secret key name is read in under a second', async ($, on) => {
   on('tool.call', () => ({ result: {} as never }))

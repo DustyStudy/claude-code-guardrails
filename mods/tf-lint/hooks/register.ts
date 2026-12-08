@@ -88,12 +88,16 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
 }
 
 // A secret key's value written apart from its name (sed -i 's/CHANGEME/<value>/' ~/.aws/credentials, or printf with the name
-// in its format), read only when the command names the secret key or the credentials file, so a 40-character hash in an
-// ordinary write passes. A / may border the value (a sed delimiter), and it must mix upper case, lower case and digits.
-const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+credentials/i
+// in its format), read only when the command names the secret key or a file that holds one (the credentials or config file,
+// by path or by its environment variable), so a 40-character hash in an ordinary write passes. A / may border the value (a sed
+// delimiter), and it must mix upper case, lower case and digits. A run with more than two / is a path, not a key: about 98% of
+// keys have two or fewer.
+const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
 const BARE_SECRET = new RegExp(
   String.raw`(?<![A-Za-z0-9+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9+])`,
+  'g',
 )
+const bareSecret = (command: string) => [...command.matchAll(BARE_SECRET)].some(([run]) => run.split('/').length <= 3)
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
@@ -106,18 +110,25 @@ const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
 const WRITES =
-  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*\/dev\/stdin\b/i
-// sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push, and
-// gh posts a body or title at once. Each is two words anywhere in the command, read apart.
+  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
+// sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push. Each
+// is two words anywhere in the command, read apart. (gh is in WRITES: its api, gist, release and comment forms post at once.)
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [
   [/\b(?:sed|perl)\b/i, /\s-[a-z0-9]*i|--in-place/i],
   [/\bgit\b/i, /\b(?:config|commit|tag)\b/i],
-  [/\bgh\b/i, /--body\b|--title\b|\s-[bt]\s/i],
 ] as const
-// A shell write whose target is a Terraform file: a redirect, tee, a PowerShell write cmdlet or its alias, or dd of=.
-const TF_WRITE =
-  /(?:>>?|\btee|\b(?:Set-Content|Add-Content|Out-File|New-Item|sc|ac|ni)|\bof=)(?:\s+-(?:a|append|Path|LiteralPath|FilePath)\b)?\s*["']?[^\s"'|;&<>]*\.(?:tf|tofu|hcl|tfvars)(?:\.json)?(?![\w.])/i
+// A Terraform file a shell command names: a whole word (after a space, quote, = or shell operator) ending .tf, .tofu, .hcl or
+// .tfvars (.json too). Each word is scanned once from its start, so a long run with no space stays linear. A glob is not a file.
+const TF_FILE = /(?<![^\s"'`|;&<>()=,])[^\s"'`|;&<>()=,*?]*\.(?:tf|tofu|hcl|tfvars)(?:\.json)?(?![^\s"'`|;&<>()=,])/gi
+const TF_NAME = new RegExp(TF_FILE.source, 'i')
+// A command that writes its own text to a .tf file: a redirect or dd of= to one, or a part (between |, ;, & and line breaks)
+// led by tee or a PowerShell write cmdlet (or its alias), or calling .NET WriteAllText( or AppendAllText(, that names one.
+// grep 'arn:aws:' scripts/iam.tf is neither.
+const TF_TARGET = new RegExp(String.raw`(?:(?<!-)>>?|\bof=)\s*["']?${TF_FILE.source}`, 'i')
+const WRITER_HEAD = /^\s*(?:sudo(?:\s+-\S+)*\s+)?(?:tee|Set-Content|Add-Content|Out-File|New-Item|sc|ac|ni)\s|::(?:Write|Append)All\w*\s*\(/i
+const writesTerraform = (command: string) =>
+  TF_TARGET.test(command) || command.split(/[|;&\n]/).some(part => WRITER_HEAD.test(part) && TF_NAME.test(part))
 const writes = (command: string) =>
   WRITES.test(command) || WRITE_PAIRS.some(([tool, flag]) => tool.test(command) && flag.test(command))
 const WORLD = /0\.0\.0\.0\/0|::\/0/
@@ -178,7 +189,7 @@ const blocksOf = (text: string, header: RegExp) => {
   return [...text.matchAll(new RegExp(`${header.source}\\s*\\{`, 'g'))].flatMap(match => {
     const block = closed.get((match.index ?? 0) + match[0].length - 1)
 
-    return block === undefined ? [] : [{ match, body: ownText(text, block, '{}') }]
+    return block === undefined ? [] : [{ match, body: ownText(text, block, '{}'), whole: text.slice(block.open + 1, block.close) }]
   })
 }
 
@@ -253,16 +264,22 @@ const kmsFindings = (text: string): string[] => {
 }
 
 const noFips = (body: string) => /\bregion\s*=\s*"us-gov-/.test(body) && !/\buse_fips_endpoint\s*=\s*(?:true\b|"true")/.test(body)
-// An S3 backend in GovCloud sends state to S3, STS and DynamoDB, so it needs FIPS endpoints too.
+// An S3 backend in GovCloud sends state to S3, STS and DynamoDB, so it needs FIPS endpoints too; so does a terraform_remote_state
+// read from one (its settings sit in its config map).
+// shortcut: a partial backend config (backend.hcl, *.tfbackend for -backend-config) is not read; use_fips_endpoint may sit in
+// the backend block in another file, so a warning there could be wrong. Upgrade if partial configs become common here.
 const providerFindings = (text: string): string[] => [
   ...(bodiesOf(text, /provider\s+"?aws"?/).some(noFips) ? [NO_FIPS] : []),
-  ...(bodiesOf(text, /backend\s+"?s3"?/).some(noFips) ? [NO_FIPS_BACKEND] : []),
+  ...(bodiesOf(text, /backend\s+"?s3"?/).some(noFips) ||
+  blocksOf(text, /data\s+"?terraform_remote_state"?\s+"?[\w-]*"?/).some(({ body, whole }) => /\bbackend\s*=\s*"s3"/.test(body) && noFips(whole))
+    ? [NO_FIPS_BACKEND]
+    : []),
 ]
 
 // A name that holds a secret; one ending in what only describes it (secret_arn, password_length, token_ttl, api_key_source)
 // does not, nor does a switch (type = bool, default = true).
 const isSecretName = (name: string) =>
-  /secret|password|passphrase|token|private_key|access_key|api[_-]?key|creds|credentials|[_-](?:pat|pwd|pass)(?:$|[_-])/i.test(name) &&
+  /secret|password|passwd|passphrase|token|private_key|access_key|api[_-]?key|creds|credentials|[_-](?:pat|pwd|pass)(?:$|[_-])/i.test(name) &&
   !/_(arn|ids?|names?|length|ttl|path|files?|source|types?|required|version|policy|enabled|count|days)$/i.test(name)
 
 const secretNameFindings = (text: string): string[] => {
@@ -496,12 +513,17 @@ const policyFindings = (text: string): string[] => {
 // Every string but those names and values is blanked, so a description that quotes them does not count.
 // shortcut: sse_algorithm = "aws:kms" with no key id uses the managed key too and is not read; nor are missing versioning,
 // access logging or a TLS-only bucket policy, which span resources; checkov covers those.
-const S3_WORDS = /^"(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets|acl|false|public-read|public-read-write|authenticated-read)"$/
+// The managed alias counts only as a key setting's value (kms_key_id, kms_master_key_id, kms_key_arn, encryption_key, the
+// name of a data aws_kms_alias): a policy that denies its use names it in a condition's values.
+const S3_WORDS = /^"(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets|acl|false|public-read|public-read-write|authenticated-read|[\w-]*(?:kms[\w-]*|key_id|key_arn|encryption_key)|name)"$/
+const KEY_SETTING = /(?:kms[\w-]*|key_id|key_arn|encryption_key|(?<![\w-])name)"?\s*[=:]\s*$/
 const storageFindings = (text: string): string[] => {
   const keys = eachString(text, quoted => (S3_WORDS.test(quoted) ? quoted : /[":]alias\/aws\/(?:s3|ebs)"$/.test(quoted) ? '"alias/aws/s3"' : '""'))
+  // Each alias read with the 100 characters before it, so the scan stays linear.
+  const isManaged = [...keys.matchAll(/"alias\/aws\/s3"/g)].some(({ index = 0 }) => KEY_SETTING.test(keys.slice(Math.max(0, index - 100), index)))
 
   return [
-    ...(/"alias\/aws\/s3"/.test(keys) ? ['uses the AWS-managed key alias/aws/s3 or alias/aws/ebs; use a customer-managed KMS key with rotation'] : []),
+    ...(isManaged ? ['uses the AWS-managed key alias/aws/s3 or alias/aws/ebs; use a customer-managed KMS key with rotation'] : []),
     ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*"?false\b/.test(keys)
       ? ['turns off an S3 public access block setting; keep all four true']
       : []),
@@ -624,6 +646,12 @@ const jsonFindings = (source: string): string[] => {
   }
 
   if (roots.flatMap(root => each(root.terraform)).flatMap(block => each(block.backend)).flatMap(backend => each(backend.s3)).some(body => /^us-gov-/.test(String(body.region ?? '')) && !isTrue(body.use_fips_endpoint))) {
+    found.push(NO_FIPS_BACKEND)
+  }
+
+  const remote = labelled('data').filter(([type]) => type === 'terraform_remote_state').flatMap(([, group]) => Object.values(group).flatMap(each))
+
+  if (remote.some(body => body.backend === 's3' && each(body.config).some(config => /^us-gov-/.test(String(config.region ?? '')) && !isTrue(config.use_fips_endpoint)))) {
     found.push(NO_FIPS_BACKEND)
   }
 
@@ -773,21 +801,48 @@ export const register: Register = on => {
 
     if (SHELL_TOOLS.includes(tool)) {
       const command = String(args.command ?? '')
-      const secret = writes(command)
-        ? secretIn(command) ?? (SECRET_NAMED.test(command) && BARE_SECRET.test(command) ? AWS_KEY : undefined)
+      const isWrite = writes(command)
+      // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
+      const plain = command.replace(/\\(?=\/)/g, '')
+      const secret = isWrite
+        ? secretIn(plain) ?? (SECRET_NAMED.test(command) && bareSecret(plain) ? AWS_KEY : undefined)
         : undefined
 
       if (secret !== undefined) {
         return { deny: `${$.plugin.name}: this command would write ${secret} into a file. Reference a secret store or the environment.` }
       }
 
-      // Terraform written from a shell (a heredoc, Set-Content main.tf) gets the Write rules on the command's text, as a warning.
-      if (!TF_WRITE.test(command)) {
+      // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a
+      // .tf file (a heredoc, Set-Content main.tf), and on each .tf file it names, read before and after it runs, for what the
+      // run added (sed -i on providers.tf). A file that did not change, as in grep ... iam.tf > hits.txt, adds nothing.
+      const named = isWrite ? [...command.matchAll(TF_FILE)] : []
+      const files = [...new Set(named.map(([file]) => file))].slice(0, 8)
+
+      if (files.length === 0) {
         return next(e)
       }
 
+      const read = (file: string) => $.fs.read(file).then(String, () => undefined)
+      const before = await Promise.all(files.map(read))
       const ran = await next(e)
-      const found = ran.deny === undefined ? lint('main.tf', [command]) : []
+
+      if (ran.deny !== undefined) {
+        return ran
+      }
+
+      const after = await Promise.all(files.map(read))
+      const found = [
+        ...new Set([
+          ...(writesTerraform(command) ? lint('main.tf', [command]) : []),
+          ...files.flatMap((file, i) => {
+            const was = before[i]
+            const now = after[i]
+            const old = new Set(was === undefined ? [] : lint(file, [was]))
+
+            return now === undefined ? [] : lint(file, [now]).filter(one => !old.has(one))
+          }),
+        ]),
+      ]
 
       if (found.length === 0) {
         return ran
