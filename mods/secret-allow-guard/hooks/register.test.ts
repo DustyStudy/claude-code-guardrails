@@ -10,6 +10,7 @@ const SLACK_APP = ['xapp', '1', 'A0'.repeat(8)].join('-')
 const SLACK_HOOK = `${['hooks', 'slack', 'com'].join('.')}/services/T${'A1'.repeat(4)}/B${'C2'.repeat(4)}/${'d3'.repeat(12)}`
 const AZURE = `Account${'Key'}=${'Ab1+'.repeat(21)}Ab==`
 const PGP = `-----BEGIN ${'PGP PRIVATE'} KEY BLOCK-----`
+const API_KEY_RULE = ['abcdef', '123456'].join('')
 
 const settings = (...allow: string[]) => JSON.stringify({ permissions: { allow } })
 
@@ -155,6 +156,130 @@ const RULES: readonly (readonly [string, boolean])[] = [
   ['Bash(curl https://api.example.com/login?token_type=bearer)', false],
   ['Bash(TOKEN_FILE=/run/secrets/token ./deploy)', false],
   [`Bash(TOKEN_FILE=${'hunter2'}pw ./deploy)`, true],
+  // Found by the prod-ready audit (Dec 8). A quoted name in a JSON body, a hashtable or a dict.
+  [`Bash(curl -X POST -d '{"username":"admin","password":"${'hunter2'}pw"}' https://api.example.com/login)`, true],
+  [`PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{'X-API-Key'='${API_KEY_RULE}'})`, true],
+  [`PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{ "X-API-Key" = "${API_KEY_RULE}" })`, true],
+  [`Bash(python -c "requests.post(u, json={'api_key': '${API_KEY_RULE}'})")`, true],
+  ['Bash(curl -d \'{"max_tokens":1024}\' https://api.example.com)', false],
+  ['Bash(curl -d \'{"password_file": "/run/secrets/x"}\' https://api.example.com)', false],
+  ['Bash(curl -d \'{"token_type":"bearer"}\' https://api.example.com)', false],
+  ['Bash(curl -d \'{"password":"$PW"}\' https://api.example.com)', false],
+  ['Bash(python -c "requests.post(u, headers={\'token\': access_token})")', false],
+  // A prefixed secret flag and a value after a space.
+  ["Bash(az vm create -n vm1 -g rg --image Ubuntu2204 --admin-username azureuser --admin-password 'Xq9!mR2vL5sN')", true],
+  [`Bash(./migrate --db-password ${'hunter2'}pw)`, true],
+  [`Bash(./oauth-setup --client-id abc --client-secret GOCSPX${API_KEY_RULE})`, true],
+  [`Bash(aws secretsmanager put-secret-value --secret-id prod/db --secret-string '${'hunter2'}pw')`, true],
+  ['Bash(ansible-playbook --ask-vault-password site.yml)', false],
+  ['Bash(ansible-playbook --ask-become-pass site.yml)', false],
+  ['Bash(mysql --skip-password mydatabase)', false],
+  ['Bash(aws ecr get-login-password --region us-east-1)', false],
+  ['Bash(aws sts get-session-token --duration-seconds 3600)', false],
+  ['Bash(gcloud auth print-access-token --quiet)', false],
+  ['Bash(docker build --secret id=npmrc,src=.npmrc .)', false],
+  ['Bash(./migrate --db-password $DB_PASSWORD)', false],
+  ['Bash(./migrate --db-password-file /run/secrets/db)', false],
+  // PowerShell's one-dash parameters and ConvertTo-SecureString -AsPlainText.
+  [`PowerShell(New-LocalUser -Name svc -Password (ConvertTo-SecureString '${'Hunter2'}pw!' -AsPlainText -Force))`, true],
+  [`PowerShell($p = ConvertTo-SecureString -String "${'Hunter2'}pw!" -AsPlainText -Force)`, true],
+  [`PowerShell(Publish-Module -Path ./M -NuGetApiKey oy2${'a1b2'.repeat(11)})`, true],
+  [`PowerShell(Connect-Thing -Token ${API_KEY_RULE})`, true],
+  ['PowerShell(New-LocalUser -Name svc -Password (Read-Host -AsSecureString))', false],
+  ['PowerShell(Connect-X -Token (Get-Secret -Name t -AsPlainText))', false],
+  ['PowerShell(Connect-X -Token $env:API_TOKEN)', false],
+  ['PowerShell(ConvertTo-SecureString $pw -AsPlainText -Force)', false],
+  ['PowerShell(ConvertTo-SecureString -String $env:PW -AsPlainText -Force)', false],
+  ['PowerShell(ConvertTo-SecureString "$env:PW" -AsPlainText -Force)', false],
+  ['PowerShell(Get-Process -Name svc-token-refresher)', false],
+  ['Bash(npm run get-token production)', false],
+  ['Bash(gh auth token -h github.com)', false],
+  // gh secret set's body.
+  [`Bash(gh secret set DEPLOY_KEY --body ${'hunter2'}pwXYZ)`, true],
+  [`Bash(gh secret set DEPLOY_KEY -b ${'hunter2'}pwXYZ)`, true],
+  [`Bash(gh secret set DEPLOY_KEY --body="${'hunter2'}pwXYZ")`, true],
+  ['Bash(gh secret set DEPLOY_KEY --body "$KEY")', false],
+  ['Bash(gh secret set DEPLOY_KEY --body-file key.txt)', false],
+  ['Bash(gh secret set DEPLOY_KEY < key.txt)', false],
+  ['Bash(gh secret set:*)', false],
+  ['Bash(gh secret list)', false],
+  // sqlcmd -P and mongo's -p.
+  [`Bash(sqlcmd -S db.example.com -U sa -P '${'Hunter2'}pw!' -Q "select 1")`, true],
+  [`Bash(mongosh mongodb.example.com -u admin -p ${'hunter2'}pw)`, true],
+  [`Bash(mongodump -u admin -p ${'hunter2'}pw --db app)`, true],
+  ['Bash(sqlcmd -S db -E -p)', false],
+  ['Bash(sqlcmd -S db -U sa -P $SQLPW)', false],
+  ['Bash(mongosh -u admin -p)', false],
+  ['Bash(mongosh -u admin -p:*)', false],
+  ['Bash(mongosh -u admin -p $MPW)', false],
+  ['Bash(mongosh --port 27017 -u admin)', false],
+  ['Bash(mongodump -u admin -p)', false],
+  // A digit at the end of the name.
+  [`Bash(OPENAI_API_KEY_2=${API_KEY_RULE} node run.js)`, true],
+  [`Bash(DB_PASSWORD2=${'hunter2'}pw ./migrate)`, true],
+  ['Bash(MAX_MCP_OUTPUT_TOKENS=100000 claude)', false],
+  ['Bash(OAUTH2_CLIENT_ID_V2=abcdef123456 ./run)', false],
+  // A bash $'...' literal.
+  [`Bash(PGPASSWORD=$'${'hunter2'}pw' psql -h db.example.com)`, true],
+  [`Bash(DB_PASSWORD=$'${'hunter2'}pw' ./migrate)`, true],
+  [`Bash(./deploy --token $'${API_KEY_RULE}')`, true],
+  [`Bash(sshpass -p $'${'hunter2'}' ssh root@203.0.113.7)`, true],
+  ['Bash(PGPASSWORD=$PW psql -h db.example.com)', false],
+  ['Bash(DB_PASSWORD=${PW} ./migrate)', false],
+  ['Bash(curl -u admin:$PW https://api.example.com)', false],
+  // An Authorization header with a raw key and no scheme.
+  [`Bash(curl -H "Authorization: lin_api_${'Ab3d'.repeat(10)}" https://api.linear.app/graphql)`, true],
+  ['Bash(curl -H "Authorization: Negotiate $TICKET" https://api.example.com)', false],
+  ['Bash(curl -H "Authorization: SCRAM-SHA-256 $CREDS" https://api.example.com)', false],
+  ['Bash(curl -H "Authorization: $LINEAR_KEY" https://api.linear.app/graphql)', false],
+  ['Bash(curl -H "Authorization: <your-api-key>" https://api.linear.app/graphql)', false],
+  ['Bash(curl -H "Authorization: token $(gh auth token)" https://api.github.com)', false],
+  // Found by the hostile review of the Dec 8 fixes. A JSON body inside a double-quoted string, bash and PowerShell escapes.
+  [`Bash(curl -X POST -d "{\\"username\\":\\"admin\\",\\"password\\":\\"${'hunter2'}pw\\"}" https://api.example.com/login)`, true],
+  [`PowerShell(Invoke-RestMethod -Uri https://api.example.com -Method Post -Body "{\`"password\`":\`"${'hunter2'}pw\`"}")`, true],
+  ['Bash(curl -d "{\\"password\\":\\"$PW\\"}" https://api.example.com)', false],
+  // A secret flag with =, --account-key and -StorageAccountKey, and Set-Secret -Secret.
+  [`Bash(aws secretsmanager put-secret-value --secret-id prod/db --secret-string=${'hunter2'}pw)`, true],
+  [`Bash(az storage blob list --account-name acct --container-name c --account-key ${'Ab1+'.repeat(21)}Ab==)`, true],
+  [`PowerShell(New-AzStorageContext -StorageAccountName acct -StorageAccountKey '${'Ab1+'.repeat(21)}Ab==')`, true],
+  [`PowerShell(Set-Secret -Name DbPw -Secret '${'Hunter2'}pw!')`, true],
+  ['Bash(az storage blob list --account-name acct --account-key $STORAGE_KEY)', false],
+  ['PowerShell(Set-Secret -Name DbPw -Secret $pw)', false],
+  ['PowerShell(Set-Secret -Name DbPw -Secret (Read-Host -AsSecureString))', false],
+  ['Bash(claude --max-tokens=100000)', false],
+  // A raw Authorization value in a hashtable, and unquoted before a flag.
+  [`PowerShell(Invoke-RestMethod -Uri https://api.linear.app/graphql -Headers @{Authorization='lin_api_${'Ab3d'.repeat(10)}'})`, true],
+  [`Bash(curl -H Authorization:lin_api_${'Ab3d'.repeat(10)} -X POST https://api.linear.app/graphql)`, true],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{Authorization="Bearer $token"})', false],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{Authorization=$auth})', false],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.github.com -Headers @{Authorization="token $(gh auth token)"})', false],
+  // ConvertTo-SecureString: ) ; | inside the literal, the -AsPlain prefix, and -String:'...'.
+  [`PowerShell(New-LocalUser -Name svc -Password (ConvertTo-SecureString 'Hu)n;t|er2pw!' -AsPlainText -Force))`, true],
+  [`PowerShell(New-LocalUser -Name svc -Password (ConvertTo-SecureString '${'Hunter2'}pw!' -AsPlain -Force))`, true],
+  [`PowerShell(ConvertTo-SecureString -String:'${'Hunter2'}pw!' -AsPlainText -Force)`, true],
+  ["PowerShell(ConvertTo-SecureString $enc -Key $k | Out-Null; Get-Secret 'mysecretname' -AsPlainText)", false],
+  // gh secret set -bVALUE and gh.exe.
+  [`Bash(gh secret set DEPLOY_KEY -b${'hunter2'}pwXYZ)`, true],
+  [`PowerShell(gh.exe secret set DEPLOY_KEY --body ${'hunter2'}pwXYZ)`, true],
+  ['Bash(gh secret set DEPLOY_KEY -b"$KEY")', false],
+  // bash $"..." and curl -u user:$'...'.
+  [`Bash(PGPASSWORD=$"${'hunter2'}pw" psql -h db.example.com)`, true],
+  [`Bash(curl -u admin:$'${'hunter2'}pw' https://api.example.com)`, true],
+  ['Bash(PGPASSWORD="$PW" psql -h db.example.com)', false],
+  // A container or image named mongo with docker's -p port mapping.
+  ['Bash(docker run --name mongo -d -p 27017:27017 mongo:7)', false],
+  ['Bash(docker run --name mongo-dev -p 27017:27017 -d mongo:7)', false],
+  ['Bash(docker run --network mongo -p 127.0.0.1:27017:27017 mongo:7)', false],
+  [`Bash(docker exec -it db mongosh -u admin -p ${'hunter2'}pw)`, true],
+  [`Bash(mongosh.exe -u admin -p ${'hunter2'}pw)`, true],
+  // A quoted name that names a secret, and prose after one dash.
+  ['Bash(aws stepfunctions start-execution --state-machine-arn arn:aws:states:us-east-1:123456789012:stateMachine:rot --input \'{"secret_id":"prod/db"}\')', false],
+  ['Bash(curl -d \'{"token_endpoint_auth_method":"client_secret_post"}\' https://auth.example.com/register)', false],
+  ['Bash(curl -d \'{"password_policy":"strict"}\' https://api.example.com)', false],
+  [`Bash(curl -d '{"client_secret":"${API_KEY_RULE}"}' https://auth.example.com/token)`, true],
+  ['Bash(git commit -m "add -password option to cli")', false],
+  ['Bash(git commit -m "support -token refresh in the client")', false],
+  [`Bash(./tool -password=${'hunter2'}pw)`, true],
 ]
 
 for (const [rule, isSecret] of RULES) {
@@ -191,7 +316,7 @@ test('flags a literal secret in settings env', async ($, on) => {
   const toast = await start($, on, {
     '/repo/.claude/settings.json': JSON.stringify({ env: { GITHUB_TOKEN: GITHUB, AWS_REGION: 'us-gov-west-1' } }),
   })
-  expect(toast.includes("/repo/.claude/settings.json: 1 entry looks like a literal secret (permission rules, env, or an MCP server's env, headers, args, url or command)")).toBe(true)
+  expect(toast.includes("/repo/.claude/settings.json: 1 entry looks like a literal secret (permission rules, env, hooks, the status line or helper commands, or an MCP server's env, headers, args, url or command)")).toBe(true)
 })
 
 test('flags a literal secret in settings MCP env and headers, and counts both', async ($, on) => {
@@ -261,6 +386,42 @@ test('passes ordinary env, non-string values and a plain MCP server', async ($, 
       }),
       '/repo/.mcp.json': JSON.stringify(plain),
       '/home/me/.claude.json': JSON.stringify({ ...plain, projects: { '/repo': plain } }),
+    }),
+  ).toBe('')
+})
+
+// Found by the prod-ready audit (Dec 8): hook, status line and helper commands were not read.
+const hook = (command: string) => ({ matcher: '', hooks: [{ type: 'command', command }] })
+
+for (const [name, config] of [
+  ['a Slack webhook in a Notification hook', { hooks: { Notification: [hook(`curl -s -d '{"text":"done"}' https://${SLACK_HOOK}`)] } }],
+  ['a bearer token in a Stop hook', { hooks: { Stop: [hook(`curl -H "${BEARER}" https://api.example.com/done`)] } }],
+  ['a key in an http hook header', { hooks: { Stop: [{ matcher: '', hooks: [{ type: 'http', url: 'https://hooks.example.com', headers: { 'X-API-Key': API_KEY } }] }] } }],
+  ['a key in apiKeyHelper', { apiKeyHelper: `echo ${OPENAI}` }],
+  ['a password in statusLine', { statusLine: { type: 'command', command: `PGPASSWORD=${'hunter2'}pw psql -c "select 1"` } }],
+  ['a key in otelHeadersHelper', { otelHeadersHelper: `echo X-API-Key=${API_KEY}` }],
+  ['a key in awsCredentialExport', { awsCredentialExport: `echo ${AWS}` }],
+] as const) {
+  test(`flags settings with ${name}`, async ($, on) => {
+    const toast = await start($, on, { '/repo/.claude/settings.json': JSON.stringify(config) })
+    expect(toast.includes('/repo/.claude/settings.json: 1 entry looks')).toBe(true)
+  })
+}
+
+test('passes ordinary hooks, status line and helpers, and timing settings', async ($, on) => {
+  expect(
+    await start($, on, {
+      '/repo/.claude/settings.json': JSON.stringify({
+        hooks: {
+          PreToolUse: [hook('"$CLAUDE_PROJECT_DIR"/.claude/hooks/check-token.sh'), hook('grep -q "token=" ./log.txt || true'), { matcher: 'Bash' }],
+          Stop: [hook('curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage'), 'x'],
+          Notification: 'bad',
+        },
+        statusLine: { type: 'command', command: '~/.claude/statusline.sh' },
+        apiKeyHelper: '~/bin/get-api-key.sh',
+        awsAuthRefresh: 'aws sso login --profile dev',
+        env: { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: '3600000', API_KEY_TIMEOUT: '1200000' },
+      }),
     }),
   ).toBe('')
 })
@@ -338,6 +499,10 @@ const SERVERS: readonly (readonly [string, Record<string, unknown>, number])[] =
   ['a placeholder bearer token', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer <your-token>' } }, 0],
   ['a bearer token that only starts like a placeholder', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: `Bearer <${API_KEY}` } }, 1],
   ['a bearer token after a placeholder', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: `Bearer <x>${API_KEY}` } }, 1],
+  // Found by the prod-ready audit (Dec 8): a raw key as the whole Authorization value.
+  ['a raw key as Authorization', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: `lin_api_${'Ab3d'.repeat(10)}` } }, 1],
+  ['a raw key in ANTHROPIC_CUSTOM_HEADERS', { command: 'npx', env: { ANTHROPIC_CUSTOM_HEADERS: `Authorization: ${'Ab3d'.repeat(10)}` } }, 1],
+  ['a variable, a placeholder and a lone scheme as Authorization', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: '${LINEAR_KEY}', 'X-A': 'Authorization: <your-token>', 'X-B': 'Authorization: Bearer', 'X-C': 'Authorization: Negotiate ${TICKET}' } }, 0],
   // Kept: nothing tells a word from a passphrase.
   ['a word after --token', { command: 'npx', args: ['server', '--token', 'enabled-mode'] }, 1],
 ]
@@ -386,7 +551,7 @@ test('never shows a secret from any place it reads, well-formed or not', async (
 })
 
 // Each took seconds, or never ended, while a run before a later literal was unbounded.
-for (const fragment of ['docker login ', 'a', '-', 'sshpass ', 'mysql ', 'redis-cli ', 'eyJ-', 'token_a']) {
+for (const fragment of ['docker login ', 'a', '-', 'sshpass ', 'mysql ', 'redis-cli ', 'eyJ-', 'token_a', 'token_1', ' -token', '"password"', 'gh secret set ', 'mongosh ', 'sqlcmd ', 'ConvertTo-SecureString ', 'Authorization: $', "$'"]) {
   test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start`, async ($, on) => {
     const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
     const began = Date.now()
