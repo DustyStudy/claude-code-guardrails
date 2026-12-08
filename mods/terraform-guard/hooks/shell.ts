@@ -887,15 +887,16 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
   return commands
 }
 
-// A program that runs the one after it: a wrapper, or a container's exec or run (docker exec box prog, kubectl exec pod -- prog).
-// exec, run or debug may stand after the program's own options and their values (kubectl --context c -n ns exec, docker --host h
+// A program that runs the one after it: a wrapper, or a container's exec or run (docker exec box prog, kubectl exec pod -- prog,
+// oc rsh pod prog).
+// exec, run, debug or rsh may stand after the program's own options and their values (kubectl --context c -n ns exec, docker --host h
 // container exec): words are read up to the first that is not an option, a word after one (its value, or not) or a group.
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose)(\.exe)?$/i
 const containerRuns = (words: readonly string[]) => {
   let isAfterOption = false
 
   for (const word of words.slice(1)) {
-    if (/^(exec|run|debug)$/i.test(word)) {
+    if (/^(exec|run|debug|rsh)$/i.test(word)) {
       return true
     }
 
@@ -910,7 +911,7 @@ const containerRuns = (words: readonly string[]) => {
 }
 const runsAnother = (words: readonly string[]) =>
   WRAPPER_NAME.test(words[0] ?? '') ||
-  (CONTAINER.test(words[0] ?? '') && (words.slice(1, 6).some(word => /^(exec|run|debug)$/i.test(word)) || containerRuns(words)))
+  (CONTAINER.test(words[0] ?? '') && (words.slice(1, 6).some(word => /^(exec|run|debug|rsh)$/i.test(word)) || containerRuns(words)))
 // PowerShell calls that take a string as code: [scriptblock]::Create('...'), [scriptblock]::Create.Invoke('...'),
 // $ExecutionContext.InvokeCommand.NewScriptBlock('...').
 const EVALUATES = /(\]::create|\.newscriptblock|\.invokescript|\.addscript)(?!\w)/i
@@ -1410,9 +1411,22 @@ export const unreadable = (source: string): string | undefined => {
  */
 // What invocations reads of each call, worked out once per call rather than once per program a guard asks about: on a 64 KB
 // line of thousands of words, the latter is the bulk of a guard's time.
-const callFacts = new WeakMap<string[], { names: string[]; isContainer: boolean; isRunner: boolean; distinct: Map<string, number[]> }>()
-// More places than this where a wrapper's or container's call names the program asked for, and the rest are not read: it bounds the work.
-const MOST_PLACES = 16
+type Facts = {
+  names: string[]
+  isContainer: boolean
+  isRunner: boolean
+  distinct: Map<string, number[]>
+  // The first word the shell fills in, and Start-Process's first -ArgumentList: -1 if none.
+  unreadAt: number
+  listAt: number
+  // Words read past each question's first place, and their sum over every question asked of the call.
+  read: Map<string, number>
+  extra: number
+}
+const callFacts = new WeakMap<string[], Facts>()
+// Words a call's places past the first may hand on, summed over every program a guard asks about (dozens), as a multiple of the
+// call's length: past it the rest are not read. Each place hands on the words after it, so a budget of places would not bound the work.
+const MOST_REREADS = 2
 const factsOf = (placed: string[]) => {
   let facts = callFacts.get(placed)
 
@@ -1423,7 +1437,16 @@ const factsOf = (placed: string[]) => {
     const distinct = new Map<string, number[]>()
 
     names.forEach((name, i) => i > 0 && (distinct.has(name) ? distinct.get(name)?.push(i) : distinct.set(name, [i])))
-    facts = { names, isContainer: CONTAINER.test(names[0] ?? ''), isRunner: runsAnother(names), distinct }
+    facts = {
+      names,
+      isContainer: CONTAINER.test(names[0] ?? ''),
+      isRunner: runsAnother(names),
+      distinct,
+      unreadAt: placed.findIndex(word => word.includes('\0')),
+      listAt: /^(start-process|saps|start)(\.exe)?$/i.test(names[0] ?? '') ? names.findIndex((name, i) => i > 0 && /^-a\w*(:|$)/i.test(name)) : -1,
+      read: new Map(),
+      extra: 0,
+    }
     callFacts.set(placed, facts)
   }
 
@@ -1432,7 +1455,6 @@ const factsOf = (placed: string[]) => {
 
 export const invocations = (source: string, binary: RegExp, inPlace = false): string[][] => {
   const found: string[][] = []
-  const isUnread = (word: string) => word.includes('\0')
 
   // A g or y pattern's test moves its lastIndex, so the same name would match one time and not the next.
   if (binary.global || binary.sticky) {
@@ -1445,7 +1467,8 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
       continue
     }
 
-    const { names, isContainer, isRunner, distinct } = factsOf(placed)
+    const facts = factsOf(placed)
+    const { names, isContainer, isRunner, distinct, unreadAt } = facts
     // The program a wrapper runs, and the wrapper's own call when it is the binary asked for (uv add x, poetry add x).
     // A container's image may carry a tag or digest (hashicorp/terraform:1.9). Every place the program is named is read, as the
     // first can be an option's value (kubectl --context terraform exec p -- terraform destroy, ssh -l terraform plan terraform destroy).
@@ -1453,12 +1476,19 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
       ? [...distinct].filter(([name]) => binary.test(name) || (isContainer && binary.test(name.replace(/[:@][\w.:-]*$/, '')))).flatMap(([, at]) => at)
       : []
 
-    const isTooMany = runAts.length > MOST_PLACES
+    // The same question asked again (the same line in a later call of the tool) counts once, so the answer does not change.
+    const asked = `${inPlace}/${binary.flags}/${binary.source}`
+    const words = runAts.slice(1).reduce((sum, at) => sum + names.length - at, 0)
+    const extra = facts.extra - (facts.read.get(asked) ?? 0) + words
+    const isTooMany = extra > MOST_REREADS * names.length + 64
 
     // Past that, the first place is read and a call whose words are all the shell's stands for the rest: denied unread, so the
     // work stays linear.
     if (isTooMany) {
       found.push([DYNAMIC])
+    } else if (words > 0) {
+      facts.extra = extra
+      facts.read.set(asked, words)
     }
 
     const ats = new Set([binary.test(names[0] ?? '') ? 0 : -1, ...(isTooMany ? runAts.slice(0, 1) : runAts)])
@@ -1470,16 +1500,15 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
 
       // Start-Process's -ArgumentList may stand before the program (Start-Process -ArgumentList 'destroy' -FilePath terraform).
       // Its value next or after a colon (-ArgumentList:'destroy').
-      const listAt = /^(start-process|saps|start)(\.exe)?$/i.test(names[0] ?? '') ? names.findIndex((name, i) => i > 0 && i < at && /^-a\w*(:|$)/i.test(name)) : -1
+      const listAt = facts.listAt < at ? facts.listAt : -1
       const listWord = (inPlace ? placed : names)[listAt] ?? ''
       const listed = listAt < 0 ? [] : [listWord.includes(':') ? listWord.slice(listWord.indexOf(':') + 1) : ((inPlace ? placed : names)[listAt + 1] ?? '')]
       const rest = [...(inPlace ? placed.slice(at + 1) : names.slice(at + 1).filter((_, i) => placed[at + 1 + i] !== DYNAMIC)), ...listed]
       const args = at > 0 ? rest.flatMap(word => word.split(/[\s,]+/)).filter(Boolean) : rest
-
       // A container's own options (docker run -v $(pwd):/w img prog) add no words to the program.
-      const before = isContainer ? [] : inPlace ? placed.slice(0, at) : placed
+      const isAfterUnread = !isContainer && unreadAt >= 0 && (!inPlace || unreadAt < at)
 
-      found.push(before.some(isUnread) ? [...args, DYNAMIC] : args)
+      found.push(isAfterUnread ? [...args, DYNAMIC] : args)
     }
   }
 
