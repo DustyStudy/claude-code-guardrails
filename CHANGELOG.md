@@ -3,6 +3,8 @@
 ## Unreleased
 
 - repo: RELEASE_CHECKLIST.md marks v0.11.0 released.
+- secret-read-guard (tests): the 64 KB timing test runs each command and tool as
+  its own test, so 32 calls no longer share the engine's 5 s limit on CI.
 
 ## 0.11.0 (2026-12-08)
 

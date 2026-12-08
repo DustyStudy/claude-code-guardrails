@@ -2227,37 +2227,38 @@ for (const [call, isAllowed] of [
   })
 }
 
-test('AUDIT 64 KB of flags, quotes and short names is read in under a second', async ($, on) => {
-  world(on)
-  on('tool.call', { tool: ['PowerShell', 'Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+// One test per command and tool: together the 32 calls came close to the engine's 5 s limit for a test on CI.
+for (const command of [
+  `set ${'-a '.repeat(21_000)}`,
+  `curl ${'-vvvvvvvv'.repeat(7_000)}X $GITHUB_TOKEN`,
+  `env ${'-i '.repeat(21_000)}`,
+  `${' '.repeat(30_000)}"set"${' '.repeat(30_000)}`,
+  `cat ${'A~1/'.repeat(16_000)}`,
+  `${'"set";'.repeat(10_000)}`,
+  // Each cd, env -C and pwsh -wd is a folder the command is read in again.
+  'cd a; pwsh -wd b '.repeat(3_700),
+  'pwsh -wd a -c "b" '.repeat(3_500),
+  'pwsh -wd a pwsh -c "x < y" '.repeat(2_400),
+  'pwsh -wd a '.repeat(5_800),
+  'env -C a '.repeat(7_000),
+  'env -C a cat b; '.repeat(4_000),
+  'git grep '.repeat(6_500),
+  '{ "env" }'.repeat(7_000),
+  'ps -u e '.repeat(8_000),
+  `if ${' '.repeat(60_000)}(`,
+]) {
+  for (const tool of ['Bash', 'PowerShell'] as const) {
+    test(`AUDIT 64 KB of flags, quotes and short names is read in under a second, ${tool}: ${short(command)}`, async ($, on) => {
+      world(on)
+      on('tool.call', { tool: ['PowerShell', 'Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  for (const command of [
-    `set ${'-a '.repeat(21_000)}`,
-    `curl ${'-vvvvvvvv'.repeat(7_000)}X $GITHUB_TOKEN`,
-    `env ${'-i '.repeat(21_000)}`,
-    `${' '.repeat(30_000)}"set"${' '.repeat(30_000)}`,
-    `cat ${'A~1/'.repeat(16_000)}`,
-    `${'"set";'.repeat(10_000)}`,
-    // Each cd, env -C and pwsh -wd is a folder the command is read in again.
-    'cd a; pwsh -wd b '.repeat(3_700),
-    'pwsh -wd a -c "b" '.repeat(3_500),
-    'pwsh -wd a pwsh -c "x < y" '.repeat(2_400),
-    'pwsh -wd a '.repeat(5_800),
-    'env -C a '.repeat(7_000),
-    'env -C a cat b; '.repeat(4_000),
-    'git grep '.repeat(6_500),
-    '{ "env" }'.repeat(7_000),
-    'ps -u e '.repeat(8_000),
-    `if ${' '.repeat(60_000)}(`,
-  ]) {
-    for (const tool of ['Bash', 'PowerShell'] as const) {
       const started = Date.now()
 
       await $.tool.call({ tool, command })
       expect(Date.now() - started).toBeLessThan(1000)
-    }
+    })
   }
-})
+}
 
 // Dec 8 Codex review: a lone quoted word is dropped only from PowerShell's own statements. In a script PowerShell hands to
 // bash, 'env' on a line of its own is a program bash runs.
