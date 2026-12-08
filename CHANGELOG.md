@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- repo: RELEASE_CHECKLIST.md marks v0.11.0 released.
+
 ## 0.11.0 (2026-12-08)
 
 Fixes and new denies from the Dec 8 audit and two review rounds. Mods:
