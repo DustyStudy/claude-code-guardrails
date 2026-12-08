@@ -164,6 +164,16 @@ are most likely to notice are the first three lines below.
   (no shell, no DEP0190 warning, never a different `claude` from PATH) and
   retries a mod once when the engine reports "the file did not load"; a real
   test failure is still fatal.
+- Shared parser (from the Codex review): `docker`, `kubectl` and the other
+  container runners are followed to `exec`/`run`/`debug` past any number of
+  global options, and a long quoted assignment is split in linear time.
+- secret-read-guard (from the Codex review): a lone quoted word inside a script
+  handed to bash is read as a program, and a wildcard in a folder that exists
+  but cannot be listed is denied.
+- tf-lint (from the Codex review): an Edit of a file that exists but cannot be
+  read is denied, and a 40-character key with slashes counts as a path only
+  when it is a whole path word.
+- repo: `test-all.mjs` retries only a run that reported no test results.
 - repo: Claude Code dev dependency 2.1.328 to 2.1.332 (Dependabot #95).
 - repo: RELEASE_CHECKLIST.md marks v0.10.2 released.
 - README: the install snippets pin v0.10.2 (they pinned v0.7.0). The managed
