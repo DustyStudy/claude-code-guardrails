@@ -1544,6 +1544,15 @@ const readParts = (command: string) => {
     appended,
   }
 }
+// Only PowerShell's own lone strings are dropped: one inside a quoted run is text handed on, often a script bash runs
+// (bash -c with a line that is only a quoted program name).
+const dropLoneStrings = (command: string) => {
+  const starts = new Set([...command.matchAll(QUOTED)].map(({ index }) => index))
+
+  return command.replace(LONE_STRING, (lone: string, before: string, blank: string, _quote: string, at: number) =>
+    starts.has(at + before.length + blank.length) ? before + blank : lone,
+  )
+}
 // Every environment variable printed: env, printenv, gci env:, os.environ.
 const DUMPS = new Map<string, boolean>()
 const dumpsAll = (command: string, tool: string) =>
@@ -1554,7 +1563,7 @@ const dumpsAll = (command: string, tool: string) =>
     // `ssh host (f)`).
     const statements =
       tool === 'PowerShell' && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' ')))
-        ? statementsOf(command.replace(LONE_STRING, '$1$2'))
+        ? statementsOf(dropLoneStrings(command))
         : statementsOf(command)
 
     return (
@@ -1857,21 +1866,26 @@ export const register: Register = on => {
     if (found === undefined && world.asked.size > MAX_LISTED) {
       found = 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.'
     } else if (found === undefined && world.asked.size > 0) {
-      // A folder that is not there, or cannot be listed, holds nothing to this check: the wildcard is judged by its text alone, as before.
+      // A folder that is not there holds nothing to this check: the wildcard is judged by its text alone, as before. One that is
+      // there but cannot be listed (or cannot be told apart) is unchecked, so the call is denied.
       // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name), its names matched in lower case.
-      // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
+      // The calls are written whole, $.fs.list( and $.fs.exists(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
+        const path = dir === norm(cwd) ? cwd : written
+
         try {
-          return (await $.fs.list(dir === norm(cwd) ? cwd : written)).map(entry => entry.name.toLowerCase())
+          return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
         } catch {
-          return []
+          return (await $.fs.exists(path).catch(() => true)) ? undefined : []
         }
       }
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
 
-      found = [...files.values()].some(names => names.length > MAX_ENTRIES)
-        ? 'it names a wildcard in a folder with more files than are checked for a credential file. Name the files instead.'
-        : denial(e.tool, written, { ...world, files, globs: new Map() })
+      found = [...files.values()].some(names => names === undefined)
+        ? 'it names a wildcard in a folder that could not be listed to check for a credential file. Name the files instead.'
+        : [...files.values()].some(names => names!.length > MAX_ENTRIES)
+          ? 'it names a wildcard in a folder with more files than are checked for a credential file. Name the files instead.'
+          : denial(e.tool, written, { ...world, files: files as Map<string, string[]>, globs: new Map() })
     }
 
     return found === undefined ? next(e) : { deny: `${$.plugin.name}: ${found}` }

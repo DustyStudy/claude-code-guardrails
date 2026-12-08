@@ -3,9 +3,11 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const ENV = { USERPROFILE: 'C:\\Users\\me' }
 
-const world = (on: On, env: Record<string, string> = ENV) => {
+const world = (on: On, env: Record<string, string> = ENV, exists = false) => {
   mock.env(on, env)
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  // No folder of the made-up project is on disk: one that cannot be listed is missing, not unreadable.
+  on('fs.exists', () => ({ value: exists }))
 }
 
 // Shell commands that would print a credential, run in the project C:\repos\app.
@@ -2249,3 +2251,48 @@ test('AUDIT 64 KB of flags, quotes and short names is read in under a second', a
     }
   }
 })
+
+// Dec 8 Codex review: a lone quoted word is dropped only from PowerShell's own statements. In a script PowerShell hands to
+// bash, 'env' on a line of its own is a program bash runs.
+for (const [command, isAllowed] of [
+  ["bash -c \"echo hi\n'env'\necho done\"", false],
+  ["bash -c 'echo hi\n\"printenv\"\necho done'", false],
+  ["wsl bash -c \"echo hi\n'env'\necho done\"", false],
+  ['Write-Host "done"\n"set"\nWrite-Host "more"', true],
+] as const) {
+  test(`CODEX PowerShell ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(command)}`, async ($, on) => {
+    world(on)
+    let hasRun = false
+
+    on('tool.call', { tool: ['PowerShell'] }, () => {
+      hasRun = true
+
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+    await $.tool.call({ tool: 'PowerShell', command })
+    expect(hasRun).toBe(isAllowed)
+  })
+}
+
+// Dec 8 Codex review: a folder that is there but cannot be listed leaves the wildcard unchecked, so the call is denied.
+// A folder that is not there still holds nothing.
+for (const [command, exists, isAllowed] of [
+  ['cat deploy/s*', true, false],
+  ['cat deploy/s*', false, true],
+] as const) {
+  test(`CODEX with the folder ${exists ? 'unreadable' : 'missing'}, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    world(on, ENV, exists)
+    on('fs.list', () => {
+      throw new Error(exists ? 'EACCES' : 'ENOENT')
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    await $.tool.call({ tool: 'Bash', command } as never)
+    expect(hasRun).toBe(isAllowed)
+  })
+}
