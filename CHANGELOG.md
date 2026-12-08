@@ -2,7 +2,171 @@
 
 ## Unreleased
 
-- README: the install snippets pin v0.10.2 (they pinned v0.7.0).
+Fixes and new denies from the Dec 8 audit and two review rounds. Mods:
+aws-guard 0.9.0, secret-allow-guard 0.7.0, secret-read-guard 0.7.0,
+supply-chain-guard 0.6.0, terraform-guard 0.7.0, tf-lint 0.11.0. Each guard
+now denies more, so a command that ran before can be denied; the ones you
+are most likely to notice are the first three lines below.
+
+- Shared parser (aws-guard, secret-read-guard, supply-chain-guard,
+  terraform-guard): `docker exec`, `docker run`, `docker compose run` and
+  `kubectl exec` (also podman, nerdctl, oc) are read like `sudo`, so
+  `docker exec app npm install x` and `docker run hashicorp/terraform
+  destroy -auto-approve` are denied; a plain `docker run img` with no guarded
+  program runs. Also followed as wrappers: csh, tcsh, ash, mksh, yash and
+  posh, gtimeout and the other Homebrew `g` tools, run0, zsh's `nocorrect`,
+  `noglob` and `repeat`, cross-env, env-cmd, pkgx, hyperfine, watchexec,
+  prlimit, setpriv, nu, and the credential runners saml2aws, aws-okta,
+  awsume, assume, granted, chamber, infisical, dotenvx, teller, sops, nix,
+  devbox, aws-sso, aws2-wrap, aws-runas, envconsul and summon. A wrapper's
+  script glued to a short option (`env -S'...'`, `su -c'...'`) is read.
+- Shared parser: it follows names the command sets itself: a variable set to
+  command text (`F=-auto-approve; terraform destroy $F`, `c='npm install
+  x'; eval "$c"`), arrays, `set --`, `${F:-}`, a hashtable handed on by a
+  splat (`Stop-EC2Instance @p`), an alias or function (`n() { npm "$@"; };
+  n install x`), and a program found by `Get-Command` (`& (Get-Command
+  terraform).Source destroy`). A word is split on an expansion glued inside
+  it (`terraform${IFS[0]}destroy`).
+- Shared parser: bash 5.3's `${ cmd; }` and `${| cmd; }`, backtick
+  substitutions across lines, `X+=v` and `a[i]=v` before the program, `<&n`
+  redirections, unquoted `$IFS`, a `#` glued to `}`, `{`, `)` or a CR, and a
+  heredoc opened inside arithmetic are read; PowerShell Unicode quotes and
+  dashes, here-strings, `[scriptblock]::Create`, `-ArgumentList` before
+  `-FilePath` and a splat are read; cmd's `%V%` and `!V!` count as a fill.
+  A function-name pattern no longer takes seconds on a long line of dots.
+- terraform-guard: denies a `TF_CLI_ARGS` value built in pieces (`+=`, `[0]=`,
+  PowerShell `+`, `[char]`, `-replace`, `-join`) or written by `printf -v`,
+  `read` or a nameref, and `eval "$N=..."` under `set -a`, on a command with
+  an apply or destroy. `TG_ALL` and `TG_GRAPH` count as terragrunt's
+  `--all` and `--graph` on a destroy; `--all=true`, `run-all`, `graph`,
+  `destroy-all` and `stack run` behind flags are found.
+- terraform-guard: reads terraform run in a container (`docker`, podman,
+  nerdctl, finch, devcontainer of the terraform, OpenTofu or Terragrunt image
+  also with a `$VAR` tag, `--entrypoint terraform`, a compose service,
+  `docker exec`, `kubectl exec`, and a `sh -c` line inside), and terraform
+  run from awk's `system()`, at, batch, crontab, schtasks or a scheduled
+  task, git (`-c core.editor=`, an alias, `rebase --exec`, `submodule
+  foreach`), GNU sed's `e`, tar's checkpoint action, .NET `Process.Start`,
+  WMI and `[scriptblock]::Create`. Strings joined where they stand
+  (`'terra' + 'form'`) are read joined. Versioned binary names
+  (`terraform_1.9.8`, `tofu1.8`) and a terraform copied or linked under
+  another name in the same command are matched. `& (Get-Command terraform)
+  destroy -auto-approve` is denied. Long runs of repeated function and alias
+  definitions no longer take seconds.
+- aws-guard: denies the bare `aws configure` wizard (static keys from piped
+  or heredoc stdin written to disk); `list`, `sso`, `get` and the other
+  subcommands run.
+- aws-guard: denies aws CLI calls started from code an interpreter runs
+  (python, node, deno, bun, ruby, perl, php, awk, Rscript, lua and others:
+  subprocess, `os.system`, `execSync`, awscli's clidriver, runpy), from
+  .NET `Process` in PowerShell, and inside SSM Run Command, Session Manager
+  and ECS Exec commands, AWS Tools cmdlets sent there included. A
+  `--dry-run` or `help` inside code does not allow the call. AWS .NET SDK
+  calls typed into the PowerShell tool are read whatever form the type name
+  takes. An abbreviated `--no-dry-run` (`--no-d`) cancels a trusted
+  `--dry-run`.
+- aws-guard: new denies: public S3 object ACLs (`s3 cp`, `sync`, `mv`,
+  `s3api put-object`, `put-object-acl`, `copy-object`, `create-bucket`,
+  `create-multipart-upload`, and the matching cmdlets; an ACL value the
+  shell fills in too); sharing EBS snapshots, AMIs and RDS, DocumentDB or
+  Neptune snapshots with `all`; DocumentDB, DocumentDB Elastic, Neptune and
+  Neptune Analytics database, graph and snapshot deletes; deleting log
+  subscription and metric filters; archiving GuardDuty findings
+  (`archive-findings`, `Backup-GDFinding`); suppressing or archiving
+  Security Hub findings; and Security Hub automation rules that suppress.
+  Cmdlet names were checked against the AWS Tools reference.
+- supply-chain-guard: a download piped or substituted into a shell or
+  interpreter is denied (`curl x | sh`, `irm x | iex`, `bash <(curl x)`,
+  `iex (irm x)`, across lines, `|&`, groups, `sudo -u`, fish, cmd, php,
+  `[scriptblock]::Create`, WebClient, xh and httpie). `curl | jq` and
+  `VAR=$(curl ...)` still run.
+- supply-chain-guard: `cargo install` needs `--locked` and an exact version,
+  or `--git` with a full `--rev`; `cargo add` needs `crate@=x.y.z`;
+  `cargo binstall` needs an exact version. A remote registry or index is
+  denied even with an exact version on a runner (npx, `npm exec`, dlx,
+  bunx, uvx, pipx run, pixi exec, also before the verb and in
+  `npm_config_registry`, `UV_INDEX_URL`, `PIP_INDEX_URL` and similar) and on
+  cargo, gem, bundler, dotnet, dnx and nuget installs.
+- supply-chain-guard: new install checks for pipenv, pdm (also `self add`),
+  rye, pixi (global too), deno (`add`, `run`, `eval`, the implicit `deno
+  npm:x`), bundler, `gem exec`, `yarn plugin import`, volta, Install-Module
+  and its siblings (`isres`, `Update-Module`, `Install-Package`),
+  `dotnet add package`, `dotnet tool install` and `exec`, `dnx` and `nuget
+  install`. Each needs an exact version.
+- supply-chain-guard: npm quirks are read: options before the verb (`npm
+  --package-lock false install`), abbreviations (`--shrinkw=false`, `--y`),
+  the `shrinkwrap` alias for package-lock, camelCase verbs (`npm
+  installTest`), the last of `--no` and `--yes` winning, `npm exec
+  --no-install` (only npx reads that), and a verb or tool word with a shell
+  expansion in it (`npm i${X:-} evil`, `"$@"`). npm, npx, pnpm and yarn
+  entry scripts run through node, bun or deno are read as those tools.
+- supply-chain-guard: `npm run build:$ENV`, `pnpm exec ./bin/$TOOL`, `pnpm
+  --filter @web ...`, `nuget install -OutputDirectory x packages.config`,
+  pinned `jsr:` subpaths, exact Go toolchain bumps (`go@1.22.0`, release
+  candidates) and text that mentions `shrinkwrap = false` run.
+- secret-read-guard: denies more calls that print a stored or new credential:
+  `az keyvault secret show`, az key and connection-string listings,
+  `gcloud secrets versions access`, `kubectl create token`, `vault login`,
+  `security find-generic-password -w`, `Get-Secret -AsPlainText`, `bw get`,
+  `pass show`, `doppler secrets`, `gpg -d` to stdout, `heroku config`, and
+  the aws redshift, `ec2 get-password-data`, lightsail, `iam
+  create-access-key` and apigateway `--include-values` calls. A credential
+  variable used by `curl -v`, `wget -d`, `http -v` or under `set -x` is
+  denied.
+- secret-read-guard: guards more credential files (cargo, Databricks,
+  s3cmd, boto, Pulumi, RubyGems, rclone, wrangler, hub, glab, Gradle, Maven,
+  .NET user secrets) and shell and REPL history. It follows more readers and
+  copiers (`yq`, `zip`, `7z a`, `git grep`, `fast-export`, `xargs -a`, `fd
+  -x`, `${C:\path}`), uploads (`gsutil`, `gcloud storage`, `az storage`,
+  `azcopy`, `rclone`, `s5cmd`, httpie) and whole-environment dumps (`env -u
+  X`, `docker exec ... env`, `ssh host env`, `ps e`, `wmic environment`). It
+  reads a script a shell is handed for an input redirection, 8.3 short names,
+  and `env -C`, `sudo -D` and `pwsh -WorkingDirectory`. MCP tools,
+  `ReadMcpResourceTool` and SendUserFile handed a credential path are
+  checked; open-in-editor and reveal tools run.
+- secret-read-guard: no longer denies `${NAME:+text}`, PowerShell presence
+  checks such as `if ($env:TOKEN) { "set" }`, source files named like
+  `app.env.ts`, `git diff dev~1`, or `docker volume create env`. Chdir-heavy
+  64 KB inputs run in under 400 ms.
+- secret-allow-guard: warns of a secret under a quoted name (`"password":
+  "..."` in a JSON body, a PowerShell hashtable, a Python dict), after a
+  prefixed flag (`--admin-password`, `--client-secret`, `--account-key`,
+  `-Password`, `Set-Secret -Secret`) with the value after a space, `=` or
+  `:`, as a raw Authorization value, in `gh secret set --body`, `sqlcmd -P`,
+  `mongo -p`, `ConvertTo-SecureString '<literal>' -AsPlainText`, a `$'...'`
+  literal, and a numbered name (`API_KEY_2`). It also scans hook commands,
+  the status line and the `apiKeyHelper`, `otelHeadersHelper`,
+  `awsAuthRefresh` and `awsCredentialExport` helpers. It no longer flags
+  `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` or other names ending `_ms`, `_ttl`,
+  `_secs`, `_seconds` or `_timeout`, `docker run -p 27017:27017 mongo`, or a
+  quoted name ending `_id`, `_name`, `_method` or `_url`.
+- tf-lint: an Edit that fills in a secret value next to a name already in
+  the file is denied (the file is read with the edit applied). A shell write
+  that names the secret access key, `~/.aws/credentials` or `~/.aws/config`
+  and carries a bare 40-character secret is denied, also with a sed-escaped
+  `/`. Keys in `git commit` and `git tag` messages, in any `gh` command, and
+  in text piped to `cp /dev/stdin` are denied. Every Edit now reads its file
+  once before it runs.
+- tf-lint: Terraform written from a shell gets the same warnings as a Write
+  (heredoc, redirect, `tee`, `Set-Content`, `WriteAllText`), and each named
+  Terraform file is read before and after `sed -i` or `perl -pi` for what it
+  added.
+- tf-lint: new warnings for the AWS-managed `alias/aws/s3` and `alias/aws/ebs`
+  keys, an S3 public access block setting turned off, a public canned bucket
+  ACL, and a GovCloud S3 backend or `terraform_remote_state` without
+  `use_fips_endpoint = true`. No longer warns on a network ACL rule that
+  denies SSH or RDP, an egress list in attribute syntax, or `enable_key_rotation
+  = "true"`. List-form `.tf.json` resources are read, and `*_pass`, `*-pass`
+  and `*passwd` names count as secrets.
+- repo: `scripts/test-all.mjs` runs the pinned Claude Code binary directly
+  (no shell, no DEP0190 warning, never a different `claude` from PATH) and
+  retries a mod once when the engine reports "the file did not load"; a real
+  test failure is still fatal.
+- repo: Claude Code dev dependency 2.1.328 to 2.1.332 (Dependabot #95).
+- repo: RELEASE_CHECKLIST.md marks v0.10.2 released.
+- README: the install snippets pin v0.10.2 (they pinned v0.7.0). The managed
+  baseline now says supply-chain-guard is left out on purpose. "Still open" is
+  rewritten for this release.
 
 ## 0.10.2 (2026-12-01)
 

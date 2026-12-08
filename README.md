@@ -41,17 +41,17 @@ Terraform as it is edited.
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
 
-**terraform-guard** — Denies `terraform apply`/`destroy` with `-auto-approve`, and `apply` without a saved plan file. Covers `tofu` and `terragrunt`.
+**terraform-guard** — Denies `terraform apply`/`destroy` with `-auto-approve`, and `apply` without a saved plan file. Covers `tofu` and `terragrunt`, and terraform run in a container (`docker run hashicorp/terraform`, `docker exec`, `kubectl exec`), through git, `at`, `crontab`, a scheduled task or `awk`'s `system()`, or from a copy or link made in the same command.
 
-**aws-guard** — Denies AWS CLI and AWS Tools for PowerShell calls that turn off logging or detection (CloudTrail, GuardDuty, Config, Security Hub, log groups, flow logs), open S3 to the public, change IAM access or identities (including SSH public keys, signing certificates, IAM Identity Center permission sets, assignments and directory users and groups, and IAM Roles Anywhere trust anchors and profiles), write static access keys to disk (`aws configure set aws_secret_access_key`, `aws configure import`, `Set-AWSCredential -StoreAs` with keys), change Organizations, weaken or destroy KMS keys, or destroy data (buckets, databases, tables, instances, backups, hosted zones), and hands the command to the user to run.
+**aws-guard** — Denies AWS CLI and AWS Tools for PowerShell calls that turn off logging or detection (CloudTrail, GuardDuty, Config, Security Hub, log groups, flow logs), open S3 to the public, change IAM access or identities (including SSH public keys, signing certificates, IAM Identity Center permission sets, assignments and directory users and groups, and IAM Roles Anywhere trust anchors and profiles), write static access keys to disk (`aws configure set aws_secret_access_key`, `aws configure import`, `Set-AWSCredential -StoreAs` with keys), change Organizations, weaken or destroy KMS keys, or destroy data (buckets, databases including DocumentDB and Neptune, tables, instances, backups, hosted zones), and hands the command to the user to run. Also denies public S3 object ACLs, sharing an EBS snapshot, AMI or database snapshot with `all`, deleting log subscription and metric filters, archiving GuardDuty findings, suppressing Security Hub findings or adding a suppressing automation rule, the bare `aws configure` wizard, and AWS calls started from inline code, .NET `Process`, or an SSM Run Command, Session Manager or ECS Exec command.
 
-**supply-chain-guard** — Blocks package installs that bypass lockfiles or hash pins. Examples include `pip install` without `--require-hashes` (also `python -m pip` and `uv pip`), and `npm`/`pnpm`/`yarn`/`bun` install or add of a named package, and `uv add`, also through a runner (`npx`, `pnpm exec`, `yarn run`, `uv run`, `python -m`, corepack) or with the verb or tool filled in by the shell, plus `composer require` without an exact version and `go run pkg@latest`. `npm ci`, a bare `npm install`, `pip install -e` and `uv sync` run.
+**supply-chain-guard** — Blocks package installs that bypass lockfiles or hash pins. Examples include `pip install` without `--require-hashes` (also `python -m pip` and `uv pip`), and `npm`/`pnpm`/`yarn`/`bun` install or add of a named package, and `uv add`, also through a runner (`npx`, `pnpm exec`, `yarn run`, `uv run`, `python -m`, corepack) or with the verb or tool filled in by the shell, plus `composer require` without an exact version and `go run pkg@latest`. Also denies a download piped into a shell (`curl x | sh`, `irm x | iex`, `bash <(curl x)`), `cargo install` without `--locked` and an exact version, a remote registry or index on a runner or installer, and unpinned installs by pipenv, pdm, rye, pixi, deno, bundler, volta, `dnx`, `dotnet add package`, `nuget install` and PowerShell's `Install-Module`. `npm ci`, a bare `npm install`, `pip install -e` and `uv sync` run.
 
-**secret-read-guard** — Denies reading a credential file into the conversation, by `Read`, `Grep` or a shell command that prints or copies it out (`cp`, `robocopy`, `mklink`, `New-Item -ItemType SymbolicLink`, `Compress-Archive`, `tar -c`): `.env` files, AWS (`aws login`/SSO/CLI caches too), SSH, cloud CLI and Az PowerShell, npm, Docker, any file under `~/.kube`, GitHub CLI, git, Codex and Claude credentials (`~/.claude.json` too), service-account JSON keys, private keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`), Terraform state and `*.tfvars`. Denies sending one out (`gh gist create .env`, `curl -F f=@.env`, `aws s3 cp .env s3://…`, `Invoke-WebRequest -InFile`, `git add .env`) and a recursive search from above the home folder (`rg x C:\Users`, `grep -r x /`). Also denies dumping the whole environment (`env`, `printenv`, `Get-ChildItem Env:`, through `aws-vault exec`, `op run` or `doppler run` too), printing one variable named for a credential (`echo $GITHUB_TOKEN`, `$env:AWS_SECRET_ACCESS_KEY`), and commands that print a stored credential (`aws configure get aws_secret_access_key`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws ecr get-login-password`, `Get-SECSecretValue`, `gh auth token`, `git credential fill`, `terraform state pull`, `terraform output -json`, `op read`, `vault kv get`, `sops -d`, `kubectl get secret -o yaml`). `.env.example`, `*.pub`, a project's `.mcp.json`, existence checks, programs that use a file or variable without printing it (`terraform -var-file`, `ssh -i`, `curl -H "Authorization: Bearer $GITHUB_TOKEN"`, `echo $GITHUB_TOKEN | gh auth login --with-token`) and `aws ecr get-login-password | docker login --password-stdin` still run.
+**secret-read-guard** — Denies reading a credential file into the conversation, by `Read`, `Grep` or a shell command that prints or copies it out (`cp`, `robocopy`, `mklink`, `New-Item -ItemType SymbolicLink`, `Compress-Archive`, `tar -c`): `.env` files, AWS (`aws login`/SSO/CLI caches too), SSH, cloud CLI and Az PowerShell, npm, Docker, any file under `~/.kube`, GitHub CLI, git, Codex and Claude credentials (`~/.claude.json` too), service-account JSON keys, private keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`), Terraform state and `*.tfvars`. Denies sending one out (`gh gist create .env`, `curl -F f=@.env`, `aws s3 cp .env s3://…`, `Invoke-WebRequest -InFile`, `git add .env`, `zip`, `rclone`, `azcopy` or `az storage` of one) and a recursive search from above the home folder (`rg x C:\Users`, `grep -r x /`). Also denies dumping the whole environment (`env`, `printenv`, `Get-ChildItem Env:`, through `aws-vault exec`, `op run` or `doppler run` too), printing one variable named for a credential (`echo $GITHUB_TOKEN`, `$env:AWS_SECRET_ACCESS_KEY`), and commands that print a stored credential (`aws configure get aws_secret_access_key`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws ecr get-login-password`, `Get-SECSecretValue`, `gh auth token`, `git credential fill`, `terraform state pull`, `terraform output -json`, `op read`, `vault kv get`, `sops -d`, `kubectl get secret -o yaml`, `az keyvault secret show`, `gcloud secrets versions access`, `bw get`, `pass show`, `Get-Secret -AsPlainText`), a credential variable printed by `curl -v`, `wget -d` or `set -x`, and shell and REPL history files. `.env.example`, `*.pub`, a project's `.mcp.json`, existence checks, programs that use a file or variable without printing it (`terraform -var-file`, `ssh -i`, `curl -H "Authorization: Bearer $GITHUB_TOKEN"`, `echo $GITHUB_TOKEN | gh auth login --with-token`) and `aws ecr get-login-password | docker login --password-stdin` still run.
 
-**tf-lint** — Denies edits, file-writing shell commands (`>`, `tee`, heredoc, `Set-Content`, `New-Item`, `sed -i`, `dd of=`, `git config`, `WriteAllText`, `open().write`) and MCP tool calls (mail, artifacts) that carry an AWS access key, a private key or an API token (GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage, Supabase). Flags Terraform that hardcodes the `arn:aws:` partition, opens SSH/RDP to `0.0.0.0/0`, creates a KMS key without rotation or a 7-30 day deletion window, sets a GovCloud provider without FIPS endpoints, creates a static `aws_iam_access_key` or an `aws_iam_user_login_profile`, creates a long-lived Google service account key or Azure application or service principal secret, trusts GitHub OIDC without a pinned repo `sub` and an `aud` condition, grants a `*` principal without a condition, grants every action (`Action "*"`) or all of `iam:*` or `sts:*`, or leaves a secret-named variable or output unmarked `sensitive` (or gives such a variable a literal default). Flags GitHub Actions workflows that pass static AWS keys instead of `role-to-assume`, or a stored Azure or Google credential instead of workload identity federation.
+**tf-lint** — Denies edits, file-writing shell commands (`>`, `tee`, heredoc, `Set-Content`, `New-Item`, `sed -i`, `dd of=`, `git config`, `WriteAllText`, `open().write`) and MCP tool calls (mail, artifacts) that carry an AWS access key, a private key or an API token (GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage, Supabase), including a secret value filled in beside a name already in the file, a key in a `git commit` or `gh` message, and a key `sed` writes into `~/.aws/credentials`. Terraform that a shell command writes (`sed -i`, a heredoc, `tee`) is linted like a Write. Flags Terraform that hardcodes the `arn:aws:` partition, opens SSH/RDP to `0.0.0.0/0`, creates a KMS key without rotation or a 7-30 day deletion window, sets a GovCloud provider without FIPS endpoints, creates a static `aws_iam_access_key` or an `aws_iam_user_login_profile`, creates a long-lived Google service account key or Azure application or service principal secret, trusts GitHub OIDC without a pinned repo `sub` and an `aud` condition, grants a `*` principal without a condition, grants every action (`Action "*"`) or all of `iam:*` or `sts:*`, uses the AWS-managed `alias/aws/s3` or `alias/aws/ebs` key, turns an S3 public access block setting off or sets a public canned ACL, uses a GovCloud S3 backend or `terraform_remote_state` without `use_fips_endpoint`, or leaves a secret-named variable or output unmarked `sensitive` (or gives such a variable a literal default). Flags GitHub Actions workflows that pass static AWS keys instead of `role-to-assume`, or a stored Azure or Google credential instead of workload identity federation.
 
-**secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
+**secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
 
 </details>
 
@@ -165,6 +165,12 @@ block, in file order:
   tf-lint, secret-allow-guard and secret-read-guard. `prependPlugins`
   is what makes each one count as the organization's mod, and it must keep
   `sec-default@builtin`, Claude Code's own guard, in the list.
+  supply-chain-guard is left out on purpose: it denies installs that no
+  lockfile or hash pins, which slows everyday npm and pip work. Because
+  `allowManagedHooksOnly` stops engineers loading it themselves, an
+  organization that wants it must add `supply-chain-guard@claude-code-guardrails`
+  to both `enabledPlugins` and `prependPlugins` (`npm test` checks the two
+  lists match).
 - **`allowManagedHooksOnly`** runs only the hooks and mods managed settings
   deploy, so nobody adds a hook that approves what a guard denies. It also
   stops every mod an engineer installs themselves. To offer one, add it to `enabledPlugins` and
@@ -276,7 +282,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.328)
+npm ci      # installs the pinned Claude Code release (2.1.332)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -371,8 +377,9 @@ when it would be worth lifting.
   (`iam create-role`, `cloudformation delete-stack`, `s3 sync --delete`,
   `route53 change-resource-record-sets`, security group rules) are left to
   IAM and to review. `--dry-run` and `--dryrun` are trusted as written.
-  The interactive `aws configure` wizard runs, since it needs a terminal
-  the agent does not have. Every `sso-admin` call but a read is denied,
+  The bare `aws configure` wizard is denied for the `aws` binary (it reads
+  keys from stdin and writes them to disk); `aws configure list`, `sso`,
+  `get` and the other subcommands run. Every `sso-admin` call but a read is denied,
   tags included, and so is every Roles Anywhere write. The cmdlets denied only by their arguments (`-StoreAs`,
   `-Terminate`) are also read from the text, so a later mention of the
   cmdlet's name in the same command can be denied too. A substitution,
@@ -448,8 +455,8 @@ when it would be worth lifting.
   recursive search or upload of a folder (`grep -r x .`, `gci -Recurse | sls`,
   `aws s3 sync .`) is denied when the folder directly holds a credential file
   and no filter leaves it out, and an upload of a folder it cannot resolve is
-  denied; subfolders are not listed, and `rg`, `git grep` and the Grep tool are
-  left to `.gitignore`. A variable is judged by its name, so `echo $DB_CONN` runs even when
+  denied; subfolders are not listed, and `rg`, a plain `git grep` and the Grep tool are
+  left to `.gitignore`; a `git grep` that names a credential file is denied. A variable is judged by its name, so `echo $DB_CONN` runs even when
   it holds a password, and one printed by a program the guard does not
   know runs, while a quoted literal (`echo '$GITHUB_TOKEN'`) is denied. In
   PowerShell any expression that prints a credential variable is denied
@@ -458,7 +465,8 @@ when it would be worth lifting.
   runs. It also
   denies `aws secretsmanager create-secret --secret-string file://.env`,
   `terraform output -raw vpc_id` and `terraform show -json plan.out`,
-  where the credential goes to AWS or nothing secret would print. MCP file tools are not covered. It
+  where the credential goes to AWS or nothing secret would print. MCP tools, `ReadMcpResourceTool` and SendUserFile are checked only by
+  path-named keys (`path`, `file_path`, `relative_path`) and `file://` uris. It
   goes by name, so a public `*.pem` certificate or a project `.npmrc`
   with no token is denied until `SECRET_READ_ALLOW` names it. Since Edit
   needs a Read first, a guarded file can be rewritten whole but not
@@ -509,10 +517,11 @@ when it would be worth lifting.
   and a `Bearer <placeholder>`; a secret of exactly one of those shapes is not
   flagged unless it has a known key format.
 
-### Still open after the 0.10 pass
+### Still open after the Dec 8 audit
 
-0.10.0 closed every item a text guard can close, and 0.10.1 and 0.10.2
-closed the bypasses their reviews found (see [CHANGELOG.md](CHANGELOG.md)). What remains needs the command's run-time
+0.10.0 closed every item a text guard can close, 0.10.1 and 0.10.2 closed the
+bypasses their reviews found, and the Dec 8 audit and its two review rounds
+closed more (see [CHANGELOG.md](CHANGELOG.md)). What remains needs the command's run-time
 values, which a guard that reads text does not have. Each item names the
 control that covers it; the [managed-settings baseline](#a-managed-settings-baseline)
 sets most of them up (sandbox, credential env vars denied, `permissions.deny`
@@ -527,22 +536,55 @@ the real limits on what a command can do.
   a file (`f < <(...)`, `f < file`, `source file`) is not read as a script,
   nor is interpreter code that comes from a file or from a pipe longer than
   one step (`python < f`, `cat f | python`, `echo ... | tee x | python`).
-  *Covered by:* IAM and the sandbox.
+  A value set in an earlier command, a profile or the environment is not
+  followed (`terraform destroy $F` alone, `Stop-EC2Instance @p` with `$p`
+  built elsewhere). Names are followed by text, not by scope: every value a
+  name gets anywhere in the line counts at once, and a value holding `$` or
+  a backtick is not followed. An unset variable glued to a flag in a stored
+  command (`c="... -auto-approve$Z"; $c`) is not split. `Get-Command` with
+  a wildcard that cuts a name short (`gcm np*`) is taken without the
+  wildcard. A line that runs a variable as code also reads its other
+  strings as commands, so `eval "$c"` next to a quoted string that starts
+  with a guarded command is denied. *Covered by:* IAM and the sandbox.
 - **terraform-guard.** A program and verb both filled in by the shell
-  (`$TF $(echo destroy -auto-approve)`) and PowerShell
-  `& (Get-Command terraform) destroy -auto-approve` run. Denied though
-  harmless: any `<` together with a destroy, and a variable before a
-  terraform call (`sudo -u $USER terraform plan`). *Covered by:* plan review
+  (`$TF $(echo destroy -auto-approve)`) run. A terraform made by a link or
+  copy in an earlier command (the same command is denied) or named
+  `terraform-latest` runs. A command name built from variables inside an
+  interpreter's code (`awk 'BEGIN{c="terra"; system(c "form destroy
+  -auto-approve")}'`, the same in python and node) runs; strings joined
+  where they stand are read. A destroy started in the background some other
+  way, then answered by a later command, is not read (tmux, screen and
+  byobu in the same command are). GNU sed's `s` command with a delimiter
+  other than `/` is not read for its `e` flag. Denied though harmless: any
+  `<` together with a destroy, a variable before a terraform call (`sudo -u
+  $USER terraform plan`), any destroy under `TG_ALL` or `TG_GRAPH` (terraform's
+  too), a PowerShell `$env:TF_CLI_ARGS*` on an apply or destroy line that is
+  not one plain string, `eval "$(...)"` on an apply or destroy line that
+  also exports a TF_CLI_ARGS variable, and more than 16 distinct alias or
+  function definitions that call terraform in one command. `TG_NO_AUTO_APPROVE`
+  is not honoured, only `--no-auto-approve`. *Covered by:* plan review
   and apply in CI with a protected environment; the agent's role should not
   hold apply rights.
 - **aws-guard.** An SDK script file, Organizations or Identity Center calls
   through an SDK, and a cmdlet name known only at run
   time (`& $cmd` alone) run, as does a CLI call whose service and operation
-  are both filled in by the shell (`$AWS $(echo iam delete-role)`). Denied
+  are both filled in by the shell (`$AWS $(echo iam delete-role)`), and so
+  does `$AWS configure <<EOF` (the binary named by a variable). Inside
+  inline code, a bare `aws configure` and a command built at run time are
+  not denied. `cloudwatch disable-alarm-actions` and `delete-alarms`, and
+  `events disable-rule` and `delete-rule`, are not denied: they are routine
+  maintenance and deploy work. SSM `--parameters file://` is not read. On
+  `s3 cp`, `sync` and `mv`, a substitution that stands alone (not as
+  `--acl`'s value) runs, since paths are often substitutions, so `aws s3 cp
+  f s3://b/ $(echo --acl public-read)` runs; on `s3api` calls it is denied.
+  A lone substitution in a value-checked call that also has a substitution
+  as an option's value is not told apart. Denied
   though harmless: a `remove…`/`delete…` name (`removeEventListener`) in
   inline code that also loads an AWS SDK client, and a program named by a
   variable whose arguments name a guarded service or start with a denied
-  operation (`$G grep "$PAT" iam`, `$PY remove-dupes "$IN"`).
+  operation (`$G grep "$PAT" iam`, `$PY remove-dupes "$IN"`), and inline code
+  whose text names `aws <service> <denied operation>`, even in a printed
+  string or a `perl -pe 's/aws iam delete-role/x/'`.
   *Covered by:* IAM least privilege and SCPs on the agent's role.
 - **supply-chain-guard.** A substitution that reads its words from a file
   (`python $(cat args)`) is not followed; `conda update --all`, `conda env
@@ -550,8 +592,22 @@ the real limits on what a command can do.
   a file in the repo); `pip install -e .` also with `-i`/`-f` runs, and
   resolves the project's dependencies unpinned; a config file written by
   a script file, or whose name is built at run time, and a variable name
-  built with `[char]` outside the setters it reads are not caught; `cargo add`,
-  `gem update` and `pipx upgrade-all` run. Denied though harmless: `npx tsc` unless pinned
+  built with `[char]` outside the setters it reads are not caught;
+  `gem update` and `pipx upgrade-all` run. A tool named by `$0` inside a
+  wrapper script (`sh -c '$0 install x' npm`) is not read. A variable that
+  fills only the file name of a program path (`pnpm exec /usr/bin/$X install
+  x`) is not read. A registry set in `.npmrc`, `pip.conf`, `uv.toml` or a
+  cargo config file is not read; only the command line and environment
+  assignments in the command are. `deno eval` with an `https:` import and a
+  pixi exec `-c` channel are not read. A download reaches a shell only
+  through a pipe or a substitution that is read: `curl x | tee f | sh` and a
+  download kept in a variable or file first run. Denied though harmless:
+  `cargo add serde` without `crate@=x.y.z`, `cargo install --locked ripgrep`
+  without a version, `curl ... | sh` vendor installers (rustup, uv, bun),
+  `yarn plugin import <name>`, `volta install node@20`, `deno run jsr:...`
+  without an exact version, `Install-Module x` without `-RequiredVersion`,
+  `npm run build$X` (a script name with an expansion in it), a real curl
+  call on the same line as quoted text that holds `x | sh`, `npx tsc` unless pinned
   or run with `--no-install`, an install with a substitution anywhere
   (`npm install --prefix "$(pwd)/web"`), a substitution before the verb, a
   shell-named program followed by `install` (`$(which make) install`), python
@@ -573,17 +629,60 @@ the real limits on what a command can do.
   and `openssl x509 -in cert.pem` until `SECRET_READ_ALLOW` names the
   certificate; also `[void]($h = @{a=$env:T})`, and a hashtable used as a
   parameter value in a pipeline that ends in a host writer
-  (`irm -Headers @{...} | Write-Host`). *Covered by:* `permissions.deny` on credential files and the
+  (`irm -Headers @{...} | Write-Host`), `yq .env` alone (read as an
+  expression, not the file), `gpg -d x.gpg > out` (it prints nothing),
+  `docker run --entrypoint printenv img PATH`, and a name ending `_PAT`
+  (`FILE_PAT`, `GLOB_PAT`). PowerShell's dot-source of a string (`. "env"`)
+  is not read as running env. A folder upload by `gsutil`, `gcloud storage`,
+  `azcopy`, `rclone` or `az` that names a filter (`-x`, `--exclude`,
+  `--include`, `--filter`, `--pattern`) is not judged (`aws s3 sync`'s
+  filters are), and neither is `fd -H -e json -x cat` from the home folder
+  (an `-e` list is trusted). `sudo -u root -D dir` and `env -u X -C dir`
+  (an option value before the chdir) are not followed as a `cd`, nor are
+  `git -C`, `make -C` and `Start-Process -WorkingDirectory`. *Covered by:* `permissions.deny` on credential files and the
   sandbox's credential env-var deny in the managed baseline; keep secrets out
   of the account the agent runs as.
 - **secret-allow-guard.** A bare password with no name or flag beside it is
   missed. Flagged though harmless: a word after `--token` (`--token
   enabled-mode`), and `TOKEN_ENDPOINT` with a plain url, since a signed url
-  (`?sig=…`) holds a credential. *Covered by:* gitleaks on commit and in CI.
+  (`?sig=…`) holds a credential. A name ending `_ms`, `_ttl`, `_sec(s)`,
+  `_seconds` or `_timeout` is never read as a secret name
+  (`DB_PASSWORD_TTL=hunter2` is missed). A quoted name with an unquoted value
+  (`{'token': access_token}`) is read as a variable and passes, and so does a
+  number (`"token": 123456`). A quoted name ending `_id`, `_name`, `_method`,
+  `_url` and the like is read as not naming a secret, so a Vault AppRole
+  `{"secret_id": "<uuid>"}` body is missed (unquoted `secret_id=<uuid>` still
+  flags). A one-dash flag with an unquoted all-letter value (`-Password
+  hunterpassword`) is read as prose and passes; quoted, or with a digit, it
+  flags. A mongo `-p` value shaped like a port map passes. Not covered:
+  `-Credential` and splatted PowerShell hashtables, `gh variable set`,
+  `Invoke-Sqlcmd -Password` under 5 characters, and `openssl -pass
+  pass:<value>`. Flagged though harmless: a quoted name with a 6-character
+  or longer quoted value off the deny-listed suffixes (`{'password_hint':
+  'strict'}`). *Covered by:* gitleaks on commit and in CI.
 - **tf-lint.** A `cp` or `mv` of a generated file, a key transformed in the
   command (upper-cased, base64), and `Set-Item Env:X,file` pass. Policies in
   escaped JSON strings in `.tf.json` are not checked for OIDC trust or
-  wildcard principals. *Covered by:* gitleaks, and Checkov in CI.
+  wildcard principals. A bare secret value written by a shell command that
+  names neither the secret key nor the credentials or config file passes;
+  so does a value with three or more `/` (read as a path; about 2% of
+  keys). Key writes through other publishers (`curl -d`, `glab`, `git notes`)
+  pass; only `git commit` and `tag`, `gh` and `cp` from stdin are read.
+  Terraform written from a shell is read for up to 8 named files per
+  command; a file named through a variable, `~` or a `cd` into another
+  folder is not read, and a command whose text reaches a Terraform file by
+  another route (`Set-Item`, python `open().write`) is not linted on its
+  text. The implicit AWS-managed key (`aws:kms` with no key id, `encrypted =
+  true` with no `kms_key_id`), a missing S3 versioning, access logging or
+  TLS-only deny, and a GovCloud S3 backend whose region comes from a
+  partial backend config (`-backend-config`, `*.tfbackend`) are not
+  checked. *Covered by:* gitleaks, and Checkov in CI.
+- **Repository.** Release tags are not protected and releases are not
+  immutable; that needs two GitHub settings (a tag ruleset on `v*` that
+  restricts deletions and updates, and immutable releases). Until then, pin
+  `ref` to a full commit SHA, as the managed-settings example does.
+  supply-chain-guard is not in the managed-settings baseline, on purpose.
+  *Covered by:* the full-SHA pin in the marketplace entry.
 
 ## Security
 
