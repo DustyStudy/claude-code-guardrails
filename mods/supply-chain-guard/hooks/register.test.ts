@@ -695,7 +695,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['cross-env NODE_ENV=production npm run build', true],
   ['watchexec -e ts -- npm test', true],
   ['msg="npm install fails on node 18"; git commit -m "$msg"', true],
-  ['n() ( npm "$@" ); n test', true],
+  // npm "$@" is denied even when the line passes a harmless verb: the guard never takes a verb the shell fills in.
+  ['n() ( npm "$@" ); n test', false],
   // The Dec 8 audit. An expansion anywhere in the verb or the tool, and the special parameters.
   ['npm i${X:-} evil', false],
   ['npm i$X evil', false],
