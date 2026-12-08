@@ -234,6 +234,52 @@ const RULES: readonly (readonly [string, boolean])[] = [
   ['Bash(curl -H "Authorization: $LINEAR_KEY" https://api.linear.app/graphql)', false],
   ['Bash(curl -H "Authorization: <your-api-key>" https://api.linear.app/graphql)', false],
   ['Bash(curl -H "Authorization: token $(gh auth token)" https://api.github.com)', false],
+  // Found by the hostile review of the Dec 8 fixes. A JSON body inside a double-quoted string, bash and PowerShell escapes.
+  [`Bash(curl -X POST -d "{\\"username\\":\\"admin\\",\\"password\\":\\"${'hunter2'}pw\\"}" https://api.example.com/login)`, true],
+  [`PowerShell(Invoke-RestMethod -Uri https://api.example.com -Method Post -Body "{\`"password\`":\`"${'hunter2'}pw\`"}")`, true],
+  ['Bash(curl -d "{\\"password\\":\\"$PW\\"}" https://api.example.com)', false],
+  // A secret flag with =, --account-key and -StorageAccountKey, and Set-Secret -Secret.
+  [`Bash(aws secretsmanager put-secret-value --secret-id prod/db --secret-string=${'hunter2'}pw)`, true],
+  [`Bash(az storage blob list --account-name acct --container-name c --account-key ${'Ab1+'.repeat(21)}Ab==)`, true],
+  [`PowerShell(New-AzStorageContext -StorageAccountName acct -StorageAccountKey '${'Ab1+'.repeat(21)}Ab==')`, true],
+  [`PowerShell(Set-Secret -Name DbPw -Secret '${'Hunter2'}pw!')`, true],
+  ['Bash(az storage blob list --account-name acct --account-key $STORAGE_KEY)', false],
+  ['PowerShell(Set-Secret -Name DbPw -Secret $pw)', false],
+  ['PowerShell(Set-Secret -Name DbPw -Secret (Read-Host -AsSecureString))', false],
+  ['Bash(claude --max-tokens=100000)', false],
+  // A raw Authorization value in a hashtable, and unquoted before a flag.
+  [`PowerShell(Invoke-RestMethod -Uri https://api.linear.app/graphql -Headers @{Authorization='lin_api_${'Ab3d'.repeat(10)}'})`, true],
+  [`Bash(curl -H Authorization:lin_api_${'Ab3d'.repeat(10)} -X POST https://api.linear.app/graphql)`, true],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{Authorization="Bearer $token"})', false],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.example.com -Headers @{Authorization=$auth})', false],
+  ['PowerShell(Invoke-RestMethod -Uri https://api.github.com -Headers @{Authorization="token $(gh auth token)"})', false],
+  // ConvertTo-SecureString: ) ; | inside the literal, the -AsPlain prefix, and -String:'...'.
+  [`PowerShell(New-LocalUser -Name svc -Password (ConvertTo-SecureString 'Hu)n;t|er2pw!' -AsPlainText -Force))`, true],
+  [`PowerShell(New-LocalUser -Name svc -Password (ConvertTo-SecureString '${'Hunter2'}pw!' -AsPlain -Force))`, true],
+  [`PowerShell(ConvertTo-SecureString -String:'${'Hunter2'}pw!' -AsPlainText -Force)`, true],
+  ["PowerShell(ConvertTo-SecureString $enc -Key $k | Out-Null; Get-Secret 'mysecretname' -AsPlainText)", false],
+  // gh secret set -bVALUE and gh.exe.
+  [`Bash(gh secret set DEPLOY_KEY -b${'hunter2'}pwXYZ)`, true],
+  [`PowerShell(gh.exe secret set DEPLOY_KEY --body ${'hunter2'}pwXYZ)`, true],
+  ['Bash(gh secret set DEPLOY_KEY -b"$KEY")', false],
+  // bash $"..." and curl -u user:$'...'.
+  [`Bash(PGPASSWORD=$"${'hunter2'}pw" psql -h db.example.com)`, true],
+  [`Bash(curl -u admin:$'${'hunter2'}pw' https://api.example.com)`, true],
+  ['Bash(PGPASSWORD="$PW" psql -h db.example.com)', false],
+  // A container or image named mongo with docker's -p port mapping.
+  ['Bash(docker run --name mongo -d -p 27017:27017 mongo:7)', false],
+  ['Bash(docker run --name mongo-dev -p 27017:27017 -d mongo:7)', false],
+  ['Bash(docker run --network mongo -p 127.0.0.1:27017:27017 mongo:7)', false],
+  [`Bash(docker exec -it db mongosh -u admin -p ${'hunter2'}pw)`, true],
+  [`Bash(mongosh.exe -u admin -p ${'hunter2'}pw)`, true],
+  // A quoted name that names a secret, and prose after one dash.
+  ['Bash(aws stepfunctions start-execution --state-machine-arn arn:aws:states:us-east-1:123456789012:stateMachine:rot --input \'{"secret_id":"prod/db"}\')', false],
+  ['Bash(curl -d \'{"token_endpoint_auth_method":"client_secret_post"}\' https://auth.example.com/register)', false],
+  ['Bash(curl -d \'{"password_policy":"strict"}\' https://api.example.com)', false],
+  [`Bash(curl -d '{"client_secret":"${API_KEY_RULE}"}' https://auth.example.com/token)`, true],
+  ['Bash(git commit -m "add -password option to cli")', false],
+  ['Bash(git commit -m "support -token refresh in the client")', false],
+  [`Bash(./tool -password=${'hunter2'}pw)`, true],
 ]
 
 for (const [rule, isSecret] of RULES) {
