@@ -630,6 +630,36 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["python -c \"open('pip.conf', 'w').write('x')\"", false],
   ["[IO.File]::ReadAllText('.npmrc')", true],
   ["python /dev/stdin <<'EOF'\nimport subprocess\nsubprocess.run(['pip', 'install', 'evil'])\nEOF", false],
+  // Found in the Dec 8 audit (shell parser)
+  // A program found by Get-Command, its path taken from .Source or .Path.
+  ['& (Get-Command npm).Source install evil', false],
+  ['& (gcm npm).Path install evil', false],
+  ['& (Get-Command pip).Source install evil', false],
+  ['& (Get-Command npm).Source ci', true],
+  // A splat, an alias or function set in the same command, and a %VAR%.
+  ["$a = 'install','evil'; npm @a", false],
+  ['npm @a', false],
+  ['function n { npm @args }; n install evil', false],
+  ['n() { npm "$@"; }; n install evil', false],
+  ['Set-Alias n npm; n install evil', false],
+  ['alias n=npm; n install evil', false],
+  ["$env:V='install'; npm --% %V% evil", false],
+  ['cmd /c "npm %V% evil"', false],
+  ['npm %V% evil', false],
+  ['npm uninstall @types/node', true],
+  // An install command in a variable set in the same command, run by eval, iex, bash -c or as the program.
+  [`c='npm install evil'; eval "$c"`, false],
+  ["c='npm install evil'; eval $c", false],
+  [`c='npm install evil'; bash -c "$c"`, false],
+  ["$c = 'npm install evil'; iex $c", false],
+  ["$c = 'npm install evil'; Invoke-Expression $c", false],
+  ["c='npm install evil'; $c", false],
+  [`c='npm ci'; eval "$c"`, true],
+  // Shells and wrappers that were missing, and bash 5.3's ${ cmd; }.
+  ["tcsh -c 'npm install evil'", false],
+  ['gtimeout 600 npm install evil', false],
+  ['docker exec app npm install evil', false],
+  ['echo ${ npm install evil; }', false],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].

@@ -730,6 +730,30 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["python - <<EOF\nprint(1)\nEOF", true],
   ["echo 'print(1)' | python", true],
   ['source <(kubectl completion bash)', true],
+  // Found in the Dec 8 audit (shell parser)
+  // A splat of a hashtable set in the same command hands on the switch that decides the deny.
+  ["$p = @{InstanceId='i-1'; Terminate=$true}; Stop-EC2Instance @p", false],
+  ['$p = @{AccessKey=$a; SecretKey=$s}; Set-AWSCredential @p -StoreAs dev', false],
+  ["$p = @{SecretId='s'; ForceDeleteWithoutRecovery=$true}; Remove-SECSecret @p -Force", false],
+  ['$p = @{AccessKey=$a; SecretKey=$s}; Initialize-AWSDefaultConfiguration @p -Region us-east-1', false],
+  ["$p = @{InstanceId='i-1'}; Stop-EC2Instance @p", true],
+  // A cmdlet called through Get-Command, or an alias set in the same command.
+  ['& (Get-Command Remove-IAMRole) -RoleName x', false],
+  ['& (gcm Remove-IAMRole) -RoleName x', false],
+  ['$c = Get-Command Remove-IAMRole; & $c -RoleName x', false],
+  ['Set-Alias rr Remove-IAMRole; rr -RoleName x', false],
+  ['Set-Alias t Stop-EC2Instance; t -InstanceId i-1 -Terminate', false],
+  ['alias a=aws; a iam delete-role --role-name x', false],
+  ['Get-Command Remove-IAMRole -Syntax', true],
+  ['Get-Help Remove-IAMRole -Full', true],
+  // <& is one redirection word; a container's exec and the g-prefixed coreutils run what follows.
+  ['<&0 aws s3api delete-bucket-policy --bucket b', false],
+  ['2<&1 aws s3api delete-bucket-policy --bucket b', false],
+  ['kubectl exec pod -- aws iam delete-role --role-name x', false],
+  ['gtimeout 60 aws iam delete-role --role-name x', false],
+  ['echo ${ aws iam delete-role --role-name x; }', false],
+  ['docker run --rm -v $(pwd):/w amazon/aws-cli s3 ls', true],
+  ['R=us-east-1; aws s3 ls --region $R', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
