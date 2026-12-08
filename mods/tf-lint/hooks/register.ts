@@ -48,8 +48,52 @@ const TOKENS = new RegExp(
 )
 const hasToken = (text: string) =>
   (text.match(TOKENS) ?? []).some(found => found.replace(/EXAMPLE/g, 'X').match(TOKENS) !== null)
+const AWS_KEY = 'an AWS access key'
+const API_TOKEN = 'a private key or API token'
 const secretIn = (text: string) =>
-  KEY_ID.test(text) || SECRET.test(text) ? 'an AWS access key' : hasToken(text) ? 'a private key or API token' : undefined
+  KEY_ID.test(text) || SECRET.test(text) ? AWS_KEY : hasToken(text) ? API_TOKEN : undefined
+
+// A secret an Edit completes with the file around it: a key whose name the file already holds and whose value the Edit fills
+// in (aws_secret_access_key = CHANGEME). Only a match that reaches into a replaced span counts, so a file that already holds
+// a key does not deny every other edit to it.
+const secretAcross = (file: string, old: string, added: string, isAll: boolean) => {
+  const parts = old === '' ? [] : file.split(old)
+  const kept = isAll || parts.length < 3 ? parts : [parts[0] ?? '', parts.slice(1).join(old)]
+  // Each replaced span as a start and an end, in order.
+  const spans: number[] = []
+  let text = kept[0] ?? ''
+
+  for (const part of kept.slice(1)) {
+    spans.push(text.length, text.length + added.length)
+    text += added + part
+  }
+
+  for (const [pattern, kind] of [[KEY_ID, AWS_KEY], [SECRET, AWS_KEY], [TOKENS, API_TOKEN]] as const) {
+    let i = 0
+
+    for (const match of text.matchAll(new RegExp(pattern.source, `g${pattern.flags.replace('g', '')}`))) {
+      const start = match.index ?? 0
+
+      while (i < spans.length && (spans[i + 1] ?? 0) <= start) {
+        i += 2
+      }
+
+      if (i < spans.length && (spans[i] ?? 0) < start + match[0].length && (pattern !== TOKENS || hasToken(match[0]))) {
+        return kind
+      }
+    }
+  }
+
+  return undefined
+}
+
+// A secret key's value written apart from its name (sed -i 's/CHANGEME/<value>/' ~/.aws/credentials, or printf with the name
+// in its format), read only when the command names the secret key or the credentials file, so a 40-character hash in an
+// ordinary write passes. A / may border the value (a sed delimiter), and it must mix upper case, lower case and digits.
+const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+credentials/i
+const BARE_SECRET = new RegExp(
+  String.raw`(?<![A-Za-z0-9+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9+])`,
+)
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
@@ -62,13 +106,18 @@ const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
 const WRITES =
-  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']/i
-// sed -i and perl -pi edit a file in place, and git config writes one. Each is two words anywhere in the command, read apart.
+  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*\/dev\/stdin\b/i
+// sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push, and
+// gh posts a body or title at once. Each is two words anywhere in the command, read apart.
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [
   [/\b(?:sed|perl)\b/i, /\s-[a-z0-9]*i|--in-place/i],
-  [/\bgit\b/i, /\bconfig\b/i],
+  [/\bgit\b/i, /\b(?:config|commit|tag)\b/i],
+  [/\bgh\b/i, /--body\b|--title\b|\s-[bt]\s/i],
 ] as const
+// A shell write whose target is a Terraform file: a redirect, tee, a PowerShell write cmdlet or its alias, or dd of=.
+const TF_WRITE =
+  /(?:>>?|\btee|\b(?:Set-Content|Add-Content|Out-File|New-Item|sc|ac|ni)|\bof=)(?:\s+-(?:a|append|Path|LiteralPath|FilePath)\b)?\s*["']?[^\s"'|;&<>]*\.(?:tf|tofu|hcl|tfvars)(?:\.json)?(?![\w.])/i
 const writes = (command: string) =>
   WRITES.test(command) || WRITE_PAIRS.some(([tool, flag]) => tool.test(command) && flag.test(command))
 const WORLD = /0\.0\.0\.0\/0|::\/0/
@@ -165,6 +214,7 @@ const cut = (text: string, open: RegExp, close: string) => {
 const NO_ROTATION = 'creates a KMS key without enable_key_rotation = true'
 const NO_WINDOW = 'creates a KMS key without a deletion_window_in_days of 7 to 30'
 const NO_FIPS = 'configures a GovCloud provider without use_fips_endpoint = true'
+const NO_FIPS_BACKEND = 'configures a GovCloud S3 backend without use_fips_endpoint = true'
 const notSensitive = (kind: string, name: string) => `declares ${kind} "${name}" without sensitive = true`
 const literalDefault = (name: string) =>
   `gives variable "${name}" a literal default; pass it in from a secret store or TF_VAR_${name}`
@@ -184,8 +234,10 @@ const kmsFindings = (text: string): string[] => {
     const spec = specAt < 0 ? 'SYMMETRIC_DEFAULT' : /^(customer_master_key_spec|key_spec)\s*=\s*"([^"]*)"/.exec(body.slice(specAt))?.[2] ?? 'SYMMETRIC_DEFAULT'
     const window = windowAt < 0 ? null : /^deletion_window_in_days\s*=\s*"?(-?\d+(?![\w.]))?/.exec(body.slice(windowAt))
 
-    // Only symmetric encryption keys rotate.
-    if (spec === 'SYMMETRIC_DEFAULT' && !/\benable_key_rotation\s*=\s*true\b/.test(settings)) {
+    const rotationAt = settings.search(/\benable_key_rotation\s*=/)
+
+    // Only symmetric encryption keys rotate. Terraform reads "true" as true.
+    if (spec === 'SYMMETRIC_DEFAULT' && (rotationAt < 0 || !/^enable_key_rotation\s*=\s*(?:true\b|"true")/.test(body.slice(rotationAt)))) {
       found.push(NO_ROTATION)
     }
 
@@ -200,17 +252,17 @@ const kmsFindings = (text: string): string[] => {
   return found
 }
 
-const providerFindings = (text: string): string[] =>
-  bodiesOf(text, /provider\s+"?aws"?/).some(
-    body => /\bregion\s*=\s*"us-gov-/.test(body) && !/\buse_fips_endpoint\s*=\s*true\b/.test(body),
-  )
-    ? [NO_FIPS]
-    : []
+const noFips = (body: string) => /\bregion\s*=\s*"us-gov-/.test(body) && !/\buse_fips_endpoint\s*=\s*(?:true\b|"true")/.test(body)
+// An S3 backend in GovCloud sends state to S3, STS and DynamoDB, so it needs FIPS endpoints too.
+const providerFindings = (text: string): string[] => [
+  ...(bodiesOf(text, /provider\s+"?aws"?/).some(noFips) ? [NO_FIPS] : []),
+  ...(bodiesOf(text, /backend\s+"?s3"?/).some(noFips) ? [NO_FIPS_BACKEND] : []),
+]
 
 // A name that holds a secret; one ending in what only describes it (secret_arn, password_length, token_ttl, api_key_source)
 // does not, nor does a switch (type = bool, default = true).
 const isSecretName = (name: string) =>
-  /secret|password|passphrase|token|private_key|access_key|api[_-]?key|creds|credentials|[_-](?:pat|pwd)(?:$|[_-])/i.test(name) &&
+  /secret|password|passphrase|token|private_key|access_key|api[_-]?key|creds|credentials|[_-](?:pat|pwd|pass)(?:$|[_-])/i.test(name) &&
   !/_(arn|ids?|names?|length|ttl|path|files?|source|types?|required|version|policy|enabled|count|days)$/i.test(name)
 
 const secretNameFindings = (text: string): string[] => {
@@ -338,7 +390,7 @@ const UNREAD = 'could not be read in full by tf-lint, so some of its rules did n
 
 const resourceFindings = (text: string): string[] =>
   RISKY_RESOURCES.flatMap(([type, finding]) =>
-    new RegExp(`\\bresource\\s+"?${type}\\b|"${type}"\\s*:\\s*\\{`).test(text) ? [finding] : [],
+    new RegExp(`\\bresource\\s+"?${type}\\b|"${type}"\\s*:\\s*[\\[{]`).test(text) ? [finding] : [],
   )
 
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
@@ -440,6 +492,23 @@ const policyFindings = (text: string): string[] => {
   return found
 }
 
+// S3 and EBS with the AWS-managed key (an alias or its ARN), a public access block setting turned off, and a public canned ACL.
+// Every string but those names and values is blanked, so a description that quotes them does not count.
+// shortcut: sse_algorithm = "aws:kms" with no key id uses the managed key too and is not read; nor are missing versioning,
+// access logging or a TLS-only bucket policy, which span resources; checkov covers those.
+const S3_WORDS = /^"(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets|acl|false|public-read|public-read-write|authenticated-read)"$/
+const storageFindings = (text: string): string[] => {
+  const keys = eachString(text, quoted => (S3_WORDS.test(quoted) ? quoted : /[":]alias\/aws\/(?:s3|ebs)"$/.test(quoted) ? '"alias/aws/s3"' : '""'))
+
+  return [
+    ...(/"alias\/aws\/s3"/.test(keys) ? ['uses the AWS-managed key alias/aws/s3 or alias/aws/ebs; use a customer-managed KMS key with rotation'] : []),
+    ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*"?false\b/.test(keys)
+      ? ['turns off an S3 public access block setting; keep all four true']
+      : []),
+    ...(/\bacl"?\s*[=:]\s*"(?:public-read(?:-write)?|authenticated-read)"/.test(keys) ? ['gives an S3 bucket a public canned ACL; keep it private'] : []),
+  ]
+}
+
 const portFindings = (text: string): string[] => {
   const found: string[] = []
   // A tags map is not a block: dropped, it leaves the resource body innermost. Other maps may hold rules (locals), so they stay.
@@ -448,6 +517,22 @@ const portFindings = (text: string): string[] => {
   const closed = [...blocksIn(rest).values()]
   const parents = new Map(closed.flatMap(block => block.kids.map(kid => [kid, block] as const)))
   const headOf = (block: Block) => rest.slice(block.start, block.open)
+  // An element of an attribute list (egress = [{ ... }, { ... }]) has no head of its own: it takes the list's name, from the
+  // text between it and the block before it. Each gap is read once.
+  const listOf = new Map<Block, string>()
+
+  for (const parent of closed) {
+    let list = ''
+    let from = parent.open + 1
+
+    for (const kid of parent.kids) {
+      const gap = rest.slice(from, kid.open)
+      list = /^[\s,]*$/.test(gap) ? list : (/\b(ingress|egress)\s*=\s*\[\s*$/.exec(gap)?.[1] ?? '')
+      listOf.set(kid, list)
+      from = kid.close + 1
+    }
+  }
+
   const blocks = closed.map(block => {
     const head = headOf(block)
     const parent = parents.get(block)
@@ -455,30 +540,33 @@ const portFindings = (text: string): string[] => {
     // The content of dynamic "egress" is an egress block: it is read under its parent's head.
     return {
       head: parent !== undefined && /^\s*content\s*$/.test(head) && /^\s*dynamic\s/.test(headOf(parent)) ? headOf(parent) : head,
+      list: listOf.get(block) ?? '',
       body: ownText(rest, block, ''),
     }
   })
 
-  for (const { head, body } of blocks.length > 0 ? blocks : [{ head: '', body: text }]) {
+  for (const { head, list, body } of blocks.length > 0 ? blocks : [{ head: '', list: '', body: text }]) {
     if (!WORLD.test(body)) {
       continue
     }
 
     // A rule's direction is its type (the block's keyword, or a resource's type label) or type = "egress", never its name:
     // aws_vpc_security_group_ingress_rule "egress_proxy" is an ingress rule.
-    const kind = /^\s*(?:(?:resource|data|dynamic)\s+)?"?([\w-]+)/.exec(head)?.[1] ?? ''
-    // A network ACL rule says egress = true; in a description those words are text.
-    const isEgress =
+    const kind = /^\s*(?:(?:resource|data|dynamic)\s+)?"?([\w-]+)/.exec(head)?.[1] ?? list
+    // A network ACL rule says egress = true, and one that denies closes the port; in a description those words are text.
+    const values = eachString(body, quoted => (quoted === '"deny"' ? quoted : '""'))
+    const isExempt =
       /egress/.test(kind) ||
       /type\s*=\s*"egress"/.test(body) ||
-      /(?<![\w-])egress\s*=\s*true\b/.test(eachString(body, () => '""'))
+      /(?<![\w-])egress\s*=\s*true\b/.test(values) ||
+      /(?<![\w-])(?:rule_)?action\s*=\s*"deny"/.test(values)
     const from = port(body, 'from_port')
     const to = port(body, 'to_port')
     // Protocol -1 is every port, whatever from_port and to_port say.
     const isEveryPort = /protocol\s*=\s*"?(-1|all)\b/.test(body)
     const open = MANAGEMENT_PORTS.filter(one => isEveryPort || (from <= one && one <= to))
 
-    if (!isEgress && open.length > 0) {
+    if (!isExempt && open.length > 0) {
       found.push(openPorts(open))
     }
   }
@@ -535,6 +623,10 @@ const jsonFindings = (source: string): string[] => {
     found.push(NO_FIPS)
   }
 
+  if (roots.flatMap(root => each(root.terraform)).flatMap(block => each(block.backend)).flatMap(backend => each(backend.s3)).some(body => /^us-gov-/.test(String(body.region ?? '')) && !isTrue(body.use_fips_endpoint))) {
+    found.push(NO_FIPS_BACKEND)
+  }
+
   for (const [kind, [name, body]] of ['variable', 'output'].flatMap(kind => labelled(kind).map(one => [kind, one] as const))) {
     if (!isSecretName(name) || body.type === 'bool' || typeof body.default === 'boolean') {
       continue
@@ -555,7 +647,8 @@ const jsonFindings = (source: string): string[] => {
       const own = Object.values(body).flat().filter(one => typeof one !== 'object' || one === null)
       const last = keys.length === 3 && keys[0] === 'resource' ? keys[1] : keys[keys.length - 1] === 'content' && keys[keys.length - 3] === 'dynamic' ? keys[keys.length - 2] : keys[keys.length - 1]
 
-      if (own.some(one => typeof one === 'string' && WORLD.test(one)) && !/egress/.test(last ?? '') && body.type !== 'egress' && !isTrue(body.egress)) {
+      // A network ACL rule that denies the world closes the port.
+      if (own.some(one => typeof one === 'string' && WORLD.test(one)) && !/egress/.test(last ?? '') && body.type !== 'egress' && !isTrue(body.egress) && body.rule_action !== 'deny' && body.action !== 'deny') {
         const from = number(body.from_port) ?? Number.NaN
         const to = number(body.to_port) ?? Number.NaN
         const isEveryPort = /^(-1|all)$/.test(String(body.protocol ?? body.ip_protocol ?? ''))
@@ -595,7 +688,8 @@ const findings = (source: string): string[] => {
     () => trustFindings(text),
     () => principalFindings(text),
     () => policyFindings(text),
-    () => portFindings(text),
+    () => storageFindings(text),
+    () => portFindings(bare),
     () => jsonFindings(source),
   ]) {
     try {
@@ -635,7 +729,11 @@ export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const text = e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source
     const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
-    const secret = secretIn(text)
+    // An Edit's value may complete a name already in the file, so the file is read with the edit applied; a file that cannot
+    // be read leaves the new text alone, as before.
+    const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
+    const before = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+    const secret = secretIn(text) ?? (before === undefined ? undefined : secretAcross(before, old, text, isAll))
 
     if (secret !== undefined) {
       return {
@@ -670,16 +768,40 @@ export const register: Register = on => {
   )
 
   // A key echoed into a file from a shell, or handed to an MCP server, leaks as surely as one written by Edit.
-  on('tool.call', ($, e, next) => {
+  on('tool.call', async ($, e, next) => {
     const { tool, ...args } = e as unknown as { tool: string; [key: string]: unknown }
 
     if (SHELL_TOOLS.includes(tool)) {
       const command = String(args.command ?? '')
-      const secret = writes(command) ? secretIn(command) : undefined
+      const secret = writes(command)
+        ? secretIn(command) ?? (SECRET_NAMED.test(command) && BARE_SECRET.test(command) ? AWS_KEY : undefined)
+        : undefined
 
-      return secret === undefined
-        ? next(e)
-        : { deny: `${$.plugin.name}: this command would write ${secret} into a file. Reference a secret store or the environment.` }
+      if (secret !== undefined) {
+        return { deny: `${$.plugin.name}: this command would write ${secret} into a file. Reference a secret store or the environment.` }
+      }
+
+      // Terraform written from a shell (a heredoc, Set-Content main.tf) gets the Write rules on the command's text, as a warning.
+      if (!TF_WRITE.test(command)) {
+        return next(e)
+      }
+
+      const ran = await next(e)
+      const found = ran.deny === undefined ? lint('main.tf', [command]) : []
+
+      if (found.length === 0) {
+        return ran
+      }
+
+      $.ui.toast(`${$.plugin.name}: ${found.length} finding(s) in a shell write`)
+
+      return {
+        ...ran,
+        context: [
+          ...(ran.context ?? []),
+          `${$.plugin.name}: the command just run writes Terraform whose text ${found.join('; and ')}. Fix it before finishing.`,
+        ],
+      }
     }
 
     if (!tool.startsWith('mcp__')) {
