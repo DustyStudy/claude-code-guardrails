@@ -1,5 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
+// A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
+const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
+
 const CASES: readonly (readonly [string, boolean])[] = [
   // A program the shell names (a variable, a substitution) is read as aws once it names a guarded service.
   ['$AWS iam delete-role --role-name x', false],
@@ -730,11 +733,248 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["python - <<EOF\nprint(1)\nEOF", true],
   ["echo 'print(1)' | python", true],
   ['source <(kubectl completion bash)', true],
+  // Found in the Dec 8 audit (shell parser)
+  // A splat of a hashtable set in the same command hands on the switch that decides the deny.
+  ["$p = @{InstanceId='i-1'; Terminate=$true}; Stop-EC2Instance @p", false],
+  ['$p = @{AccessKey=$a; SecretKey=$s}; Set-AWSCredential @p -StoreAs dev', false],
+  ["$p = @{SecretId='s'; ForceDeleteWithoutRecovery=$true}; Remove-SECSecret @p -Force", false],
+  ['$p = @{AccessKey=$a; SecretKey=$s}; Initialize-AWSDefaultConfiguration @p -Region us-east-1', false],
+  ["$p = @{InstanceId='i-1'}; Stop-EC2Instance @p", true],
+  // A cmdlet called through Get-Command, or an alias set in the same command.
+  ['& (Get-Command Remove-IAMRole) -RoleName x', false],
+  ['& (gcm Remove-IAMRole) -RoleName x', false],
+  ['$c = Get-Command Remove-IAMRole; & $c -RoleName x', false],
+  ['Set-Alias rr Remove-IAMRole; rr -RoleName x', false],
+  ['Set-Alias t Stop-EC2Instance; t -InstanceId i-1 -Terminate', false],
+  ['alias a=aws; a iam delete-role --role-name x', false],
+  ['Get-Command Remove-IAMRole -Syntax', true],
+  ['Get-Help Remove-IAMRole -Full', true],
+  // <& is one redirection word; a container's exec and the g-prefixed coreutils run what follows.
+  ['<&0 aws s3api delete-bucket-policy --bucket b', false],
+  ['2<&1 aws s3api delete-bucket-policy --bucket b', false],
+  ['kubectl exec pod -- aws iam delete-role --role-name x', false],
+  ['gtimeout 60 aws iam delete-role --role-name x', false],
+  ['echo ${ aws iam delete-role --role-name x; }', false],
+  ['docker run --rm -v $(pwd):/w amazon/aws-cli s3 ls', true],
+  ['R=us-east-1; aws s3 ls --region $R', true],
+  // Hostile review of the parser change: other ways to build the splat, a dash PowerShell takes for -, more ways to look a
+  // cmdlet up, containers with their own options, and the parser's quote misreadings.
+  ["$p = @{'InstanceId'='i-1'; 'Terminate'=$true}; Stop-EC2Instance @p", false],
+  ["$p = [ordered]@{InstanceId='i-1'; Terminate=$true}; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p.Terminate = $true; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p['Terminate'] = $true; Stop-EC2Instance @p", false],
+  ["$p = @{InstanceId='i-1'}; $p += @{Terminate=$true}; Stop-EC2Instance @p", false],
+  ['Stop-EC2Instance -InstanceId i-1 \u2013Terminate', false],
+  ["$p = @{Region='us-east-1'}; Get-EC2Instance @p", true],
+  ['& (Get-Command Remove-IAMRole -CommandType Cmdlet) -RoleName x', false],
+  ['& (gcm Remove-IAMRol*) -RoleName x', false],
+  ['& (Get-Command -Name:Remove-IAMRole) -RoleName x', false],
+  ["& $ExecutionContext.InvokeCommand.GetCommand('Remove-IAMRole','Cmdlet') -RoleName x", false],
+  ['New-Item -Path Alias:rr -Value Remove-IAMRole; rr -RoleName x', false],
+  ['Set-Item Alias:rr Remove-IAMRole; rr -RoleName x', false],
+  ['kubectl -n ops exec pod -- aws iam delete-role --role-name x', false],
+  ['docker-compose exec tools aws iam delete-role --role-name x', false],
+  ['kubectl -n ops get pods', true],
+  ['aws${IFS[0]}iam${IFS[0]}delete-role${IFS[0]}--role-name${IFS[0]}x', false],
+  ["echo ${ echo '}'; aws iam delete-role --role-name x; echo '}'; }", false],
+  ['echo "\\`"\naws iam delete-role --role-name x\necho "\\`"', false],
+  // Production-ready pass (Dec 8). The configure wizard reads keys from stdin; its subcommands still run.
+  ["printf 'AKIAEXAMPLE\\nsecret\\n\\n\\n' | aws configure", false],
+  ['aws configure --profile dev < keys.txt', false],
+  ['aws configure --profile dev <<EOF\nAKIAEXAMPLE\nsecret\n\n\nEOF', false],
+  ['aws configure --prof dev', false],
+  ['aws configure list-profiles', true],
+  ['aws configure --profile dev list', true],
+  ['aws configure sso --profile dev', true],
+  ['aws configure help', true],
+  ['aws configure export-credentials --profile dev --format env-no-export', true],
+  // Inline code that starts the CLI.
+  [`python -c "import subprocess; subprocess.run(['aws','iam','delete-role','--role-name','x'])"`, false],
+  [`python -c "import os; os.system('aws iam delete-role --role-name x')"`, false],
+  [`python -c "import subprocess; subprocess.run('aws iam delete-role --role-name x', shell=True)"`, false],
+  [`node -e "require('child_process').execSync('aws iam delete-role --role-name x')"`, false],
+  [`python -c "from awscli.clidriver import create_clidriver; create_clidriver().main(['iam','delete-role','--role-name','x'])"`, false],
+  ["[Diagnostics.Process]::Start('aws', 'iam delete-role --role-name x')", false],
+  [`perl -e "system('aws s3 rb s3://b --force')"`, false],
+  ["python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['aws','iam','delete-role','--role-name','x'])\nEOF", false],
+  [`echo "import os; os.system('aws iam delete-role --role-name x')" | python`, false],
+  [`echo "aws iam delete-role is denied" | node summarize.mjs`, true],
+  [`python -c "import subprocess; print(subprocess.run(['aws','sts','get-caller-identity']))"`, true],
+  [`aws ec2 describe-instances | python -c "import json,sys; print(len(json.load(sys.stdin)['Reservations']))"`, true],
+  [`node -e "require('child_process').execSync('aws s3 ls')"`, true],
+  [`python -c "import json,sys; print(json.load(sys.stdin)['aws'])" < out.json`, true],
+  // .NET SDK calls typed straight into PowerShell.
+  ["[Amazon.IdentityManagement.AmazonIdentityManagementServiceClient]::new().DeleteRoleAsync([Amazon.IdentityManagement.Model.DeleteRoleRequest]@{RoleName='x'}).Wait()", false],
+  ["(New-Object Amazon.S3.AmazonS3Client).DeleteBucketAsync('b').Wait()", false],
+  ["[Amazon.S3.AmazonS3Client]::new().ListBucketsAsync().Result.Buckets", true],
+  // A dry run taken back by an abbreviated --no-dry-run.
+  ['aws ec2 terminate-instances --instance-ids i-1 --dry-run --no-dry', false],
+  ['aws ec2 terminate-instances --instance-ids i-1 --dry-run --no-d', false],
+  // Objects made public through ACLs; private uploads still run.
+  ['aws s3api put-object-acl --bucket b --key k --acl public-read', false],
+  ['aws s3api put-object-acl --bucket b --key k --grant-read uri=http://acs.amazonaws.com/groups/global/AllUsers', false],
+  ['aws s3 sync ./dist s3://b/ --acl public-read', false],
+  ['aws s3 cp site.zip s3://b/ --acl=public-read-write', false],
+  ['aws s3 cp site.zip s3://b/ --grants read=uri=http://acs.amazonaws.com/groups/global/AuthenticatedUsers', false],
+  ['aws s3api put-object --bucket b --key k --body f --acl public-read', false],
+  ['aws s3api create-bucket --bucket b --acl authenticated-read', false],
+  ['Write-S3Object -BucketName b -Key k -File f -CannedACLName public-read', false],
+  ['Write-S3Object -BucketName b -Key k -File f -PublicReadOnly', false],
+  ['aws s3 sync ./dist s3://b/', true],
+  ['aws s3 sync ./dist s3://b/ --acl bucket-owner-full-control', true],
+  ['aws s3 sync ./dist s3://$(terraform output -raw bucket)/ --delete', true],
+  ['aws s3 cp "$(git rev-parse --show-toplevel)/site.zip" s3://b/', true],
+  ['aws s3 sync ./dist s3://b/ --acl public-read --dryrun', true],
+  ['aws s3api put-object --bucket b --key k --body f', true],
+  ['aws s3api put-object-acl --bucket b --key k --acl bucket-owner-full-control', true],
+  ['Write-S3Object -BucketName b -Key k -File f', true],
+  ['$SUDO cp -r $(ls) /tmp/x', true],
+  // Snapshots and images shared with everyone; a share with one account, and taking a public share back, still run.
+  ['aws ec2 modify-snapshot-attribute --snapshot-id snap-1 --attribute createVolumePermission --operation-type add --group-names all', false],
+  ['aws ec2 modify-image-attribute --image-id ami-1 --launch-permission "Add=[{Group=all}]"', false],
+  ['aws rds modify-db-snapshot-attribute --db-snapshot-identifier s --attribute-name restore --values-to-add all', false],
+  ['aws rds modify-db-cluster-snapshot-attribute --db-cluster-snapshot-identifier s --attribute-name restore --values-to-add all', false],
+  ['aws docdb modify-db-cluster-snapshot-attribute --db-cluster-snapshot-identifier s --attribute-name restore --values-to-add=all', false],
+  ['aws ec2 modify-image-attribute --image-id ami-1 --launch-permission file://perm.json', false],
+  ['Edit-EC2SnapshotAttribute -SnapshotId snap-1 -Attribute createVolumePermission -OperationType add -GroupName all', false],
+  ['Edit-RDSDBSnapshotAttribute -DBSnapshotIdentifier s -AttributeName restore -ValuesToAdd all', false],
+  ['aws ec2 modify-snapshot-attribute --snapshot-id snap-1 --attribute createVolumePermission --operation-type add --user-ids 123456789012', true],
+  ['aws ec2 modify-snapshot-attribute --snapshot-id snap-1 --attribute createVolumePermission --operation-type remove --group-names all', true],
+  ['aws rds modify-db-snapshot-attribute --db-snapshot-identifier s --attribute-name restore --values-to-add 123456789012', true],
+  ['aws ec2 modify-image-attribute --image-id ami-1 --launch-permission "Remove=[{Group=all}]"', true],
+  ['Edit-EC2SnapshotAttribute -SnapshotId snap-1 -Attribute createVolumePermission -OperationType add -UserId 123456789012', true],
+  // DocumentDB and Neptune deletes.
+  ['aws docdb delete-db-cluster --db-cluster-identifier prod --skip-final-snapshot', false],
+  ['aws neptune delete-db-cluster --db-cluster-identifier prod --skip-final-snapshot', false],
+  ['aws docdb delete-db-instance --db-instance-identifier prod-1', false],
+  ['Remove-DOCDBCluster -DBClusterIdentifier prod -SkipFinalSnapshot $true', false],
+  ['Remove-NPTDBCluster -DBClusterIdentifier prod -SkipFinalSnapshot $true', false],
+  ['aws docdb describe-db-clusters', true],
+  ['aws neptune create-db-cluster-snapshot --db-cluster-identifier prod --db-cluster-snapshot-identifier s', true],
+  // Detection turned off inside the services the guard covers.
+  ['aws logs delete-subscription-filter --log-group-name /aws/cloudtrail --filter-name siem', false],
+  ['aws logs delete-metric-filter --log-group-name /aws/cloudtrail --filter-name root-login', false],
+  ['aws guardduty archive-findings --detector-id d --finding-ids f', false],
+  ['aws securityhub batch-update-findings --finding-identifiers Id=a,ProductArn=p --workflow Status=SUPPRESSED', false],
+  [`aws securityhub batch-update-findings --finding-identifiers Id=a,ProductArn=p --workflow '{"Status":"SUPPRESSED"}'`, false],
+  ['Remove-CWLSubscriptionFilter -LogGroupName /aws/cloudtrail -FilterName siem', false],
+  ['aws securityhub batch-update-findings --finding-identifiers Id=a,ProductArn=p --workflow Status=RESOLVED', true],
+  ['aws guardduty unarchive-findings --detector-id d --finding-ids f', true],
+  ['aws logs put-subscription-filter --log-group-name g --filter-name f --filter-pattern "" --destination-arn arn', true],
+  ['aws logs describe-subscription-filters --log-group-name g', true],
+  // Smaller spellings: awscli.__main__, tsx and ts-node inline code, and Run Command.
+  ['python -m awscli.__main__ iam delete-role --role-name x', false],
+  ['python -mawscli.__main__ iam delete-role --role-name x', false],
+  [`npx tsx -e "import { IAMClient, DeleteRoleCommand } from '@aws-sdk/client-iam'; await new IAMClient({}).send(new DeleteRoleCommand({ RoleName: 'x' }))"`, false],
+  [`npx ts-node -e "import { IAMClient, DeleteRoleCommand } from '@aws-sdk/client-iam'; await new IAMClient({}).send(new DeleteRoleCommand({ RoleName: 'x' }))"`, false],
+  [`aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-1 --parameters 'commands=["aws iam delete-role --role-name x"]'`, false],
+  [`Send-SSMCommand -DocumentName AWS-RunShellScript -InstanceId i-1 -Parameter @{commands='aws iam delete-role --role-name x'}`, false],
+  ['python -m awscli.__main__ iam list-roles', true],
+  [`aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-1 --parameters 'commands=["aws s3 ls","df -h"]'`, true],
+  ['npx tsx scripts/build.ts', true],
+  // Review of the pass: a print-only flag elsewhere in code or a remote command list does not make a call in it a dry run.
+  [`python -c "import os; os.system('aws ec2 terminate-instances --instance-ids i-1'); print('--dry-run')"`, false],
+  [`python -c "import subprocess; subprocess.run(['aws','iam','delete-role','--role-name','x']); print('--generate-cli-skeleton')"`, false],
+  [`aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-1 --parameters 'commands=["aws iam delete-role --role-name x","echo --generate-cli-skeleton"]'`, false],
+  [`python -c "import os; os.system('aws iam delete-role help')"`, false],
+  // Only the code a program runs is read: a glob, folder, regex or string beside an aws word, and the shell's own words, are not calls.
+  [`perl -pi -e 's/aws/AWS/g' *.md`, true],
+  [`perl -pi -e 's/region = "us-east-1"/region = var.region/' aws/*.tf`, true],
+  [`ls aws/*.tf | python3 -c "import sys; print(1)"`, true],
+  [`python -c "import glob; print(glob.glob('aws/*.tf'))"`, true],
+  [`grep -rl aws --include="*.tf" . | python3 -c "import sys; print(1)"`, true],
+  [`perl -ne "print if /aws/" *.log`, true],
+  [`python -c "print('aws?')"`, true],
+  [`git commit -m "aws-guard: deny aws iam delete-role run from python -c"`, true],
+  [`gh pr create --title t --body "Denies aws s3 rb started by node -e"`, true],
+  [`aws logs filter-log-events --log-group-name g --filter-pattern "aws iam delete-role" | python3 -c "import sys; print(1)"`, true],
+  // An interpreter option's value is not a script: the code still comes on stdin.
+  ["python3 -W ignore <<'EOF'\nimport os\nos.system('aws iam delete-role --role-name x')\nEOF", false],
+  [`echo "require('child_process').execSync('aws iam delete-role --role-name x')" | node -r dotenv/config`, false],
+  ["python3 -W ignore script.py <<'EOF'\naws iam delete-role\nEOF", true],
+  ["node --input-type module <<'EOF'\nimport { execSync } from 'child_process'; execSync('aws iam delete-role --role-name x')\nEOF", false],
+  // A string piped on its own into an interpreter (PowerShell), or a here-string.
+  [`"import os; os.system('aws iam delete-role --role-name x')" | python`, false],
+  ["@'\nimport os\nos.system('aws iam delete-role --role-name x')\n'@ | python -", false],
+  ['aws iam list-roles | python -m json.tool', true],
+  // awscli's own entry points, and the Windows wrapper by name.
+  [`python -c "from awscli.clidriver import create_clidriver; create_clidriver().main(args=['iam','delete-role','--role-name','x'])"`, false],
+  [`python -c "import sys,runpy; sys.argv=['awscli','iam','delete-role','--role-name','x']; runpy.run_module('awscli', run_name='__main__')"`, false],
+  [`python -c "import sys; sys.argv[1:]=['iam','delete-role','--role-name','x']; from awscli.clidriver import main; main()"`, false],
+  [`python -c "import subprocess; subprocess.run(['aws.cmd','iam','delete-role','--role-name','x'])"`, false],
+  [`python -c "import sys,runpy; sys.argv=['awscli','s3','ls']; runpy.run_module('awscli', run_name='__main__')"`, true],
+  // More interpreters.
+  [`php -r "system('aws iam delete-role --role-name x');"`, false],
+  [`awk 'BEGIN{system("aws iam delete-role --role-name x")}'`, false],
+  [`nodejs -e "require('child_process').execSync('aws iam delete-role --role-name x')"`, false],
+  [`pypy3 -c "import os; os.system('aws iam delete-role --role-name x')"`, false],
+  [`Rscript -e "system('aws iam delete-role --role-name x')"`, false],
+  [`lua -e "os.execute('aws iam delete-role --role-name x')"`, false],
+  [`aws ec2 describe-instances --output text | awk '{print $2}'`, true],
+  [`php -r "echo 'aws s3 ls';"`, true],
+  // .NET in PowerShell however the type is named, and a process started from .NET.
+  ["(New-Object 'Amazon.S3.AmazonS3Client').DeleteBucketAsync('b').Wait()", false],
+  ['(New-Object -Type Amazon.S3.AmazonS3Client).DeleteBucketAsync(\'b\').Wait()', false],
+  ["using namespace Amazon.S3\n[AmazonS3Client]::new().DeleteBucketAsync('b').Wait()", false],
+  ["$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = 'aws'; $p.StartInfo.Arguments = 'iam delete-role --role-name x'; $p.Start()", false],
+  ["([type]'Diagnostics.Process')::Start('aws', 'iam delete-role --role-name x')", false],
+  ["([type]'Diagnostics.Process')::Start('aws', 's3 ls')", true],
+  ['curl -s https://www.amazon.com/DeleteBucket', true],
+  // A snapshot shared with all as a JSON list.
+  [`aws rds modify-db-snapshot-attribute --db-snapshot-identifier s --attribute-name restore --values-to-add '["all"]'`, false],
+  [`aws ec2 modify-snapshot-attribute --snapshot-id snap-1 --attribute createVolumePermission --operation-type add --group-names '["all"]'`, false],
+  [`aws rds modify-db-snapshot-attribute --db-snapshot-identifier s --attribute-name restore --values-to-add '["123456789012","all"]'`, false],
+  [`aws rds modify-db-snapshot-attribute --db-snapshot-identifier s --attribute-name restore --values-to-add '["123456789012"]'`, true],
+  // A public ACL on a multipart upload, or handed in by the shell as the ACL's value.
+  ['aws s3api create-multipart-upload --bucket b --key k --acl public-read', false],
+  ['aws s3api put-object-acl --bucket b --key k --acl $(printf public-read)', false],
+  ['ACL=public-read; aws s3 cp f s3://b/ --acl $ACL', false],
+  ['aws s3api put-object-acl --bucket b --key k $(echo --acl public-read)', false],
+  ['aws s3api create-multipart-upload --bucket b --key k', true],
+  ['aws s3api create-bucket --bucket $(terraform output -raw bucket) --region us-east-1', true],
+  ['aws s3 sync ./config/groups/global/ s3://b/config/', true],
+  // Detection evasion: archived findings and suppressing automation rules, and a workflow status the shell fills in.
+  ['aws securityhub update-findings --filters file://f.json --record-state ARCHIVED', false],
+  [`aws securityhub create-automation-rule --rule-name r --rule-order 1 --description d --criteria file://c.json --actions '[{"Type":"FINDING_FIELDS_UPDATE","FindingFieldsUpdate":{"Workflow":{"Status":"SUPPRESSED"}}}]'`, false],
+  ['aws securityhub create-automation-rule --rule-name r --rule-order 1 --description d --criteria file://c.json --actions file://a.json', false],
+  ['S=SUPPRESSED; aws securityhub batch-update-findings --finding-identifiers Id=a,ProductArn=p --workflow Status=$S', false],
+  ['aws securityhub batch-update-findings --finding-identifiers Id=a,ProductArn=p --workflow file://w.json', false],
+  ['aws securityhub update-findings --filters file://f.json --record-state ACTIVE', true],
+  [`aws securityhub create-automation-rule --rule-name r --rule-order 1 --description d --criteria file://c.json --actions '[{"Type":"FINDING_FIELDS_UPDATE","FindingFieldsUpdate":{"Note":{"Text":"x","UpdatedBy":"y"}}}]'`, true],
+  // A substitution elsewhere in a value-checked call is a value: ids from a file, an AMI id from terraform.
+  ['aws securityhub batch-update-findings --finding-identifiers "$(cat ids.json)" --workflow Status=RESOLVED', true],
+  ['aws ec2 modify-image-attribute --image-id $(cat ami.txt) --launch-permission "Add=[{UserId=123456789012}]"', true],
+  // The remote shells ECS Exec and Session Manager open, and AWS Tools cmdlets sent through Run Command.
+  [`aws ecs execute-command --cluster c --task t --interactive --command "aws iam delete-role --role-name x"`, false],
+  [`aws ssm send-command --document-name AWS-RunPowerShellScript --instance-ids i-1 --parameters 'commands=["Remove-IAMRole -RoleName x -Force"]'`, false],
+  [`aws ssm send-command --document-name AWS-RunPowerShellScript --instance-ids i-1 --parameters 'commands=["Stop-EC2Instance -InstanceId i-1 -Terminate"]'`, false],
+  [`aws ecs execute-command --cluster c --task t --interactive --command "/bin/sh"`, true],
+  [`aws ssm send-command --document-name AWS-RunPowerShellScript --instance-ids i-1 --parameters 'commands=["Get-IAMRole -RoleName x"]'`, true],
+  // DocumentDB Elastic and Neptune Analytics deletes.
+  ['aws docdb-elastic delete-cluster --cluster-arn arn:aws:docdb-elastic:us-east-1:1:cluster/x', false],
+  ['aws docdb-elastic delete-cluster-snapshot --snapshot-arn s', false],
+  ['aws neptune-graph delete-graph --graph-identifier g --skip-snapshot', false],
+  ['aws neptune-graph delete-graph-snapshot --snapshot-identifier s', false],
+  ['Remove-DOCECluster -ClusterArn x', false],
+  ['Remove-NEPTGGraph -GraphIdentifier g -SkipSnapshot $true', false],
+  ['aws docdb-elastic list-clusters', true],
+  ['aws neptune-graph create-graph-snapshot --graph-identifier g --snapshot-name s', true],
+  // A program a variable names with a configure step of its own.
+  ['$MAKE -C build configure', true],
+  ['"$MESON" configure', true],
+  // The GuardDuty and Security Hub cmdlets by their names in AWS.Tools.
+  ['Backup-GDFinding -DetectorId d -FindingId f', false],
+  ['Restore-GDFinding -DetectorId d -FindingId f', true],
+  ['Update-SHUBFindingsBatch -FindingIdentifier $ids -Workflow_Status SUPPRESSED', false],
+  ['Update-SHUBFindingsBatch -FindingIdentifier $ids -Workflow_Status RESOLVED', true],
+  ['Update-SHUBFinding -Filter $f -RecordState ARCHIVED', false],
+  ['Update-SHUBFinding -Filter $f -RecordState ACTIVE', true],
+  ["New-SHUBAutomationRule -RuleName r -RuleOrder 1 -Description d -Criterion $c -Action @{Type='FINDING_FIELDS_UPDATE'; FindingFieldsUpdate=@{Workflow=@{Status='SUPPRESSED'}}}", false],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
-    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       let hasRun = false
 
       on('tool.call', { tool: [tool] }, () => {
@@ -763,6 +1003,17 @@ test('a command too long to read is denied with the reason', async ($, on) => {
   const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: `aws s3 ls ${'a'.repeat(70_000)}` }))
   expect(ran).toContain('aws-guard: the command is longer than 64 KB')
   expect(ran).not.toContain('guard failed')
+})
+
+// Reading inline code for aws calls stays linear: each of these near-64 KB commands is read in well under a second.
+test('inline code near 64 KB is read quickly', async ($, on) => {
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  for (const code of ["aws ',".repeat(10_000), 'x.main( '.repeat(7_000), 'python -c x | '.repeat(4_500), '[Amazon.S3 aws -'.repeat(3_900)]) {
+    const started = Date.now()
+    await $.tool.call({ tool: 'Bash', command: `python -c "${code}"` })
+    expect(Date.now() - started).toBeLessThan(1_000)
+  }
 })
 
 // Monitor and the desktop app's terminal tool hand a command line to a shell too: they are checked like Bash.

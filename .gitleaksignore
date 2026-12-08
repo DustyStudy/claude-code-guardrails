@@ -4,3 +4,5 @@
 8d8b0d4d309ec6fe4ee445f09dbc794b618c1e7a:mods/tf-lint/hooks/register.ts:generic-api-key:6
 525fc9399919a46978fcb78d8aeea1ab5c6f7147:mods/tf-lint/hooks/register.ts:generic-api-key:6
 2628b3767bc13688b9ed334c6b67486b897d4e51:mods/tf-lint/hooks/register.ts:generic-api-key:6
+# A fake OAUTH2_CLIENT_ID_V2 test value in a branch commit of PR 97, split into two strings in 41abd85.
+1c8c4ba00118ed040208ca0c87a3982924d78eff:mods/secret-allow-guard/hooks/register.test.ts:generic-api-key:221
