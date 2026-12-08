@@ -1,7 +1,7 @@
 // Runs every mod's tests, checks that the copies of the shared shell parser are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
@@ -57,20 +57,49 @@ if (badManifests.length > 0) {
   process.exit(1)
 }
 
-const failed = mods.filter(mod => {
-  try {
-    // On Windows, claude is a .cmd shim, which only runs through a shell.
-    execFileSync('claude', ['plugin', 'test', mod], { stdio: 'inherit', shell: process.platform === 'win32' })
+// The Claude Code release pinned in package-lock.json, run directly: no shell, and never a different claude from PATH.
+// npm installs only this platform's native package; its binary is used, because npm 11 skips the postinstall that copies it
+// over bin/claude.exe unless the script is approved, which leaves a placeholder there (seen on CI with 2.1.332).
+const scope = join('node_modules', '@anthropic-ai')
+const native = readdirSync(scope)
+  .filter(name => name.startsWith('claude-code-'))
+  .flatMap(name => ['claude', 'claude.exe'].map(bin => join(scope, name, bin)))
+  .find(file => existsSync(file))
+const claude = native ?? join(scope, 'claude-code', 'bin', 'claude.exe')
+if (!existsSync(claude)) {
+  console.error(`${claude} is missing. Run npm ci first.`)
+  process.exit(1)
+}
 
-    return false
-  } catch {
-    return true
+const run = mod => {
+  const result = spawnSync(claude, ['plugin', 'test', mod], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  process.stdout.write(result.stdout ?? '')
+  process.stderr.write(result.stderr ?? '')
+
+  return result
+}
+
+// The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
+// twice). That one message is retried once; every assertion failure and any other error stays fatal.
+const failed = mods.filter(mod => {
+  let result = run(mod)
+  const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
+  // Only a run in which no test passed and at most the load error failed; any other report stays fatal.
+  const loadOnly = lines.some(line => line.includes('did not load'))
+    && !lines.some(line => line.startsWith('(pass)') || /^[1-9]\d* pass\b/.test(line) || /^([2-9]|\d{2,}) fail\b/.test(line))
+    && lines.filter(line => line.startsWith('(fail)')).length <= 1
+  if (result.status !== 0 && loadOnly) {
+    console.error(`retrying ${mod}: the engine did not load its test file`)
+    result = run(mod)
   }
+
+  return result.status !== 0
 })
 
 if (failed.length > 0) {
   console.error(`Tests failed in: ${failed.join(', ')}`)
-  process.exit(1)
+  // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
+  process.exitCode = 1
+} else {
+  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts copies match.`)
 }
-
-console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts copies match.`)

@@ -1,6 +1,6 @@
 # Release checklist: v0.10.2
 
-Release branch: `release/v0.10.2` (from `origin/main` 0a3f3ce), worktree `C:\repos\ccg-v0102`. Draft PR: #94
+Release branch: `release/v0.10.2` (from `origin/main` 0a3f3ce), worktree `C:\repos\ccg-v0102`. PR #94 (squash-merged as 95cbe60)
 Goal: take the open Dependabot updates (#91 harden-runner 2.23.0, #92 Claude Code 2.1.328), review the
 mods and build surface that had the least review in 0.10.x, and fix every confirmed in-scope bypass or
 defect. The v0.10.1 checklist is in git history (`git show v0.10.1:RELEASE_CHECKLIST.md`).
@@ -27,7 +27,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C8 | Hostile review of secret-allow-guard, tf-lint (Codex), terraform-guard, supply-chain-guard (Opus); confirmed findings fixed with must-deny tests or accepted by owner | PASS | Codex x3 (secret-allow + tf-lint; parser + terraform; rounds 3-4 + stdin), Opus x2 (terraform + supply-chain; supply-chain diff). Every confirmed finding fixed with a must-deny test seen failing first; residuals accepted by owner (D5-D7) |
 | C9 | Build/release surface review: workflow permissions and pins, manifests, managed-settings example, test runner cannot report a false pass | PASS | Opus review at 4e541f3: no defects; test-all.mjs exits 1 on an inverted case and on a missing test file |
 | C10 | README updated (pinned Claude Code version, Still open, test results) | PASS | README: 2.1.328 pin, limits, Still open, test results for eac9cf5 |
-| C11 | Merge to `main`, tag `v0.10.2`, GitHub release | OPEN | Owner approved 2026-12-01 ("I approve") |
+| C11 | Merge to `main`, tag `v0.10.2`, GitHub release | PASS | Owner approved 2026-12-01 ("I approve"). PR #94 squash-merged as 95cbe60edd41; tag `v0.10.2` on that commit; [GitHub release](https://github.com/DustyStudy/claude-code-guardrails/releases/tag/v0.10.2) published 2026-12-02 |
 
 ## Decisions
 
@@ -128,11 +128,6 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
   - G6 an Edit of a watched file that cannot be read was judged on its fragment alone; now denied.
   - Perf: supply-chain callback 19 ms at 64 KB; new write-call regex 0-1 ms on 64 KB adversarial input.
 
-## Resume here
+## Released
 
-Release candidate: `release/v0.10.2` at eac9cf5 (code); later commits are docs only. Draft PR #94.
-Every criterion passes except C11 (merge, tag, release: needs
-the owner's approval). After approval: rename `## Unreleased` to `## 0.10.2 (<date>)` in CHANGELOG, mark
-PR #94 ready, squash-merge, tag `v0.10.2` on the merge commit, create the GitHub release; #91 and #92 then
-close. Cleanup: implementer worktrees under `C:\repos\claude-code-guardrails\.claude\worktrees\` and
-`C:\repos\ccg-v0102` can be removed after the merge. No AWS resources were created.
+v0.10.2 was released on 2026-12-02 (tag `v0.10.2` at 95cbe60edd41). Nothing is left to do; the next release starts a new checklist.

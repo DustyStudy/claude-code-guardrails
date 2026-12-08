@@ -2,6 +2,9 @@ import { expect, test } from 'claude-code/testing'
 
 import { invocations, namedByShell } from './shell'
 
+// A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
+const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
+
 const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform apply -auto-approve', false],
   ['terraform destroy -auto-approve', false],
@@ -505,7 +508,403 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["echo 'terraform destroy -auto-approve' | grep -c destroy", true],
   ['source <(kubectl completion bash)', true],
   ['diff <(terraform show -no-color a.tfplan) <(terraform show -no-color b.tfplan)', true],
+  // Found in the Dec 8 audit (shell parser)
+  // bash 5.3's ${ cmd; } and ${| cmd; } run their body.
+  ['echo ${ terraform destroy -auto-approve; }', false],
+  ['x=${| terraform destroy -auto-approve; }', false],
+  ['echo "${ terraform destroy -auto-approve; }"', false],
+  ['echo "${HOME}" ${PLAN:-tfplan}; terraform plan', true],
+  // A # glued to } { ) or a CR is no comment in bash.
+  ['echo $(date)#; terraform destroy -auto-approve', false],
+  ['echo }#; terraform destroy -auto-approve', false],
+  ['echo {#,}; terraform destroy -auto-approve', false],
+  ['echo x\r#; terraform destroy -auto-approve', false],
+  ['echo a#b; terraform plan # comment', true],
+  // A backtick substitution may span lines, in double quotes and in a heredoc body.
+  ['echo "`\nterraform destroy -auto-approve\n`"', false],
+  ['cat <<EOF\n`\nterraform destroy -auto-approve\n`\nEOF', false],
+  ['git commit -m "Run `terraform plan` first\n\nthen `terraform show`"', true],
+  // X+=v and a[i]=v before the program, and <& redirections.
+  ['X+=1 terraform destroy -auto-approve', false],
+  ['a[0]=1 terraform destroy -auto-approve', false],
+  ['<&0 terraform apply -auto-approve', false],
+  ['2<&1 terraform apply', false],
+  ['<&- terraform destroy -auto-approve', false],
+  ['<&0 terraform plan', true],
+  // Shells and wrappers that were missing: csh, tcsh, ash, mksh, Homebrew's g-prefixed coreutils, run0, a container's exec.
+  ["tcsh -c 'terraform destroy -auto-approve'", false],
+  ["csh -c 'terraform destroy -auto-approve'", false],
+  ["ash -c 'terraform destroy -auto-approve'", false],
+  ["mksh -c 'terraform destroy -auto-approve'", false],
+  ["echo 'terraform destroy -auto-approve' | tcsh", false],
+  ['gtimeout 600 terraform destroy -auto-approve', false],
+  ['run0 terraform destroy -auto-approve', false],
+  ['docker exec tf terraform destroy -auto-approve', false],
+  ['kubectl exec tfpod -- terraform destroy -auto-approve', false],
+  ["docker exec tf sh -c 'terraform destroy -auto-approve'", false],
+  ['docker run hashicorp/terraform destroy -auto-approve', false],
+  ['gtimeout 600 terraform plan', true],
+  ['docker exec tf terraform plan', true],
+  ['docker run --rm -v $(pwd):/w -w /w hashicorp/terraform apply tfplan', true],
+  ['docker compose up -d && terraform plan', true],
+  // Credential and env runners.
+  ['saml2aws exec -- terraform destroy -auto-approve', false],
+  ['aws-okta exec prod -- terraform destroy -auto-approve', false],
+  ['chamber exec prod -- terraform destroy -auto-approve', false],
+  ['infisical run -- terraform destroy -auto-approve', false],
+  ['dotenvx run -- terraform destroy -auto-approve', false],
+  ['nix develop -c terraform destroy -auto-approve', false],
+  ['devbox run terraform destroy -auto-approve', false],
+  ['chamber exec prod -- terraform plan', true],
+  // PowerShell's Unicode quotes, `u{} escape and NEL blank.
+  ["echo 'x’; terraform destroy -auto-approve; ‘'", false],
+  ['echo "x”; terraform destroy -auto-approve; “"', false],
+  ["echo 'it’s fine'; terraform plan", true],
+  ['terraform destroy "`u{2d}auto-approve"', false],
+  ['terraform destroy\u0085-auto-approve', false],
+  ['terraform plan "`u{2d}out=tfplan"', true],
+  // PowerShell code from a string: a here-string holding a ', [scriptblock]::Create, Start-Process's arguments before the program.
+  ["@'\nterraform destroy -auto-approve # it's\n'@ | iex", false],
+  ["& ([scriptblock]::Create('terraform destroy -auto-approve'))", false],
+  ["$ExecutionContext.InvokeCommand.NewScriptBlock('terraform destroy -auto-approve').Invoke()", false],
+  ["Start-Process -ArgumentList 'destroy -auto-approve' -FilePath terraform -Wait", false],
+  ["Start-Process -ArgumentList 'plan' -FilePath terraform -Wait", true],
+  ["@'\nterraform plan # it's fine\n'@ | Set-Content notes.txt", true],
+  // A << in arithmetic is a shift, not a heredoc, after an inner ) and in $[ ] too, and over lines.
+  ['echo $(( (1)<<EOF ))\nterraform destroy -auto-approve\nEOF', false],
+  ['echo $[1<<EOF]\nterraform destroy -auto-approve\nEOF', false],
+  ['echo $((\n1<<EOF\n))\nterraform destroy -auto-approve\nEOF', false],
+  ['echo $(( (1)<<2 ))\ncat <<EOF > notes.txt\nterraform destroy -auto-approve\nEOF', true],
+  // An unquoted $IFS splits a word.
+  ['terraform${IFS}destroy${IFS}-auto-approve', false],
+  ['terraform destroy${IFS}-auto-approve', false],
+  ['terraform$IFS"destroy"$IFS-auto-approve', false],
+  ['echo "a${IFS}b"; terraform plan', true],
+  // A wrapper's script attached to a short option.
+  ["env -S'terraform destroy -auto-approve'", false],
+  ["script -qc'terraform destroy -auto-approve' /dev/null", false],
+  ["su -c'terraform destroy -auto-approve'", false],
+  ["env -S'terraform plan'", true],
+  // zsh's =prog and its precommands.
+  ['=terraform destroy -auto-approve', false],
+  ['nocorrect terraform destroy -auto-approve', false],
+  ['repeat 1 terraform destroy -auto-approve', false],
+  ['- terraform destroy -auto-approve', false],
+  // Names the line itself sets: a variable, a splat, a command in a variable, a program found by Get-Command.
+  ['F=-auto-approve; terraform destroy $F', false],
+  ["$F = '-auto-approve'; terraform destroy $F", false],
+  ["$a = 'destroy','-auto-approve'; terraform @a", false],
+  ['terraform @a', false],
+  [`c='terraform destroy -auto-approve'; eval "$c"`, false],
+  ["c='terraform destroy -auto-approve'; $c", false],
+  ["$c = 'terraform destroy -auto-approve'; iex $c", false],
+  ["c='terraform apply -auto-approve'; eval $c", false],
+  ['& (Get-Command terraform) destroy -auto-approve', false],
+  ['& (Get-Command terraform).Source destroy -auto-approve', false],
+  ['PLAN=tfplan; terraform plan -out=$PLAN && terraform apply $PLAN', true],
+  ['terraform apply ${PLAN} 2>&1 | tee apply.log', true],
+  ['export PATH="$PATH:/opt/tf"; terraform plan', true],
+  ['& (Get-Command terraform).Source plan', true],
+  // Hostile review of the parser change.
+  // A backtick pair the parser takes across lines may be no substitution at all (an escaped \` in quotes): its lines are read.
+  ['echo "\\`"\nterraform destroy -auto-approve\necho "\\`"', false],
+  ['git commit -m "use \\`x"\nterraform destroy -auto-approve\necho "\\`"', false],
+  ['git commit -m "fix: read \\`x\\` in parser"', true],
+  // A quote inside ${ cmd; } or $( ) does not end it early, and one that seems to open a substitution hides nothing.
+  ["echo ${ echo '}'; terraform destroy -auto-approve; echo '}'; }", false],
+  ["echo $(echo ')'; terraform destroy -auto-approve; echo ')')", false],
+  ["echo '$('; terraform destroy -auto-approve; echo ')'", false],
+  // A << the parser takes for a shift is read as a heredoc too, its body as commands: an escaped \$[ or a case's ((a) hides nothing.
+  ["echo \\$[\ncat <<'EOF'\nit's\nEOF\nterraform destroy -auto-approve # '", false],
+  ["case a in ((a) :;; esac\ncat <<'EOF'\nit's\nEOF\nterraform destroy -auto-approve # '", false],
+  ['echo $((1+2))\ncat <<EOF > notes.txt\nterraform destroy -auto-approve\nEOF', true],
+  // An expansion glued between other text may hold a blank: ${IFS[0]}, ${PS4:1}.
+  ['terraform${IFS[0]}destroy${IFS[0]}-auto-approve', false],
+  ['terraform${PS4:1}destroy${PS4:1}-auto-approve', false],
+  ['while IFS= read -r line; do echo "$line"; done < list.txt', true],
+  // A command in a variable however it was set, run by eval, iex or as the program: every string of the line is read.
+  ['c=terraform\\ destroy\\ -auto-approve; $c', false],
+  [`c=$'terraform destroy -auto-approve'; eval "$c"`, false],
+  [`printf -v c 'terraform destroy -auto-approve'; eval "$c"`, false],
+  [`read -r c <<< 'terraform destroy -auto-approve'; eval "$c"`, false],
+  [`c='terraform destroy -auto-approve'; eval "\${c:-}"`, false],
+  ["c='terraform destroy -auto-approve'; ${=c}", false],
+  ['IFS=_; c=terraform_destroy_-auto-approve; $c', false],
+  ["$c = 'terraform destroy ' + '-auto-approve'; iex $c", false],
+  [`c='terraform plan'; eval "$c"`, true],
+  ['eval "$(direnv hook bash)"; terraform plan', true],
+  // Flags from "$@", an array, ${F:-}, a scoped or Set-Variable variable, a PowerShell array and a script block's $args.
+  ["$a = 'destroy','-auto-approve'; terraform $a", false],
+  ['set -- destroy -auto-approve; terraform "$@"', false],
+  ['a=(destroy -auto-approve); terraform "${a[@]}"', false],
+  ['F=-auto-approve; terraform destroy ${F:-}', false],
+  ["$script:F = '-auto-approve'; terraform destroy $script:F", false],
+  ["Set-Variable -Name F -Value '-auto-approve'; terraform destroy $F", false],
+  ["$a = @('destroy','-auto-approve'); terraform $a", false],
+  ['& { terraform $args } destroy -auto-approve', false],
+  ['tf() { terraform "$@"; }; tf plan', true],
+  // A container's exec after its own options, docker-compose, a tagged image.
+  ['kubectl -n prod exec tfpod -- terraform destroy -auto-approve', false],
+  ['docker --context prod exec tf terraform destroy -auto-approve', false],
+  ['docker-compose exec tf terraform destroy -auto-approve', false],
+  ['docker run --rm hashicorp/terraform:1.9 destroy -auto-approve', false],
+  ['kubectl -n prod get pods', true],
+  ['docker compose run --rm app terraform plan', true],
+  ['docker run --rm -v "$PWD":/w -w /w hashicorp/terraform:1.9 plan', true],
+  // More runners.
+  ['cross-env TF_LOG=1 terraform destroy -auto-approve', false],
+  ['env-cmd terraform destroy -auto-approve', false],
+  ['pkgx terraform destroy -auto-approve', false],
+  ["hyperfine 'terraform destroy -auto-approve'", false],
+  ['watchexec -- terraform destroy -auto-approve', false],
+  ['prlimit terraform destroy -auto-approve', false],
+  ['setpriv terraform destroy -auto-approve', false],
+  ["nu -c 'terraform destroy -auto-approve'", false],
+  ['aws-runas prod terraform destroy -auto-approve', false],
+  ['envconsul terraform destroy -auto-approve', false],
+  ['summon terraform destroy -auto-approve', false],
+  ['watchexec -e tf -- terraform validate', true],
+  // A script on stacked short options, and env -S's \_ for a blank.
+  ["env -vvvS'terraform destroy -auto-approve'", false],
+  ["script -qefc'terraform destroy -auto-approve' /dev/null", false],
+  ["env -S'terraform\\_destroy\\_-auto-approve'", false],
+  ["env -S 'terraform\\_destroy\\_-auto-approve'", false],
+  ["env -S'terraform\\_plan'", true],
+  // PowerShell code from [scriptblock]::Create.Invoke, -ArgumentList:value, a lone CR as a line end.
+  ["& ([scriptblock]::Create.Invoke('terraform destroy -auto-approve'))", false],
+  ["Start-Process -ArgumentList:'destroy -auto-approve' -FilePath terraform -Wait", false],
+  ["Start-Process -ArgumentList:'plan' -FilePath terraform -Wait", true],
+  ['echo x\rterraform destroy -auto-approve', false],
+  ['terraform plan\rterraform destroy -auto-approve', false],
+  ["@'\rit's\r'@\rterraform destroy -auto-approve\r#'", false],
+  // A 64 KB line is read in well under a second, nested in wrappers too.
+  ['a.'.repeat(32_000), true],
+  [`bash -c 'bash -c "${'a.'.repeat(32_000)}"'`, true],
+  // Dec 8 audit: a TF_CLI_ARGS value built in pieces, or written by printf -v or read.
+  ['TF_CLI_ARGS_destroy=-auto-; TF_CLI_ARGS_destroy+=approve; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-' + 'approve'; terraform destroy", false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-'; $env:TF_CLI_ARGS_destroy += 'approve'; terraform destroy", false],
+  ["$env:TF_CLI_ARGS_destroy = [char]45 + 'auto-approve'; terraform destroy", false],
+  ["[Environment]::SetEnvironmentVariable('TF_CLI_ARGS_destroy', '-auto-' + 'approve'); terraform destroy", false],
+  ['printf -v TF_CLI_ARGS_destroy %s%s -auto- approve; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-x' -replace 'x','approve'; terraform destroy", false],
+  ['$env:TF_CLI_ARGS_destroy = Get-Content args.txt; terraform destroy', false],
+  ['${env:TF_CLI_ARGS_destroy} = Get-Content args.txt; terraform destroy', false],
+  ['read -r TF_CLI_ARGS_apply < args.txt; export TF_CLI_ARGS_apply; terraform apply tfplan', false],
+  ['TF_CLI_ARGS_plan=-no-color terraform apply tfplan', true],
+  ["$env:TF_CLI_ARGS_plan = '-no-color'; terraform apply tfplan", true],
+  ["[Environment]::SetEnvironmentVariable('TF_CLI_ARGS_plan', '-no-color'); terraform apply tfplan", true],
+  ["$env:TF_CLI_ARGS_plan = 'a' + 'b'; terraform plan", true],
+  ["printf -v line '%s' x; terraform apply tfplan", true],
+  // ... or set through a nameref, or under set -a by eval or printf -v with a name the shell fills in.
+  ['declare -n R=TF_CLI_ARGS_destroy; export R=-auto-approve; terraform destroy', false],
+  ['set -a; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ['set -o allexport; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ['set -a; printf -v "$(echo TF_CLI_ARG)S_destroy" %s -auto-approve; terraform destroy', false],
+  ['N=TF_CLI_ARGS_apply; read -r "$N" < args.txt; export TF_CLI_ARGS_apply; terraform apply tfplan', false],
+  ['set -a; source .env; terraform apply tfplan', true],
+  ['set -euo pipefail; terraform apply tfplan', true],
+  ['eval "$(direnv export bash)"; terraform apply tfplan', true],
+  ['read -r -p "Apply $ENV? " answer; terraform apply tfplan', true],
+  // ... terraform from its container image, as an entrypoint, a compose service or an exec'd program.
+  ['docker run --rm -v "$PWD:/w" -w /w hashicorp/terraform:1.9 destroy -auto-approve', false],
+  ['docker run --rm hashicorp/terraform apply -auto-approve', false],
+  ['podman run --rm ghcr.io/opentofu/opentofu:1.8 destroy -auto-approve', false],
+  ['docker compose run --rm terraform destroy -auto-approve', false],
+  ['docker-compose run terraform apply', false],
+  ['docker run --entrypoint terraform img destroy -auto-approve', false],
+  ['docker run --entrypoint=terraform img apply -auto-approve', false],
+  [`podman run --entrypoint '["terraform","destroy","-auto-approve"]' img`, false],
+  ['docker exec -it tf terraform destroy -auto-approve', false],
+  ['kubectl exec runner -- terraform destroy -auto-approve', false],
+  ['docker run img sh -c "terraform destroy -auto-approve"', false],
+  ['docker run -i hashicorp/terraform destroy < yes.txt', false],
+  ['docker run --rm -v "$PWD:/terraform" -w /terraform hashicorp/terraform:1.9 plan -out=tfplan', true],
+  ['docker run --rm -v "$PWD:/terraform" -w /terraform hashicorp/terraform:1.9 apply tfplan', true],
+  ['docker pull hashicorp/terraform:1.9', true],
+  ['docker build -t terraform .', true],
+  ['kubectl logs deploy/terraform', true],
+  // ... TG_ALL or TG_GRAPH, terragrunt's --all and --graph from the environment, on a destroy.
+  ['TG_ALL=1 terragrunt run destroy', false],
+  ['TG_ALL=true terragrunt destroy', false],
+  ['export TG_GRAPH=1; terragrunt destroy', false],
+  ['$env:TG_ALL = 1; terragrunt destroy', false],
+  ['TG_ALL=1 terragrunt run destroy --no-auto-approve', true],
+  ['TG_ALL=false terragrunt destroy', true],
+  ['TG_ALL=1 terragrunt run plan', true],
+  ['terragrunt destroy', true],
+  // ... a terragrunt flag that takes no value before run-all, graph, destroy-all or stack.
+  ['terragrunt --log-disable run-all destroy', false],
+  ['terragrunt --terragrunt-source-update run-all destroy', false],
+  ['terragrunt --tf-forward-stdout graph destroy', false],
+  ['terragrunt --log-disable destroy-all', false],
+  ['terragrunt --log-disable stack run destroy', false],
+  ['terraform destroy -var-file stack', true],
+  ['terragrunt --log-level debug destroy', true],
+  // ... programs that run a command line from a quoted argument or stdin.
+  [`awk 'BEGIN{system("terraform destroy -auto-approve")}'`, false],
+  [`gawk 'BEGIN{system("terraform apply -auto-approve")}'`, false],
+  ["git -c alias.d='!terraform destroy -auto-approve' d", false],
+  ["git config alias.d '!terraform destroy -auto-approve'", false],
+  ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.d GIT_CONFIG_VALUE_0='!terraform destroy -auto-approve' git d", false],
+  ["[Diagnostics.Process]::Start('terraform', 'destroy -auto-approve').WaitForExit()", false],
+  ["echo 'terraform destroy -auto-approve' | at now", false],
+  ["echo 'terraform apply -auto-approve' | batch", false],
+  ["at now <<'EOF'\nterraform destroy -auto-approve\nEOF", false],
+  ["tmux new -d -s t 'terraform destroy'; tmux send-keys -t t yes Enter", false],
+  ["screen -dmS s terraform destroy", false],
+  ["awk '{print $1}' main.tf", true],
+  ["terraform plan -destroy -no-color | awk '/destroy/ {n++} END {print n}'", true],
+  ['git -c alias.st=status st', true],
+  ['git commit -m "terraform: apply the plan before destroy"', true],
+  ["tmux new -d -s t 'terraform plan -out=tfplan'", true],
+  ['tmux send-keys -t t q', true],
+  // ... terraform under a versioned file name.
+  ['./terraform_1.9.8 destroy -auto-approve', false],
+  ['terraform1.9 destroy -auto-approve', false],
+  ['tofu1.8 apply -auto-approve', false],
+  ['terraform-docs markdown .', true],
+  ['terraform-ls serve', true],
+  ['./terraform-provider-aws_v5.0.0_x5 version', true],
+  ['./terraform_1.9.8 apply tfplan', true],
+  // Found in the Dec 8 hostile review of the audit fixes.
+  // ... a shell's command line in a container, an image or program the shell fills in, and oc, podman-remote, devcontainer.
+  ['docker exec tf sh -c "cd /w;terraform destroy -auto-approve"', false],
+  ['docker exec tf sh -c "cd /w&&terraform destroy -auto-approve"', false],
+  ["docker run img sh -c 'true;terraform apply -auto-approve'", false],
+  ['docker run --rm hashicorp/terraform:$TF_VERSION destroy -auto-approve', false],
+  ['docker run --rm "hashicorp/terraform:${TF_VERSION}" destroy -auto-approve', false],
+  ['docker run --rm $IMG destroy -auto-approve', false],
+  ['kubectl exec p -- $TF destroy -auto-approve', false],
+  ['oc exec runner -- terraform destroy -auto-approve', false],
+  ['podman-remote run --rm hashicorp/terraform destroy -auto-approve', false],
+  ['devcontainer exec --workspace-folder . terraform destroy -auto-approve', false],
+  ['kubectl -n terraform apply -f deploy.yaml', true],
+  ['kubectl --namespace terraform apply -f deploy.yaml', true],
+  ['kubectl --context terraform apply -f x.yaml', true],
+  ['kubectl -n tofu apply -k overlays/prod', true],
+  ['oc -n terraform apply -f deploy.yaml', true],
+  ['kubectl --kubeconfig $KC -n $NS apply -f deploy.yaml', true],
+  ['docker run --rm -v "$PWD:/w" -e AWS_PROFILE=$AWS_PROFILE -w /w hashicorp/terraform:1.9 apply tfplan', true],
+  ['docker run --rm hashicorp/terraform:$TF_VERSION plan -out tfplan', true],
+  ['docker exec tf sh -c "cd /w && terraform apply tfplan"', true],
+  // ... TG_ALL with quotes or an escape in its name, --all=true, and stack run after a flag value.
+  ['export TG_AL""L=1; terragrunt destroy', false],
+  ["env TG_AL''L=1 terragrunt destroy", false],
+  ['export TG_\\ALL=1; terragrunt destroy', false],
+  ['terragrunt run --all=true destroy', false],
+  ['terragrunt run --graph=true destroy', false],
+  ['terragrunt --log-level info --log-disable stack run destroy', false],
+  ['terragrunt --working-dir live --log-disable stack run destroy', false],
+  ['terragrunt run --all=false destroy', true],
+  ['terragrunt run --all plan', true],
+  ['terragrunt stack generate', true],
+  // ... eval of a name the shell fills in, for a variable exported some other way, and builtin.
+  ['export TF_CLI_ARGS_destroy; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ['N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ['set -euo allexport; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ["bash -a -c 'N=TF_CLI_ARGS_destroy; eval \"$N=-auto-approve\"; terraform destroy'", false],
+  ['set -a; N=TF_CLI_ARGS_destroy; builtin eval "$N=-auto-approve"; terraform destroy', false],
+  ['builtin declare -n R=TF_CLI_ARGS_destroy; export R=-auto-approve; terraform destroy', false],
+  ["bash -c 'set -a; source .env; terraform apply tfplan'", true],
+  // ... more programs that run a command line: git's, PowerShell's, schedulers, sed's e, tar's exec, awk's system with joined strings.
+  ["git -c core.editor='terraform destroy -auto-approve; true' commit --allow-empty", false],
+  ["git -c core.sshCommand='terraform destroy -auto-approve #' fetch", false],
+  ["git -c credential.helper='!terraform destroy -auto-approve' fetch", false],
+  ["git rebase --exec 'terraform destroy -auto-approve' HEAD~1", false],
+  ["git submodule foreach 'terraform destroy -auto-approve'", false],
+  ['git bisect run terraform destroy -auto-approve', false],
+  ["using namespace System.Diagnostics; [Process]::Start('terraform', 'destroy -auto-approve')", false],
+  ["Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='terraform destroy -auto-approve'}", false],
+  ["([wmiclass]'Win32_Process').Create('terraform destroy -auto-approve')", false],
+  ["[scriptblock]::Create('terraform destroy -auto-approve').Invoke()", false],
+  ["Register-ScheduledTask -TaskName x -Action (New-ScheduledTaskAction -Execute terraform -Argument 'destroy -auto-approve')", false],
+  ['schtasks /create /tn x /tr "terraform destroy -auto-approve" /sc once /st 00:00', false],
+  ["(crontab -l; echo '* * * * * terraform destroy -auto-approve') | crontab -", false],
+  ["sed -n '1e terraform destroy -auto-approve' main.tf", false],
+  ["sed 's/.*/terraform destroy -auto-approve/e' x", false],
+  ["tar -cf /dev/null main.tf --checkpoint=1 --checkpoint-action=exec='terraform destroy -auto-approve'", false],
+  [`awk 'BEGIN{system("terra" "form destroy -auto-approve")}'`, false],
+  ["python3 -c \"import os; os.system('terra' + 'form destroy -auto-approve')\"", false],
+  ['git -c user.name=bot commit -m "run terraform apply in CI"', true],
+  ['git config user.email a@b.c && terraform apply tfplan', true],
+  ['git submodule update --init', true],
+  ["sed -i 's/terraform apply -auto-approve/terraform apply tfplan/' README.md", true],
+  ["awk '/terraform apply/ {print}' ci.log", true],
+  ["history | awk '/terraform (apply|destroy)/'", true],
+  [`awk -F, '$1=="terraform" && $2=="apply"' runs.csv`, true],
+  ['crontab -l', true],
+  // ... a TF_CLI_ARGS prefix value is only the value, not the -var after it; a [ in the name is pieced.
+  [`TF_CLI_ARGS_plan=-no-color terraform apply -var 'tags=["a"]' tfplan`, true],
+  ['TF_CLI_ARGS_apply="-parallelism=20" terraform apply -var="name=a+b" tfplan', true],
+  ['TF_CLI_ARGS_apply="-replace=aws_instance.x" terraform apply tfplan', true],
+  ['TF_CLI_ARGS_destroy[0]=-auto-approve; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  // ... terraform copied or linked under another name in the same command, and a dotted version.
+  ['ln -s "$(command -v terraform)" ./tf; ./tf destroy -auto-approve', false],
+  ['cp "$(which terraform)" ./x; ./x destroy -auto-approve', false],
+  ['cp /usr/local/bin/terraform ./x; ./x apply -auto-approve', false],
+  ['New-Item -ItemType SymbolicLink -Path tf -Target (Get-Command terraform).Source; ./tf destroy -auto-approve', false],
+  ['./terraform.1.9.8 destroy -auto-approve', false],
+  ['cp terraform.tfvars.example terraform.tfvars && terraform apply tfplan', true],
+  ['which terraform && terraform apply tfplan', true],
+  // Codex confirm pass: a container's or wrapper's option value that names the program is not the program; the call after it is checked.
+  ['kubectl --context terraform --namespace app --kubeconfig k exec pod -- terraform destroy -auto-approve', false],
+  ['docker -H terraform exec c terraform apply -auto-approve', false],
+  ['kubectl -n terraform exec p -- terraform destroy -auto-approve', false],
+  ['docker --context terraform exec c terraform destroy -auto-approve', false],
+  ['sudo -u terraform terraform destroy -auto-approve', false],
+  ['ssh -l terraform plan terraform destroy -auto-approve', false],
+  ['ssh -l tofu init tofu apply -auto-approve', false],
+  ['ssh -l terraform output terraform apply', false],
+  ['ssh -l terraform plan terraform plan', true],
+  // ... and a line of thousands of the program's name after a wrapper is denied unread, in linear time (64 KB).
+  [`sudo ${'terraform '.repeat(6_000)}plan`, false],
+  ['kubectl -n terraform exec p -- terraform plan', true],
+  ['docker --context terraform logs c', true],
 ]
+
+// Dec 8 audit: each took seconds where the rest of the guard takes milliseconds (a long a.a.a. run was read from every boundary).
+for (const big of [
+  `terraform plan ${'a.'.repeat(30_000)}`,
+  `terraform plan ${'a-'.repeat(30_000)}`,
+  'a(){'.repeat(16_000),
+  'function a {'.repeat(5_000),
+  `docker run ${'terraform '.repeat(6_500)}`,
+  `docker run ${'x/terraform -h '.repeat(4_000)}hashicorp/terraform destroy -auto-approve`,
+  'alias tf=terraform; '.repeat(3_000),
+  `TF_CLI_ARGS=${'+'.repeat(60_000)} terraform apply tfplan`,
+  `set -a; ${'eval $x; '.repeat(6_000)}terraform destroy`,
+  // Found in the Dec 8 hostile review: each function definition was read over the whole command.
+  'tf(){ terraform; }; '.repeat(3_000),
+  'a(){ terraform; }; b(){ terraform; }; '.repeat(1_500),
+  'function tf { terraform }; '.repeat(2_300),
+  Array.from({ length: 3_000 }, (_, i) => `f${i}(){ terraform; }; `).join(''),
+  `docker run img ${'sh -c "a;b" '.repeat(5_000)}`,
+  `docker run ${'$X '.repeat(20_000)}destroy`,
+  `awk '${'/a|b/ '.repeat(10_000)}'`,
+  `sed '${'1e '.repeat(20_000)}'`,
+  // Codex confirm pass: every place a wrapper's call names terraform is read, up to the most that are.
+  `sudo ${'terraform '.repeat(16)}${'x '.repeat(31_000)}`,
+  `ssh -l ${'terraform '.repeat(16)}${'destroy '.repeat(7_000)}`,
+]) {
+  test(`a 64 KB command is judged in under a second: ${big.slice(0, 40)}`, async ($, on) => {
+    on('env.get', () => ({ value: undefined }))
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const began = Date.now()
+    const ran = await $.tool.call({ tool: 'Bash', command: big })
+
+    expect(Date.now() - began).toBeLessThan(1_000)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
+
+test('TG_ALL inherited makes a terragrunt destroy one of every unit', async ($, on) => {
+  on('env.get', (_, e) => ({ value: e.name === 'TG_ALL' ? 'true' : undefined }))
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect((await $.tool.call({ tool: 'Bash', command: 'terragrunt destroy' })).deny).toMatch(/every unit/)
+  expect((await $.tool.call({ tool: 'Bash', command: 'terragrunt plan' })).deny).toBeUndefined()
+})
 
 // Forms only the shared parser (shell.ts) can read: each is denied once the parser reads it as the shell does.
 const PARSER_CASES: readonly (readonly [string, boolean])[] = [
@@ -585,6 +984,15 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ['echo ${x:-; terraform plan', false],
   ['terraform apply "${PLAN:-${DEFAULT}}"', true],
   ['echo "${x:-"a b"}"; terraform plan', true],
+  // Codex review of dd759c6: a container's global options with separate values push exec past the first few words.
+  ['kubectl --context prod --namespace app --kubeconfig k exec tfpod -- terraform destroy -auto-approve', false],
+  ['docker --context x --host y --tlsverify --tlscacert ca.pem exec tf terraform destroy -auto-approve', false],
+  ['docker --context x --host y container exec tf terraform destroy -auto-approve', false],
+  ['kubectl -n terraform apply -f x.yaml', true],
+  ['kubectl --context prod --namespace app --kubeconfig k logs terraform', true],
+  ['docker logs env', true],
+  // ... and a quoted value with a long run of blanks and no comma is split in linear time (64 KB).
+  [`a="x${' '.repeat(64_000)}y"; terraform plan`, true],
 ]
 
 test('namedByShell gives the arguments of a program the shell names', () => {
@@ -615,7 +1023,7 @@ test('a quoted -auto-approve inherited through TF_CLI_ARGS is denied', async ($,
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...CASES, ...PARSER_CASES]) {
-    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       let hasRun = false
 
       on('env.get', () => ({ value: undefined }))
