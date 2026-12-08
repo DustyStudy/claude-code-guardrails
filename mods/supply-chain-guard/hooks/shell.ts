@@ -1046,7 +1046,7 @@ const withNamesSet = (source: string, state: State): string => {
   const withValues =
     values.size === 0
       ? looked
-      : looked.replace(/"(\$\{?[@*]\}?|\$\{\w+\[[@*]\]\})"/g, '$1').replace(USES, (use: string, ...names: (string | undefined)[]) => used(values, (names.slice(0, 5).find(Boolean) ?? '').replace('*', '@'), use))
+      : looked.replace(/"(\$\{?[@*]\}?|\$\{\w+\[[@*]\]\})"/g, '$1').replace(USES, (use: string, ...names: (string | undefined)[]) => used(values, (names.slice(0, 5).find(Boolean) ?? '').replaceAll('*', '@'), use))
 
   return commands.size === 0 ? withValues : withValues.replace(FUNCTION, ' ').replace(WORD, word => used(commands, word, word))
 }

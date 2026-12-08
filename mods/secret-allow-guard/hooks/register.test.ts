@@ -218,7 +218,7 @@ const RULES: readonly (readonly [string, boolean])[] = [
   [`Bash(OPENAI_API_KEY_2=${API_KEY_RULE} node run.js)`, true],
   [`Bash(DB_PASSWORD2=${'hunter2'}pw ./migrate)`, true],
   ['Bash(MAX_MCP_OUTPUT_TOKENS=100000 claude)', false],
-  ['Bash(OAUTH2_CLIENT_ID_V2=abcdef123456 ./run)', false],
+  [`Bash(OAUTH2_CLIENT_ID_V2=${'abcdef'}123456 ./run)`, false],
   // A bash $'...' literal.
   [`Bash(PGPASSWORD=$'${'hunter2'}pw' psql -h db.example.com)`, true],
   [`Bash(DB_PASSWORD=$'${'hunter2'}pw' ./migrate)`, true],
