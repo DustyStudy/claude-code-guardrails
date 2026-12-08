@@ -190,6 +190,8 @@ are most likely to notice are the first three lines below.
   copies it over the `bin/claude.exe` placeholder).
 - repo: stays on Claude Code 2.1.328. On Linux CI, 2.1.332 ends supply-chain-guard's
   and terraform-guard's test runs with no report (Dependabot #95 fails the same way).
+- repo: test names hold a long command's first 200 characters and its length, which
+  cuts the test report from 4 MB to 0.8 MB.
 - repo: RELEASE_CHECKLIST.md marks v0.10.2 released.
 - README: the install snippets pin v0.10.2 (they pinned v0.7.0). The managed
   baseline now says supply-chain-guard is left out on purpose. "Still open" is

@@ -1,5 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
+// A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
+const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
+
 const CASES: readonly (readonly [string, boolean])[] = [
   // Unpinned installs.
   ['pip install requests', false],
@@ -1142,7 +1145,7 @@ test('Edit of a watched file that cannot be read is denied', async ($, on) => {
 })
 
 for (const [tool, file_path, text, isAllowed] of FILES) {
-  test(`${tool} of ${file_path} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(text)}`, async ($, on) => {
+  test(`${tool} of ${file_path} ${isAllowed ? 'runs' : 'is denied'}: ${short(JSON.stringify(text))}`, async ($, on) => {
     let hasRun = false
 
     on('tool.call', { tool: [tool] }, () => {
@@ -1195,7 +1198,7 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
-    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       let hasRun = false
 
       on('tool.call', { tool: [tool] }, () => {

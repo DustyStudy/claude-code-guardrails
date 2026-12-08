@@ -1,6 +1,9 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
+// A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
+const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
+
 const ENV = { USERPROFILE: 'C:\\Users\\me' }
 
 const world = (on: On, env: Record<string, string> = ENV, exists = false, listsItself = false) => {
@@ -1119,7 +1122,7 @@ const ALLOWED = [
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
-    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       world(on)
       let hasRun = false
 
@@ -1254,7 +1257,7 @@ for (const [command, isAllowed] of [
   ['grep -r x Deploy', false],
   ['cat Deploy/r*', true],
 ] as const) {
-  test(`with a mixed-case folder listed as written, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+  test(`with a mixed-case folder listed as written, Bash ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
     world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       if (!e.path.replace(/\\/g, '/').replace(/\/$/, '').endsWith('repos/app/Deploy')) {
@@ -1942,7 +1945,7 @@ const AUDIT_ALLOWED = [
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...AUDIT_DENIED.map(c => [c, false] as const), ...AUDIT_ALLOWED.map(c => [c, true] as const)]) {
-    test(`AUDIT ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`AUDIT ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       world(on)
       let hasRun = false
 
@@ -2043,7 +2046,7 @@ for (const [tool, command, isAllowed] of [
   ['Bash', 'rclone sync docs remote:site', true],
   ['Bash', 'gsutil rsync -r docs gs://bucket/site', true],
 ] as const) {
-  test(`AUDIT with the folder listed, ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+  test(`AUDIT with the folder listed, ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
     world(on, ENV, false, true)
     on('fs.list', (_, e) => {
       const path = e.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
@@ -2181,7 +2184,7 @@ const REVIEW: readonly (readonly [readonly string[], string, boolean])[] = [
 
 for (const [tools, command, isAllowed] of REVIEW) {
   for (const tool of tools) {
-    test(`REVIEW ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`REVIEW ${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       world(on)
       let hasRun = false
 
@@ -2302,7 +2305,7 @@ for (const [command, exists, error, isAllowed] of [
   ['cat deploy/s*', false, 'EIO', false],
   ['cat deploy/s*', false, 'ENOENT', false],
 ] as const) {
-  test(`CODEX with the folder failing ${error} (exists ${exists}), Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+  test(`CODEX with the folder failing ${error} (exists ${exists}), Bash ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
     world(on, ENV, exists, true)
     on('fs.list', () => {
       throw new Error(error)
@@ -2325,7 +2328,7 @@ for (const [command, said] of [
   ['grep -r TODO /tmp/build', 'recursive search'],
   ['cat /tmp/*.log', 'could not be listed'],
 ] as const) {
-  test(`CODEX with /tmp failing ENOENT, Bash is denied and says ${said}: ${command}`, async ($, on) => {
+  test(`CODEX with /tmp failing ENOENT, Bash is denied and says ${said}: ${short(command)}`, async ($, on) => {
     world(on, ENV, false, true)
     on('fs.list', () => {
       throw new Error('ENOENT')

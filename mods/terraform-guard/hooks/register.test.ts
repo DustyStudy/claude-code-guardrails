@@ -2,6 +2,9 @@ import { expect, test } from 'claude-code/testing'
 
 import { invocations, namedByShell } from './shell'
 
+// A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
+const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
+
 const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform apply -auto-approve', false],
   ['terraform destroy -auto-approve', false],
@@ -1020,7 +1023,7 @@ test('a quoted -auto-approve inherited through TF_CLI_ARGS is denied', async ($,
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...CASES, ...PARSER_CASES]) {
-    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       let hasRun = false
 
       on('env.get', () => ({ value: undefined }))
