@@ -1016,6 +1016,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`iex ${'('.repeat(30000)}`, true],
   [`bash ${' '.repeat(60000)}x`, true],
   [`curl ${'curl | '.repeat(9000)}cat`, true],
+  // Codex review of dd759c6: a container's global options with separate values push exec past the first few words.
+  ['kubectl --context prod --namespace app --kubeconfig k exec pod -- npm install evil', false],
+  ['docker --context x --host y --log-level info exec c npm install evil', false],
+  ['docker --context x --host y container exec c npm install evil', false],
+  ['kubectl -n npm apply -f x.yaml', true],
+  ['kubectl --context prod --namespace app --kubeconfig k logs npm', true],
+  ['docker logs env', true],
+  // ... and a quoted value with a long run of blanks and no comma is split in linear time (64 KB).
+  [`a="x${' '.repeat(64_000)}y"; npm ci`, true],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].

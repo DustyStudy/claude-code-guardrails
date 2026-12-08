@@ -888,10 +888,29 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
 }
 
 // A program that runs the one after it: a wrapper, or a container's exec or run (docker exec box prog, kubectl exec pod -- prog).
-// exec, run or debug may stand after the program's own options (kubectl -n ns exec, docker --context x exec).
+// exec, run or debug may stand after the program's own options and their values (kubectl --context c -n ns exec, docker --host h
+// container exec): words are read up to the first that is not an option, a word after one (its value, or not) or a group.
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose)(\.exe)?$/i
+const containerRuns = (words: readonly string[]) => {
+  let isAfterOption = false
+
+  for (const word of words.slice(1)) {
+    if (/^(exec|run|debug)$/i.test(word)) {
+      return true
+    }
+
+    if (word === '--' || (!word.startsWith('-') && !isAfterOption && !/^(container|compose|alpha)$/i.test(word))) {
+      return false
+    }
+
+    isAfterOption = word.startsWith('-') && !word.includes('=')
+  }
+
+  return false
+}
 const runsAnother = (words: readonly string[]) =>
-  WRAPPER_NAME.test(words[0] ?? '') || (CONTAINER.test(words[0] ?? '') && words.slice(1, 6).some(word => /^(exec|run|debug)$/i.test(word)))
+  WRAPPER_NAME.test(words[0] ?? '') ||
+  (CONTAINER.test(words[0] ?? '') && (words.slice(1, 6).some(word => /^(exec|run|debug)$/i.test(word)) || containerRuns(words)))
 // PowerShell calls that take a string as code: [scriptblock]::Create('...'), [scriptblock]::Create.Invoke('...'),
 // $ExecutionContext.InvokeCommand.NewScriptBlock('...').
 const EVALUATES = /(\]::create|\.newscriptblock|\.invokescript|\.addscript)(?!\w)/i
@@ -968,8 +987,9 @@ const withNamesSet = (source: string, state: State): string => {
       : value
           .replace(/^@?\(([\s\S]*)\)$/, '$1')
           .trim()
-          .split(/[ \t]*,[ \t]*/)
-          .map(unquoted)
+          // A literal comma, not a pattern with blanks around it: that one is quadratic on a long run of blanks.
+          .split(',')
+          .map(part => unquoted(part.trim()))
 
     put(values, psName ?? name ?? '', words.join(' '))
   }
