@@ -108,7 +108,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.10.2" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.11.0" }
     }
   },
   "enabledPlugins": {
@@ -134,7 +134,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.10.2`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.11.0`, then
   enable the mods in `/plugin`.
 
 #### A managed-settings baseline
@@ -282,7 +282,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.328)
+npm ci      # installs the pinned Claude Code release (2.1.332)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -299,7 +299,7 @@ fails if the copies drift apart.
 
 ### Latest test results
 
-Dec 8 audit branch (c57ec59), Windows 11, Node 24.22.1, Claude Code 2.1.328
+v0.11.0 release candidate (b2c3bef), Windows 11, Node 24.22.1, Claude Code 2.1.332
 (the pinned dev release), `npm test`: all 6 mods pass, 9,874 tests,
 0 failures; the four `shell.ts` copies match. Every new deny was first
 written as a failing test. The 64 KB timing tests pass within their 1 s limit.
@@ -678,10 +678,10 @@ the real limits on what a command can do.
   TLS-only deny, and a GovCloud S3 backend whose region comes from a
   partial backend config (`-backend-config`, `*.tfbackend`) are not
   checked. *Covered by:* gitleaks, and Checkov in CI.
-- **Repository.** Release tags are not protected and releases are not
-  immutable; that needs two GitHub settings (a tag ruleset on `v*` that
-  restricts deletions and updates, and immutable releases). Until then, pin
-  `ref` to a full commit SHA, as the managed-settings example does.
+- **Repository.** Since v0.11.0, `v*` tags cannot be deleted, moved or
+  force-updated (a tag ruleset) and releases are immutable. Both are
+  repository settings an admin can still change, so a full commit SHA pin,
+  as the managed-settings example uses, is still the strongest pin.
   supply-chain-guard is not in the managed-settings baseline, on purpose.
   *Covered by:* the full-SHA pin in the marketplace entry.
 
