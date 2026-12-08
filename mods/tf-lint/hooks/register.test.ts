@@ -539,6 +539,16 @@ const WRITERS: readonly (readonly [string, string, RegExp | null])[] = [
   ['printf with a secret value of three / as its own word', `printf 'aws_secret_access_${'key'}=%s\\n' ${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi >> ~/.aws/credentials`, /AWS access key into a file/],
   ['sed -i on the credentials file beside a long relative path', 'sed -i s/a/b/ ~/.aws/credentials modules/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
   ['a token-free text piped to gh gist create', 'echo notes | gh gist create -', null],
+  // Found by the Codex confirm pass (Dec 8): a sed script whose delimiter is a path character read as one long path.
+  ['sed -i swapping in a slashed secret value between . delimiters', `sed -i 's.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed redirecting a slashed secret value between . delimiters', `sed 's.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' creds.in > ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i swapping in a slashed secret value between _ delimiters', `sed -i 's_CHANGEME_${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi_' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i swapping in a slashed secret value between letter delimiters', `sed -i 'sQCHANGEMEQ${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghiQ' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with an address and a slashed secret value', `sed -i '3s.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi.' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i with an attached -e and a slashed secret value', `sed -i -es.CHANGEME.${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi. ~/.aws/credentials`, /AWS access key into a file/],
+  ['perl -pi swapping in a slashed secret value between - delimiters', `perl -pi -e 's-CHANGEME-${'wJalrXUt/nFEMI/K7MD/ENGbPxRfiCY'}abcdefghi-' ~/.aws/credentials`, /AWS access key into a file/],
+  ['sed -i on the credentials file beside a long home path', 'sed -i s/a/b/ ~/.aws/credentials ~/work/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
+  ['sed -i on the credentials file beside a long variable path', 'sed -i s/a/b/ ~/.aws/credentials $HOME/Network/Vpc2/Subnets/Private/Route3/Tables/mains.txt', null],
 ]
 
 // Found in 0.10: an Edit's text holds only the :sub; the role and its provider are in the file around it.
@@ -635,6 +645,7 @@ test('an Edit whose file cannot be read is denied', async ($, on) => {
   expect(ran.deny).toMatch(/could not read creds\.ini/)
 })
 
+// fs.exists is no longer asked (the confirm pass below), so a failed read is denied by its own message, not the .catch.
 test('an Edit whose file can be neither read nor checked is denied', async ($, on) => {
   on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
   on('fs.read', () => {
@@ -643,7 +654,47 @@ test('an Edit whose file can be neither read nor checked is denied', async ($, o
 
   const ran = await $.tool.call({ tool: 'Edit', file_path: 'creds.ini', old_string: 'CHANGEME', new_string: K })
 
-  expect(ran.deny).toMatch(/its guard failed/)
+  expect(ran.deny).toMatch(/could not read creds\.ini/)
+})
+
+// Found by the Codex confirm pass (Dec 8): the host can answer fs.exists false for a file it cannot read (EACCES, EIO), and
+// an Edit with an old_string only edits a file that is there, so the failed read is denied whatever fs.exists says.
+for (const code of ['EACCES', 'EIO', 'ENOENT']) {
+  test(`an Edit whose file read fails with ${code} is denied though fs.exists says it is not there`, async ($, on) => {
+    let hasRun = false
+    on('tool.call', { tool: ['Edit'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    on('fs.read', () => {
+      throw new Error(code)
+    })
+    on('fs.exists', () => ({ value: false }))
+
+    const ran = await $.tool.call({ tool: 'Edit', file_path: 'creds.ini', old_string: 'CHANGEME', new_string: K })
+
+    expect(hasRun).toBe(false)
+    expect(ran.deny).toMatch(/could not read creds\.ini/)
+  })
+}
+
+test('a Write of a new file whose read would fail runs', async ($, on) => {
+  let hasRun = false
+  on('tool.call', { tool: ['Write'] }, () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', () => ({ value: false }))
+
+  const ran = await $.tool.call({ tool: 'Write', file_path: 'new.ini', content: 'region = us-gov-west-1' })
+
+  expect(hasRun).toBe(true)
+  expect(ran.deny).toBe(undefined)
 })
 
 test('an Edit that creates a new file runs', async ($, on) => {
@@ -731,6 +782,8 @@ const SHELL_SLOW: readonly (readonly [string, string])[] = [
   ['96 KB of tee parts', `echo x ${'| tee a'.repeat(14_000)} > a.tf`],
   ['90 KB of WriteAllText calls', `${'::WriteAllText(a.tf '.repeat(4_500)}`],
   ['80 KB of path-like 40-character runs beside the credentials file', `sed -i x ~/.aws/${'config'} ${'./Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/St0/ '.repeat(2_000)}`],
+  // Found by the Codex confirm pass (Dec 8): each run in one long word re-read the whole word.
+  ['one 84 KB slashed word beside the credentials file', `sed -i x ~/.aws/credentials ./${'Ab1/Cd2/Ef3/Gh4/Ij5/Kl6/Mn7/Op8/Qr9/Tu01.'.repeat(2_100)}`],
 ]
 
 for (const [name, command] of SHELL_SLOW) {
@@ -871,16 +924,15 @@ for (const tool of ['Write', 'Edit'] as const) {
 
         return { result: {} as never }
       })
-      // The file around an Edit is not there: each row is read from its text alone.
+      // The file around an Edit is not there, so the Edit creates it (an empty old_string): each row is read from its text alone.
       on('fs.read', () => {
         throw new Error('ENOENT')
       })
-      on('fs.exists', () => ({ value: false }))
 
       const call =
         tool === 'Write'
           ? { tool, file_path, content: text }
-          : { tool, file_path, old_string: 'x', new_string: text }
+          : { tool, file_path, old_string: '', new_string: text }
       const ran = await $.tool.call(call)
       const context = (ran.context ?? []).join('\n')
 

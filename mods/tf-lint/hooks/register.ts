@@ -91,22 +91,36 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
 // in its format), read only when the command names the secret key or a file that holds one (the credentials or config file,
 // by path or by its environment variable), so a 40-character hash in an ordinary write passes. A / may border the value (a sed
 // delimiter), and it must mix upper case, lower case and digits. A run with more than two / is a path, not a key (about 98% of
-// keys have two or fewer), but only inside a word of path characters that is longer than the run: a 40-character word given
+// keys have two or fewer), but only inside a word in a path's shape that is longer than the run: a 40-character word given
 // alone, a sed s|x|value| or a value with escaped \/ is still read as a key. Words split at spaces, quotes and = , ; ( ) < >.
 const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
-const BARE_SECRET = new RegExp(
-  String.raw`(?<![A-Za-z0-9+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9+])`,
-  'g',
-)
-const PATH_WORD = /^(?:[A-Za-z]:)?[\w.~$+/-]+$/
+const SECRET_BODY = String.raw`(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}`
+const BARE_SECRET = new RegExp(String.raw`(?<![A-Za-z0-9+])${SECRET_BODY}(?![A-Za-z0-9+])`, 'g')
+// A path starts at /, ~/, ./, ../, $VAR/, %VAR%\, a drive (C:/, C:\) or a plain first folder (modules/), then holds only path
+// characters; a \ before a / is sed's escape, not a separator. shortcut: no shell parser, so a plain first folder stands in
+// for a file argument; upgrade to shell.ts if a relative word must be told from a value.
+const PATH_WORD = /^(?:~?\/|\.{1,2}[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/]|[A-Za-z]:[\\/]|\w[\w-]*\/)(?:[\w.~$+%/-]|\\(?!\/))*$/
+// A sed or perl s command: an s at the word's start or after a non-letter (an address: 3s, $s, /re/s), then any delimiter
+// but / (a value with an unescaped / cannot sit between / delimiters) or \. A path with /src or .ssh in it fails closed.
+const SED_SHAPE = /(?:^|[^A-Za-z])s[^/\\]/
+// In an s command the value may touch its delimiter on both sides (sQxQ<value>Q), so there any 40 characters that mix upper
+// case, lower case and digits count, with no border.
+const GLUED_SECRET = new RegExp(SECRET_BODY)
 const bareSecret = (command: string) =>
   command.split(/[\s"'`=,;()<>]+/).some(word => {
     // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value; the escape keeps the word from being a path.
     const plain = word.replace(/\\(?=\/)/g, '')
+    const isSed = SED_SHAPE.test(word)
 
-    return [...plain.matchAll(BARE_SECRET)].some(
-      ([run]) => run.split('/').length <= 3 || run.length === plain.length || !PATH_WORD.test(word),
-    )
+    if (isSed && GLUED_SECRET.test(plain)) {
+      return true
+    }
+
+    const runs = [...plain.matchAll(BARE_SECRET)]
+    // Classified once per word, so a long word with many runs stays linear.
+    const isPath = runs.length > 0 && !isSed && PATH_WORD.test(word)
+
+    return runs.some(([run]) => run.split('/').length <= 3 || run.length === plain.length || !isPath)
   })
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
@@ -767,13 +781,14 @@ export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const text = e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source
     const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
-    // An Edit's value may complete a name already in the file, so the file is read with the edit applied. A file that is not
-    // there yet has nothing to complete; one that exists but cannot be read is denied, not read as empty. If fs.exists itself
-    // fails, the .catch below denies.
+    // An Edit's value may complete a name already in the file, so the file is read with the edit applied. An Edit with an
+    // old_string only runs on a file that is there, so a failed read is denied; fs.exists is not asked, since the host can
+    // answer false for a file it cannot read (EACCES, EIO). An empty old_string creates the file (or fills an empty one), so
+    // its text is the whole file. A Write's content is the whole file too, so it needs no read.
     const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
     const before = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
 
-    if (e.tool === 'Edit' && before === undefined && (await $.fs.exists(file))) {
+    if (e.tool === 'Edit' && before === undefined && old !== '') {
       return { deny: `${$.plugin.name}: could not read ${file} to check whether this edit completes a secret in it.` }
     }
 
