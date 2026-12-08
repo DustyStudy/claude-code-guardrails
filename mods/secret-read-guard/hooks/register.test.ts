@@ -2273,6 +2273,12 @@ for (const [command, isAllowed] of [
   ["$s = @\"\nit\"s\n\"@\nbash -c \"echo hi\n'env'\necho done\"", false],
   ['Write-Host "done"\n"set"\nsh -c "x"', false],
   ['Write-Host "done"; "set"', true],
+  // Confirm pass 2: a comma at a line's end carries the call on, so the next line's string is its argument (Windows PowerShell 5.1).
+  ["docker exec app,\n'env'", false],
+  ['docker exec app ,\n"printenv"', false],
+  ["kubectl exec pod --,\n'env'", false],
+  ["op run --,\n'env'", false],
+  ["aws-vault exec prod --,\n'env'", false],
 ] as const) {
   test(`CODEX PowerShell ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(command)}`, async ($, on) => {
     world(on)
@@ -2310,5 +2316,30 @@ for (const [command, exists, error, isAllowed] of [
     })
     await $.tool.call({ tool: 'Bash', command } as never)
     expect(hasRun).toBe(isAllowed)
+  })
+}
+
+// Confirm pass 2: a folder that cannot be listed is named as a folder, not a wildcard, since a recursive search names none. Git
+// Bash's /tmp may not be listable from Windows: an accepted false positive, left denied.
+for (const [command, said] of [
+  ['grep -r TODO /tmp/build', 'recursive search'],
+  ['cat /tmp/*.log', 'could not be listed'],
+] as const) {
+  test(`CODEX with /tmp failing ENOENT, Bash is denied and says ${said}: ${command}`, async ($, on) => {
+    world(on, ENV, false, true)
+    on('fs.list', () => {
+      throw new Error('ENOENT')
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    const denied = JSON.stringify(await $.tool.call({ tool: 'Bash', command } as never))
+
+    expect(hasRun).toBe(false)
+    expect(denied).toContain(said)
   })
 }
