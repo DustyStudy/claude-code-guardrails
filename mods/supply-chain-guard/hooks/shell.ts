@@ -1410,17 +1410,19 @@ export const unreadable = (source: string): string | undefined => {
  */
 // What invocations reads of each call, worked out once per call rather than once per program a guard asks about: on a 64 KB
 // line of thousands of words, the latter is the bulk of a guard's time.
-const callFacts = new WeakMap<string[], { names: string[]; isContainer: boolean; isRunner: boolean; distinct: Map<string, number> }>()
+const callFacts = new WeakMap<string[], { names: string[]; isContainer: boolean; isRunner: boolean; distinct: Map<string, number[]> }>()
+// More places than this where a wrapper's or container's call names the program asked for, and the rest are not read: it bounds the work.
+const MOST_PLACES = 16
 const factsOf = (placed: string[]) => {
   let facts = callFacts.get(placed)
 
   if (facts === undefined) {
     // zsh's =prog is prog's path.
     const names = placed.map(word => word.replaceAll('\0', '').replace(/^=(?=[\w./\\])/, ''))
-    // Each name after the first, at the first place it stands: a program is looked for once per name, in the order they stand.
-    const distinct = new Map<string, number>()
+    // Each name after the first, with every place it stands: a program is looked for once per name, in the order they stand.
+    const distinct = new Map<string, number[]>()
 
-    names.forEach((name, i) => i > 0 && !distinct.has(name) && distinct.set(name, i))
+    names.forEach((name, i) => i > 0 && (distinct.has(name) ? distinct.get(name)?.push(i) : distinct.set(name, [i])))
     facts = { names, isContainer: CONTAINER.test(names[0] ?? ''), isRunner: runsAnother(names), distinct }
     callFacts.set(placed, facts)
   }
@@ -1432,6 +1434,11 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
   const found: string[][] = []
   const isUnread = (word: string) => word.includes('\0')
 
+  // A g or y pattern's test moves its lastIndex, so the same name would match one time and not the next.
+  if (binary.global || binary.sticky) {
+    binary = new RegExp(binary.source, binary.flags.replace(/[gy]/g, ''))
+  }
+
   for (const placed of commandsOf(source)) {
     // namedByShell's: a DYNAMIC never stands first in a call read here.
     if (placed[0] === DYNAMIC) {
@@ -1440,9 +1447,21 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
 
     const { names, isContainer, isRunner, distinct } = factsOf(placed)
     // The program a wrapper runs, and the wrapper's own call when it is the binary asked for (uv add x, poetry add x).
-    // A container's image may carry a tag or digest (hashicorp/terraform:1.9).
-    const runAt = isRunner ? [...distinct].find(([name]) => binary.test(name) || (isContainer && binary.test(name.replace(/[:@][\w.:-]*$/, ''))))?.[1] : undefined
-    const ats = new Set([binary.test(names[0] ?? '') ? 0 : -1, runAt ?? -1])
+    // A container's image may carry a tag or digest (hashicorp/terraform:1.9). Every place the program is named is read, as the
+    // first can be an option's value (kubectl --context terraform exec p -- terraform destroy, ssh -l terraform plan terraform destroy).
+    const runAts = isRunner
+      ? [...distinct].filter(([name]) => binary.test(name) || (isContainer && binary.test(name.replace(/[:@][\w.:-]*$/, '')))).flatMap(([, at]) => at)
+      : []
+
+    const isTooMany = runAts.length > MOST_PLACES
+
+    // Past that, the first place is read and a call whose words are all the shell's stands for the rest: denied unread, so the
+    // work stays linear.
+    if (isTooMany) {
+      found.push([DYNAMIC])
+    }
+
+    const ats = new Set([binary.test(names[0] ?? '') ? 0 : -1, ...(isTooMany ? runAts.slice(0, 1) : runAts)])
 
     for (const at of ats) {
       if (at < 0) {

@@ -1026,6 +1026,22 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['docker logs env', true],
   // ... and a quoted value with a long run of blanks and no comma is split in linear time (64 KB).
   [`a="x${' '.repeat(64_000)}y"; npm ci`, true],
+  // Codex confirm pass: a container's or wrapper's option value that names the program is not the program; the call after it is checked.
+  ['docker --context npm exec c npm install evil', false],
+  ['kubectl -n npm exec p -- npm install evil', false],
+  ['kubectl --context npm --namespace app --kubeconfig k exec pod -- npm install evil', false],
+  ['docker -H npm exec c npm install evil', false],
+  ['sudo -u npm npm install evil', false],
+  ['docker exec -u npm c npm install evil', false],
+  ['docker exec -w npm c npm install evil', false],
+  ['docker run -e npm img npm install evil', false],
+  ['kubectl exec -c npm pod -- npm install evil', false],
+  ['ssh -l npm host npm install evil', false],
+  ['kubectl -n npm get pods', true],
+  ['docker exec -u npm c npm ci', true],
+  ['kubectl exec -c npm pod -- npm ci', true],
+  // ... and a line of thousands of the program's name after a wrapper is denied unread, in linear time (64 KB).
+  [`sudo ${'npm '.repeat(16_000)}ci`, false],
 ]
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].
