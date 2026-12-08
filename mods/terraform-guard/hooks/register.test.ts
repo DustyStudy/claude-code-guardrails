@@ -844,6 +844,20 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['./terraform.1.9.8 destroy -auto-approve', false],
   ['cp terraform.tfvars.example terraform.tfvars && terraform apply tfplan', true],
   ['which terraform && terraform apply tfplan', true],
+  // Codex confirm pass: a container's or wrapper's option value that names the program is not the program; the call after it is checked.
+  ['kubectl --context terraform --namespace app --kubeconfig k exec pod -- terraform destroy -auto-approve', false],
+  ['docker -H terraform exec c terraform apply -auto-approve', false],
+  ['kubectl -n terraform exec p -- terraform destroy -auto-approve', false],
+  ['docker --context terraform exec c terraform destroy -auto-approve', false],
+  ['sudo -u terraform terraform destroy -auto-approve', false],
+  ['ssh -l terraform plan terraform destroy -auto-approve', false],
+  ['ssh -l tofu init tofu apply -auto-approve', false],
+  ['ssh -l terraform output terraform apply', false],
+  ['ssh -l terraform plan terraform plan', true],
+  // ... and a line of thousands of the program's name after a wrapper is denied unread, in linear time (64 KB).
+  [`sudo ${'terraform '.repeat(6_000)}plan`, false],
+  ['kubectl -n terraform exec p -- terraform plan', true],
+  ['docker --context terraform logs c', true],
 ]
 
 // Dec 8 audit: each took seconds where the rest of the guard takes milliseconds (a long a.a.a. run was read from every boundary).
@@ -866,6 +880,9 @@ for (const big of [
   `docker run ${'$X '.repeat(20_000)}destroy`,
   `awk '${'/a|b/ '.repeat(10_000)}'`,
   `sed '${'1e '.repeat(20_000)}'`,
+  // Codex confirm pass: every place a wrapper's call names terraform is read, up to the most that are.
+  `sudo ${'terraform '.repeat(16)}${'x '.repeat(31_000)}`,
+  `ssh -l ${'terraform '.repeat(16)}${'destroy '.repeat(7_000)}`,
 ]) {
   test(`a 64 KB command is judged in under a second: ${big.slice(0, 40)}`, async ($, on) => {
     on('env.get', () => ({ value: undefined }))

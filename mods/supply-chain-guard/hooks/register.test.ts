@@ -1026,7 +1026,51 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['docker logs env', true],
   // ... and a quoted value with a long run of blanks and no comma is split in linear time (64 KB).
   [`a="x${' '.repeat(64_000)}y"; npm ci`, true],
+  // Codex confirm pass: a container's or wrapper's option value that names the program is not the program; the call after it is checked.
+  ['docker --context npm exec c npm install evil', false],
+  ['kubectl -n npm exec p -- npm install evil', false],
+  ['kubectl --context npm --namespace app --kubeconfig k exec pod -- npm install evil', false],
+  ['docker -H npm exec c npm install evil', false],
+  ['sudo -u npm npm install evil', false],
+  ['docker exec -u npm c npm install evil', false],
+  ['docker exec -w npm c npm install evil', false],
+  ['docker run -e npm img npm install evil', false],
+  ['kubectl exec -c npm pod -- npm install evil', false],
+  ['ssh -l npm host npm install evil', false],
+  ['kubectl -n npm get pods', true],
+  ['docker exec -u npm c npm ci', true],
+  ['kubectl exec -c npm pod -- npm ci', true],
+  // ... and a line of thousands of the program's name after a wrapper is denied unread, in linear time (64 KB).
+  [`sudo ${'npm '.repeat(16_000)}ci`, false],
+  // Hostile review of the confirm pass: oc rsh runs the program after the pod, as exec does.
+  ['oc rsh p npm install evil', false],
+  ['oc rsh -c app p npm install evil', false],
+  ['oc -n npm rsh p npm install evil', false],
+  ['oc rsh p npm ci', true],
 ]
+
+// Hostile review of the confirm pass: the places read past the first are bounded per call over every program the guard asks
+// about, not per program, so 16 of each of many names is not read 16 times over for each.
+const MANY = 'pip uv pipx pnpm yarn corepack cargo gem go composer poetry conda pipenv pdm rye pixi bundle volta dotnet nuget npm uvx npx'
+  .split(' ')
+  .map(name => `${name} `.repeat(16))
+  .join('')
+
+for (const big of [
+  `sudo ${MANY}${'x '.repeat(29_000)}`,
+  `docker exec c ${MANY}${'x '.repeat(29_000)}`,
+  `sudo ${'npm '.repeat(16)}${'x '.repeat(31_000)}`,
+  `sudo ${'python '.repeat(16)}${'x '.repeat(31_000)}`,
+]) {
+  test(`a 64 KB command is judged in under a second: ${big.slice(0, 40)}`, async ($, on) => {
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const began = Date.now()
+    const ran = await $.tool.call({ tool: 'Bash', command: big })
+
+    expect(Date.now() - began).toBeLessThan(1_000)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
 
 // Write, Edit and NotebookEdit of npm's and pip's config files: [tool, file, text, whether it runs].
 const FILES: readonly (readonly ['Write' | 'Edit', string, string, boolean])[] = [
