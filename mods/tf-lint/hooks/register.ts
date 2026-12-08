@@ -90,14 +90,24 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
 // A secret key's value written apart from its name (sed -i 's/CHANGEME/<value>/' ~/.aws/credentials, or printf with the name
 // in its format), read only when the command names the secret key or a file that holds one (the credentials or config file,
 // by path or by its environment variable), so a 40-character hash in an ordinary write passes. A / may border the value (a sed
-// delimiter), and it must mix upper case, lower case and digits. A run with more than two / is a path, not a key: about 98% of
-// keys have two or fewer.
+// delimiter), and it must mix upper case, lower case and digits. A run with more than two / is a path, not a key (about 98% of
+// keys have two or fewer), but only inside a word of path characters that is longer than the run: a 40-character word given
+// alone, a sed s|x|value| or a value with escaped \/ is still read as a key. Words split at spaces, quotes and = , ; ( ) < >.
 const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
 const BARE_SECRET = new RegExp(
   String.raw`(?<![A-Za-z0-9+])(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9+])`,
   'g',
 )
-const bareSecret = (command: string) => [...command.matchAll(BARE_SECRET)].some(([run]) => run.split('/').length <= 3)
+const PATH_WORD = /^(?:[A-Za-z]:)?[\w.~$+/-]+$/
+const bareSecret = (command: string) =>
+  command.split(/[\s"'`=,;()<>]+/).some(word => {
+    // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value; the escape keeps the word from being a path.
+    const plain = word.replace(/\\(?=\/)/g, '')
+
+    return [...plain.matchAll(BARE_SECRET)].some(
+      ([run]) => run.split('/').length <= 3 || run.length === plain.length || !PATH_WORD.test(word),
+    )
+  })
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
@@ -757,10 +767,16 @@ export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const text = e.tool === 'Edit' ? e.new_string : e.tool === 'Write' ? e.content : e.new_source
     const file = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
-    // An Edit's value may complete a name already in the file, so the file is read with the edit applied; a file that cannot
-    // be read leaves the new text alone, as before.
+    // An Edit's value may complete a name already in the file, so the file is read with the edit applied. A file that is not
+    // there yet has nothing to complete; one that exists but cannot be read is denied, not read as empty. If fs.exists itself
+    // fails, the .catch below denies.
     const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
     const before = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+
+    if (e.tool === 'Edit' && before === undefined && (await $.fs.exists(file))) {
+      return { deny: `${$.plugin.name}: could not read ${file} to check whether this edit completes a secret in it.` }
+    }
+
     const secret = secretIn(text) ?? (before === undefined ? undefined : secretAcross(before, old, text, isAll))
 
     if (secret !== undefined) {
@@ -805,7 +821,7 @@ export const register: Register = on => {
       // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
       const plain = command.replace(/\\(?=\/)/g, '')
       const secret = isWrite
-        ? secretIn(plain) ?? (SECRET_NAMED.test(command) && bareSecret(plain) ? AWS_KEY : undefined)
+        ? secretIn(plain) ?? (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
         : undefined
 
       if (secret !== undefined) {
