@@ -1,7 +1,7 @@
 // Runs every mod's tests, checks that the copies of the shared shell parser are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
@@ -57,15 +57,31 @@ if (badManifests.length > 0) {
   process.exit(1)
 }
 
-const failed = mods.filter(mod => {
-  try {
-    // On Windows, claude is a .cmd shim, which only runs through a shell.
-    execFileSync('claude', ['plugin', 'test', mod], { stdio: 'inherit', shell: process.platform === 'win32' })
+// The Claude Code release pinned in package-lock.json, run directly: no shell, and never a different claude from PATH.
+const claude = join('node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+if (!existsSync(claude)) {
+  console.error(`${claude} is missing. Run npm ci first.`)
+  process.exit(1)
+}
 
-    return false
-  } catch {
-    return true
+const run = mod => {
+  const result = spawnSync(claude, ['plugin', 'test', mod], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  process.stdout.write(result.stdout ?? '')
+  process.stderr.write(result.stderr ?? '')
+
+  return result
+}
+
+// The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
+// twice). That one message is retried once; every assertion failure and any other error stays fatal.
+const failed = mods.filter(mod => {
+  let result = run(mod)
+  if (result.status !== 0 && /did not load/.test(`${result.stdout}${result.stderr}`)) {
+    console.error(`retrying ${mod}: the engine did not load its test file`)
+    result = run(mod)
   }
+
+  return result.status !== 0
 })
 
 if (failed.length > 0) {
