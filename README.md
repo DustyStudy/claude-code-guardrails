@@ -282,7 +282,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.328)
+npm ci      # installs the pinned Claude Code release (2.1.332)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -299,7 +299,7 @@ fails if the copies drift apart.
 
 ### Latest test results
 
-Dec 8 audit branch (c57ec59), Windows 11, Node 24.22.1, Claude Code 2.1.328
+v0.11.0 release candidate (b2c3bef), Windows 11, Node 24.22.1, Claude Code 2.1.332
 (the pinned dev release), `npm test`: all 6 mods pass, 9,874 tests,
 0 failures; the four `shell.ts` copies match. Every new deny was first
 written as a failing test. The 64 KB timing tests pass within their 1 s limit.

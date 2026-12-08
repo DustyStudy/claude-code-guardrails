@@ -9,10 +9,10 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 
 | # | Criterion (pass/fail check) | Status | Evidence / blocker |
 |---|---|---|---|
-| C1 | `npm ci && npm test` passes on Windows on the release candidate | PASS | 5787f73 + release edits, Node 24.22.1, Claude Code 2.1.328: 1,797 / 304 / 2,952 / 1,921 / 1,708 / 1,192 = 9,874 pass, 0 fail, copies match |
+| C1 | `npm ci && npm test` passes on Windows on the release candidate | PASS | b2c3bef (5787f73 + #95 + release edits), Node 24.22.1, Claude Code 2.1.332: 1,797 / 304 / 2,952 / 1,921 / 1,708 / 1,192 = 9,874 pass, 0 fail, copies match |
 | C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | PR #97 at aa66cbd: pass |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor, CodeQL | OPEN | PR #97 at aa66cbd: all pass |
-| C4 | Claude Code dev dependency stays on 2.1.328 | PASS | 2.1.332 (Dependabot #95) failed Mod tests on Linux CI; held until it passes |
+| C4 | Claude Code dev dependency 2.1.332 (#95) passes on Linux CI | PASS | #95 failed Mod tests until PR #97 shortened test names; it then passed every check and merged as 021b3d3, merged into this branch |
 | C5 | Hostile review of every change, confirmed findings fixed with must-deny tests | PASS | Opus hostile review per fix group; Codex review + confirm pass (12 findings, all fixed); final Opus review (1 regression + 2 older gaps fixed in c57ec59) |
 | C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.11.0 | PASS | aws 0.9.0, secret-allow 0.7.0, secret-read 0.7.0, supply-chain 0.6.0, terraform 0.7.0, tf-lint 0.11.0 |
 | C7 | `shell.ts` copies byte-identical; fail-closed `.catch` and 4-tool coverage intact | PASS | `npm test` copy check |
@@ -23,7 +23,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 ## Decisions
 
 - D1 Release as a minor (v0.11.0): every guard denies more.
-- D2 The Claude Code pin stays on 2.1.328 (C4). Long commands in test names are cut to 200 characters, which
+- D2 The Claude Code pin moves to 2.1.332 (C4). Long commands in test names are cut to 200 characters, which
   shrank the test report from 4 MB to 0.8 MB and fixed the Linux "ended without a report" failures.
 - D3 Codex budget for this work is used; the final review was Opus.
 

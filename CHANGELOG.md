@@ -190,8 +190,8 @@ are most likely to notice are the first three lines below.
 - repo: `test-all.mjs` retries only a run that reported no test results, and runs
   the platform's native Claude Code binary (npm 11 skips the postinstall that
   copies it over the `bin/claude.exe` placeholder).
-- repo: stays on Claude Code 2.1.328. On Linux CI, 2.1.332 ends supply-chain-guard's
-  and terraform-guard's test runs with no report (Dependabot #95 fails the same way).
+- repo: Claude Code dev dependency 2.1.328 to 2.1.332 (#95). It passes on Linux CI
+  once test names are short (next line); before, two mods' runs ended with no report.
 - repo: test names hold a long command's first 200 characters and its length, which
   cuts the test report from 4 MB to 0.8 MB.
 - repo: `v*` tags are protected by a ruleset (no deletion, update or force
