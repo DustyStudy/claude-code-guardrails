@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0 (2026-12-08)
+
 Fixes and new denies from the Dec 8 audit and two review rounds. Mods:
 aws-guard 0.9.0, secret-allow-guard 0.7.0, secret-read-guard 0.7.0,
 supply-chain-guard 0.6.0, terraform-guard 0.7.0, tf-lint 0.11.0. Each guard
@@ -192,8 +194,10 @@ are most likely to notice are the first three lines below.
   and terraform-guard's test runs with no report (Dependabot #95 fails the same way).
 - repo: test names hold a long command's first 200 characters and its length, which
   cuts the test report from 4 MB to 0.8 MB.
+- repo: `v*` tags are protected by a ruleset (no deletion, update or force
+  move) and releases are immutable.
 - repo: RELEASE_CHECKLIST.md marks v0.10.2 released.
-- README: the install snippets pin v0.10.2 (they pinned v0.7.0). The managed
+- README: the install snippets pin v0.11.0 (they pinned v0.7.0). The managed
   baseline now says supply-chain-guard is left out on purpose. "Still open" is
   rewritten for this release.
 
