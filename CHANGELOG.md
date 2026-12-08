@@ -185,7 +185,9 @@ are most likely to notice are the first three lines below.
   read is denied (no `exists` fallback), and long path words are checked in
   linear time. A key split or ended by a shell escape or line continuation,
   or followed by a `$VAR` that may expand to nothing, is read whole.
-- repo: `test-all.mjs` retries only a run that reported no test results.
+- repo: `test-all.mjs` retries only a run that reported no test results, and runs
+  the platform's native Claude Code binary (npm 11 skips the postinstall that
+  copies it over the `bin/claude.exe` placeholder).
 - repo: Claude Code dev dependency 2.1.328 to 2.1.332 (Dependabot #95).
 - repo: RELEASE_CHECKLIST.md marks v0.10.2 released.
 - README: the install snippets pin v0.10.2 (they pinned v0.7.0). The managed

@@ -58,7 +58,14 @@ if (badManifests.length > 0) {
 }
 
 // The Claude Code release pinned in package-lock.json, run directly: no shell, and never a different claude from PATH.
-const claude = join('node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+// npm installs only this platform's native package; its binary is used, because npm 11 skips the postinstall that copies it
+// over bin/claude.exe unless the script is approved, which leaves a placeholder there (seen on CI with 2.1.332).
+const scope = join('node_modules', '@anthropic-ai')
+const native = readdirSync(scope)
+  .filter(name => name.startsWith('claude-code-'))
+  .flatMap(name => ['claude', 'claude.exe'].map(bin => join(scope, name, bin)))
+  .find(file => existsSync(file))
+const claude = native ?? join(scope, 'claude-code', 'bin', 'claude.exe')
 if (!existsSync(claude)) {
   console.error(`${claude} is missing. Run npm ci first.`)
   process.exit(1)
