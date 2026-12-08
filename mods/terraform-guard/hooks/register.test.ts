@@ -505,7 +505,124 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["echo 'terraform destroy -auto-approve' | grep -c destroy", true],
   ['source <(kubectl completion bash)', true],
   ['diff <(terraform show -no-color a.tfplan) <(terraform show -no-color b.tfplan)', true],
+  // Dec 8 audit: a TF_CLI_ARGS value built in pieces, or written by printf -v or read.
+  ['TF_CLI_ARGS_destroy=-auto-; TF_CLI_ARGS_destroy+=approve; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-' + 'approve'; terraform destroy", false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-'; $env:TF_CLI_ARGS_destroy += 'approve'; terraform destroy", false],
+  ["$env:TF_CLI_ARGS_destroy = [char]45 + 'auto-approve'; terraform destroy", false],
+  ["[Environment]::SetEnvironmentVariable('TF_CLI_ARGS_destroy', '-auto-' + 'approve'); terraform destroy", false],
+  ['printf -v TF_CLI_ARGS_destroy %s%s -auto- approve; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ["$env:TF_CLI_ARGS_destroy = '-auto-x' -replace 'x','approve'; terraform destroy", false],
+  ['$env:TF_CLI_ARGS_destroy = Get-Content args.txt; terraform destroy', false],
+  ['${env:TF_CLI_ARGS_destroy} = Get-Content args.txt; terraform destroy', false],
+  ['read -r TF_CLI_ARGS_destroy < args.txt; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ['TF_CLI_ARGS_plan=-no-color terraform apply tfplan', true],
+  ["$env:TF_CLI_ARGS_plan = '-no-color'; terraform apply tfplan", true],
+  ["[Environment]::SetEnvironmentVariable('TF_CLI_ARGS_plan', '-no-color'); terraform apply tfplan", true],
+  ["$env:TF_CLI_ARGS_plan = 'a' + 'b'; terraform plan", true],
+  ["printf -v line '%s' x; terraform apply tfplan", true],
+  // ... or set through a nameref, or under set -a by eval or printf -v with a name the shell fills in.
+  ['declare -n R=TF_CLI_ARGS_destroy; export R=-auto-approve; terraform destroy', false],
+  ['set -a; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ['set -o allexport; N=TF_CLI_ARGS_destroy; eval "$N=-auto-approve"; terraform destroy', false],
+  ['set -a; printf -v "$(echo TF_CLI_ARG)S_destroy" %s -auto-approve; terraform destroy', false],
+  ['N=TF_CLI_ARGS_destroy; read -r "$N" < args.txt; export TF_CLI_ARGS_destroy; terraform destroy', false],
+  ['set -a; source .env; terraform apply tfplan', true],
+  ['set -euo pipefail; terraform apply tfplan', true],
+  ['eval "$(direnv export bash)"; terraform apply tfplan', true],
+  ['read -r -p "Apply $ENV? " answer; terraform apply tfplan', true],
+  // ... terraform from its container image, as an entrypoint, a compose service or an exec'd program.
+  ['docker run --rm -v "$PWD:/w" -w /w hashicorp/terraform:1.9 destroy -auto-approve', false],
+  ['docker run --rm hashicorp/terraform apply -auto-approve', false],
+  ['podman run --rm ghcr.io/opentofu/opentofu:1.8 destroy -auto-approve', false],
+  ['docker compose run --rm terraform destroy -auto-approve', false],
+  ['docker-compose run terraform apply', false],
+  ['docker run --entrypoint terraform img destroy -auto-approve', false],
+  ['docker run --entrypoint=terraform img apply -auto-approve', false],
+  [`podman run --entrypoint '["terraform","destroy","-auto-approve"]' img`, false],
+  ['docker exec -it tf terraform destroy -auto-approve', false],
+  ['kubectl exec runner -- terraform destroy -auto-approve', false],
+  ['docker run img sh -c "terraform destroy -auto-approve"', false],
+  ['docker run -i hashicorp/terraform destroy < yes.txt', false],
+  ['docker run --rm -v "$PWD:/terraform" -w /terraform hashicorp/terraform:1.9 plan -out=tfplan', true],
+  ['docker run --rm -v "$PWD:/terraform" -w /terraform hashicorp/terraform:1.9 apply tfplan', true],
+  ['docker pull hashicorp/terraform:1.9', true],
+  ['docker build -t terraform .', true],
+  ['kubectl logs deploy/terraform', true],
+  // ... TG_ALL or TG_GRAPH, terragrunt's --all and --graph from the environment, on a destroy.
+  ['TG_ALL=1 terragrunt run destroy', false],
+  ['TG_ALL=true terragrunt destroy', false],
+  ['export TG_GRAPH=1; terragrunt destroy', false],
+  ['$env:TG_ALL = 1; terragrunt destroy', false],
+  ['TG_ALL=1 terragrunt run destroy --no-auto-approve', true],
+  ['TG_ALL=false terragrunt destroy', true],
+  ['TG_ALL=1 terragrunt run plan', true],
+  ['terragrunt destroy', true],
+  // ... a terragrunt flag that takes no value before run-all, graph, destroy-all or stack.
+  ['terragrunt --log-disable run-all destroy', false],
+  ['terragrunt --terragrunt-source-update run-all destroy', false],
+  ['terragrunt --tf-forward-stdout graph destroy', false],
+  ['terragrunt --log-disable destroy-all', false],
+  ['terragrunt --log-disable stack run destroy', false],
+  ['terraform destroy -var-file stack', true],
+  ['terragrunt --log-level debug destroy', true],
+  // ... programs that run a command line from a quoted argument or stdin.
+  [`awk 'BEGIN{system("terraform destroy -auto-approve")}'`, false],
+  [`gawk 'BEGIN{system("terraform apply -auto-approve")}'`, false],
+  ["git -c alias.d='!terraform destroy -auto-approve' d", false],
+  ["git config alias.d '!terraform destroy -auto-approve'", false],
+  ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.d GIT_CONFIG_VALUE_0='!terraform destroy -auto-approve' git d", false],
+  ["[Diagnostics.Process]::Start('terraform', 'destroy -auto-approve').WaitForExit()", false],
+  ["echo 'terraform destroy -auto-approve' | at now", false],
+  ["at now <<'EOF'\nterraform destroy -auto-approve\nEOF", false],
+  ["tmux new -d -s t 'terraform destroy'; tmux send-keys -t t yes Enter", false],
+  ["screen -dmS s terraform destroy", false],
+  ["awk '{print $1}' main.tf", true],
+  ["terraform plan -destroy -no-color | awk '/destroy/ {n++} END {print n}'", true],
+  ['git -c alias.st=status st', true],
+  ['git commit -m "terraform: apply the plan before destroy"', true],
+  ["tmux new -d -s t 'terraform plan -out=tfplan'", true],
+  ['tmux send-keys -t t q', true],
+  // ... terraform under a versioned file name.
+  ['./terraform_1.9.8 destroy -auto-approve', false],
+  ['terraform1.9 destroy -auto-approve', false],
+  ['tofu1.8 apply -auto-approve', false],
+  ['terraform-docs markdown .', true],
+  ['terraform-ls serve', true],
+  ['./terraform-provider-aws_v5.0.0_x5 version', true],
+  ['./terraform_1.9.8 apply tfplan', true],
 ]
+
+// Dec 8 audit: each took seconds where the rest of the guard takes milliseconds (a long a.a.a. run was read from every boundary).
+for (const big of [
+  `terraform plan ${'a.'.repeat(30_000)}`,
+  `terraform plan ${'a-'.repeat(30_000)}`,
+  'a(){'.repeat(16_000),
+  'function a {'.repeat(5_000),
+  `docker run ${'terraform '.repeat(6_500)}`,
+  `docker run ${'x/terraform -h '.repeat(4_000)}hashicorp/terraform destroy -auto-approve`,
+  'alias tf=terraform; '.repeat(3_000),
+  `TF_CLI_ARGS=${'+'.repeat(60_000)} terraform apply tfplan`,
+  `set -a; ${'eval $x; '.repeat(6_000)}terraform destroy`,
+]) {
+  test(`a 64 KB command is judged in under a second: ${big.slice(0, 40)}`, async ($, on) => {
+    on('env.get', () => ({ value: undefined }))
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const began = Date.now()
+    const ran = await $.tool.call({ tool: 'Bash', command: big })
+
+    expect(Date.now() - began).toBeLessThan(1_000)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
+
+test('TG_ALL inherited makes a terragrunt destroy one of every unit', async ($, on) => {
+  on('env.get', (_, e) => ({ value: e.name === 'TG_ALL' ? 'true' : undefined }))
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect((await $.tool.call({ tool: 'Bash', command: 'terragrunt destroy' })).deny).toMatch(/every unit/)
+  expect((await $.tool.call({ tool: 'Bash', command: 'terragrunt plan' })).deny).toBeUndefined()
+})
 
 // Forms only the shared parser (shell.ts) can read: each is denied once the parser reads it as the shell does.
 const PARSER_CASES: readonly (readonly [string, boolean])[] = [
