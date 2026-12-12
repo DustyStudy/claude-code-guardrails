@@ -574,7 +574,7 @@ test('an Edit to a trust policy sub is read with the file around it', async ($, 
   on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
   on('fs.read', () => ({ value: ROLE(`${AUD}\n${SUB('"repo:acme/*"')}`) }))
 
-  const ran = await $.tool.call({ tool: 'Edit', file_path: 'role.tf', old_string: 'x', new_string: SUB('"repo:acme/*"') })
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'role.tf', old_string: 'Statement', new_string: SUB('"repo:acme/*"') })
 
   expect(ran.deny).toBe(undefined)
   expect((ran.context ?? []).join('\n')).toMatch(/role\.tf, or the file around it, trusts GitHub Actions OIDC for a wildcard repository \(1 :sub value\)/)
@@ -585,7 +585,7 @@ test('a finding about a file with a token in a sub or a name does not echo the t
   on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
   on('fs.read', () => ({ value: `${ROLE(`${AUD}\n${SUB(`"repo:*${TOKEN}"`)}`)}\nvariable "password-${TOKEN}" {}` }))
 
-  const ran = await $.tool.call({ tool: 'Edit', file_path: 'role.tf', old_string: 'x', new_string: AUD })
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'role.tf', old_string: 'Statement', new_string: AUD })
   const context = (ran.context ?? []).join('\n')
 
   expect(context).toMatch(/wildcard repository \(1 :sub value\)/)
@@ -596,7 +596,7 @@ test('an Edit to a .tf.json fragment is read with the file around it', async ($,
   on('tool.call', { tool: ['Edit'] }, () => ({ result: {} as never }))
   on('fs.read', () => ({ value: '{ "resource": { "aws_kms_key": { "logs": { "enable_key_rotation": true, "deletion_window_in_days": 3 } } } }' }))
 
-  const ran = await $.tool.call({ tool: 'Edit', file_path: 'kms.tf.json', old_string: '30', new_string: '"deletion_window_in_days": 3' })
+  const ran = await $.tool.call({ tool: 'Edit', file_path: 'kms.tf.json', old_string: '"deletion_window_in_days": 3', new_string: '"deletion_window_in_days": 3' })
 
   expect((ran.context ?? []).join('\n')).toMatch(/7 to 30/)
 })

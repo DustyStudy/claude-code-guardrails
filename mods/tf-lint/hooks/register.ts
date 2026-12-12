@@ -25,6 +25,11 @@ const SECRET = new RegExp(
 const TOKENS = new RegExp(
   [
     String.raw`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`,
+    // The other private key files: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
+    String.raw`---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`,
+    String.raw`\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}`,
+    String.raw`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}`,
+    String.raw`\bGOCSPX-[A-Za-z0-9_-]{24,}`,
     String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}`,
     String.raw`\bgithub_pat_[A-Za-z0-9_]{60,}`,
     String.raw`\bglpat-[A-Za-z0-9_-]{20,}`,
@@ -74,11 +79,13 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
     for (const match of text.matchAll(new RegExp(pattern.source, `g${pattern.flags.replace('g', '')}`))) {
       const start = match.index ?? 0
 
-      while (i < spans.length && (spans[i + 1] ?? 0) <= start) {
+      // A span that ends where the match starts, or starts where it ends, counts: deleting a character on a key's border
+      // completes the key.
+      while (i < spans.length && (spans[i + 1] ?? 0) < start) {
         i += 2
       }
 
-      if (i < spans.length && (spans[i] ?? 0) < start + match[0].length && (pattern !== TOKENS || hasToken(match[0]))) {
+      if (i < spans.length && (spans[i] ?? 0) <= start + match[0].length && (pattern !== TOKENS || hasToken(match[0]))) {
         return kind
       }
     }
@@ -95,7 +102,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
 // run, or that ends in / (a folder): a 40-character word given alone, x/<value> (the shell can strip the x/), a sed s|x|value| or a value with escaped \/ is
 // still read as a key. Words split at spaces, quotes and = , ; ( ) < >.
 // shortcut: a path whose suffix is stripped later (${v%.t}, cut) still passes; upgrade to shell.ts to follow the value.
-const SECRET_NAMED = /secret[_.-]?access[_.-]?key|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
+const SECRET_NAMED = /secret[_.-]?access[_.-]?key|(?<![A-Za-z0-9])aws[_.-]?secret(?![A-Za-z0-9])|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
 const SECRET_BODY = String.raw`(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}`
 const BARE_SECRET = new RegExp(String.raw`(?<![A-Za-z0-9+])${SECRET_BODY}(?![A-Za-z0-9+])`, 'g')
 const KEY_CHAR = /[A-Za-z0-9/+]/
@@ -149,24 +156,56 @@ const bareSecret = (command: string) =>
 
     return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
   })
+// A value after : or = that may be base64 (a Kubernetes Secret's data:), decoded and read again.
+// shortcut: only the first 4000 characters of a run are decoded; a longer encoded file passes.
+const BASE64_VALUE = /[:=]\s*["']?([A-Za-z0-9+/]{24,4000}={0,2})/g
+const decodedSecret = (text: string) => {
+  for (const [, value = ''] of text.matchAll(BASE64_VALUE)) {
+    let decoded: string
+
+    try {
+      decoded = atob(value.slice(0, value.length - (value.length % 4)))
+    } catch {
+      continue
+    }
+
+    const secret = secretIn(decoded)
+
+    if (secret !== undefined) {
+      return secret
+    }
+  }
+
+  return undefined
+}
+// Text written to a file or sent to a tool: a secret key whose value sits apart from its name (a Kubernetes env's name: and
+// value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, and a base64 value is decoded.
+const secretInText = (text: string) =>
+  secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
-// The tools that hand a command line to a shell, and the parts of one that write a file. 2>&1, >&-, -> and >= are not
-// redirections; >&file and =>file are. tee counts only as a command after a pipe (|& too, and sudo with flags), not in a filename like tee.log.
-// aws configure set and npm config set write a credentials file with no redirection. So do New-Item -Value, the aliases sc, ac
-// and ni where a command starts, dd of=, a call to a write or append method: [IO.File]::WriteAllText(, open().write(,
-// fs.writeFileSync(, and a file opened to write (print(..., file=open('f', 'w'))). Set-Item and si count unless the path is
+// The tools that hand a command line to a shell, and the parts of one that write a file. 2>&1 and >&- are not redirections;
+// >&file, =>file, ->file (- is its own word) and >=file (the file =file) are. tee counts as a word of its own, by any path or
+// after any wrapper (/usr/bin/tee, command tee, stdbuf -oL tee), not in a filename like tee.log; Tee-Object too.
+// aws configure set, npm config set and npm set write a credentials file with no redirection. So do New-Item -Value, Export-Csv,
+// the aliases sc, ac and ni where a command starts (or after $x =), dd of=, a call to a write or append method:
+// [IO.File]::WriteAllText(, open().write(, fs.writeFileSync(, Ruby's File.write 'f', PHP's file_put_contents( and fwrite(,
+// and a file opened to write (print(..., file=open('f', 'w'))). Set-Item and si count unless the path is
 // one of PowerShell's session drives (Env:, Variable:, Function:, Alias:), which are not files.
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
+// shortcut: the word tee anywhere counts, so a command that names a key and the word tee is denied though it writes nothing.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
+// Tools that neither write nor send their text: a search for a leaked key (Grep) passes. Edit, Write and NotebookEdit have
+// their own check, which lets an Edit remove a key.
+const LOCAL_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'TodoWrite', 'AskUserQuestion', 'ExitPlanMode']
 const WRITES =
-  /(?<!-)>>?(?!=|&[\d-])|\|&?\s*(?:sudo(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+)?tee\b|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item)\b|(?:^|[|;&({\n])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*\(|\bconfig(?:ure)?\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
+  />>?(?!&[\d-])|(?<![\w.-])tee(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml))\b|(?:^|[|;&({\n=])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\bconfig(?:ure)?\s+set\b|\b(?:npm|pnpm)\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n=])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
 // sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push. Each
 // is two words anywhere in the command, read apart. (gh is in WRITES: its api, gist, release and comment forms post at once.)
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [
-  [/\b(?:sed|perl)\b/i, /\s-[a-z0-9]*i|--in-place/i],
+  [/\b(?:g?sed|perl)\b/i, /\s-[a-z0-9]*i|--in-place/i],
   [/\bgit\b/i, /\b(?:config|commit|tag)\b/i],
 ] as const
 // A Terraform file a shell command names: a whole word (after a space, quote, = or shell operator) ending .tf, .tofu, .hcl or
@@ -376,8 +415,9 @@ const oidcFindings = (text: string, isGithub: boolean): string[] => {
   const hasAud = /:aud"/.test(text) && !conditionValues(text, 'aud').some(aud => aud.includes('*'))
 
   if (!isGithub) {
+    // A * before the sub's last : (system:serviceaccount:*:*) lets any namespace or workload in, as a bare * does.
     return [
-      ...(/:sub"/.test(text) && !subs.includes('*')
+      ...(/:sub"/.test(text) && !subs.some(sub => /^\*$|\*[^:]*:/.test(sub))
         ? []
         : ['trusts an OIDC provider without a :sub condition, so any identity it issues can assume the role; pin :sub to the workload']),
       ...(hasAud ? [] : ['trusts an OIDC provider without a :aud condition; require the audience the role expects']),
@@ -425,13 +465,14 @@ const WORKFLOW_RULES = [
     // The env name set in env: (the value may sit under a block scalar, >- or |) or in a run: step (export NAME=, NAME= into
     // $GITHUB_ENV), and aws configure set with a stored key. An output a workflow or action declares under the input's name
     // (the bare key, then value: from anything but secrets) is not a key handed to the job.
-    /\baws-(?:access-key-id|secret-access-key)\s*:(?!\s*["']?\$\{\{\s*(?:steps|needs|env)\.)(?![^\S\n]*\n(?:\s+description\s*:[^\n]*\n)?\s+value\s*:(?!\s*["']?\$\{\{\s*secrets[.[]))|\bAWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)\s*[:=]\s*(?:[>|][-+\d]*\s*)?["']?\$\{\{\s*secrets[.[]|\bconfigure\s+set\s+(?:[\w.-]+\.)?aws_(?:access_key_id|secret_access_key)\s+["']?\$\{\{\s*secrets[.[]/,
+    /\baws-(?:access-key-id|secret-access-key)["']?\s*:(?!\s*["']?\$\{\{\s*(?:steps|needs|env)\.)(?![^\S\n]*\n(?:\s+description\s*:[^\n]*\n)?\s+value\s*:(?!\s*["']?\$\{\{\s*secrets[.[]))|\bAWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)["']?\s*[:=]\s*(?:[>|][-+\d]*\s*)?["']?\$\{\{\s*secrets[.[]|\bconfigure\s+set\s+(?:[\w.-]+\.)?aws_(?:access_key_id|secret_access_key)\s+["']?\$\{\{\s*secrets[.[]/,
     'passes a static AWS key to the job; use aws-actions/configure-aws-credentials with role-to-assume and permissions: id-token: write',
   ],
   [
-    // The env name, google-github-actions/auth's credentials_json and azure/login's creds, each only when it comes from secrets.
-    // The key may be quoted, and the value may sit under a block scalar (>- or |).
-    /(?<![\w-])(?:AZURE_CLIENT_SECRET|credentials_json|creds)["']?\s*:\s*(?:[>|][-+]?\s*)?["']?\$\{\{\s*secrets[.[]/,
+    // The env names (the Terraform azurerm and google providers' too), google-github-actions/auth's credentials_json and
+    // azure/login's creds, each only when it comes from secrets. The key may be quoted, and the value may sit under a block
+    // scalar (>- or |).
+    /(?<![\w-])(?:AZURE_CLIENT_SECRET|ARM_CLIENT_SECRET|ARM_CLIENT_CERTIFICATE_PASSWORD|GOOGLE_CREDENTIALS|GOOGLE_APPLICATION_CREDENTIALS_JSON|GOOGLE_CLOUD_KEYFILE_JSON|credentials_json|creds)["']?\s*:\s*(?:[>|][-+]?\s*)?["']?\$\{\{\s*secrets[.[]/,
     'passes a static Azure or Google credential to the job; use workload identity federation (id-token: write, with azure/login client-id, tenant-id and subscription-id, or google-github-actions/auth with workload_identity_provider)',
   ],
 ] as const
@@ -464,7 +505,10 @@ const resourceFindings = (text: string): string[] =>
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
 // A trust may name the provider only by reference (aws_iam_openid_connect_provider.github.arn).
 const trustFindings = (text: string): string[] => {
-  const isGithub = /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text)
+  // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
+  const isGithub =
+    /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
+    conditionValues(text, 'sub').some(sub => sub.startsWith('repo:'))
 
   return /AssumeRoleWithWebIdentity|Federated/.test(text) && (isGithub || /openid_connect_provider\.[\w-]+/.test(text))
     ? oidcFindings(text, isGithub)
@@ -478,7 +522,8 @@ const trustFindings = (text: string): string[] => {
 const principalFindings = (source: string): string[] => {
   // Braces inside strings become spaces, so offsets hold and no word is joined across a removed brace (Condi{tion}).
   const text = eachString(source, quoted => quoted.replace(/[{}]/g, ' '))
-  const wild = [...text.matchAll(/\b(Principal|AWS)"?\s*[=:]\s*\[?\s*"\*"|\bidentifiers\s*=\s*\[\s*"\*"/g)]
+  // "*" anywhere in the list, not only first; a list is read to its first 400 characters, so the scan stays linear.
+  const wild = [...text.matchAll(/\b(Principal|AWS)"?\s*[=:]\s*(?:\[[^\]]{0,400}?)?"\*"|\bidentifiers\s*=\s*\[[^\]]{0,400}?"\*"/g)]
 
   if (wild.length === 0) {
     return []
@@ -812,14 +857,23 @@ export const register: Register = on => {
     // old_string only runs on a file that is there, so a failed read is denied; fs.exists is not asked, since the host can
     // answer false for a file it cannot read (EACCES, EIO). An empty old_string creates the file (or fills an empty one), so
     // its text is the whole file. A Write's content is the whole file too, so it needs no read.
-    const { old_string: old = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
-    const before = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+    // The Edit tool matches old_string across line endings (LF against a CRLF file) and curly quotes against straight ones,
+    // so both sides are read that way; an old_string still not found is denied, since the check cannot place it.
+    const loose = (value: string) => value.replace(/\r\n/g, '\n').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    const { old_string: rawOld = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
+    const old = loose(rawOld)
+    const read = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+    const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
       return { deny: `${$.plugin.name}: could not read ${file} to check whether this edit completes a secret in it.` }
     }
 
-    const secret = secretIn(text) ?? (before === undefined ? undefined : secretAcross(before, old, text, isAll))
+    if (before !== undefined && old !== '' && !before.includes(old)) {
+      return { deny: `${$.plugin.name}: could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.` }
+    }
+
+    const secret = secretInText(text) ?? (before === undefined ? undefined : secretAcross(before, old, text, isAll))
 
     if (secret !== undefined) {
       return {
@@ -862,8 +916,10 @@ export const register: Register = on => {
       const isWrite = writes(command)
       // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
       const plain = command.replace(/\\(?=\/)/g, '')
+      // The shell drops a \ (and a line continuation) and PowerShell a ` before a letter or digit, so AKIA\ABCD... writes a whole key.
+      const unescaped = command.replace(/\\\r?\n|\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])/g, '')
       const secret = isWrite
-        ? secretIn(plain) ?? (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
+        ? secretIn(plain) ?? secretIn(unescaped) ?? (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
         : undefined
 
       if (secret !== undefined) {
@@ -917,7 +973,9 @@ export const register: Register = on => {
       }
     }
 
-    if (!tool.startsWith('mcp__')) {
+    // Every other tool may write or send its text (a Projects file, a cron or trigger prompt, a WebFetch URL, a notification),
+    // so all are read but the ones with their own check above, the local reads and a subagent that runs on this machine.
+    if (LOCAL_TOOLS.includes(tool) || (['Agent', 'Task'].includes(tool) && args.isolation !== 'remote')) {
       return next(e)
     }
 
@@ -948,7 +1006,7 @@ export const register: Register = on => {
     collect(args, 0)
 
     const json = JSON.stringify(args)
-    const secret = [json, ...leaves].map(secretIn).find(found => found !== undefined)
+    const secret = [secretIn(json), ...leaves.map(secretInText)].find(found => found !== undefined)
 
     return secret === undefined
       ? next(e)
