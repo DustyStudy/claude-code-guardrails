@@ -566,7 +566,7 @@ const copiedAs = (text: string): RegExp | undefined => {
     .filter(name => /^[\w.+-]+$/.test(name))
     .slice(0, MOST)
 
-  return names.length === 0 ? undefined : new RegExp(r`^(.*[\\/])?(${names.map(name => name.replace(/[.+]/g, '\\$&')).join('|')})(\.exe|\.cmd)?$`, 'i')
+  return names.length === 0 ? undefined : new RegExp(r`^(.*[\\/])?(${names.map(name => name.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|')})(\.exe|\.cmd)?$`, 'i')
 }
 
 // -WhatIf only says what the cmdlet would do. After -- or --% every word is a value, and so is one a comma joins to the value before it.
