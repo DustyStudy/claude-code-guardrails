@@ -1872,8 +1872,8 @@ const factsOf = (placed: string[]) => {
   let facts = callFacts.get(placed)
 
   if (facts === undefined) {
-    // zsh's =prog is prog's path.
-    const names = placed.map(word => word.replaceAll('\0', '').replace(/^=(?=[\w./\\])/, ''))
+    // zsh's =prog is prog's path. A quoted substitution's NUL is a blank, so "$(pwd)" and "$(x)/src" name no plain path.
+    const names = placed.map(word => word.replaceAll('\0', ' ').replace(/^=(?=[\w./\\])/, ''))
     // Each name after the first, with every place it stands: a program is looked for once per name, in the order they stand.
     const distinct = new Map<string, number[]>()
 
