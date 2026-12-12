@@ -247,6 +247,20 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws ec2 modify-snapshot-attribute --snapshot-id s --create-volume-permission https://example.com/p.json', false],
   ['aws securityhub batch-update-findings --finding-identifiers Id=x,ProductArn=y --workflow Status=RESOLVED', true],
   ['aws s3 cp s3://b/k . --endpoint-url https://s3.example.com', true],
+  // R2-AWS-13: a denied cmdlet found by a wildcard Get-Command lookup and called.
+  ['& (gcm Request-KMSKeyDel*) -KeyId k', false],
+  ['& (Get-Command *KMSKeyDeletion) -KeyId k', false],
+  ['& (gcm Request-KMSKey?eletion) -KeyId k', false],
+  ['& (gcm Req*-KMSKeyDeletion) -KeyId k', false],
+  ["& (Get-Command -Name 'Remove-IAM[R]ole') -RoleName x", false],
+  ['. (gcm -CommandType Cmdlet *KMSKeyDeletion) -KeyId k', false],
+  ['gcm *KMSKeyDeletion | % { & $_ -KeyId k }', false],
+  ['$c = gcm Request-KMSKeyDel*; & $c -KeyId k', false],
+  ['& (Get-Command -Verb Request -Noun KMSKeyDeletion) -KeyId k', false],
+  ['Get-Command aws*', true],
+  ['Get-Command *KMS*', true],
+  ['& (gcm git*) status', true],
+  ['& (Get-Command Get-KMS*) -KeyId k', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

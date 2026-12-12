@@ -251,6 +251,16 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['cmd /c "for %%i in (destroy) do terraform %%i -auto-approve"', false],
   ['cmd /c "for %i in (a b) do terraform -chdir=%i plan"', true],
   ['cmd /c "terraform plan -out=tfplan"', true],
+  // TG-R2-19: a function or alias that calls another, and a } inside quotes in a function's body.
+  ['a() { terraform "$@"; }\nb() { a "$@"; }\nb destroy -auto-approve', false],
+  ['a() { terraform "$@"; }; b() { a "$@"; }; c() { b "$@"; }; c destroy -auto-approve', false],
+  ["tf() { : '}'; terraform \"$@\"; }\ntf destroy -auto-approve", false],
+  ['tf() { echo "}"; terraform "$@"; }; tf destroy -auto-approve', false],
+  ['alias a=terraform; alias b=a; b destroy -auto-approve', false],
+  ['Set-Alias a terraform; Set-Alias b a; b destroy -auto-approve', false],
+  ['function a { terraform $args }; function b { a $args }; b destroy -auto-approve', false],
+  ['a() { terraform "$@"; }\nb() { a "$@"; }\nb plan', true],
+  ['alias a=terraform; alias b=a; b plan', true],
 ]
 
 // Round 2: the new patterns stay linear on 64 KB inputs built to make them backtrack.

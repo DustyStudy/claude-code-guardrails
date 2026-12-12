@@ -742,6 +742,35 @@ const denied = (command: string, depth = 0): string | undefined => {
   })?.[1]
 }
 
+// A cmdlet found by a wildcard Get-Command lookup and then called (& (gcm Request-KMSKeyDel*), gcm *KMSKeyDeletion | % { & $_ })
+// never shows its name. Such a lookup is denied when the call operator is in the command and the pattern's text before its first
+// wildcard could start a cmdlet of an approved verb other than Get (Get-Verb); -Verb and -Noun lookups count as wildcards.
+// shortcut: any verb but Get counts, so & (gcm New-It*) is denied too; match the noun prefixes as well if that bites.
+const VERBS =
+  'Add Approve Assert Backup Block Build Checkpoint Clear Close Compare Complete Compress Confirm Connect Convert ConvertFrom ConvertTo Copy Debug Deny Deploy Disable Disconnect Dismount Edit Enable Enter Exit Expand Export Find Format Grant Group Hide Import Initialize Install Invoke Join Limit Lock Measure Merge Mount Move New Open Optimize Out Ping Pop Protect Publish Push Read Receive Redo Register Remove Rename Repair Request Reset Resize Resolve Restart Restore Resume Revoke Save Search Select Send Set Show Skip Split Start Step Stop Submit Suspend Switch Sync Test Trace Unblock Undo Uninstall Unlock Unprotect Unpublish Unregister Update Use Wait Watch Write'
+    .toLowerCase()
+    .split(' ')
+const WILD_LOOKUP = /(?<![\w-])(?:gcm|Get-Command)(?![\w-])([^;|)\n]*)/gi
+const INVOKED = /&|(^|[;{(|\n])\s*\.\s|\.Invoke\(|Invoke-(Command|Expression)|(?<![\w-])(iex|icm)(?![\w-])/i
+const wildcardLookup = (command: string): string | undefined => {
+  if (!INVOKED.test(command)) {
+    return undefined
+  }
+
+  const prefixes = [...command.matchAll(WILD_LOOKUP)].flatMap(([, rest = '']) =>
+    /\s-(V|No)\w*[\s:]/i.test(rest)
+      ? ['']
+      : rest
+          .split(/\s+/)
+          .map(word => word.replace(/^-Name:/i, '').replace(/^["']|["']$/g, ''))
+          .filter(word => !word.startsWith('-') && /[*?[]/.test(word))
+          .map(word => word.replace(/[*?[].*$/, '').replace(/^([\w.]+\\)/, '').toLowerCase()),
+  )
+  const couldDeny = (prefix: string) => VERBS.some(verb => `${verb}-`.startsWith(prefix) || prefix.startsWith(`${verb}-`))
+
+  return prefixes.some(couldDeny) ? 'a cmdlet found by a wildcard Get-Command lookup' : undefined
+}
+
 // A call through a variable (& $c, & ($c), . $c) that the same command sets to a name: read again with the name written in its
 // place, so a cmdlet denied by its arguments (Stop-EC2Instance -Terminate) is read with them. An assignment's name the parser
 // already reads as a call. shortcut: a name only known at run time (& $cmd alone, a name built from parts) is not followed.
@@ -1098,7 +1127,7 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: ${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.` }
     }
 
-    const call = aliasFile(command, await $.session.cwd()) ?? denied(command) ?? throughVariables(command) ?? sdkCall(command) ?? cliInCode(command)
+    const call = aliasFile(command, await $.session.cwd()) ?? denied(command) ?? throughVariables(command) ?? wildcardLookup(command) ?? sdkCall(command) ?? cliInCode(command)
 
     return call === undefined
       ? next(e)
