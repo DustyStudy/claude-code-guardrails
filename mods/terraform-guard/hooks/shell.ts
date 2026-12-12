@@ -77,6 +77,7 @@ const opensShell = (list: readonly string[]) => {
 }
 // A word the shell fills in: a substitution's NUL or a variable, bash's special parameters too ($@, $*, $!, $#, $?, $$, $-).
 const FILLED = /\0|\$[\w{@*!#?$-]/
+const NO_PIECES: ReadonlySet<number> = new Set()
 // Wrappers that add words from their input to the call: what they run has arguments the shell fills in (echo apply | xargs prog),
 // named on their own or inside a script a wrapper runs (sh -c 'xargs "$@"' sh prog).
 const FEEDER = /(^|[\s;&|(`'"\\/])(g?xargs|parallel)(\.exe)?(?=[\s;&|)`'"]|$)/i
@@ -1721,9 +1722,10 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
       // A substitution glued into the program's word, first or after a wrapper (aw$(x), $(x)s, a$(x)w, sudo $(x)s), fills in the
       // program: read again with each glued word and the substitutions in it as one DYNAMIC, so the program is one the shell names.
-      const pieces = new Set(commands[i]?.glued)
+      // Most calls have none: no Set is made for them.
+      const pieces = commands[i]?.glued.length ? new Set(commands[i]?.glued) : NO_PIECES
 
-      if (pieces.has(from) || (WRAPPER_NAME.test(kept[0] ?? '') && [...pieces].some(at => at > from))) {
+      if (pieces.size > 0 && (pieces.has(from) || (WRAPPER_NAME.test(kept[0] ?? '') && [...pieces].some(at => at > from)))) {
         add(
           placed
             .map((word, k) => (pieces.has(placedAt[k] ?? -1) || (word === DYNAMIC && pieces.has((placedAt[k] ?? 0) - 1)) ? DYNAMIC : word))
@@ -1734,14 +1736,18 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // A program that reads its input as a script, the shell's own or one the shell names ($SHELL <<EOF, "$BASH" <<< "...", sudo -s
       // <<EOF), reads each heredoc body and here-string it gets as a command line; so does one reading an fd another command
       // saved a body on (exec 3<<EOF ... bash <&3).
+      // Asked only of a call that gets input (a body, a here-string or an fd, each written with a <): on a 64 KB line of thousands
+      // of calls the checks below are the parser's main cost.
+      const getsInput = (commands[i]?.stdin.length ?? 0) > 0 || raw.some(word => word.includes('<'))
       const readsInput =
-        isNamed ||
-        marks.has(from) ||
-        pieces.has(from) ||
-        FILLED.test(kept[0] ?? '') ||
-        (WRAPPER_NAME.test(kept[0] ?? '') && placed.slice(1).some(word => FILLED.test(word))) ||
-        opensShell(kept) ||
-        sources(kept)
+        getsInput &&
+        (isNamed ||
+          marks.has(from) ||
+          pieces.has(from) ||
+          FILLED.test(kept[0] ?? '') ||
+          (WRAPPER_NAME.test(kept[0] ?? '') && placed.slice(1).some(word => FILLED.test(word))) ||
+          opensShell(kept) ||
+          sources(kept))
 
       if (readsInput) {
         for (const one of stdinOf(commands[i])) {

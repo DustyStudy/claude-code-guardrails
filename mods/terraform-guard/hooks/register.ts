@@ -240,21 +240,26 @@ const inContainer = (args: readonly string[], isKube: boolean): string[][] => {
 
 // Every call of a terraform program: named itself, or after a launcher, whose quoted argument (npx -c "terraform ...") is split into words.
 // The arguments stay in place, DYNAMIC where the shell fills one in; one that stood before the program is put last.
-const calls = (command: string) => [
-  ...invocations(command, BINARY, true),
-  ...invocations(command, LAUNCHER, true).flatMap(args => {
-    const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
-    const at = words.findIndex(word => BINARY.test(word))
+const calls = (command: string) => {
+  // A program the shell names ($TF destroy) gets every check a written one does, once it has an apply or destroy. Read before
+  // aliased, which parses another line: the parser keeps one line's reading, and a 64 KB line read twice is the bulk of the time.
+  const byShell = namedByShell(command).filter(args => args.some(word => VERB.test(word)))
 
-    // A variable before the program can add words too (noglob env $FLAGS terraform apply tfplan).
-    return at < 0 ? [] : [[...words.slice(at + 1), ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
-  }),
-  ...invocations(command, CONTAINER, true).flatMap(args => inContainer(args, false)),
-  ...invocations(command, KUBE, true).flatMap(args => inContainer(args, true)),
-  ...aliased(command),
-  // A program the shell names ($TF destroy) gets every check a written one does, once it has an apply or destroy.
-  ...namedByShell(command).filter(args => args.some(word => VERB.test(word))),
-]
+  return [
+    ...invocations(command, BINARY, true),
+    ...invocations(command, LAUNCHER, true).flatMap(args => {
+      const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
+      const at = words.findIndex(word => BINARY.test(word))
+
+      // A variable before the program can add words too (noglob env $FLAGS terraform apply tfplan).
+      return at < 0 ? [] : [[...words.slice(at + 1), ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
+    }),
+    ...invocations(command, CONTAINER, true).flatMap(args => inContainer(args, false)),
+    ...invocations(command, KUBE, true).flatMap(args => inContainer(args, true)),
+    ...aliased(command),
+    ...byShell,
+  ]
+}
 
 // Interpreters that run code from their arguments (python -c, node -e, expect -c) or from stdin, which the parser hands on as
 // their last words (python - <<EOF, echo ... | node): code that names a terraform program and then apply or destroy is not
