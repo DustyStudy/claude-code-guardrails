@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- repo: RELEASE_CHECKLIST.md marks v0.12.0 released.
+
 ## 0.12.0 (2026-12-12)
 
 Dec 11 security audit, round 1: 127 confirmed bypasses closed across all six
