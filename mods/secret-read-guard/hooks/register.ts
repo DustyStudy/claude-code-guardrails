@@ -583,7 +583,7 @@ const QUOTED = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g
 const isEscape = (part: string) => part.startsWith('\\')
 // What can stand before the program: an assignment, a keyword, a plain wrapper or a shell with its -c.
 const SKIPPED =
-  /^(\w+=.*|!|if|then|else|elif|do|while|until|sudo|doas|command|exec|time|nohup|winpty|cmd|\/[ck]|(ba|z|da|k)?sh|pwsh|powershell|-c|-command|-noprofile)(\.exe)?$/i
+  /^(\w+=.*|!|if|then|else|elif|do|while|until|sudo|doas|command|exec|time|nohup|winpty|cmd|\/[ck]|(ba|z|da|k)?sh|pwsh|powershell|-c|-[a-z]+c|-l|--(norc|noprofile|login)|\/[dqs]|-command|-noprofile)(\.exe)?$/i
 /** The command as statements, each a pipeline of stages, each the words of one call. A quoted argument is read as a command too. */
 // The same text is read for several checks: each is split once. Nothing changes what it hands back.
 const STATEMENTS = new Map<string, string[][][]>()
@@ -1207,6 +1207,9 @@ const aboveHome = (words: readonly string[], world: World) => {
 // shortcut: only the files directly in the folder are listed, not those in its subfolders; walk them if one is seen in use.
 // The working folder by its variable: $PWD, ${PWD}, $pwd, $(pwd), and the same in quotes.
 const PWD = /^["']?(\$\{?pwd\}?|\$\(\s*pwd\s*\)|\$\{?env:pwd\}?)["']?(?=[\\/]|$)/i
+// shortcut: a word is taken for a folder by its spelling (., .., web/, src: no dot in its last name); a folder named x.d archived
+// or listed without -Recurse is not listed. Upgrade to a stat if one is seen in use.
+const isFolderLike = (word: string) => /(^|[\\/])\.{0,2}$|[\\/]$/.test(word) || !/\.[^\\/]*$/.test(word)
 const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false) => {
   for (const dir of dirs.flatMap(word => pathsOf(word.replace(PWD, '.'), world))) {
     // A wildcard is tried against the folder's files by isSecret.
@@ -1539,6 +1542,21 @@ const readParts = (command: string) => {
       ...(/HistorySavePath/i.test(command) && /(?<![\w-])(gc|get-content|cat|type|sls|select-string|more|less|head|tail|findstr|grep|rg|copy-item|cpi|copy|cp)(?![\w-])/i.test(command)
         ? [['~/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt']]
         : []),
+      // echo HEAD:.env | git cat-file --batch prints the object it is fed: what echo or printf writes is read as git show's.
+      ...(invocations(command, bin('git')).some(args => says(args, / cat-file /) && args.some(arg => /^--batch(-command)?(=|$)/.test(arg)))
+        ? [revPaths(statements.flat().filter(([program]) => /^(echo|printf|write-output|write)$/.test(nameOf(program))).flatMap(([, ...args]) => args.flatMap(arg => arg.split(/\\n|\s+/))))]
+        : []),
+      // bash -v .env and bash -x .env print the script's lines as they run (-n only reads them); set -x or -v before
+      // . .env or source .env does the same.
+      ...invocations(command, bin('(ba|z|da|k)?sh')).map(args =>
+        args.some(arg => /^-[a-zA-Z]*[vx][a-zA-Z]*$/.test(arg)) && !args.some(arg => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) ? args.filter(arg => !arg.startsWith('-')).slice(0, 1) : [],
+      ),
+      ...(XTRACE.test(command) || /(?<![\w-])set[ \t]+(-[a-zA-Z]*v|-o[ \t]+verbose)(?![\w-])/.test(command)
+        ? statements
+            .flat()
+            .filter(([program]) => program === '.' || program === 'source')
+            .map(([, ...args]) => args.filter(arg => !arg.startsWith('-')).slice(0, 1))
+        : []),
     ].filter(args => args.length > 0),
     ...invocations(command, bin('git')).map(gitShown),
     ...invocations(command, bin('tar|bsdtar')).map(untarred),
@@ -1573,6 +1591,61 @@ const readParts = (command: string) => {
 
       return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/), globsOf(args, /^--exclude([=:]|$)/)] as const
     })
+  // rg -u, -uu, --no-ignore and git grep --no-index (or --untracked --no-exclude-standard) turn .gitignore off: read as grep -r.
+  // rg's -g '*.ts' keeps to its files, -g '!.env' leaves one out.
+  const unignored = [
+    ...invocations(command, bin('rg'))
+      .filter(args => args.some(arg => /^(-[a-zA-Z]*u[a-zA-Z]*|--unrestricted|--no-ignore[\w-]*)$/.test(arg)) && !isNamesOnly(args))
+      .map(args => {
+        const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
+        const globs = fileOf(args, /^(-g|--i?glob)([=:]|$)/).map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, '').toLowerCase())
+
+        return [
+          named.length > 0 ? named : ['.'],
+          globs.filter(glob => !glob.startsWith('!')).map(tokensOf),
+          globs.filter(glob => glob.startsWith('!')).map(glob => tokensOf(glob.slice(1))),
+        ] as const
+      }),
+    ...invocations(command, bin('git'))
+      .filter(
+        args =>
+          says(args, / grep /) &&
+          (args.includes('--no-index') || (args.includes('--untracked') && args.includes('--no-exclude-standard'))) &&
+          !isNamesOnly(args),
+      )
+      .map(args => {
+        // grepped() by its steps: the name is taken by this function's own list.
+        const rest = args.slice(args.indexOf('grep') + 1)
+        const dashes = rest.indexOf('--')
+        const named = (dashes < 0 ? operands(rest) : [...operands(rest.slice(0, dashes)), ...rest.slice(dashes + 1)]).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
+
+        return [named.length > 0 ? named : ['.'], [], []] as const
+      }),
+  ]
+  // tar -cf - . and zip -r - . archive what the folder holds; to stdout, or where the guard no longer sees its name.
+  const archived = [
+    ...invocations(command, bin('tar|bsdtar'))
+      .map(args => [tarred(args).slice(0, -1), [], globsOf(args, /^--exclude([=:]|$)/)] as const),
+    ...invocations(command, bin('zip')).map(args => {
+      let isExcluded = false
+      const leftOut = args
+        .filter(arg => {
+          if (arg.startsWith('-') && arg !== '-') {
+            isExcluded = /^(-x|--exclude)$/.test(arg)
+
+            return false
+          }
+
+          return isExcluded
+        })
+        .map(arg => tokensOf(arg.replace(/["']/g, '').toLowerCase()))
+
+      return [zipped(args).slice(0, -1), [], leftOut] as const
+    }),
+    ...invocations(command, bin('7z|7za|7zr|7zz')).map(args => [sevenZipped(args).slice(0, -1), [], []] as const),
+  ]
+    .map(([named, includes, excludes]) => [named.filter(isFolderLike), includes, excludes] as const)
+    .filter(([named]) => named.length > 0)
   // cat $(find . -name .env), gc (ls *.tfvars): a lister in a substitution puts its names on the reader's command line.
   const substituted = [...command.matchAll(/(?:\$|\s)\(([^()]*)\)|`([^`]*)`/g)].flatMap(([, body, ticked]) => statementsOf(body ?? ticked ?? ''))
   const listers = [
@@ -1592,16 +1665,16 @@ const readParts = (command: string) => {
         /^(find|fd)$/.test(nameOf(program)) || args.some(arg => (/^-[a-zA-Z]+$/.test(arg) && arg.includes('R')) || arg === '--recursive' || /^(-r|-recurse|\/s)$/i.test(arg)),
     )
     .map(words => words.slice(1))
-  // gci -Recurse | sls x reads the folder it lists; -Name hands on names, not files. -Recurse:$true and -Depth 2 walk it too.
+  // gci | sls x and gci -Recurse | gc read the folder they list, recursive or not; -Name hands on names, not files.
   const walks = listers
-    .filter(
-      ([program, ...args]) =>
-        /^(gci|get-childitem|dir|ls)$/.test(nameOf(program)) && args.some(arg => /^-(r(e(c(u(r(se?)?)?)?)?)?|de\w*)(:\S*)?$/i.test(arg)) && !args.some(arg => /^-name$/i.test(arg)),
-    )
+    .filter(([program, ...args]) => /^(gci|get-childitem|dir|ls)$/.test(nameOf(program)) && !args.some(arg => /^-name$/i.test(arg)))
     .map(([, ...args]) => {
       const named = args.filter((arg, i) => !arg.startsWith('-') && !/^-(inc|ex|filt|de|at)\w*$/i.test(args[i - 1] ?? ''))
+      // Without -Recurse a file named (gci README.md | gc) is no folder to list.
+      const isWalk = args.some(arg => /^-(r(e(c(u(r(se?)?)?)?)?)?|de\w*)(:\S*)?$/i.test(arg))
+      const folders = named.length === 0 ? ['.'] : isWalk ? named : named.filter(isFolderLike)
 
-      return [named.length > 0 ? named : ['.'], globsOf(args, /^-(inc|filt)\w*([=:]|$)/i), globsOf(args, /^-ex\w*([=:]|$)/i)] as const
+      return [folders, globsOf(args, /^-(inc|filt)\w*([=:]|$)/i), globsOf(args, /^-ex\w*([=:]|$)/i)] as const
     })
   // f=.env; cat $f and for f in .env*; do cat "$f": the reader is handed the file through a variable.
   const bound = readers.some(args => args.some(arg => /\$\{?\w/.test(arg)))
@@ -1612,11 +1685,8 @@ const readParts = (command: string) => {
   const sends = SENDERS.flatMap(([program, files]) => invocations(command, program).map(files))
   // irm -Form @{ f = Get-Item .env } uploads the item.
   const formed = invocations(command, bin('Invoke-WebRequest|iwr|Invoke-RestMethod|irm')).some(args => args.some(arg => /^-fo(rm?)?(:|$)/i.test(arg)))
-    ? statements.flat().flatMap(words => {
-        const at = words.findIndex(word => /^(get-item|gi|get-childitem|gci|dir|ls|get-content|gc|cat|type)$/.test(nameOf(word)))
-
-        return at < 0 ? [] : words.slice(at + 1).filter(word => !word.startsWith('-'))
-      })
+    ? // [IO.FileInfo]'.env' as a value uploads the file too: with -Form every word of the command is read.
+      command.split(/[\s;|&()<>`,[\]"'{}=@]+/).filter(word => word !== '' && !word.startsWith('-'))
     : []
   // echo "TOKEN=$TOKEN" >> .env, one statement, writes it where the guard still covers it.
   const appended = statements.length === 1 ? [...command.matchAll(/(?<![2-9&])>>?\s*([^\s|;&<>]+)/g)].map(([, file = '']) => file) : []
@@ -1627,7 +1697,7 @@ const readParts = (command: string) => {
     braces,
     copies: [...copies, ...(copies.length > 0 ? braces.map(braced) : [])],
     codeReads,
-    grepped,
+    grepped: [...grepped, ...unignored, ...archived],
     listers,
     listedSearches,
     walks,

@@ -54,6 +54,8 @@ const SHELL: readonly (readonly [readonly string[], string, boolean])[] = [
   [BP, 'cmd /d /c dir', true],
   [BP, 'nice env | cut -d= -f1', true],
   [BP, 'nice printenv PATH', true],
+  [BP, "bash -lc 'npm test'", true],
+  [BP, 'cmd /d /c npm test', true],
   // SRG-4: PowerShell's provider-qualified paths.
   [P, 'Get-ChildItem Environment::', false],
   [P, 'Get-ChildItem Microsoft.PowerShell.Core\\Environment::', false],
@@ -190,6 +192,11 @@ const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   [BP, 'tar -cf - web/', false],
   [BP, 'tar -cf - docs/', true],
   [BP, 'tar -cf - main.tf', true],
+  [BP, 'tar czf ../out.tgz main.tf README.md', true],
+  [BP, "tar --exclude=.env --exclude='*.tfvars' -czf ../out.tgz .", true],
+  [BP, 'zip -r ../out.zip docs', true],
+  [BP, 'zip -r ../out.zip . -x .env *.tfvars', true],
+  [BP, 'zip -r ../out.zip . -x .env', false],
   // SRG-17: searches that turn .gitignore off.
   [BP, 'rg -uu token', false],
   [BP, 'rg --no-ignore --hidden token .', false],
@@ -206,6 +213,8 @@ const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   [P, 'Get-ChildItem | Select-String token', false],
   [P, 'Get-ChildItem docs | Select-String TODO', true],
   [P, 'Get-ChildItem *.md | Get-Content', true],
+  [P, 'Get-ChildItem README.md | Get-Content', true],
+  [B, 'ls -A | xargs cat', false],
 ]
 
 for (const [tools, command, isAllowed] of ON_DISK) {
