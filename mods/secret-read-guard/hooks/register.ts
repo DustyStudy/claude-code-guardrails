@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { DYNAMIC, invocations as callsIn, unreadable } from './shell'
+import { DYNAMIC, invocations as callsIn, namedByShell, unreadable } from './shell'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
 let calls: { source: string; found: Map<string, string[][]> } | undefined
@@ -20,11 +20,12 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 
 // One spelling per path: forward slashes, lower case, Git Bash's /c/ as c:/, . and .. resolved, and Windows'
 // \\?\ prefix, trailing dots and spaces, and name:stream forms folded into the file they open. A drive's admin share
-// (\\localhost\c$\x, \\?\UNC\host\c$\x) is that drive.
+// (\\localhost\c$\x, \\?\UNC\host\c$\x) is that drive, and so are the object manager's \??\C:, \GLOBAL??\C: and \DosDevices\C:.
 const norm = (path: string, lower = true) => {
   const parts: string[] = []
   const slashed = path
     .replace(/\\/g, '/')
+    .replace(/^(?:\/\/[?.]\/globalroot)?\/(?:\?\?|global\?\?|dosdevices)\/(?=[a-z]:)/i, '')
     .replace(/^\/\/(?:[?.]\/unc\/)?[^/?.][^/]*\/([a-z])\$(?=\/|$)/i, '$1:')
     .replace(/^\/\/[?.]\//, '')
     .replace(/^\/([a-z])(\/|$)/i, '$1:/')
@@ -47,9 +48,10 @@ const norm = (path: string, lower = true) => {
 
 const isAbsolute = (path: string) => /^([\\/]|[a-z]:([\\/]|$))/i.test(path)
 // Either name in either shell: Git Bash on Windows has $USERPROFILE too. ~user is read as the home folder too: another
-// account's holds the same credentials, and the guard does not know the account's name.
+// account's holds the same credentials, and the guard does not know the account's name. ${HOME%/}, ${HOME:-x} and ${HOME#}
+// are read as $HOME too.
 const HOME_VAR =
-  /^(~[\w.-]*|\$(HOME|USERPROFILE)|\$\{(HOME|USERPROFILE)\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i
+  /^(~[\w.-]*|\$(HOME|USERPROFILE)|\$\{(HOME|USERPROFILE)(?:[^}\w][^}]*)?\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i
 
 // moved: the folder a cd in the command leads to. globs: the wildcards already judged in this command.
 // asked: the folders a wildcard or a recursive search was tried in, each with its path as written. files: their names, once
@@ -86,7 +88,8 @@ const SECRET_FILE = new RegExp(
   [
     // .env, .env.local, .env-prod, .envrc and prod.env; not .environment.md. The lookahead keeps it to the file's name, so a
     // long folder name full of ".env" is read once.
-    String.raw`(^|/)(?=[^/]*$)[^/]*\.env(rc|[._-][^/]*)?$`,
+    // An editor's backup (.env~, #.env#) holds the same.
+    String.raw`(^|/)(?=[^/]*$)[^/]*\.env(rc|[._-][^/]*)?[~#]?$`,
     // Every variable of a process, as a file: /proc/self/environ, /proc/self/task/1/environ.
     String.raw`^/proc/.+/environ$`,
     String.raw`/\.aws/(credentials|(sso|cli|login)/cache/[^/]+)$`,
@@ -116,7 +119,8 @@ const SECRET_FILE = new RegExp(
     // Gradle's and Maven's user settings, where registry tokens are kept.
     String.raw`/\.gradle/gradle\.properties$|/\.m2/settings(-security)?\.xml$`,
     // Shell and REPL history, where `export TOKEN=...`, `$env:X = '...'` and AUTH lines are typed.
-    String.raw`/psreadline/[^/]*_history\.txt$|(^|/)\.(bash|zsh|sh|psql|mysql|python|node_repl|sqlite|rediscli)_history$|(^|/)\.(zhistory|histfile)$|/fish/fish_history$`,
+    String.raw`/psreadline/[^/]*_history\.txt$|(^|/)\.(bash|zsh|sh|ash|psql|mysql|python|node_repl|sqlite|rediscli|irb|pry)_history$|(^|/)\.(zhistory|histfile|history)$|/fish/fish_history$`,
+    String.raw`/\.ipython/[^/]+/history\.sqlite$|/\.zsh_sessions/[^/]+$|/nushell/history\.(txt|sqlite3)$`,
   ].join('|'),
 )
 // Two more, read from the file's name alone so that a long path is read once: a state backup (x.tfstate.123.backup) and a
@@ -131,9 +135,14 @@ const NOT_SECRET = /\.(pub|example|sample|template)$|(^|\/)[^/]+\.env\.(?:(?:d|t
 const SECRET_DIR =
   /\/(\.ssh|\.aws|\.aws\/(sso|login)|\.aws\/(sso|cli|login)\/cache|\.azure|\.identityservice|\.kube|\.docker|\.config|\.config\/(gcloud|gh|git)|appdata\/roaming|appdata\/roaming\/(gcloud|github cli))$/
 // The same under the home folder only, where a project has a folder of the same name (.claude), and the home folder itself.
+// The folders of the other tools' tokens and of the history files are here too (.cargo, .pulumi, PSReadLine): not their
+// subfolders (~/.cargo/registry), which hold none.
 const HOME_DIRS = [
   '',
   ...'.ssh .aws .aws/sso .aws/login .aws/sso/cache .aws/cli/cache .aws/login/cache .azure .kube .docker .config .config/gcloud .config/gh .config/git .claude .codex .terraform.d appdata appdata/local appdata/local/.identityservice appdata/roaming appdata/roaming/gcloud appdata/roaming/terraform.d'
+    .split(' ')
+    .map(dir => `/${dir}`),
+  ...'.cargo .pulumi .gem .gradle .m2 .wrangler .config/.wrangler .config/rclone .config/glab-cli .config/nushell .local/share/fish .ipython .zsh_sessions appdata/roaming/rclone appdata/roaming/nushell appdata/roaming/microsoft/usersecrets appdata/roaming/microsoft/windows/powershell/psreadline'
     .split(' ')
     .map(dir => `/${dir}`),
   '/appdata/roaming/github cli',
@@ -142,7 +151,7 @@ const HOME_DIRS = [
 // What a wildcard is tried against. Under the home folder:
 const HOME_NAMES = [
   ...'.netrc _netrc .npmrc .pypirc .pgpass .git-credentials .terraformrc .vault-token .claude.json .databrickscfg .s3cfg .boto'.split(' '),
-  ...'.bash_history .zsh_history .sh_history .psql_history .mysql_history .python_history .node_repl_history .sqlite_history .rediscli_history .zhistory .histfile'.split(' '),
+  ...'.bash_history .zsh_history .sh_history .ash_history .psql_history .mysql_history .python_history .node_repl_history .sqlite_history .rediscli_history .irb_history .pry_history .zhistory .histfile .history'.split(' '),
 ]
 const GCLOUD = ['credentials.db', 'access_tokens.db', 'application_default_credentials.json', 'legacy_credentials/*', 'legacy_credentials/*/**']
 const HOME_FILES = [
@@ -185,6 +194,10 @@ const HOME_FILES = [
   '.m2/settings.xml',
   '.m2/settings-security.xml',
   '.local/share/fish/fish_history',
+  '.ipython/*/history.sqlite',
+  '.zsh_sessions/*',
+  'appdata/roaming/nushell/history.txt',
+  '.config/nushell/history.txt',
 ]
 // In any folder. Names a common wildcard would take in whole (*.json and terraform.tfvars.json, service-account.json) are
 // left out: `cat *.json` is ordinary work.
@@ -368,9 +381,13 @@ const unshortened = (path: string, world: World) => {
 const PROVIDER = /^(?:[\w.]+\\)?filesystem::/i
 // A brace sequence (.e{n..n}v, x{1..3}) is read as a wildcard over what it expands to.
 const SEQUENCE = /\{[^{}.]*(?:\.\.[^{}.]*)+\}/g
+// host:.env (scp, rsync) and proj:.env (a PowerShell drive) name .env after the colon, which norm() reads as a stream name and
+// drops: the part after it is read as a path too.
+const REMOTE_NAME = /^[^\\/:]{2,}:(?![:\\/])(.+)$/
 const pathsOf = (word: string, world: World) =>
   braced(word.replace(/["']/g, '').replace(SEQUENCE, '*').replace(HOME_VAR, world.home))
     .flatMap(one => one.split(','))
+    .flatMap(one => [one, ...(REMOTE_NAME.exec(one)?.slice(1) ?? [])])
     .map(one =>
       one.replace(/^--?[\w-]+[=:](?![\\/])/, '').replace(/^\w+=/, '').replace(PROVIDER, '').replace(HOME_VAR, world.home).replace(/[{}]/g, ''),
     )
@@ -525,6 +542,13 @@ const untarred = (args: readonly string[]) => {
 
   return isPrinted ? args.filter((arg, i) => !arg.startsWith('-') && i > 0) : []
 }
+// A saved Terraform plan is a zip that holds the prior state as its tfstate member: unzip -p plan.out tfstate, unzip -c tfplan
+// and tar -xOf plan.tfplan print it.
+const SAVED_PLAN = /(^|[\\/.])(tf)?plan(\.(out|bin|zip))?$/i
+const members = (words: readonly string[]) => [
+  ...words.map(word => (/^tfstate(-prev)?$/i.test(word) ? `${word}.tfstate` : word)),
+  ...(words.some(word => SAVED_PLAN.test(word)) ? ['terraform.tfstate'] : []),
+]
 // git show rev:.env, cat-file -p :.env, and diff, blame, archive, format-patch --stdout or log -p naming one print its content,
 // now or as it was. rev-parse rev:.env names the blob for a cat-file to print.
 // diff-tree, diff-index and annotate print as diff and blame do.
@@ -564,9 +588,15 @@ const copiedOut = (args: readonly string[], world: World) => {
   const words = args.filter((arg, i) => !/^-[\w-]+$/.test(arg) && (flag < 0 || i !== flag + 1))
   const to = flag >= 0 ? args[flag + 1] : (words.find(arg => /^-dest\w*:/i.test(arg)) ?? words.at(-1))
   const from = secretIn(words.filter(word => word !== to), world)
+  // .env to .env.bak, or state to its backup, stays guarded where it lands. Into a guarded folder (~/.config, ~/.ssh) only if its
+  // name is guarded there too: ~/.aws/credentials copied into ~/.config is ~/.config/credentials, which is not.
+  const name = from?.slice(from.lastIndexOf('/') + 1)
+  const isKept =
+    to !== undefined &&
+    secretIn([to], world) !== undefined &&
+    (pathsOf(to, world).some(path => isSecretFile(path, world)) || (!isWild(name ?? '') && secretIn([`${to.replace(/[\\/]+$/, '')}/${name}`], world) !== undefined))
 
-  // .env to .env.bak, or state to its backup, stays guarded where it lands.
-  return from !== undefined && (to === undefined || secretIn([to], world) === undefined) ? from : undefined
+  return from !== undefined && !isKept ? from : undefined
 }
 
 // A file read by code handed to an interpreter: [IO.File]::ReadAllText, open(), readFileSync, require(), python -m json.tool.
@@ -583,7 +613,7 @@ const QUOTED = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g
 const isEscape = (part: string) => part.startsWith('\\')
 // What can stand before the program: an assignment, a keyword, a plain wrapper or a shell with its -c.
 const SKIPPED =
-  /^(\w+=.*|!|if|then|else|elif|do|while|until|sudo|doas|command|exec|time|nohup|winpty|cmd|\/[ck]|(ba|z|da|k)?sh|pwsh|powershell|-c|-[a-z]+c|-l|--(norc|noprofile|login)|\/[dqs]|-command|-noprofile)(\.exe)?$/i
+  /^(\w+=.*|!|if|then|else|elif|do|while|until|sudo|doas|command|exec|time|nohup|winpty|cmd|\/[ck]|(ba|z|da|k)?sh|pwsh|powershell|-c|-[a-z]+c|-l|--(norc|noprofile|login)|\/[dqsuaev](:\w+)?|-command|-noprofile)(\.exe)?$/i
 /** The command as statements, each a pipeline of stages, each the words of one call. A quoted argument is read as a command too. */
 // The same text is read for several checks: each is split once. Nothing changes what it hands back.
 const STATEMENTS = new Map<string, string[][][]>()
@@ -689,7 +719,10 @@ const ENV_CODE: readonly (readonly [RegExp, RegExp])[] = [
 const NAMES_ONLY = /^(cut (?=.*-d ?=).*-f ?1( |$)|wc( |$)|(select|select-object|%|foreach-object) (-\w+ )*(name|key)$|measure)/i
 // Runners the statement parser leaves at the front: aws-vault exec p -- env, op run -- env, sops exec-env f env, timeout 5 env,
 // xargs env, and a container's or host's: docker exec app env, kubectl exec pod -- printenv, ssh host env.
-const RUNNER = /^(aws-vault|op|doppler|sops|timeout|xargs|docker|podman|nerdctl|kubectl|oc|ssh)$/
+// infisical, chamber, dotenvx, teller, summon and envchain put secrets into the environment of what they run: an env under them
+// prints those.
+const RUNNER =
+  /^(aws-vault|op|doppler|sops|infisical|chamber|dotenvx|dotenv|teller|summon|envchain|heroku|uv|gsudo|timeout|xargs|docker|podman|nerdctl|kubectl|oc|ssh)$/
 // A container's program comes after exec or run and the container or image they name: docker logs env and kubectl delete
 // configmap env name no program. docker run --entrypoint env runs it.
 const CONTAINER = /^(docker|podman|nerdctl|kubectl|oc)$/
@@ -736,10 +769,16 @@ const unwrapped = (words: readonly string[]): readonly string[] => {
 // One used as another program's argument (curl -H "Authorization: Bearer $GITHUB_TOKEN") runs, unless curl -v or set -x prints it.
 // The lookahead finds the word once; the name is then the whole run of word characters.
 // _PASS, _PWD and _PAT (MYSQL_PWD, AZURE_DEVOPS_EXT_PAT) by their underscore, so that $PWD and $OLDPWD run.
-const SECRET_NAME = String.raw`(?=\w*(?:secret|token|password|passwd|passphrase|connection_?string|api_?key|access_key|_key(?!\w)|_pass(?!\w)|_pwd(?!\w)|_pat(?!\w)))\w+(?!\w)`
+// A name that ends _CREDENTIALS or _CREDS holds a whole one (GOOGLE_CREDENTIALS, AZURE_CREDENTIALS); GOOGLE_APPLICATION_CREDENTIALS
+// is a file's path.
+const SECRET_NAME = String.raw`(?=\w*(?:secret|token|password|passwd|passphrase|connection_?string|api_?key|access_key|_key(?!\w)|_pass(?!\w)|_pwd(?!\w)|_pat(?!\w)|(?<!_application)_credentials?(?!\w)|_creds(?!\w)))\w+(?!\w)`
 // The statement parser blanks a brace inside quotes: "${NPM_TOKEN}" reaches it as "$ NPM_TOKEN ".
-// [Environment]::GetEnvironmentVariable('NAME') too, as a writer's argument or in a string.
-const SECRET_VAR = new RegExp(String.raw`\$[{\s]?(?:env:)?${SECRET_NAME}|%${SECRET_NAME}%|getenvironmentvariable\(\s*['"]${SECRET_NAME}`, 'i')
+// [Environment]::GetEnvironmentVariable('NAME') too, as a writer's argument or in a string. cmd's %NAME:~0%, %NAME:a=b% and, with
+// delayed expansion, !NAME! print it as %NAME% does.
+const SECRET_VAR = new RegExp(
+  String.raw`\$[{\s]?(?:env:)?${SECRET_NAME}|%${SECRET_NAME}(?::[^%\s]*)?%|!${SECRET_NAME}(?::[^!\s]*)?!|getenvironmentvariable\(\s*['"]${SECRET_NAME}`,
+  'i',
+)
 const SECRET_ONLY = new RegExp(`^(env:[\\\\/]?)?${SECRET_NAME}$`, 'i')
 const ENDS = String.raw`\s*(?:\|\s*(?<next>[^\s|;&]+)|(?=$|[;\n&}>]|\d>))`
 // The variable, or [Environment]::GetEnvironmentVariable('NAME'), alone as a statement, in quotes or parentheses too
@@ -765,7 +804,8 @@ const STATEMENT = /(?:^|\|\||[;\n&{}])([^;\n&{}|]*)(?:\|(?!\|)[ \t]*([^\s|;&{}]*
 const EXPRESSION_START = /^[ \t(]*(?:-[ic]?(?:join|split)(?![\w-])|[$"'@\d,+]|\[\w)/
 // A cmdlet's name may carry its module's: Microsoft.PowerShell.Utility\Write-Output. Names read by word go through nameOf or bin,
 // which drop it the same way.
-const WRITER_START = /^[ \t]*(?:[\w.]+\\)?(?:echo|printf|write|write-\w+|out-string)(?:\.exe)?[ \t]/i
+// throw and return print what they are handed too.
+const WRITER_START = /^[ \t]*(?:[\w.]+\\)?(?:echo|printf|write|write-\w+|out-string|throw|return)(?:\.exe)?[ \t]/i
 // What reaches the screen whatever is done with the statement's value: $x = $env:TOKEN | Write-Host, $x = Write-Host $env:TOKEN.
 const HOST_WRITER =
   /(?<![\w-])(?:(?:write-host|out-host|oh|out-default|write-information)(?![\w-])|\[(?:system\.)?console\]::write|\$host\.ui\.write)/i
@@ -997,13 +1037,25 @@ const printsExpression = (command: string, isPowerShell: boolean) => {
 }
 // Code handed to an interpreter that names one: os.environ['GITHUB_TOKEN'], process.env.GITHUB_TOKEN, $ENV{GITHUB_TOKEN}.
 const CODE_RUNNER = bin(String.raw`python[\d.]*|py|node|nodejs|deno|bun|ruby|perl|php|awk|gawk|mawk|nawk`)
+// os.environb[b'NAME'] too.
 const NAMED_IN_CODE = new RegExp(
-  String.raw`(?:(?<![$\w])(?:\w+\.)?env(?:iron)?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*['"]?${SECRET_NAME}`,
+  String.raw`(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?['"]?${SECRET_NAME}`,
   'i',
 )
+// jq's env.NAME and $ENV.NAME, yq's strenv(NAME) and env(NAME). A field named env (.env.API_KEY) is no variable.
+const FILTER_RUNNER = bin('jq|gojq|yq')
+const NAMED_IN_FILTER = new RegExp(String.raw`(?<![\w.$])(?:\$ENV|env)\s*(?:\.|\[\s*['"]?)\s*${SECRET_NAME}|(?<![\w.])(?:strenv|env)\(\s*['"]?${SECRET_NAME}`, 'i')
 // What prints what is piped into it; a program that takes it as a credential (gh auth login --with-token, docker login
 // --password-stdin) does not.
-const PRINTS_INPUT = [READER, GREP, PATTERN_FIRST, PS_PATTERN_FIRST, EDITOR, bin(String.raw`tee|tr|xargs|Out-\w+|Format-\w+|ConvertTo-\w+|Join-String|\w+-Object|select|where|\?|%|echo|write|Write-\w+`)]
+// PowerShell's built-in aliases of the printers count as they do: fl, ft, fw, oh, foreach.
+const PRINTS_INPUT = [
+  READER,
+  GREP,
+  PATTERN_FIRST,
+  PS_PATTERN_FIRST,
+  EDITOR,
+  bin(String.raw`tee|tr|xargs|Out-\w+|Format-\w+|f[tlw]|oh|ConvertTo-\w+|Join-String|\w+-Object|select|where|\?|%|foreach|echo|write|Write-\w+`),
+]
 const printsInput = (program = '') => PRINTS_INPUT.some(prints => prints.test(program))
 const HERE_VAR = new RegExp(String.raw`<<<\s*(?:${SECRET_VAR.source})`, 'i')
 // What prints its arguments. ConvertTo-SecureString takes one and prints nothing of it.
@@ -1048,8 +1100,11 @@ const printsVar = (stages: readonly (readonly string[])[]) =>
       (/^(declare|typeset|local|readonly|export)$/.test(name) && args.some(arg => /^-[a-zA-Z]*p/.test(arg)) && args.some(arg => SECRET_ONLY.test(arg))) ||
       // Get-ItemPropertyValue HKCU:\Environment GITHUB_TOKEN reads one that setx stored.
       (/^(get-itempropertyvalue|gpv|get-itemproperty|gp)$/.test(name) && args.some(arg => /environment[\\/]*$/i.test(arg)) && args.some(arg => SECRET_ONLY.test(arg))) ||
-      // cat <<< $GITHUB_TOKEN hands it to a program that prints its input.
-      (printsInput(program) && HERE_VAR.test(args.join(' ')))
+      // cat <<< $GITHUB_TOKEN hands it to a program that prints its input, and Tee-Object or ForEach-Object -InputObject one
+      // hands it on to be printed.
+      (printsInput(program) &&
+        (HERE_VAR.test(args.join(' ')) ||
+          args.some((arg, i) => /^-in(p(u(t(o(b(j(e(c(t)?)?)?)?)?)?)?)?)?(:|$)/i.test(arg) && SECRET_VAR.test(arg.includes(':') ? arg : (args[i + 1] ?? '')))))
 
     // Write-Host writes to the screen, whatever follows it.
     return prints && (i === stages.length - 1 || name === 'write-host' || printsInput(stages[i + 1]?.[0]))
@@ -1064,19 +1119,29 @@ const isTraced = ([program = '', ...args]: readonly string[]) => {
   // httpie's -vv, --offline and --print=H (or B) print the request too.
   const debugs = (arg: string, i: number) =>
     name === 'curl'
-      ? (/^-[a-zA-Z0-9]+$/.test(arg) && arg.includes('v')) || /^--(verbose|trace(-ascii)?(=[\s\S]*)?)$/.test(arg)
+      ? (/^-[a-zA-Z0-9]+$/.test(arg) && arg.includes('v')) || /^--(verbose|trace(-ascii)?(=[\s\S]*)?|libcurl)$/.test(arg)
       : name === 'wget'
         ? /^(-d|--debug)$/.test(arg)
         : /^(https?|xhs?)$/.test(name) &&
           (/^(-v+|--verbose|--offline|--all)$/.test(arg) || (/^(-p|--print)$/.test(args[i - 1] ?? '') ? /[HB]/.test(arg) : /^(-p|--print=)\S*[HB]/.test(arg)))
 
-  return args.some(debugs) && args.some(arg => SECRET_VAR.test(arg))
+  // wget prints the url it fetches unless -q, -nv or -o sends its log elsewhere.
+  const echoesUrl =
+    name === 'wget' &&
+    !args.some(arg => /^(-[a-zA-Z]*q[a-zA-Z-]*|--quiet|-nv|--no-verbose|-o\S*|--output-file(=\S*)?)$/.test(arg)) &&
+    args.some(arg => /^(https?|ftps?):\/\//i.test(arg) && SECRET_VAR.test(arg))
+
+  return echoesUrl || (args.some(debugs) && args.some(arg => SECRET_VAR.test(arg)))
 }
 const SHELL = /^((ba|z|da|k)?sh|pwsh|powershell|cmd)$/
 // A shell that reads its commands from a pipe or a here-string: echo 'cat < .env' | bash, bash <<< '...'.
 const FED_SHELL =
   /\|\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|iex|invoke-expression)(?:\.exe)?(?![\w-])|(?<![\w-])(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)(?:\.exe)?(?:[ \t]+-[\w-]*)*[ \t]*<<</i
 // set -x, set -o xtrace and bash -x print each line as it runs, the credential it uses expanded. publish.sh -x is a script's own flag.
+// Set-PSDebug -Trace 1 or 2 is PowerShell's set -x.
+const PS_TRACE = /(?<![\w-])set-psdebug[^;\n|]*?-t\w*(?::|[ \t]+)[12](?!\d)/i
+// Set-Location env: (cd, sl, pushd) makes the environment the current location: a bare listing there prints every variable.
+const ENV_LOCATION = /(?<![\w-])(?:cd|chdir|sl|set-location|pushd|push-location)[ \t]+(?:-\w+[ \t]+)?["']?(?:env:|(?:[\w.]+\\)?environment::)/i
 const XTRACE = /(?<![\w.-])(?:set|bash|sh|zsh|dash|ksh)(?:\.exe)?(?:[ \t]+-[\w-]*)*?[ \t]+(?:-[a-wyzA-Z]*x[a-zA-Z]*|-o[ \t]+xtrace)(?![\w-])/
 
 // Calls that send a file out: an upload, a request body, a gist, a commit. Each gives the words that name what it sends.
@@ -1116,7 +1181,8 @@ const beforeBucket = (args: readonly string[], bucket: RegExp) => {
 }
 // rclone's remote:path and azcopy's URL: the words before one are what is sent; an option's value among them (--transfers 4)
 // is read too, which options take one not being known, and is no credential file. A download names the remote first.
-const REMOTE = /^(https?:\/\/|[\w-]{2,}:)/i
+// rclone's on-the-fly remotes (:s3:bucket, :sftp,host=x:) are remotes too.
+const REMOTE = /^(https?:\/\/|[\w-]{2,}:|:[\w-]{2,}[:,])/i
 const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly string[]])[] = [
   // gist create .env and release upload send their files; issue/pr --body-file and -F, api -F x=@.env and --input send one.
   [
@@ -1173,14 +1239,20 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
   [bin('http|https|xh|xhs'), args => args.flatMap(arg => /^[^@=:]*(?::?=)?@(.+)$/.exec(arg)?.[1] ?? []).flatMap(attached)],
   // A message (-m wip, -m "never commit .env") is no path; a quoted path with a space in it is. git rm --cached, status and
   // check-ignore are no send. update-index --add stages a file, and tag -F stores one as a pushed tag's message.
+  // -F and --file name a message file for any command that stores one (commit-tree, notes, merge); grep's and log's -F is
+  // --fixed-strings. send-email mails the files it names.
   [
     bin('git'),
-    args =>
-      says(args, / (add|stage|commit|update-index|tag) /)
+    args => [
+      ...(says(args, / (add|stage|commit|update-index|tag|send-email) /)
         ? args
             .filter((arg, i) => !(/\s/.test(arg) && arg.startsWith('-')) && !/^(-[a-zA-Z]*m|--(message|author|date|trailer))$/.test(args[i - 1] ?? ''))
             .flatMap(pathspec)
-        : [],
+        : []),
+      ...(says(args, / (grep|log|whatchanged|shortlog|rev-list|show|diff|range-diff|format-patch|blame) /)
+        ? []
+        : [...fileOf(args, /^(-F|--file)([=:]|$)/), ...args.filter(arg => /^-F./.test(arg)).map(arg => arg.slice(2))]),
+    ],
   ],
 ]
 const sendDeny = (file: string) =>
@@ -1226,11 +1298,14 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
 
   return undefined
 }
-// The wildcards an option names: --include=*.ts, --exclude .env, -Include *.ts,*.md.
-const globsOf = (args: readonly string[], flag: RegExp) =>
+// The wildcards an option names: --include=*.ts, --exclude .env, -Include *.ts,*.md. Names are listed in lower case, so a filter
+// is matched in lower case only where its tool ignores case (PowerShell) or where that takes in more (an include): tar, zip,
+// grep and the AWS CLI on Linux keep .env in with --exclude=.ENV.
+const folded = (isFolded: boolean, glob: string) => tokensOf(isFolded ? glob.toLowerCase() : glob)
+const globsOf = (args: readonly string[], flag: RegExp, isFolded = false) =>
   fileOf(args, flag)
     .flatMap(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, '').split(','))
-    .map(glob => tokensOf(glob.toLowerCase()))
+    .map(glob => folded(isFolded, glob))
 const matches = (globs: readonly (readonly string[])[], name: string) => globs.some(glob => witness(glob, [...name]) !== undefined)
 const leftOutBy = (includes: readonly (readonly string[])[], excludes: readonly (readonly string[])[]) => (name: string) =>
   matches(excludes, name) || (includes.length > 0 && !matches(includes, name))
@@ -1244,7 +1319,7 @@ const uploaded = (args: readonly string[], world: World) => {
   }
 
   const filters = args.flatMap((arg, i) =>
-    /^--(exclude|include)(=|$)/.test(arg) ? [[arg.startsWith('--exclude'), tokensOf((arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (args[i + 1] ?? '')).replace(/["']/g, '').toLowerCase())] as const] : [],
+    /^--(exclude|include)(=|$)/.test(arg) ? [[arg.startsWith('--exclude'), folded(arg.startsWith('--include'), (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (args[i + 1] ?? '')).replace(/["']/g, ''))] as const] : [],
   )
   const local = args.slice(sub + 1, bucket).filter((arg, i, all) => (!arg.startsWith('-') || arg === DYNAMIC) && !/^--(exclude|include)$/.test(all[i - 1] ?? ''))
   // A folder that cannot be resolved ($SRC, $(…)) may be the one with the credential: denied.
@@ -1312,6 +1387,12 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
         args,
         / redshift get-cluster-credentials(-with-iam)? | redshift-serverless get-credentials | ec2 get-password-data | lightsail get-relational-database-master-user-password | iam (create-access-key|create-service-specific-credential|reset-service-specific-credential) /,
       ) ||
+      // A new key pair's private key, a data key's plaintext (not -without-plaintext), an identity pool's keys, CodeCommit's
+      // git password, an Aurora DSQL token.
+      says(
+        args,
+        / ec2 create-key-pair | kms generate-data-key(-pair)? | cognito-identity get-credentials-for-identity | codecommit credential-helper | dsql generate-db-connect(-admin)?-auth-token /,
+      ) ||
       // The CLI takes an option by any unique prefix (--with-decr, --include-val), and from --cli-input-json or -yaml.
       (says(args, / apigateway get-api-keys? /) && args.some(arg => isPrefixOf(arg, '--include-values', 3) || isCliInput(arg))) ||
       (says(args, / ssm get-parameters?(-by-path|-history)? /) && args.some(arg => isPrefixOf(arg, '--with-decryption', 3) || isCliInput(arg))) ||
@@ -1320,7 +1401,8 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   // AWS Tools for PowerShell. EKS and RDS tokens have no cmdlet.
   [
     bin(
-      'Get-SECSecretValue|Get-STSSessionToken|Get-STSFederationToken|Use-STSRole|Use-STSRoleWithSAML|Use-STSWebIdentityRole|Use-STSRoot|Get-ECRLoginCommand|Get-ECRAuthorizationToken|Get-CAAuthorizationToken|Get-SSORoleCredential|New-SSOOIDCToken|Invoke-KMSDecrypt',
+      'Get-SECSecretValue|Get-STSSessionToken|Get-STSFederationToken|Use-STSRole|Use-STSRoleWithSAML|Use-STSWebIdentityRole|Use-STSRoot|Get-ECRLoginCommand|Get-ECRAuthorizationToken|Get-CAAuthorizationToken|Get-SSORoleCredential|New-SSOOIDCToken|Invoke-KMSDecrypt|' +
+        'New-IAMAccessKey|New-IAMServiceSpecificCredential|Reset-IAMServiceSpecificCredential|New-EC2KeyPair|Get-EC2PasswordData|Get-RSClusterCredential|Get-RSClusterCredentialWithIAM|Get-RSSCredential|New-KMSDataKey|New-KMSDataKeyPair|Get-CGIICredentialForIdentity|Get-LSRelationalDatabaseMasterUserPassword',
     ),
     () => true,
   ],
@@ -1330,9 +1412,16 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
     args => args.some(arg => isPrefixOf(arg, '-withdecryption', 3) && !/:\$?(false|0)$/i.test(arg)) && !args.some(arg => /^\$false$/i.test(arg)),
   ],
   [bin('aws-vault'), args => says(args, /^ export /) || (says(args, /^ exec /) && args.includes('--json'))],
-  [bin('op'), args => says(args, /^ read /) || (says(args, /^ item get /) && args.includes('--reveal'))],
+  // op inject and op document get print what they fill in or fetch unless -o or --out-file writes it to a file.
+  [
+    bin('op'),
+    args =>
+      says(args, /^ read /) ||
+      (says(args, /^ item get /) && args.includes('--reveal')) ||
+      (says(args, /^ (inject|document get) /) && !args.some(arg => /^(-o|--out-file|--output)(=|$)/.test(arg))),
+  ],
   // vault login prints the token it gets unless -no-print.
-  [bin('vault'), args => says(args, /^ (read|kv get|print token|token create) /) || (says(args, /^ login /) && !args.some(arg => /^--?no-print(=true)?$/.test(arg)))],
+  [bin('vault'), args => says(args, /^ (read|kv get|print token|token create|token lookup|unwrap) /) || (says(args, /^ login /) && !args.some(arg => /^--?no-print(=true)?$/.test(arg)))],
   [bin('security'), args => says(args, /^ find-(generic|internet)-password /) && args.some(arg => /^-[a-zA-Z]*[wg]/.test(arg))],
   // Get-Secret x | ConvertFrom-SecureString -AsPlainText prints it as Get-Secret -AsPlainText does.
   [bin('Get-Secret|ConvertFrom-SecureString'), args => args.some(arg => /^-a(s(p(l(a(i(n(t(e(xt?)?)?)?)?)?)?)?)?)?(:\$?true)?$/i.test(arg))],
@@ -1365,15 +1454,19 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [
     bin('sops'),
     args =>
-      (args.some(arg => /^(-d|--decrypt)$/.test(arg)) || says(args, /^ decrypt /)) &&
-      !args.some(arg => /^(-i|--in-place)(=|$)/.test(arg)) &&
-      printsTo(outputsOf(args, /^--output$/, /^--output=/)),
+      ((args.some(arg => /^(-d|--decrypt)$/.test(arg)) || says(args, /^ decrypt /)) &&
+        // --in-place=false is no in place.
+        !args.some(arg => /^(-i|--in-place)(=(?!(false|0)$)|$)/.test(arg)) &&
+        printsTo(outputsOf(args, /^--output$/, /^--output=/))) ||
+      // exec-file hands the decrypted file to a command: one that starts with a reader prints it.
+      (says(args, /^ exec-file /) && args.some(arg => /\s/.test(arg) && /^(cat|type|gc|get-content|base64|xxd|od|hexdump|strings|tee|less|more|head|tail|bat|nl|sed|awk|grep|rg)$/i.test(nameOf(arg.trim().split(/\s+/)[0])))),
   ],
   // pflag takes --show-token=true and a cluster of bool shorthands (-at, -th host).
   [
     bin('gh'),
     args =>
       says(args, / auth (token|git-credential) /) ||
+      (says(args, / config get /) && args.some(arg => /token/i.test(arg))) ||
       (says(args, / auth status /) && args.some(arg => /^(--show-token|-[a-su-z]*t[a-z]*)(=(1|t|true))?$/i.test(arg))),
   ],
   // docker-credential-desktop get, git-credential-manager get and git-credential-store get print the stored secret.
@@ -1382,7 +1475,8 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [
     bin('gpg|gpg2'),
     args =>
-      args.some(arg => /^--export-secret-(sub)?keys$/.test(arg)) ||
+      // gpg takes a long option by any unique prefix: --export-secret-key, --export-secret-sub.
+      args.some(arg => /^--export-secret-(k(e(ys?)?)?|s(u(b(k(e(ys?)?)?)?)?)?)$/.test(arg)) ||
       (args.some(arg => /^(-[a-zA-Z]*d[a-zA-Z]*|--decrypt)$/.test(arg)) && printsTo(outputsOf(args, /^(-o|--output)$/, /^(--output=|-o)./))),
   ],
   [bin('git'), args => says(args, / credential(-[\w-]+)? (fill|get) /)],
@@ -1397,14 +1491,23 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   // compose config prints the file with the .env values filled in; --services and the like print names only.
   [bin('docker'), args => composeConfig(args.slice(args.indexOf('compose') + 1), args.includes('compose'))],
   [bin('docker-compose'), args => composeConfig(args, true)],
-  [bin('gcloud'), args => says(args, / print-(access|identity)-token | secrets versions access /)],
+  // config config-helper prints an access token; kms decrypt with --plaintext-file - prints the plaintext.
+  [
+    bin('gcloud'),
+    args =>
+      says(args, / print-(access|identity)-token | secrets versions access | config config-helper /) ||
+      (says(args, / kms decrypt /) && args.some((arg, i) => (args[i - 1] === '--plaintext-file' && isStdout(arg)) || (arg.startsWith('--plaintext-file=') && isStdout(arg.slice(17))))),
+  ],
   [
     bin('az'),
     args =>
       says(args, / account get-access-token | keyvault secret show | storage account (keys list|show-connection-string) | acr credential show /) ||
       // The services' own keys: cosmosdb keys list, servicebus ... keys list, redis list-keys, search admin-key show.
       says(args, / keys list | list-keys | (show|list)-connection-strings? | admin-key show | query-key list | (signalr|webpubsub) key list | list-publishing-(credentials|profiles) /) ||
-      (says(args, / acr login /) && args.includes('--expose-token')),
+      (says(args, / acr login /) && args.includes('--expose-token')) ||
+      // A new service principal's password, a reset credential, Event Grid's keys, IoT's connection strings, a kubeconfig to stdout.
+      says(args, / ad sp create-for-rbac | ad (sp|app) credential reset | eventgrid \S+( \S+)? key list | connection-string show /) ||
+      (says(args, / aks get-credentials /) && args.some((arg, i) => /^(-f|--file)$/.test(args[i - 1] ?? '') && arg === '-' || /^--file=-$/.test(arg))),
   ],
   [
     bin('kubectl|oc'),
@@ -1418,7 +1521,13 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       // (custom-columns=D:.data).
       (says(args, / get /) &&
         args.some(arg => /(^|,)secrets?([/,.]|$)/i.test(arg)) &&
-        / (-o|--output)[= ]?(yaml|json|jsonpath|go-template|custom-columns)| --template/.test(` ${args.join(' ')}`)),
+        args.some(
+          (arg, i) =>
+            /^--template(=|$)/.test(arg) ||
+            (/^(-o|--output)$/.test(args[i - 1] ?? '') ? !/^(name|wide)$/.test(arg) : /^(-o|--output=)./.test(arg) && !/^(-o=?|--output=)(name|wide)$/.test(arg)),
+        )) ||
+      // oc extract --to=- prints each key.
+      (says(args, / extract /) && args.some((arg, i) => arg === '--to=-' || (arg === '-' && args[i - 1] === '--to'))),
   ],
 ]
 // aws ecr get-login-password | docker login --password-stdin hands the token to docker, not the conversation. Only when login
@@ -1484,8 +1593,12 @@ const printsSecretVar = (command: string, tool: string) =>
       // \ continues a line in bash, not in PowerShell; the terminal tool's shell may be either.
       [shown, ...shownScripts].some(text => (tool === TERMINAL ? [true, false] : [tool === 'PowerShell']).some(isPowerShell => printsExpression(text, isPowerShell))) ||
       invocations(command, CODE_RUNNER).some(args => args.some(arg => NAMED_IN_CODE.test(arg))) ||
+      invocations(command, FILTER_RUNNER).some(args => args.some(arg => NAMED_IN_FILTER.test(arg))) ||
       shownStatements.some(stages => stages.some(stage => isTraced(unwrapped(stage)))) ||
-      (XTRACE.test(shown) && SECRET_VAR.test(shown))
+      ((XTRACE.test(shown) || PS_TRACE.test(shown)) && SECRET_VAR.test(shown)) ||
+      // With env: the current location, gc NAME and gi NAME read the variable.
+      (ENV_LOCATION.test(command) &&
+        invocations(command, bin('gc|get-content|gi|get-item|type|cat|gci|get-childitem|dir|ls')).some(args => args.some(arg => SECRET_ONLY.test(arg))))
     )
   })
 
@@ -1493,7 +1606,8 @@ const printsSecretVar = (command: string, tool: string) =>
 const PARTS = new Map<string, ReturnType<typeof readParts>>()
 const readParts = (command: string) => {
   // rg x C:\Users, grep -r x /c/Users: a search of whole folders.
-  const searches = [...invocations(command, bin('rg')), ...invocations(command, bin('grep|egrep|fgrep')).filter(isRecursive)]
+  // ag, ack and pt search recursively by default, ugrep with -r.
+  const searches = [...invocations(command, bin('rg|ag|ack|pt')), ...invocations(command, bin('grep|egrep|fgrep|ugrep|ug')).filter(isRecursive)]
     // rg -l and --count print names and counts, not lines.
     .filter(args => !isNamesOnly(args))
     .map(args => operands(args))
@@ -1504,7 +1618,8 @@ const readParts = (command: string) => {
       .filter(args => !isNamesOnly(args))
       .map(args => operands(args)),
     ...invocations(command, PATTERN_FIRST).map(args => operands(args)),
-    ...invocations(command, PS_PATTERN_FIRST).map(args => operands(args, false)),
+    // -LP, -PSPath and a prefix (-Lit) are -LiteralPath, which takes the file.
+    ...invocations(command, PS_PATTERN_FIRST).map(args => operands(args.map(arg => arg.replace(/^-(lit\w*|lp|pspath)(?=:|$)/i, '-LiteralPath')), false)),
     ...invocations(command, EDITOR)
       .filter(args => !isInPlace(args))
       .map(args => operands(args)),
@@ -1515,6 +1630,14 @@ const readParts = (command: string) => {
         .filter(args => !isInPlace(args))
         .map(yqFile),
       ...invocations(command, PACKER).map(args => args.filter(arg => !arg.startsWith('-'))),
+      // awk -f and jq -f read their program from the file, and gawk -o or an error message prints it.
+      ...invocations(command, bin('awk|gawk|mawk|nawk|jq|gojq')).map(args => [
+        ...fileOf(args, /^(-f|--file|--from-file)([=:]|$)/),
+        ...args.filter(arg => /^-f./.test(arg)).map(arg => arg.slice(2)),
+      ]),
+      // A program the shell names ($(echo cat) .env, $PAGER .env, & $env:COMSPEC /c type .env) is not known: a file it is handed
+      // is taken as read.
+      ...namedByShell(command).map(args => args.filter(arg => !arg.startsWith('-'))),
       // xargs -a .env echo hands the file's lines to the program; it is read from the statements, as the parser unwraps xargs.
       ...statements
         .flat()
@@ -1559,9 +1682,9 @@ const readParts = (command: string) => {
         : []),
     ].filter(args => args.length > 0),
     ...invocations(command, bin('git')).map(gitShown),
-    ...invocations(command, bin('tar|bsdtar')).map(untarred),
-    ...invocations(command, bin('7z|7za|7zr|7zz')).map(args => (args.some(arg => /^-so$/i.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
-    ...invocations(command, bin('unzip')).map(args => (args.some(arg => /^-[a-zA-Z]*[pc][a-zA-Z]*$/.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
+    ...invocations(command, bin('tar|bsdtar')).map(untarred).map(members),
+    ...invocations(command, bin('7z|7za|7zr|7zz')).map(args => members(args.some(arg => /^-so$/i.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
+    ...invocations(command, bin('unzip')).map(args => members(args.some(arg => /^-[a-zA-Z]*[pc][a-zA-Z]*$/.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
   ]
   // cat {.env,app.json}, cp .env{,.txt}: the shared parser ends a word at a brace, so brace words are read from the command.
   const braces = command.split(/[\s;|&()<>`"']+/).filter(word => /\{[^{},]*,[^{}]*\}|\{[^{}.]*\.\.[^{}.]*\}/.test(word))
@@ -1580,6 +1703,11 @@ const readParts = (command: string) => {
   const codeReads = [
     ...(READ_CALL.test(command) ? command.split(/[\s;|&()<>`,[\]"']+/) : []),
     ...[...command.matchAll(REQUIRED)].map(([, file = '']) => file),
+    // A file: url, with any number of slashes, is opened by whatever reads it: curl file:/C:/x, iwr, WebClient.DownloadString.
+    ...command
+      .split(/[\s;|&()<>`,[\]"'{}]+/)
+      .filter(word => /^file:/i.test(word))
+      .flatMap(fromUri),
   ]
   // grep -r x reads the folder it names, or the one it runs in.
   const grepped = invocations(command, bin('grep|egrep|fgrep'))
@@ -1589,7 +1717,7 @@ const readParts = (command: string) => {
         (arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? '') && !/^(--(include|exclude|exclude-dir|exclude-from|directories|devices)|-[dD])$/.test(all[i - 1] ?? ''),
       )
 
-      return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/), globsOf(args, /^--exclude([=:]|$)/)] as const
+      return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/, true), globsOf(args, /^--exclude([=:]|$)/)] as const
     })
   // rg -u, -uu, --no-ignore and git grep --no-index (or --untracked --no-exclude-standard) turn .gitignore off: read as grep -r.
   // rg's -g '*.ts' keeps to its files, -g '!.env' leaves one out.
@@ -1598,13 +1726,23 @@ const readParts = (command: string) => {
       .filter(args => args.some(arg => /^(-[a-zA-Z]*u[a-zA-Z]*|--unrestricted|--no-ignore[\w-]*)$/.test(arg)) && !isNamesOnly(args))
       .map(args => {
         const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
-        const globs = fileOf(args, /^(-g|--i?glob)([=:]|$)/).map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, '').toLowerCase())
+        const globs = fileOf(args, /^(-g|--i?glob)([=:]|$)/).map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, ''))
 
+        // Names are listed in lower case: an include is matched in lower case (it takes in more), an exclude as written (rg's
+        // globs are case-sensitive, so !.ENV leaves .env in).
         return [
           named.length > 0 ? named : ['.'],
-          globs.filter(glob => !glob.startsWith('!')).map(tokensOf),
+          globs.filter(glob => !glob.startsWith('!')).map(glob => tokensOf(glob.toLowerCase())),
           globs.filter(glob => glob.startsWith('!')).map(glob => tokensOf(glob.slice(1))),
         ] as const
+      }),
+    // ag -u (or -U, --unrestricted, --skip-vcs-ignores) searches what .gitignore names.
+    ...invocations(command, bin('ag'))
+      .filter(args => args.some(arg => /^(-[a-zA-Z]*[uU][a-zA-Z]*|--unrestricted|--skip-vcs-ignores)$/.test(arg)) && !isNamesOnly(args))
+      .map(args => {
+        const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
+
+        return [named.length > 0 ? named : ['.'], [], []] as const
       }),
     ...invocations(command, bin('git'))
       .filter(
@@ -1638,7 +1776,7 @@ const readParts = (command: string) => {
 
           return isExcluded
         })
-        .map(arg => tokensOf(arg.replace(/["']/g, '').toLowerCase()))
+        .map(arg => tokensOf(arg.replace(/["']/g, '')))
 
       return [zipped(args).slice(0, -1), [], leftOut] as const
     }),
@@ -1646,6 +1784,47 @@ const readParts = (command: string) => {
   ]
     .map(([named, includes, excludes]) => [named.filter(isFolderLike), includes, excludes] as const)
     .filter(([named]) => named.length > 0)
+  // scp -r and rsync to a host, Compress-Archive, Copy-Item -Recurse and robocopy to a share send or pack what a folder holds;
+  // diff -r and git diff --no-index print it.
+  const plain = (args: readonly string[], valued: RegExp) => args.filter((arg, i) => !arg.startsWith('-') && !valued.test(args[i - 1] ?? ''))
+  const isRemote = (word = '') => /^(\\\\|\/\/)[^\\/]|^[^\\/:]{2,}:/.test(word)
+  const folderCopies = [
+    ...invocations(command, bin('scp'))
+      .filter(args => args.some(arg => /^-[a-zA-Z]*r[a-zA-Z]*$/.test(arg)))
+      .map(args => plain(args, /^-[cDFiJloPSX]$/))
+      .filter(words => isRemote(words.at(-1)))
+      .map(words => [words.slice(0, -1), [], []] as const),
+    ...invocations(command, bin('rsync'))
+      .filter(args => args.some(arg => /^(-[a-zA-Z]*[ar][a-zA-Z]*|--archive|--recursive)$/.test(arg)))
+      .map(args => [plain(args, /^(-[ef]|--(rsh|exclude|include|filter|files-from|exclude-from|include-from|rsync-path|port|password-file|log-file|temp-dir|partial-dir|backup-dir|suffix|chmod|chown|bwlimit|timeout))$/), args] as const)
+      .filter(([words]) => isRemote(words.at(-1)))
+      .map(([words, args]) => [words.slice(0, -1), [], globsOf(args, /^--exclude([=:]|$)/)] as const),
+    ...invocations(command, bin('Compress-Archive')).map(args => {
+      const named = fileOf(args, /^-(pat\w*|l\w*|pspath)(:|$)/i)
+
+      return [named.length > 0 ? named : plain(args, /^-(d\w*|c\w*|u\w*)$/i).slice(0, 1), [], []] as const
+    }),
+    ...invocations(command, bin('Copy-Item|cpi|copy'))
+      .filter(args => args.some(arg => /^-r(e(c(u(r(se?)?)?)?)?)?(:\S*)?$/i.test(arg)))
+      .map(args => {
+        const to = optionOf(args, /^-d\w*$/i) ?? args.find(arg => /^-d\w*:/i.test(arg))?.replace(/^-\w+:/, '')
+        const words = plain(args, /^-(d\w*|fi\w*|inc\w*|ex\w*|cr\w*)$/i)
+
+        return [to ?? words.at(-1), words.filter(word => word !== (to ?? words.at(-1)))] as const
+      })
+      .filter(([to]) => isRemote(to))
+      .map(([, from]) => [from, [], []] as const),
+    ...invocations(command, bin('robocopy'))
+      .map(args => args.filter(arg => !/^\/[a-z]+(:\S*)?$/i.test(arg)))
+      .filter(([, to, ...files]) => files.length === 0 && isRemote(to))
+      .map(([from = '']) => [[from], [], []] as const),
+    ...invocations(command, bin('diff'))
+      .filter(isRecursive)
+      .map(args => [args.filter(arg => !arg.startsWith('-')), [], []] as const),
+    ...invocations(command, bin('git'))
+      .filter(args => says(args, / diff /) && args.includes('--no-index'))
+      .map(args => [args.slice(args.indexOf('diff') + 1).filter(arg => !arg.startsWith('-')), [], []] as const),
+  ].map(([named, includes, excludes]) => [named.filter(isFolderLike), includes, excludes] as const)
   // cat $(find . -name .env), gc (ls *.tfvars): a lister in a substitution puts its names on the reader's command line.
   const substituted = [...command.matchAll(/(?:\$|\s)\(([^()]*)\)|`([^`]*)`/g)].flatMap(([, body, ticked]) => statementsOf(body ?? ticked ?? ''))
   const listers = [
@@ -1674,7 +1853,7 @@ const readParts = (command: string) => {
       const isWalk = args.some(arg => /^-(r(e(c(u(r(se?)?)?)?)?)?|de\w*)(:\S*)?$/i.test(arg))
       const folders = named.length === 0 ? ['.'] : isWalk ? named : named.filter(isFolderLike)
 
-      return [folders, globsOf(args, /^-(inc|filt)\w*([=:]|$)/i), globsOf(args, /^-ex\w*([=:]|$)/i)] as const
+      return [folders, globsOf(args, /^-(inc|filt)\w*([=:]|$)/i, true), globsOf(args, /^-ex\w*([=:]|$)/i, true)] as const
     })
   // f=.env; cat $f and for f in .env*; do cat "$f": the reader is handed the file through a variable.
   const bound = readers.some(args => args.some(arg => /\$\{?\w/.test(arg)))
@@ -1689,7 +1868,11 @@ const readParts = (command: string) => {
       command.split(/[\s;|&()<>`,[\]"'{}=@]+/).filter(word => word !== '' && !word.startsWith('-'))
     : []
   // echo "TOKEN=$TOKEN" >> .env, one statement, writes it where the guard still covers it.
-  const appended = statements.length === 1 ? [...command.matchAll(/(?<![2-9&])>>?\s*([^\s|;&<>]+)/g)].map(([, file = '']) => file) : []
+  // Only a line whose whole output goes to the file: no pipe (tee /dev/stderr), no >&2, nothing written to the screen (Write-Host).
+  const appended =
+    statements.length === 1 && !/>&|\|/.test(command.replace(QUOTED, ' ')) && !HOST_WRITER.test(command)
+      ? [...command.matchAll(/(?<![2-9&])>>?\s*([^\s|;&<>]+)/g)].map(([, file = '']) => file)
+      : []
 
   return {
     searches,
@@ -1697,14 +1880,28 @@ const readParts = (command: string) => {
     braces,
     copies: [...copies, ...(copies.length > 0 ? braces.map(braced) : [])],
     codeReads,
-    grepped: [...grepped, ...unignored, ...archived],
+    grepped: [...grepped, ...unignored, ...archived, ...folderCopies],
     listers,
     listedSearches,
     walks,
     bound,
     sends,
     awsCalls: invocations(command, bin('aws')),
-    folders: folderSends(command).flat(),
+    folders: [
+      ...folderSends(command).flat(),
+      // git add -f stages what .gitignore keeps out: the folders it names, or the whole tree (-A, or no path).
+      ...invocations(command, bin('git'))
+        .filter(args => says(args, / (add|stage) /) && args.some(arg => /^(-[a-zA-Z]*f[a-zA-Z]*|--force)$/.test(arg)))
+        .flatMap(args => {
+          const named = args
+            .slice(args.findIndex(arg => /^(add|stage)$/.test(arg)) + 1)
+            .filter(arg => !arg.startsWith('-'))
+            .flatMap(arg => pathspec(arg).slice(-1))
+            .map(arg => arg || '.')
+
+          return named.length > 0 ? named.filter(isFolderLike) : ['.']
+        }),
+    ],
     formed,
     appended,
   }
@@ -1739,6 +1936,9 @@ const dumpsAll = (command: string, tool: string) =>
     return (
       statements.some(stages => stages.some((stage, i) => programsOf(stage).some(dumpsEnv) && !NAMES_ONLY.test((stages[i + 1] ?? []).join(' ')))) ||
       /GetEnvironmentVariables|Win32_Environment|wmic(\.exe)?\s+environment/i.test(command) ||
+      // With env: the current location (cd env:), a bare listing lists every variable.
+      (ENV_LOCATION.test(command) &&
+        invocations(command, bin('gci|get-childitem|dir|ls')).some(args => args.every(arg => arg.startsWith('-') || /^[.*]$/.test(arg)))) ||
       ENV_CODE.some(([program, dumps]) => invocations(command, program).some(args => args.some(arg => dumps.test(arg))))
     )
   })
@@ -1746,15 +1946,20 @@ const dumpsAll = (command: string, tool: string) =>
 const PRINTED = new Map<string, boolean>()
 const printsStored = (command: string) =>
   memo(PRINTED, command, () => {
-    const printable = command.replace(PIPED_LOGIN, ' ')
+    // aws --debug logs the token it fetches to stderr: that pipe is no login.
+    const printable = command.replace(PIPED_LOGIN, login => (/(?<![\w-])--debug(?![\w-])/.test(login) ? login : ' '))
     // aws-vault and op are wrappers to the shared parser, which hands back only the program they run: their own calls are read
     // from the statements.
     const runners = statementsOf(printable)
       .flat()
       .filter(([name]) => RUNNER.test(nameOf(name)))
 
-    return PRINTERS.some(
-      ([program, prints]) => invocations(printable, program).some(prints) || runners.some(([name = '', ...args]) => program.test(name) && prints(args)),
+    return (
+      PRINTERS.some(
+        ([program, prints]) => invocations(printable, program).some(prints) || runners.some(([name = '', ...args]) => program.test(name) && prints(args)),
+      ) ||
+      // (Get-Secret x).GetNetworkCredential().Password and a BSTR round trip turn the SecureString into text.
+      (/get-secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring/i.test(command))
     )
   })
 
@@ -1812,7 +2017,8 @@ const finding = (command: string, world: World, tool = 'Bash'): string | undefin
     return `this would put every environment variable, tokens and keys among them, ${WHERE} Read one variable by name (printenv NAME, $env:NAME), or list the names only: env | cut -d= -f1.`
   }
 
-  if (secretIn(parts.appended, world) === undefined && printsSecretVar(command, tool)) {
+  // Every target must be a credential file: echo $X >> .env > /dev/tty prints it.
+  if ((parts.appended.length === 0 || parts.appended.some(file => secretIn([file], world) === undefined)) && printsSecretVar(command, tool)) {
     return `this would put the value of a variable named for a credential ${WHERE} Hand it to the program that needs it ("$NAME" as its argument, or piped to its --with-token or --password-stdin) instead of printing it.`
   }
 
@@ -1965,25 +2171,33 @@ const denial = (tool: string, written: string, world: World): string | undefined
 // its ending, so local_path, absolute_path, target_file, attachments and resource_uri count too.
 const PATH_KEY = /(path|paths|file|files|filenames?|sources?|attachments?|path_?in_?project)$/i
 const URI_KEY = /(uri|url)$/i
-const fromUri = (uri: string) => {
-  const path = uri.replace(/^file:\/\/(localhost)?\/?(?=[a-z]:)/i, '').replace(/^file:\/\/(localhost)?/i, '')
-
-  return uriPaths(path)
-}
-const pathsIn = (value: unknown, key = '', depth = 0): string[] =>
-  depth > 8
-    ? []
-    : typeof value === 'string'
-      ? PATH_KEY.test(key)
+// file:C:/x, file:/C:/x, file:///C:/x and file://localhost/C:/x all open C:/x.
+const fromUri = (uri: string) => uriPaths(uri.replace(/^file:(?:\/\/localhost)?\/*(?=[a-z]:)/i, '').replace(/^file:(?:\/\/localhost)?/i, ''))
+// A url as a url parser reads it: tabs and newlines anywhere dropped, blanks and controls around it trimmed, view-source: opening
+// what follows it.
+const asUrl = (value: string) =>
+  value
+    .replace(/[\t\n\r]/g, '')
+    .replace(/^[\x00-\x20]+/, '')
+    .trimEnd()
+    .replace(/^view-source:/i, '')
+// The Gmail tool's file reference, sha256:<hex>:<path>, has the host read the file at the path.
+const FILE_REFERENCE = /^sha256:[0-9a-f]{64}:/i
+// No depth cap: input too deep to walk throws, and the guard denies.
+const pathsIn = (value: unknown, key = ''): string[] =>
+  typeof value === 'string'
+    ? FILE_REFERENCE.test(value)
+      ? [value.replace(FILE_REFERENCE, '')]
+      : PATH_KEY.test(key)
         ? [value]
-        : URI_KEY.test(key) && /^file:/i.test(value)
-          ? fromUri(value)
+        : URI_KEY.test(key) && /^file:/i.test(asUrl(value))
+          ? fromUri(asUrl(value))
           : []
-      : Array.isArray(value)
-        ? value.flatMap(one => pathsIn(one, key, depth + 1))
-        : value !== null && typeof value === 'object'
-          ? Object.entries(value).flatMap(([name, one]) => pathsIn(one, name, depth + 1))
-          : []
+    : Array.isArray(value)
+      ? value.flatMap(one => pathsIn(one, key))
+      : value !== null && typeof value === 'object'
+        ? Object.entries(value).flatMap(([name, one]) => pathsIn(one, name))
+        : []
 // Tools that open a file in the user's editor or file manager put nothing of it into the conversation.
 const SHOWS_ONLY = /__(open_in_editor|open_file_in_editor|reveal_path|reveal_in_\w+|show_in_folder)$/
 const PATH_TOOLS = ['SendUserFile', 'ReadMcpResourceTool', 'Artifact', 'Projects']
@@ -1992,15 +2206,30 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: ['Read', 'Grep'] }, async ($, e, next) => {
     const world = worldOf(await $.session.cwd(), (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
-    // A Grep glob is matched under its path.
-    const secret =
-      e.tool === 'Read'
-        ? secretIn([e.file_path], world)
-        : (secretIn([e.path ?? ''].filter(Boolean), world) ??
-          secretIn((e.glob ?? '').split(/\s+/).filter(Boolean), { ...world, cwd: resolve(e.path ?? '.', world) }))
+    // A Grep glob is matched under its path, and a glob turns .gitignore off: glob '*' searches .env. A leading **/ matches in the
+    // path itself too, so it is also tried without it; the folder a wildcard falls in is listed, as for a shell command.
+    const globs = (e.glob ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .flatMap(glob => [glob, glob.replace(/^(\*\*\/)+/, '').replace(/^\*\*$/, '*')])
+    const inPath = (from: World) => secretIn(globs, { ...from, cwd: resolve(e.path ?? '.', world) })
+    let secret = e.tool === 'Read' ? secretIn([e.file_path], world) : (secretIn([e.path ?? ''].filter(Boolean), world) ?? inPath(world))
 
     // Grep searches its whole path: one above the home folder walks into it.
     const above = e.tool === 'Grep' ? aboveHome([e.path ?? '.'], world) : undefined
+
+    if (secret === undefined && above === undefined && world.asked.size > 0) {
+      // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
+      const files = new Map(
+        await Promise.all(
+          [...world.asked].map(async ([dir, written]) => [dir, await $.fs.list(written).then(entries => entries.map(entry => entry.name.toLowerCase()), () => undefined)] as const),
+        ),
+      )
+
+      secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
+        ? 'a folder its glob matches in, which could not be listed to check for a credential file'
+        : inPath({ ...world, files: files as Map<string, string[]>, globs: new Map() })
+    }
 
     return secret !== undefined
       ? { deny: `${$.plugin.name}: ${fileDeny(secret)}` }
