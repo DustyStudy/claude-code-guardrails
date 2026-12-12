@@ -530,6 +530,9 @@ const R2_SLOW: readonly (readonly [string, string, string])[] = [
   ['Write', 'notes.txt', `${btoa('x'.repeat(30))} `.repeat(2_500)],
   ['Bash', '', `npm config ${'-x '.repeat(33_000)} > a`],
   ['Bash', '', `cp ${'-t a '.repeat(20_000)} > a`],
+  ['Bash', '', `echo x > a; ${'cp '.repeat(33_000)}/dev/sdin`],
+  ['Bash', '', `echo x > a; ${'npm c '.repeat(16_000)}`],
+  ['Bash', '', `echo x > a; ${"t''".repeat(25_000)}`],
 ]
 
 for (const [tool, file_path, text] of R2_SLOW) {

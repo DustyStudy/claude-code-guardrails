@@ -178,6 +178,11 @@ const sedParts = (word: string) => {
 const GLUED_SECRET = new RegExp(SECRET_BODY)
 const bareSecret = (command: string) =>
   command.split(/[\s"'`=,;()<>]+/).some(word => {
+    // A word shorter than a key cannot hold one, whatever is cut from it.
+    if (word.length < 40) {
+      return false
+    }
+
     if (sedParts(word).some(part => GLUED_SECRET.test(part))) {
       return true
     }
@@ -228,7 +233,7 @@ const decodedSecret = (text: string) => {
 }
 // Text written to a file or sent to a tool: a secret key whose value sits apart from its name (a Kubernetes env's name: and
 // value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, a base64 value is decoded, and so is each escape of the
-// file's or the URL's format (A, \x41, %41).
+// file's or the URL's format (\x41, its \u and octal forms, %41).
 const secretInText = (text: string) =>
   secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text) ?? secretIn(decodeEscapes(text)))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
@@ -629,6 +634,10 @@ const unpinned = (text: string) =>
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
 // A trust may name the provider only by reference (aws_iam_openid_connect_provider.github.arn).
 const trustFindings = (source: string): string[] => {
+  if (!/AssumeRoleWithWebIdentity|Federated/.test(source)) {
+    return []
+  }
+
   const text = unpinned(source)
   // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
   const isGithub =
@@ -709,6 +718,7 @@ const principalFindings = (source: string): string[] => {
 // A Lambda permission to principal "*" writes a resource-policy statement for everyone; source_arn, source_account and
 // principal_org_id are its conditions.
 const lambdaFindings = (text: string): string[] =>
+  text.includes('aws_lambda_permission') &&
   bodiesOf(text, /resource\s+"?aws_lambda_permission"?\s+"?[\w-]*"?/).some(
     body => /\bprincipal\s*=\s*"\*"/.test(body) && !/\b(?:source_arn|source_account|principal_org_id)\s*=/.test(body),
   )
@@ -931,7 +941,7 @@ const jsonFindings = (source: string): string[] => {
 const findings = (source: string): string[] => {
   // A block comment, only when it starts its line and outside strings and heredocs: "bucket/*", "cron(0 */2 * * ? *)" and a
   // heredoc line starting /* are not one. $${ is HCL's escape for a literal ${, not an interpolation.
-  const masked = eachString(blankHeredocs(source), quoted => ' '.repeat(quoted.length))
+  const masked = source.includes('/*') ? eachString(blankHeredocs(source), quoted => ' '.repeat(quoted.length)) : source
   const text = cut(uncomment(cut(source, /^[^\S\n]*\/\*/gm, '*/', masked), HCL_COMMENT), /(?<!\$)\$\{/g, '}')
   // The block rules read settings, so a heredoc body is not read as one.
   const bare = eachString(blankHeredocs(text), quoted => quoted.replace(/[{}]/g, ''))
