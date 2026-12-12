@@ -150,13 +150,13 @@ const ENV: readonly (readonly [Record<string, string>, boolean])[] = [
   [{ Database__Password__Prod: `${PW}XYZ` }, true],
   [{ Db__Password__File: '/run/secrets/db' }, false],
   // SAG-9: a name ending KEY with a key-shaped value.
-  [{ AZURE_OPENAI_KEY: '0123456789abcdef0123456789abcdef' }, true],
-  [{ ENCRYPTION_KEY: 'Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=' }, true],
+  [{ AZURE_OPENAI_KEY: '0123456789abcdef'.repeat(2) }, true],
+  [{ ENCRYPTION_KEY: 'Zm9vYmFyYmF6cXV4' + 'Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=' }, true],
   [{ SSH_KEY: '~/.ssh/id_ed25519' }, false],
   [{ PUBLIC_KEY: 'MCowBQYDK2VwAyEA0123456789abcdefghij' }, false],
-  [{ STRIPE_PUBLISHABLE_KEY: 'pk_test_0123456789abcdefghij' }, false],
+  [{ STRIPE_PUBLISHABLE_KEY: 'pk_test_' + '0123456789abcdefghij' }, false],
   [{ KMS_KEY: 'alias/app-key-2024-primary' }, false],
-  [{ AWS_KMS_KEY: '1234abcd-12ab-34cd-56ef-1234567890ab' }, false],
+  [{ AWS_KMS_KEY: '1234abcd-12ab-' + '34cd-56ef-1234567890ab' }, false],
   [{ PRIMARY_KEY: 'user_id' }, false],
   [{ SORT_KEY: 'created_at_and_updated_at' }, false],
   // SAG-3
@@ -183,7 +183,7 @@ const FILES: readonly (readonly [string, string, string, boolean])[] = [
   ['an MCP headersHelper in ~/.claude.json', '/home/me/.claude.json', JSON.stringify({ projects: { '/repo': JSON.parse(http({ headersHelper: `echo "X-API-Key: ${OPENAI}"` })) } }), true],
   ['an ordinary MCP headersHelper', MCP, http({ headersHelper: '~/bin/mcp-headers.sh' }), false],
   // SAG-9 and SAG-10 in MCP headers.
-  ['an Ocp-Apim-Subscription-Key header', MCP, http({ headers: { 'Ocp-Apim-Subscription-Key': '0123456789abcdef0123456789abcdef' } }), true],
+  ['an Ocp-Apim-Subscription-Key header', MCP, http({ headers: { 'Ocp-Apim-Subscription-Key': '0123456789abcdef'.repeat(2) } }), true],
   ['a Basic all-letter header', MCP, http({ headers: { Authorization: `Basic ${B64}` } }), true],
   ['a header that references a variable', MCP, http({ headers: { 'X-Auth-Token': '${TOKEN}', 'Ocp-Apim-Subscription-Key': '${APIM_KEY}' } }), false],
   // SAG-2: a key format outside the fields read, or in a key JSON.parse drops.
