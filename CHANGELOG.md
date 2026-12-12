@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 (2026-12-12)
+
 Dec 11 security audit, round 1: 127 confirmed bypasses closed across all six
 mods (aws-guard 0.10.0, secret-allow-guard 0.8.0, secret-read-guard 0.8.0,
 supply-chain-guard 0.7.0, terraform-guard 0.8.0, tf-lint 0.12.0). Every fix
@@ -96,6 +98,12 @@ nearest must-allow commands.
 - repo: RELEASE_CHECKLIST.md marks v0.11.0 released.
 - secret-read-guard (tests): the 64 KB timing test runs each command and tool as
   its own test, so 32 calls no longer share the engine's 5 s limit on CI.
+- repo: Claude Code dev dependency 2.1.332 to 2.1.335 (#101) and the GitHub
+  Actions group (#100).
+- repo (tests): the 64 KB timing tests in terraform-guard and
+  supply-chain-guard judge the fastest of up to 3 tries, still under 1 s, as
+  a mod's test files compete for CPU on CI.
+- README: the install snippets pin v0.12.0.
 
 Dec 11 security audit, round 2: 131 more confirmed bypasses closed (10
 rejected). Round 2 ships with round 1, so the versions above stand. Each fix

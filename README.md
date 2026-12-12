@@ -108,7 +108,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.11.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.12.0" }
     }
   },
   "enabledPlugins": {
@@ -134,7 +134,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.11.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.12.0`, then
   enable the mods in `/plugin`.
 
 #### A managed-settings baseline
@@ -282,7 +282,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.332)
+npm ci      # installs the pinned Claude Code release (2.1.335)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -299,19 +299,19 @@ fails if the copies drift apart.
 
 ### Latest test results
 
-v0.11.0 release candidate (b2c3bef), Windows 11, Node 24.22.1, Claude Code 2.1.332
-(the pinned dev release), `npm test`: all 6 mods pass, 9,874 tests,
+v0.12.0 release candidate (bd1985a), Windows 11, Node 24.22.1, Claude Code 2.1.335
+(the pinned dev release), `npm test`: all 6 mods pass, 14,323 tests,
 0 failures; the four `shell.ts` copies match. Every new deny was first
-written as a failing test. The 64 KB timing tests pass within their 1 s limit.
+written as a failing test. The 64 KB timing tests pass within their 1 s limit (the fastest of up to 3 tries).
 
 | Mod | Tests |
 |---|---|
-| aws-guard | 1,797 |
-| secret-allow-guard | 304 |
-| secret-read-guard | 2,952 |
-| supply-chain-guard | 1,921 |
-| terraform-guard | 1,708 |
-| tf-lint | 1,192 |
+| aws-guard | 2,734 |
+| secret-allow-guard | 572 |
+| secret-read-guard | 3,930 |
+| supply-chain-guard | 2,821 |
+| terraform-guard | 2,636 |
+| tf-lint | 1,630 |
 
 The tests run each guard through Claude Code's engine with mocked tool
 calls and a mocked file listing. secret-read-guard's folder listing was also
