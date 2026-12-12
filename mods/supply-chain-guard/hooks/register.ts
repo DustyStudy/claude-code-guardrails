@@ -1169,8 +1169,9 @@ const refusal = (command: string): string | undefined => {
   return undefined
 }
 
-// Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
+// Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
+// and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 
 // npm's config (.npmrc, and npmrc with no dot in its global and builtin folders) and pip's, with an NTFS stream (.npmrc::$DATA).
 // pnpm 9 and 10 keep their global ini in pnpm/rc (~/.config/pnpm/rc, %LOCALAPPDATA%\pnpm\config\rc), read as an npmrc.

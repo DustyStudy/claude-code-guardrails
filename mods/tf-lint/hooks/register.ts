@@ -249,7 +249,7 @@ const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$
 // one of PowerShell's session drives (Env:, Variable:, Function:, Alias:), which are not files.
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
 // shortcut: the word tee anywhere counts, so a command that names a key and the word tee is denied though it writes nothing.
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 // Tools that neither write nor send their text: a search for a leaked key (Grep) passes. Edit, Write and NotebookEdit have
 // their own check, which lets an Edit remove a key.
 const LOCAL_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'TodoWrite', 'AskUserQuestion', 'ExitPlanMode']
