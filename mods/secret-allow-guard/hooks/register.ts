@@ -15,8 +15,14 @@ const FORMAT = [
   /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/,
   /AccountKey=[A-Za-z0-9+/]{86}==/,
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
-  // user:password@host in a connection string or URL; the user may be empty (redis://:password@host).
-  /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"']*:(?!\$)[^\s@"'/]+@/i,
+  // The other private key files, as tf-lint has them: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age; and Google's OAuth client secret.
+  /---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----/,
+  /\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}/,
+  /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/,
+  /\bGOCSPX-[A-Za-z0-9_-]{24,}/,
+  // user:password@host in a connection string or URL; the user may be empty (redis://:password@host). The password may hold '
+  // and /, but a port and path (host:8443/@scope/pkg) is not one.
+  /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"']*:(?!\$|\d{1,5}[/'])(?:[^\s@"'/]+|[^\s@"]{1,200})@/i,
 ]
 
 // A name that ends in a secret word (DB_PASSWORD, X-API-Key, Jwt__SecretKey), for a name read on its own.
@@ -29,6 +35,8 @@ const WORD = String.raw`(?:pass(?:word|wd|phrase)|(?<![a-z])pass|pwd|secret(?:[_
 const SECRET = [
   // $'...' and $"..." are bash literals, not variables, so only a $ that does not start one passes.
   /\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH)=["']?(?!\$(?!['"]))[^\s"';]/,
+  // An upper-case name with PASS glued on (SSHPASS, sshpass -e's variable; DBPASS); case-sensitive, so bypass= is prose.
+  /\b[A-Z][A-Z\d_]{0,60}(?<!BY|COM)PASS\d{0,3}=["']?(?!\$(?!['"]))[^\s"';]/,
   // A value stops at `)` and `:`, which close a rule (`Bash(mysql -p)`, `Bash(mysql -p:*)`).
   /\bsshpass\b[^;&|]{0,400}\s-p\s*["']?(?!\$(?!['"]))[^\s"'):]/,
   /\b(?:mysql|mariadb)\w*\b[^;&|]{0,400}\s-p["']?(?!\$(?!['"]))[^\s"'):]/,
@@ -38,26 +46,46 @@ const SECRET = [
   /\bsqlcmd\b[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
   // gh secret set's body is the secret itself; --body-file names a file.
   /\bgh(?:\.exe)?\s+secret\s+set\b[^;&|]{0,200}\s(?:-b\s*|--body(?:=|\s+))["']?(?![$(*-])[^\s"')]/,
-  // ConvertTo-SecureString '<literal>' -AsPlainText always holds the secret as typed. A quoted value may hold ; | or ), and
+  // ConvertTo-SecureString '<literal>' -AsPlainText always holds the secret as typed, and so does a bareword (PowerShell binds it
+  // as a string), first or after -String. A quoted value may hold ; | or ), and
   // -A is the only parameter of the cmdlet that starts with A, so any prefix (-AsPlain) is -AsPlainText.
-  /\bConvertTo-SecureString\b(?=(?:[^;|)"']|"[^"]{0,100}"|'[^']{0,100}'){0,60}?\s-A[a-z]{0,10}(?![\w-]))[^;|)]{0,200}?[\s:]["'](?!\$)[^"']{4,}["']/i,
+  /\bConvertTo-SecureString\b(?=(?:[^;|)"']|"[^"]{0,100}"|'[^']{0,100}'){0,60}?\s-A[a-z]{0,10}(?![\w-]))(?:[^;|)]{0,200}?[\s:]["'](?!\$)[^"']{4,}["']|(?:\s+|[^;|)]{0,200}?\s-St[a-z]{0,4}(?:\s+|:))(?![$(@'"-])[^\s;|)]{4,})/i,
   // login must be a whole word, not part of a container name such as login-proxy.
   /\b(?:docker|podman|nerdctl|helm|az|oc|skopeo|buildah|crane|regctl|cf)\b[^;&|]{0,200}\s["']?login["']?(?=\s)[^;&|]{0,200}\s-p\s*["']?(?!\$(?!['"]))[^\s"'):]/,
   /\bredis-cli\b[^;&|]{0,400}\s(?:-a\s*|--pass\s+)["']?(?!\$(?!['"]))[^\s"'):]/,
   // PuTTY's plink, pscp and psftp take -pw <password>; ssh-keygen -N (new) and -P (old) a passphrase, -N "" none; zip -P a password.
   /\b(?:plink|pscp|psftp)(?:\.exe)?\b[^;&|]{0,400}\s-pw\s+["']?(?!\$(?!['"]))[^\s"'):]/i,
-  /\bssh-keygen(?:\.exe)?\b[^;&|]{0,400}\s-[NP]\s*["']?(?!\$(?!['"]))[^\s"'):]/,
-  /\b(?:un)?zip\b[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  // The flag may end a cluster of short options (-qN, -qP).
+  /\bssh-keygen(?:\.exe)?\b[^;&|]{0,400}\s-[A-Za-z]{0,6}[NP]\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /\b(?:un)?zip\b[^;&|]{0,400}\s-[A-Za-z]{0,6}P\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  // ldap* -w, 7z and rar -p<glued>, smbclient -U user%password, xfreerdp /p:, mosquitto -P, openssl -k and -pass(in|out) pass:,
+  // and htpasswd -b's password, the last word after the file and user (-n has no file). Each tool name must be a command word,
+  // not part of a host or file name (https://ldap.example.com -w '%{http_code}', a.rar, openssl.cnf).
+  /(?<![\w.-])ldap\w{0,20}(?:\.exe)?\s[^;&|]{0,400}\s-w\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /(?<![\w.-])(?:7z[ar]?|(?:un)?rar)(?:\.exe)?\s[^;&|]{0,400}\s-p["']?(?!\$(?!['"]))[^\s"'):-]/,
+  /(?<![\w.-])(?:smb|rpc)client(?:\.exe)?\s[^;&|]{0,400}\s(?:-U\s*|--user[= ])["']?[^\s"'%]+%(?!\$(?!['"]))[^\s"')]/,
+  /(?<![\w.-])[xw]freerdp3?(?:\.exe)?\s[^;&|]{0,400}\s[/-]p:["']?(?!\$(?!['"]))[^\s"')]/,
+  /(?<![\w.-])mosquitto_\w{1,10}(?:\.exe)?\s[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
+  /(?<![\w.-])openssl(?:\.exe)?\s[^;&|]{0,400}\s(?:-k\s+|-pass(?:in|out)?\s+["']?pass:)["']?(?!\$(?!['"]))[^\s"'):]/,
+  /\bhtpasswd(?:\.exe)?(?=[^;&|]{0,200}\s-[A-Za-z]{0,7}b)(?:\s+-[A-Za-z]{1,8}){1,4}(?:\s+["']?[^\s"'$-][^\s"']{0,200}["']?){1,2}\s+["']?(?!\$(?!['"])|\S{0,200}:\*)[^\s"'):-][^\s"']{0,200}?["']?(?=\s*(?:[);&|]|$))/,
   // setx NAME value and SetEnvironmentVariable('NAME', 'value'): %NAME% is cmd's variable.
   new RegExp(String.raw`\bsetx(?:\.exe)?\s+(?:[/-]m\s+)?["']?[\w.-]{0,60}?${WORD}["']?\s+["']?(?![$%])[^\s"')]`, 'i'),
   new RegExp(String.raw`\bSetEnvironmentVariable\s*\(\s*["'][\w.-]{0,60}?${WORD}["']\s*,\s*["'](?![$%])[^"']`, 'i'),
+  // The other setters that take a name then a value: launchctl setenv, dotnet user-secrets set, fish's set -gx and PowerShell's
+  // env provider (Set-Item Env:NAME value, New-Item -Path Env:NAME -Value value).
+  new RegExp(
+    String.raw`(?:\blaunchctl\s+setenv|\buser-secrets\b[^;&|]{0,200}?\sset|\bset(?:\s+(?:-[gUlfxu]{1,6}|--(?:global|universal|local|export)))+|\b(?:Set-Item|New-Item|si|ni)\b[^;|]{0,200}?\bEnv:\\?)\s*["']?[\w:.-]{0,100}?${WORD}["']?(?:\s+-(?:Value|Force)\b){0,2}(?:\s+|(?<=Value):)["']?(?![$%(@-])[^\s"')]`,
+    'i',
+  ),
+  // A secret store's set command, whose --value is the secret: az keyvault secret set, aws ssm put-parameter --type SecureString.
+  /\b(?:az(?:\.cmd)?\s+keyvault\s+secret\s+set\b|aws(?:\.exe)?\s+ssm\s+put-parameter\b(?=[^;&|]{0,400}\s--type[= ]["']?SecureString\b))[^;&|]{0,400}\s--value(?:=|\s+)["']?(?![$(@-]|fileb?:\/\/)[^\s"')]/,
   // -u user:password; `:*` ends a rule (`Bash(curl -u admin:*)`).
-  /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-u\s*|--user[= ])["']?[^\s"':]+:(?!\*|\$(?!['"]))[^\s"')]/,
+  /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-[A-Za-z]{0,6}u\s*|--user[= ])["']?[^\s"':]+:(?!\*|\$(?!['"]))[^\s"')]/,
   /--password[= ]["']?(?!\$(?!['"]))[^\s"'):-]/i,
   // --token x, --api-key=x, the value after a space, = or (PowerShell) :; --with-token and --token-file name no value. One
   // dash is PowerShell's -Password x; the dash must start a word (not get-token), and an unquoted all-letter value is prose
   // (git commit -m "add -password option"). --ask-vault-password asks; a value in ( ) is an expression.
-  /(?<![\w-])(?:--|-(?![\w-]{0,40}\s+[A-Za-z]+(?:[\s"')]|$)))(?!-?(?:ask|no|skip)-)[\w-]{0,40}(?:token|api[_-]?key|access[_-]?key|account[_-]?key|secret[_-]?(?:key|string)|client[_-]?secret|pass(?:word|wd|phrase))(?:[=:]|\s+)["']?(?:\$['"])?(?![$*(-])[^\s"'):]{6,}/i,
+  /(?<![\w-])(?:--|-(?![\w-]{0,40}\s+[A-Za-z]+(?:[\s"')]|$)))(?!-?(?:ask|no|skip)-)[\w-]{0,40}(?:token|api[_-]?key|access[_-]?key|account[_-]?key|secret[_-]?(?:key|string)|client[_-]?secret|pass(?:word|wd|phrase)|storepass|keypass)(?:[=:]|\s+)["']?(?:\$['"])?(?![$*(-])[^\s"'):]{6,}/i,
   // SecretManagement's Set-Secret -Secret <literal>. One dash only: docker build --secret id=x,src=y names a file.
   /(?<![\w-])-Secret(?:\s+|:)(?![A-Za-z]+(?:[\s"')]|$))["']?(?:\$['"])?(?![$*(@-])[^\s"'):]{6,}/i,
   /secret_access_key\s+["']?(?!\$)[A-Za-z0-9/+]{40}\b/i,
@@ -78,9 +106,14 @@ const SECRET = [
   // in PowerShell). A quoted name ending _id, _name, _method and the like ("secret_id": "prod/db") names a secret, not holds one.
   /(?:pass(?:word|wd|phrase)|(?<![a-z])pass|(?!^pwd\s*[=:]\s*["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))pwd|secret(?:[_-]?key)?|(?!(?<![a-z0-9_])token_type[\\`]?["']?\s*[=:]\s*[\\`]?["']?bearer(?:[&\s"')]|$))token|api[_-]?key|access[_-]?key)(?!(?:_{1,2}[a-z\d]{1,30}){0,5}_{1,2}file[\\`]?["']?\s*[=:]\s*[\\`]?["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))(?:_{1,2}[a-z\d]{1,30}){0,6}\d{0,3}(?<!_(?:ms|ttl|secs?|seconds|timeout))(?:(?<!_(?:ids?|arn|name|type|method|endpoint|url|uri|path|policy))[\\`]?["']\]?\s*[=:]\s*[\\`]?["']|\s*[=:]\s*["']?)(?:\$['"])?(?!\$[A-Za-z_{(])(?:[^\s"',;)]{6,}|(?<=')[^\s']{6,400}'|(?<=")[^\s"]{6,400}")/i,
   // A whole env or header pair (NAME=value, Name: value) whose name ends in a secret word: the value is the secret whole, not a
-  // shell word, so any literal counts, however short and whatever it holds. A name ending KEY counts when the value is key-shaped.
-  new RegExp(String.raw`^(?!pwd=(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))[\w.-]{0,200}?${WORD}(?:=|: )(?!\$[A-Za-z_{(]|$)`, 'i'),
-  new RegExp(String.raw`^(?![\w.-]{0,200}?(?:public|publishable|kms))[\w.-]{0,200}?(?<![a-z])key\d{0,3}(?:=|: )(?!alias/|arn:)(?=[^\d\s]{0,200}\d)[\w+/=-]{16,}$`, 'i'),
+  // shell word, so any literal counts, however short and whatever it holds. A suffix may follow the word (DB_PASSWORD_PROD), as
+  // on a command line, without its timing and naming ones, and then a number, duration or yes/no value is a setting.
+  // A name ending KEY counts when the value is key-shaped: base64 (Laravel's base64: too), or dotted (SendGrid's SG.x.y).
+  new RegExp(
+    String.raw`^(?!pwd=(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))[\w.-]{0,200}?${WORD}(?:(?:_{1,2}[a-z\d]{1,30}){1,6}\d{0,3}(?<!_(?:ms|ttl|secs?|seconds|timeout|ids?|arn|name|type|method|endpoint|url|uri|path|policy|file|dir))(?:=|: )(?!(?:[\d.]+[a-z]{0,2}|true|false|yes|no|on|off)$)|=|: )(?!\$[A-Za-z_{(]|$)`,
+    'i',
+  ),
+  new RegExp(String.raw`^(?![\w.-]{0,200}?(?:public|publishable|kms))[\w.-]{0,200}?(?<![a-z])key\d{0,3}(?:=|: )(?!alias/|arn:)(?:base64:)?(?=[^\d\s]{0,200}\d)(?:[\w+/=-]{16,}|[\w=.-]{16,})(?=\n|$)`, 'i'),
 ]
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -130,7 +163,10 @@ const parse = (text: string): unknown => {
 
 // Permission rules, env, hook and helper commands, and MCP servers (also per project, in ~/.claude.json). A file that still does not parse is scanned
 // whole: as written, with "NAME": "value" turned into NAME=value so the name-based matchers apply to it too, and with
-// ["a", "b" turned into a b so a flag in args meets its value.
+// ["a", "b" turned into a b so a flag in args meets its value. The first NAME=value pair that matches leads it,
+// on its own line, so the anchored pair matchers meet it; the file is still one entry.
+const matches = (entry: string): boolean => SECRET.some(one => one.test(entry))
+
 const entries = (text: string): string[] => {
   try {
     const parsed = record(parse(text.replace(/^﻿/, '')))
@@ -149,7 +185,11 @@ const entries = (text: string): string[] => {
       ...Object.values(record(parsed.projects)).flatMap(project => servers(record(project).mcpServers)),
     ]
   } catch {
-    return [`${text}\n${text.replace(/"\s*:\s*"/g, '=')}\n${text.replace(/"\s*,\s*"|\[\s*"/g, ' ')}`]
+    const pair = [...text.matchAll(/"([\w.-]{1,200})"\s*:\s*"([^"\n]{0,2000})"/g)].map(([, name, value]) => `${name}=${value}`).find(matches)
+
+    const whole = `${text}\n${text.replace(/"\s*:\s*"/g, '=')}\n${text.replace(/"\s*,\s*"|\[\s*"/g, ' ')}`
+
+    return [pair === undefined ? whole : `${pair}\n${whole}`]
   }
 }
 
@@ -176,7 +216,7 @@ const findSecrets = (text: string): string[] => {
     return left <= 0
   })
 
-  return [...all.filter(entry => SECRET.some(one => one.test(entry))), ...(missed.length > 0 ? [missed.join('\n')] : [])]
+  return [...all.filter(matches), ...(missed.length > 0 ? [missed.join('\n')] : [])]
 }
 
 // 16 hex of SHA-256: enough to tell entries apart, and the entry itself is never kept.
@@ -184,6 +224,13 @@ async function fingerprint(entry: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(entry))
 
   return [...new Uint8Array(digest).slice(0, 8)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+// The folders above dir, up to but not including the root: Claude Code merges the .mcp.json of each.
+const above = (dir: string): string[] => {
+  const up = dir.replace(/[\\/]+[^\\/]*$/, '')
+
+  return up === dir || !/[^\\/:]/.test(up.replace(/^[a-z]:/i, '')) ? [] : [up, ...above(up)]
 }
 
 // A file a tool call may write a permission rule, env or MCP server into.
@@ -245,7 +292,7 @@ export const register: Register = on => {
         `${dir}/settings.local.json`,
         `${dir}/settings.json`,
       ]),
-      `${e.cwd}/.mcp.json`,
+      ...[e.cwd, ...above(e.cwd)].map(dir => `${dir}/.mcp.json`),
       ...(home === undefined ? [] : [`${home}/.claude.json`]),
       ...(config ? [`${config}/.claude.json`] : []),
     ]
