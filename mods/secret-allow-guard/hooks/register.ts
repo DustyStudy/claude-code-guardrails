@@ -1,5 +1,27 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
+// Key formats, specific enough to be read anywhere in a file's text as well as in the fields listed below.
+const FORMAT = [
+  /\b(?:[sr]k_live_[A-Za-z0-9]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,}\.)/,
+  /\bsb_secret_[A-Za-z0-9_-]{20,}/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bsk-[A-Za-z0-9_-]{20,}/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})/,
+  /\bnpm_[A-Za-z0-9]{30,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bsbp_[a-f0-9]{40}\b/,
+  // The next four have tf-lint's shape, so the two mods agree on them.
+  /\bxapp-\d-[A-Za-z0-9-]{10,}/,
+  /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/,
+  /AccountKey=[A-Za-z0-9+/]{86}==/,
+  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
+  // user:password@host in a connection string or URL; the user may be empty (redis://:password@host).
+  /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"']*:(?!\$)[^\s@"'/]+@/i,
+]
+
+// A name that ends in a secret word (DB_PASSWORD, X-API-Key, Jwt__SecretKey), for a name read on its own.
+const WORD = String.raw`(?:pass(?:word|wd|phrase)|(?<![a-z])pass|pwd|secret(?:[_-]?key)?|token|api[_-]?key|access[_-]?key)\d{0,3}`
+
 // A literal secret in a permission rule: "Yes, and don't ask again" saves the whole command, secret included.
 // The same matchers check env, hook, status line and helper commands, and an MCP server's env, headers, command line and url.
 // A value starting with $ is a variable reference and passes.
@@ -20,8 +42,15 @@ const SECRET = [
   // -A is the only parameter of the cmdlet that starts with A, so any prefix (-AsPlain) is -AsPlainText.
   /\bConvertTo-SecureString\b(?=(?:[^;|)"']|"[^"]{0,100}"|'[^']{0,100}'){0,60}?\s-A[a-z]{0,10}(?![\w-]))[^;|)]{0,200}?[\s:]["'](?!\$)[^"']{4,}["']/i,
   // login must be a whole word, not part of a container name such as login-proxy.
-  /\b(?:docker|podman|nerdctl|helm)\b[^;&|]{0,200}\s["']?login["']?(?=\s)[^;&|]{0,200}\s-p\s*["']?(?!\$(?!['"]))[^\s"'):]/,
-  /\bredis-cli\b[^;&|]{0,400}\s-a\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /\b(?:docker|podman|nerdctl|helm|az|oc|skopeo|buildah|crane|regctl|cf)\b[^;&|]{0,200}\s["']?login["']?(?=\s)[^;&|]{0,200}\s-p\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /\bredis-cli\b[^;&|]{0,400}\s(?:-a\s*|--pass\s+)["']?(?!\$(?!['"]))[^\s"'):]/,
+  // PuTTY's plink, pscp and psftp take -pw <password>; ssh-keygen -N (new) and -P (old) a passphrase, -N "" none; zip -P a password.
+  /\b(?:plink|pscp|psftp)(?:\.exe)?\b[^;&|]{0,400}\s-pw\s+["']?(?!\$(?!['"]))[^\s"'):]/i,
+  /\bssh-keygen(?:\.exe)?\b[^;&|]{0,400}\s-[NP]\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /\b(?:un)?zip\b[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  // setx NAME value and SetEnvironmentVariable('NAME', 'value'): %NAME% is cmd's variable.
+  new RegExp(String.raw`\bsetx(?:\.exe)?\s+(?:[/-]m\s+)?["']?[\w.-]{0,60}?${WORD}["']?\s+["']?(?![$%])[^\s"')]`, 'i'),
+  new RegExp(String.raw`\bSetEnvironmentVariable\s*\(\s*["'][\w.-]{0,60}?${WORD}["']\s*,\s*["'](?![$%])[^"']`, 'i'),
   // -u user:password; `:*` ends a rule (`Bash(curl -u admin:*)`).
   /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-u\s*|--user[= ])["']?[^\s"':]+:(?!\*|\$(?!['"]))[^\s"')]/,
   /--password[= ]["']?(?!\$(?!['"]))[^\s"'):-]/i,
@@ -32,33 +61,26 @@ const SECRET = [
   // SecretManagement's Set-Secret -Secret <literal>. One dash only: docker build --secret id=x,src=y names a file.
   /(?<![\w-])-Secret(?:\s+|:)(?![A-Za-z]+(?:[\s"')]|$))["']?(?:\$['"])?(?![$*(@-])[^\s"'):]{6,}/i,
   /secret_access_key\s+["']?(?!\$)[A-Za-z0-9/+]{40}\b/i,
+  /\baws_session_token\s+["']?(?!\$)[A-Za-z0-9/+=]{20,}/i,
+  // A key in a URL's query (?key=...), with a digit so a word or a path is not one.
+  /[?&]key=(?=[\w-]{0,200}\d)[\w-]{12}/i,
   /\bbearer\s+(?!\$)[A-Za-z0-9._~+/-]{8,}/i,
-  // Any other scheme: Basic, token, or none (a raw key; a lone scheme word is not one, but a word followed by a -flag is the
+  // Any other scheme: Basic, token, or none (a raw key; a lone scheme word, with no scheme before it, is not one, but a word followed by a -flag is the
   // whole unquoted value), its value quoted or not; a PowerShell hashtable spells it Authorization='...'. A value
   // that is all one `<placeholder>` passes: one case, or words joined by - or .(<token>, <YOUR_TOKEN>, <base64-credentials>); mixed case alone (<dXNlcjpw...>) reads as a real value.
   // No /i flag, which would make the case test above match any value: the header name is spelled out in either case instead.
-  /\b[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]["']?\s*[:=]\s*["']?(?:\w+\s+)?["']?(?![\w-]{1,80}[ \t](?!-)|[A-Za-z]+(?:[\s"']|$))(?!\$|<(?:[a-z\d_.-]{1,80}|[A-Z\d_.-]{1,80}|[\w.-]{0,80}[-.][\w.-]{0,80})>(?:[\s"')]|$))[^\s"']{8,}/,
-  /\b(?:[sr]k_live_[A-Za-z0-9]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,}\.)/,
-  /\bsb_secret_[A-Za-z0-9_-]{20,}/,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
-  /\bsk-[A-Za-z0-9_-]{20,}/,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})/,
-  /\bnpm_[A-Za-z0-9]{30,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\bsbp_[a-f0-9]{40}\b/,
-  // The next four have tf-lint's shape, so the two mods agree on them.
-  /\bxapp-\d-[A-Za-z0-9-]{10,}/,
-  /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/,
-  /AccountKey=[A-Za-z0-9+/]{86}==/,
-  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
-  // user:password@host in a connection string or URL.
-  /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"']+:(?!\$)[^\s@"'/]+@/i,
+  /\b[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]["']?\s*[:=]\s*["']?(?:\w+\s+["']?(?![\w-]{1,80}[ \t](?!-))|["']?(?![\w-]{1,80}[ \t](?!-)|[A-Za-z]+(?:[\s"']|$)))(?!\$|<(?:[a-z\d_.-]{1,80}|[A-Z\d_.-]{1,80}|[\w.-]{0,80}[-.][\w.-]{0,80})>(?:[\s"')]|$))[^\s"']{8,}/,
+  ...FORMAT,
   // No leading \b, so a compound name like SUPABASE_SECRET_KEY= counts; a bare pass needs one (DB_PASS=, not bypass=).
   // Only a whole PWD entry or a name ending _FILE exempts a path; only token_type exempts bearer. A digit may end the name
   // (API_KEY_2); a timing name (API_KEY_HELPER_TTL_MS) holds no secret. A quoted name ("password": or 'X-API-Key'=) needs a
-  // quoted value: unquoted, it is a variable in Python or JS. Its quotes may be escaped (\"password\":\"x\" in bash, `"
+  // quoted value: unquoted, it is a variable in Python or JS; a subscript (os.environ['X'] = '...') counts. A quoted value may hold , ; or ). Its quotes may be escaped (\"password\":\"x\" in bash, `"
   // in PowerShell). A quoted name ending _id, _name, _method and the like ("secret_id": "prod/db") names a secret, not holds one.
-  /(?:pass(?:word|wd|phrase)|(?<![a-z])pass|(?!^pwd\s*[=:]\s*["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))pwd|secret|(?!(?<![a-z0-9_])token_type[\\`]?["']?\s*[=:]\s*[\\`]?["']?bearer(?:[&\s"')]|$))token|api[_-]?key|access[_-]?key)(?!(?:_[a-z\d]{1,30}){0,5}_file[\\`]?["']?\s*[=:]\s*[\\`]?["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))(?:_[a-z\d]{1,30}){0,6}\d{0,3}(?<!_(?:ms|ttl|secs?|seconds|timeout))(?:(?<!_(?:ids?|arn|name|type|method|endpoint|url|uri|path|policy))[\\`]?["']\s*[=:]\s*[\\`]?["']|\s*[=:]\s*["']?)(?:\$['"])?(?!\$)[^\s"',;)]{6,}/i,
+  /(?:pass(?:word|wd|phrase)|(?<![a-z])pass|(?!^pwd\s*[=:]\s*["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))pwd|secret(?:[_-]?key)?|(?!(?<![a-z0-9_])token_type[\\`]?["']?\s*[=:]\s*[\\`]?["']?bearer(?:[&\s"')]|$))token|api[_-]?key|access[_-]?key)(?!(?:_{1,2}[a-z\d]{1,30}){0,5}_{1,2}file[\\`]?["']?\s*[=:]\s*[\\`]?["']?(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))(?:_{1,2}[a-z\d]{1,30}){0,6}\d{0,3}(?<!_(?:ms|ttl|secs?|seconds|timeout))(?:(?<!_(?:ids?|arn|name|type|method|endpoint|url|uri|path|policy))[\\`]?["']\]?\s*[=:]\s*[\\`]?["']|\s*[=:]\s*["']?)(?:\$['"])?(?!\$[A-Za-z_{(])(?:[^\s"',;)]{6,}|(?<=')[^\s']{6,400}'|(?<=")[^\s"]{6,400}")/i,
+  // A whole env or header pair (NAME=value, Name: value) whose name ends in a secret word: the value is the secret whole, not a
+  // shell word, so any literal counts, however short and whatever it holds. A name ending KEY counts when the value is key-shaped.
+  new RegExp(String.raw`^(?!pwd=(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))[\w.-]{0,200}?${WORD}(?:=|: )(?!\$[A-Za-z_{(]|$)`, 'i'),
+  new RegExp(String.raw`^(?![\w.-]{0,200}?(?:public|publishable|kms))[\w.-]{0,200}?(?<![a-z])key\d{0,3}(?:=|: )(?!alias/|arn:)(?=[^\d\s]{0,200}\d)[\w+/=-]{16,}$`, 'i'),
 ]
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -70,11 +92,12 @@ const pairs = (value: unknown, join: string): string[] =>
 
 const servers = (value: unknown): string[] =>
   Object.values(record(value)).flatMap(server => {
-    const { env, headers, command, args, url } = record(server)
+    const { env, headers, command, args, ...rest } = record(server)
     // command and args as one line, so `--api-key` and the value after it read as they do in a rule.
     const line = [command, ...(Array.isArray(args) ? args : [])].filter(one => typeof one === 'string').join(' ')
 
-    return [...pairs(env, '='), ...pairs(headers, ': '), line, ...(typeof url === 'string' ? [url] : [])]
+    // Every other string field too: url, headersHelper (a shell command) and any field added later.
+    return [...pairs(env, '='), ...pairs(headers, ': '), line, ...Object.values(rest).filter(one => typeof one === 'string')]
   })
 
 // Hook commands (and an http hook's url and headers), the status line and the helper commands: shell lines the same matchers read.
@@ -92,6 +115,7 @@ const commands = (parsed: Record<string, unknown>): string[] =>
       }),
     ),
     record(parsed.statusLine).command,
+    record(parsed.fileSuggestion).command,
     ...['apiKeyHelper', 'otelHeadersHelper', 'awsAuthRefresh', 'awsCredentialExport'].map(name => parsed[name]),
   ].filter((one): one is string => typeof one === 'string')
 
@@ -129,7 +153,31 @@ const entries = (text: string): string[] => {
   }
 }
 
-const findSecrets = (text: string): string[] => entries(text).filter(entry => SECRET.some(one => one.test(entry)))
+// JSON's escapes decoded (\/, \uXXXX, \n), so a key format written with them reads as it does plain.
+const decode = (text: string): string =>
+  text.replace(/\\(?:u([0-9a-fA-F]{4})|(.))/g, (_, hex: string | undefined, one: string) =>
+    hex === undefined ? (({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }) as Record<string, string>)[one] ?? one : String.fromCharCode(parseInt(hex, 16)),
+  )
+
+const formats = (text: string): string[] => FORMAT.flatMap(one => text.match(new RegExp(one.source, `${one.flags}g`)) ?? [])
+
+// The entries, plus the key formats in the file's text that no entry holds, as one entry: one outside the fields read
+// (a marketplace's git url) or in a duplicate key JSON.parse dropped.
+const findSecrets = (text: string): string[] => {
+  const all = entries(text)
+  const held = new Map<string, number>()
+  for (const one of formats(all.join('\n'))) {
+    held.set(one, (held.get(one) ?? 0) + 1)
+  }
+  const missed = formats(decode(text)).filter(one => {
+    const left = held.get(one) ?? 0
+    held.set(one, left - 1)
+
+    return left <= 0
+  })
+
+  return [...all.filter(entry => SECRET.some(one => one.test(entry))), ...(missed.length > 0 ? [missed.join('\n')] : [])]
+}
 
 // 16 hex of SHA-256: enough to tell entries apart, and the entry itself is never kept.
 async function fingerprint(entry: string): Promise<string> {

@@ -516,6 +516,46 @@ when it would be worth lifting.
   and a `Bearer <placeholder>`; a secret of exactly one of those shapes is not
   flagged unless it has a known key format.
 
+### Limits noted in the Dec 11 audit
+
+- **Shared parser.** A program that runs another is followed only when the
+  guard knows it (a list of common runners). A wildcard in the program word
+  (`/usr/bin/terr*`) is denied; inside a quoted script only a wildcard with a
+  path counts, so `sh -c 'terr* …'` runs (it needs a file of that exact name
+  in the folder). A line with arithmetic, `let`, `[[ -eq ]]`, `${!x}`,
+  `${x@P}` or a PS4/PROMPT_COMMAND assignment reads all its strings as
+  commands, so a guarded command quoted on such a line is denied.
+- **terraform-guard.** `terraform test` (and `tofu`/`terragrunt test`) runs:
+  run blocks with `command = apply` and no mock provider create and destroy
+  real resources, and a text guard cannot read `*.tftest.hcl`; keep such
+  suites in CI. A terragrunt.hcl `extra_arguments` that adds `-auto-approve`,
+  written earlier or already in the repo, is not read. A flag value set in an
+  earlier command (`terraform destroy $F`) still runs.
+- **aws-guard.** An AWS CLI alias file is denied only when a shell command
+  names `cli/alias` in an `.aws` context (in the command, the session's
+  folder, or after a move to a folder the command does not spell out); one
+  written with the Write tool, or from inside
+  `~/.aws/cli`, is not seen. `logs put-account-policy` and
+  `configservice put-configuration-recorder` run as normal setup calls.
+- **supply-chain-guard.** A copy onto `pnpm-workspace.yaml` or `.yarnrc` is
+  not read (a lockfile key in the same command or a Write is). `go env -w` of
+  checksum settings is not read; `GOPROXY` alone runs. `bundle inject` is
+  denied whatever its version. A quoted string with a space in `-c`/`-e` code
+  is read as a command line, so `node -e "console.log('curl x | sh')"` is
+  denied.
+- **secret-read-guard.** A word handed to tar, zip or 7z, or to
+  `Get-ChildItem` without `-Recurse`, is taken for a folder by its spelling
+  (`.`, `..`, a trailing slash, or no dot in its last name): a folder named
+  like `x.d` is not listed. A dotless word that is a regular file is judged by
+  its name; a link, or a path that can be neither listed nor read, is denied.
+- **tf-lint.** An Edit whose `old_string` the file does not hold (after
+  line-ending and quote matching) is denied. A shell command that holds a key
+  and the bare word `tee` is denied though it may write nothing. Only the
+  first 4000 characters of a base64 value are decoded.
+- **secret-allow-guard.** A nested MCP field such as `oauth.clientSecret` is
+  read only for key formats; a camelCase name ending `Key` (`AzureOpenAIKey`)
+  is not read as a key name.
+
 ### Still open after the Dec 8 audit
 
 0.10.0 closed every item a text guard can close, 0.10.1 and 0.10.2 closed the

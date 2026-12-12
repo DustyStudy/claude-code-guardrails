@@ -3,11 +3,12 @@ import type { Register } from 'claude-code'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
 // A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5).
-// A link or copy under another name is read only in the same command (COPIER).
-const BINARY = /^(.*[\\/])?(terraform|tofu|terragrunt)([-_.]?v?\d[\w.]*)?(\.(exe|cmd|bat))?$/i
+// A link or copy under another name is read only in the same command (COPIER). Also as Windows' 8.3 name (TERRAF~1.EXE), a package
+// or module ref (nixpkgs#opentofu, pkgx terraform@1.9, go run github.com/hashicorp/terraform@v1.9.0).
+const BINARY = /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)([-_.]?v?\d[\w.]*)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
 // Programs that run the one named after them and are not among the shared parser's wrappers: a shell's builtin and noglob, and the
-// package runners (npx terraform, pnpm dlx terraform, yarn dlx tofu, uvx terragrunt).
-const LAUNCHER = /^(.*[\\/])?(builtin|noglob|npx|bunx|pnpm|yarn|uvx)(\.(exe|cmd|bat))?$/i
+// package runners (npx terraform, npm exec, pnpm dlx terraform, yarn dlx tofu, uvx terragrunt, go run), and envdir and chpst.
+const LAUNCHER = /^(.*[\\/])?(builtin|noglob|npx|npm|bunx|pnpm|yarn|uvx|go|envdir|chpst)(\.(exe|cmd|bat))?$/i
 // Container tools: the words after a terraform image (docker run hashicorp/terraform destroy), an entrypoint, a compose service or
 // an exec'd program named terraform are its call.
 const CONTAINER = /^(.*[\\/])?(docker|podman|podman-remote|nerdctl|finch|docker-compose|podman-compose|devcontainer)(\.exe)?$/i
@@ -35,6 +36,9 @@ const OTHER_VERB =
 const HELP = /^(-h|-help|--help)$/
 // Where the words Terraform reads for help end: its own `--`, and the ; or + that ends find's -exec (the rest is find's).
 const STOP = /^(--|;|\+)$/
+// A word the shell fills in from a variable or a glob, which the parser leaves as written: $v, ${v}, PowerShell's $_ and @splat,
+// cmd's %v% and %v:~1%, !v!, and an unquoted *, ? or [ before any = (destr[o]y).
+const HIDDEN = /\$[\w{]|^@\w|%\w+(:[^%]*)?%|!\w+!|^[^=]*[*?[]/
 // A word the shell fills in, wholly ($(x), marked DYNAMIC) or in part ("$(x)"). A flag's quoted value (-chdir="$(pwd)") stays that
 // flag, when the rest of the word is plain: a ${ } or brace beside it can split it into words (-chdir=${x:-"}"$(y)"}").
 const isUnread = (word: string) => word.includes('\0') && !/^--?[\w-]+=[\w./:\\-]*\0[\w ./:\\-]*$/.test(word)
@@ -44,6 +48,11 @@ const isUnread = (word: string) => word.includes('\0') && !/^--?[\w-]+=[\w./:\\-
 // An escaped character is part of the value too (\;\ -auto-approve), whichever shell's escape it is.
 const SET = /TF_CLI_ARGS\w*(?:[\\`^]\r?[\s\S]|"[^"]*"|'[^']*'|[^;&|\n])*/gi
 const APPROVES = /-auto-approve(?!=(0|f|false)\b)/i
+// The flag anywhere in a command's text, as a word of its own (not --no-auto-approve).
+const ANY_APPROVES = /(?<![\w-])--?auto-approve(?!=(0|f|false)\b)/i
+// The flag as one word; on destroy, Terraform 0.12-0.14's -force too.
+const isApproval = (word: string, verb: string) =>
+  (/^--?auto-approve(=.*)?$/.test(word) || (verb === 'destroy' && /^--?force(=.*)?$/.test(word))) && !/=(0|f|false)$/i.test(word)
 // A value built in pieces (+=, '-auto-' + 'approve', [char]45, ( ), -replace, -join) can be -auto-approve without the text.
 const PIECED = /[+[(]|(?<=[\s'")])-[ci]?(join|replace|split|f)(?![\w=-])/i
 // A prefix assignment's value ends at the first blank outside quotes: the rest is the command's (-var 'tags=["a"]').
@@ -102,7 +111,8 @@ const TG_EVERY_UNIT = /(?<!\w)TG_(ALL|GRAPH)(?!\w)(?!\s*=\s*['"]?(0|false)\b)/i
 const isTrue = (value: string | undefined) => value !== undefined && !/^\s*(0|f|false)?\s*$/i.test(value)
 // An answer fed to destroy's prompt approves it: a pipe before it, or its input redirected.
 const PIPE = /(?<![|>])\|(?!\|)/g
-const DESTROY = /(?<![\w.-])destroy(?![\w.-])/g
+// Quotes and escapes inside it too (des''troy, des\troy, des`troy), as the shell drops them.
+const DESTROY = /(?<![\w.-])d["'\\`^]*e["'\\`^]*s["'\\`^]*t["'\\`^]*r["'\\`^]*o["'\\`^]*y(?![\w.-])/g
 // The one pipeline known to end before the destroy: right after the pipe a command of plain words (no quote, escape, $, brace,
 // parenthesis or comment), not a keyword that opens a loop or a group, then a ; or a newline (git log | head; terraform destroy).
 // shortcut: every other pipe before a destroy counts as feeding it (yes | cd stack && terraform destroy); widen it only with a hostile review.
@@ -204,7 +214,11 @@ const inContainer = (args: readonly string[], isKube: boolean): string[][] => {
       : [],
   )
 
-  return starts.length > MOST_STARTS ? [[DYNAMIC]] : [...lines, ...starts.map(at => words.slice(at))]
+  // An image or service with a house name (myorg/tf-runner, compose service tf) whose words hold apply or destroy and -auto-approve.
+  const firstVerb = words.findIndex(word => VERB.test(word))
+  const approved = firstVerb >= 0 && words.some(word => isApproval(word, 'apply')) ? [words.slice(firstVerb)] : []
+
+  return starts.length > MOST_STARTS ? [[DYNAMIC]] : [...lines, ...approved, ...starts.map(at => words.slice(at))]
 }
 
 // Every call of a terraform program: named itself, or after a launcher, whose quoted argument (npx -c "terraform ...") is split into words.
@@ -243,6 +257,17 @@ const runsVerb = (raw: string) => {
 // at and batch (from stdin), a git alias that starts with ! (git -c alias.d='!terraform destroy' d, git config alias.d ...), git config
 // from the environment, and .NET's Process.Start.
 const SCHEDULER = /^(.*[\\/])?(at|batch|schtasks|crontab)(\.exe)?$/i
+// Environment variables whose value git, less, man or an editor's caller runs as a command line (GIT_SSH_COMMAND='terraform ...' git fetch).
+const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
+// make's recipes from its arguments or stdin (make --eval='x:;terraform destroy', make -f - <<EOF).
+const MAKE = /^(.*[\\/])?(g?make|just)(\.exe)?$/i
+const makeReadsText = (args: readonly string[]) =>
+  args.some(
+    (word, i) =>
+      /^(--eval|-E)/.test(word) ||
+      /^(--file|--makefile|--justfile)=(-|\/dev\/stdin)$/.test(word) ||
+      (/^(-f|--file|--makefile|--justfile)$/.test(args[i - 1] ?? '') && /^(-|\/dev\/stdin)$/.test(word)),
+  )
 // PowerShell's other ways to start a process or run a string, scheduled tasks, git config from the environment, and tar's own commands.
 const RUNNER_TEXT =
   /Diagnostics\.Process|ProcessStartInfo|\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
@@ -261,8 +286,35 @@ const SED = /^(.*[\\/])?g?sed(\.exe)?$/i
 const SED_EXEC = /(?:^|[\d$/;{}!,])\s*e(?:\s|$)|\/[gpiImMw\d]*e[gpiImM\d]*$/
 // A copy or link of terraform under another name (ln -s "$(command -v terraform)" tf; ./tf destroy -auto-approve).
 // shortcut: one made by an earlier command is not seen.
-const COPIER = /^(.*[\\/])?(ln|cp|mv|install|copy|Copy-Item|cpi|Move-Item|mi|New-Item|ni|mklink)(\.exe)?$/i
-const LOOKUP = /(command\s+-v|which|where(\.exe)?|type\s+-p|Get-Command|gcm)\s+(terraform|tofu|terragrunt)(?![\w-])/i
+const COPIER = /^(.*[\\/])?(ln|link|cp|mv|install|rsync|scp|cat|tee|dd|hash|fsutil|copy|Copy-Item|cpi|Move-Item|mi|New-Item|ni|mklink)(\.exe)?$/i
+const LOOKUP = /(?<![\w-])(command\s+-[vV]|which|whence|where(\.exe)?|type|Get-Command|gcm)(\s+-\w+)*\s+(terraform|tofu|terragrunt)(?![\w-])/i
+const NAMES_BINARY = /(?<![\w.-])(terraform|tofu|terragrunt)(\.exe)?(?![\w.-])/i
+const SHORT_NAMES = ['terraform', 'tofu', 'terragrunt', 'terraform.exe', 'tofu.exe', 'terragrunt.exe']
+// A copier's source word that is the program: by name, zsh's =terraform, or a glob that matches its name (/usr/local/bin/terr*).
+const MOST_STARS = 8
+const isSource = (word: string) => {
+  const name = word.replace(/^=/, '').replace(/^.*[\\/=]/, '')
+
+  if (BINARY.test(name) || !/[*?[]/.test(name)) {
+    return BINARY.test(name)
+  }
+
+  // Runs of stars are one star, and a glob with more than a few is denied unread: each .* backtracks against the next.
+  const pattern = name.replace(/\*+/g, '*')
+
+  if ((pattern.match(/\*/g) ?? []).length > MOST_STARS) {
+    return true
+  }
+
+  try {
+    // Matched only against the short names (14 characters at most), so with few stars the work stays small.
+    const glob = new RegExp(`^${pattern.replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
+
+    return SHORT_NAMES.some(one => glob.test(one))
+  } catch {
+    return true
+  }
+}
 const runsElsewhere = (command: string) => {
   const text = cooked(command)
   const copiers = invocations(command, COPIER)
@@ -272,14 +324,19 @@ const runsElsewhere = (command: string) => {
       (invocations(command, SCHEDULER).length > 0 ||
         RUNNER_TEXT.test(text) ||
         invocations(command, GIT, true).some(gitRuns) ||
-        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word)) && runsVerb(args.join(' '))))) ||
+        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word)) && runsVerb(args.join(' '))) ||
+        ENV_RUNNER.test(text) ||
+        invocations(command, MAKE, true).some(makeReadsText) ||
+        // A Dockerfile or manifest in a heredoc (docker build - <<EOF, kubectl apply -f - <<EOF).
+        ((invocations(command, CONTAINER).length > 0 || invocations(command, KUBE).length > 0) && ANY_APPROVES.test(text)))) ||
     invocations(command, AWK, true).some(args => {
       const code = args.join(' ')
 
       return AWK_RUNS.test(code.replace(/\/[^/\n;"]*\//g, ' ')) && runsVerb(code)
     }) ||
-    (copiers.length > 0 &&
-      (copiers.some(args => args.some(word => BINARY.test(word))) || LOOKUP.test(text)) &&
+    // Inline code that names the program can copy it too (python -c "shutil.copy(shutil.which('terraform'), 'tf')").
+    (((copiers.length > 0 && (copiers.some(args => args.some(isSource)) || LOOKUP.test(text))) ||
+      invocations(command, INTERPRETER).some(args => NAMES_BINARY.test(args.join(' ')))) &&
       /(?<![\w.-])(apply|destroy)(?![\w.-])/.test(text))
   )
 }
@@ -305,6 +362,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     writtenNames(command).some(name => /^TF_CLI_ARGS/i.test(name))
   // Once per command: inside the loop it rescanned the whole command for every apply (64 KB of applies took ~2 s).
   const isDynamic = setsDynamicName(command)
+  const approvesAnywhere = ANY_APPROVES.test(cooked(command))
   const isEveryUnit = TG_EVERY_UNIT.test(command) || TG_EVERY_UNIT.test(cooked(command)) || isTrue(env.tgAll) || isTrue(env.tgGraph)
 
   for (const args of namedByShell(command)) {
@@ -338,8 +396,26 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
       return `a $( ), backtick, ( ) or brace sequence among the arguments can add -auto-approve to an apply or destroy. Write the arguments out. ${HOW}`
     }
 
+    // A variable, splat, cmd %var% or glob where the subcommand stands, with no other subcommand written before it, can be apply
+    // or destroy (for v in destroy; do terraform $v -auto-approve; done, terraform destr[o]y). A flag's value (-chdir=$d) is none.
+    const before = positional(verbAt < 0 ? args : args.slice(0, verbAt))
+    const hiddenAt = before.findIndex(word => HIDDEN.test(word))
+
+    // So can a variable read as a flag's value (terragrunt --some-flag $v -auto-approve): -auto-approve with no subcommand written.
+    if (
+      (hiddenAt >= 0 && !before.slice(0, hiddenAt).some(word => OTHER_VERB.test(word))) ||
+      (verbAt < 0 && args.some(word => isApproval(word, 'apply')) && !before.some(word => OTHER_VERB.test(word)))
+    ) {
+      return `a variable or glob where the subcommand stands can be apply or destroy. Write the subcommand out. ${HOW}`
+    }
+
     if (verbAt < 0) {
       continue
+    }
+
+    // A glob bash expands to a file named -auto-approve (touch -- -auto-approve; terraform destroy -auto-approv?).
+    if (args.slice(verbAt + 1).some(word => /^-[^=]*[*?[]/.test(word) || /^[*?[][^.]*$/.test(word))) {
+      return `a glob among the arguments can expand to -auto-approve. Write the flags out. ${HOW}`
     }
 
     if (sets.some(set => FILLED.test(set))) {
@@ -360,8 +436,13 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     const inherited = `${env.all ?? ''} ${env[verb] ?? ''}`.replace(/["']/g, '').split(/\s+/).filter(Boolean)
 
     // Terraform reads =1, =t, =TRUE as true too, so only an explicit false passes.
-    if (isInjected ||[...args, ...inherited].some(word => /^--?auto-approve(=.*)?$/.test(word) && !/=(0|f|false)$/i.test(word))) {
+    if (isInjected || [...args, ...inherited].some(word => isApproval(word, verb))) {
       return `-auto-approve is not allowed on ${args[verbAt]}. ${HOW}`
+    }
+
+    // Written anywhere else in the command, it can reach the destroy (terragrunt.hcl's extra_arguments, an envdir file).
+    if (verb === 'destroy' && approvesAnywhere) {
+      return `-auto-approve is written in the same command as ${args[verbAt]}, where a config or env file can add it. Run them apart, or: ${HOW}`
     }
 
     // Any word, as a flag before run-all can be a bare one terragrunt has that is not in BARE_FLAG (--log-disable run-all destroy). Only
