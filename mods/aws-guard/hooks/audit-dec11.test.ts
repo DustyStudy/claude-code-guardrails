@@ -52,6 +52,17 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [r`cd ~/.aws && printf 'nuke = iam delete-role\n' >> cli/alias`, false],
   ['rm -rf ~/.aws/cli/cache', true],
   ['cat src/cli/alias.ts', true],
+  // Round 1 follow-up: cli/alias counts only next to .aws, or after a move to a folder the guard cannot rule out.
+  ['git log -- cli/alias', true],
+  ['cd repo && git log -- cli/alias', true],
+  [r`echo x >> %USERPROFILE%\.aws\cli\alias`, false],
+  [`cd ~/".a"ws && printf 'nuke = iam delete-role\n' >> cli/alias`, false],
+  [`cd ~/.a* && printf 'nuke = iam delete-role\n' >> cli/alias`, false],
+  [`cd ~/$(printf '\\x2eaws') && printf 'nuke = iam delete-role\n' >> cli/alias`, false],
+  [`D=~/.aws; printf 'nuke = iam delete-role\n' >> $D/cli/alias`, false],
+  [`Set-Location -Path $env:USERPROFILE\\.aws; Add-Content cli\\alias 'nuke = iam delete-role'`, false],
+  [`pushd ~/.aws; printf 'nuke = iam delete-role\n' >> cli/alias`, false],
+  [`cd - && printf 'nuke = iam delete-role\n' >> cli/alias`, false],
   // AWS-R1-08: State Manager associations, maintenance-window tasks and ECS task overrides run commands too.
   [`aws ssm create-association --name AWS-RunShellScript --targets Key=InstanceIds,Values=i-1 --parameters '{"commands":["aws iam delete-role --role-name x"]}'`, false],
   [`aws ssm update-association --association-id a --parameters '{"commands":["aws iam delete-role --role-name x"]}'`, false],
@@ -60,6 +71,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["New-SSMAssociation -Name AWS-RunShellScript -Parameter @{commands='aws iam delete-role --role-name x'}", false],
   ['aws ecs run-task --cluster c --task-definition td', true],
   [`aws ssm create-association --name AWS-RunShellScript --targets Key=InstanceIds,Values=i-1 --parameters '{"commands":["yum update -y"]}'`, true],
+  // Round 1 follow-up: a JSON document is read as its strings, so its brackets are no glob and its escapes are decoded.
+  [`aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-1 --parameters '{"commands":["yum update -y"]}'`, true],
+  [r`aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-1 --parameters '{"commands":["aws iam delete-role --role-name x"]}'`, false],
+  [`aws ssm create-association --name AWS-RunShellScript --targets Key=InstanceIds,Values=i-1 --parameters '{"commands":["a* iam delete-role --role-name x"]}'`, false],
+  [`aws ssm create-association --name AWS-RunShellScript --targets Key=InstanceIds,Values=i-1 --parameters '{"aws iam delete-role --role-name x":["y"]}'`, false],
   // AWS-R1-10: a cmdlet named in Get-Command and called through the pipeline variable.
   ['gcm Remove-IAMRole | % { & $_ -RoleName x -Force }', false],
   ['Get-Command Remove-IAMRole | ForEach-Object { & $_ -RoleName x -Force }', false],
@@ -111,6 +127,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       let hasRun = false
 
       on('tool.call', { tool: [tool] }, () => {
@@ -127,3 +144,19 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
     })
   }
 }
+
+// Round 1 follow-up: a session already in ~/.aws writes the alias file with a bare cli/alias.
+test('cli/alias is denied when the session is in .aws', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\Users\\me\\.aws' }))
+  let hasRun = false
+
+  on('tool.call', { tool: ['Bash'] }, () => {
+    hasRun = true
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: "printf 'nuke = iam delete-role\\n' >> cli/alias" })
+
+  expect(hasRun).toBe(false)
+})

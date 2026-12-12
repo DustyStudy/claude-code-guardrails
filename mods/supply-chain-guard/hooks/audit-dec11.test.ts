@@ -109,6 +109,16 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['GOPRIVATE=github.com/acme go build ./...', true],
   ['GOPROXY=https://proxy.example.com go install golang.org/x/tools/gopls@v0.16.0', true],
   ['GOSUMDB=off go build ./...', true],
+  // Round 1 follow-up: GOSUMDB set to Go's own checksum database (its name, its published key, its URL) runs.
+  ['GOSUMDB=sum.golang.org go install golang.org/x/tools/cmd/stringer@v0.22.0', true],
+  ["GOSUMDB='sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8' go install golang.org/x/tools/cmd/stringer@v0.22.0", true],
+  ["GOSUMDB='sum.golang.org https://sum.golang.org' go install golang.org/x/tools/cmd/stringer@v0.22.0", true],
+  ["$env:GOSUMDB = 'sum.golang.org'; go install golang.org/x/tools/cmd/stringer@v0.22.0", true],
+  ["GOSUMDB='sum.golang.org+deadbeef+AAAA' GOPROXY=https://evil.example go install golang.org/x/tools/gopls@v0.16.0", false],
+  ["GOSUMDB='sum.golang.org https://evil.example' go install golang.org/x/tools/gopls@v0.16.0", false],
+  ['GOSUMDB=sum.golang.org.evil.example go install golang.org/x/tools/gopls@v0.16.0', false],
+  ['GOSUMDB=sum.golang.org"x" go install golang.org/x/tools/gopls@v0.16.0', false],
+  ["GOSUMDB='gosum.io+ce6e7565+AY5qEHUk' go install golang.org/x/tools/gopls@v0.16.0", false],
   ['go install golang.org/x/tools/gopls@v0.16.0', true],
   // SCG-R1-16: other installer binaries.
   ['yarnpkg add evil', false],

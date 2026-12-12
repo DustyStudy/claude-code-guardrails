@@ -149,6 +149,7 @@ const ALLOWED: readonly string[] = [
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       let hasRun = false
 
       on('env.get', () => ({ value: undefined }))

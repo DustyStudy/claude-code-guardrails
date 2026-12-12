@@ -291,6 +291,7 @@ const LOOKUP = /(?<![\w-])(command\s+-[vV]|which|whence|where(\.exe)?|type|Get-C
 const NAMES_BINARY = /(?<![\w.-])(terraform|tofu|terragrunt)(\.exe)?(?![\w.-])/i
 const SHORT_NAMES = ['terraform', 'tofu', 'terragrunt', 'terraform.exe', 'tofu.exe', 'terragrunt.exe']
 // A copier's source word that is the program: by name, zsh's =terraform, or a glob that matches its name (/usr/local/bin/terr*).
+const MOST_STARS = 8
 const isSource = (word: string) => {
   const name = word.replace(/^=/, '').replace(/^.*[\\/=]/, '')
 
@@ -298,9 +299,16 @@ const isSource = (word: string) => {
     return BINARY.test(name)
   }
 
+  // Runs of stars are one star, and a glob with more than a few is denied unread: each .* backtracks against the next.
+  const pattern = name.replace(/\*+/g, '*')
+
+  if ((pattern.match(/\*/g) ?? []).length > MOST_STARS) {
+    return true
+  }
+
   try {
-    // Matched only against the short names, so the glob's stars cannot make the work grow.
-    const glob = new RegExp(`^${name.replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
+    // Matched only against the short names (14 characters at most), so with few stars the work stays small.
+    const glob = new RegExp(`^${pattern.replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
 
     return SHORT_NAMES.some(one => glob.test(one))
   } catch {

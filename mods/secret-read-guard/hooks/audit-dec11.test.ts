@@ -197,6 +197,11 @@ const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   [BP, 'zip -r ../out.zip docs', true],
   [BP, 'zip -r ../out.zip . -x .env *.tfvars', true],
   [BP, 'zip -r ../out.zip . -x .env', false],
+  // Round 1 follow-up: a dotless word that is a file, not a link, is judged by its name.
+  [BP, 'tar -cf bundle.tar LICENSE', true],
+  [BP, 'tar -cf bundle.tar id_rsa', false],
+  [BP, 'zip -r bundle.zip LINKED', false],
+  [BP, 'tar -cf bundle.tar missing', false],
   // SRG-17: searches that turn .gitignore off.
   [BP, 'rg -uu token', false],
   [BP, 'rg --no-ignore --hidden token .', false],
@@ -230,6 +235,15 @@ for (const [tools, command, isAllowed] of ON_DISK) {
         }
 
         return { value: names.map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+      })
+      on('fs.stat', (_, e) => {
+        const name = e.path.replace(/\\/g, '/').split('/').pop() ?? ''
+
+        if (!['LICENSE', 'id_rsa', 'LINKED'].includes(name)) {
+          throw new Error('ENOENT')
+        }
+
+        return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: name === 'LINKED' } }
       })
       let hasRun = false
 

@@ -889,7 +889,7 @@ const cliInCode = (command: string): string | undefined => {
     const quoted = [
       ...[...command.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(([, text = '']) => text.replace(/\\(.)/g, '$1')),
       ...[...command.matchAll(/'([^']*)'/g)].map(([, text = '']) => text),
-    ]
+    ].flatMap(jsonStrings)
 
     if (quoted.length > MOST) {
       return `a remote command ${TOO_LONG}`
@@ -901,10 +901,55 @@ const cliInCode = (command: string): string | undefined => {
   return undefined
 }
 
+// A JSON document ('{"commands":["..."]}') is read as its strings, each a command line, not as one: its brackets are not a glob.
+const jsonStrings = (text: string): string[] => {
+  let value: unknown
+
+  try {
+    value = /^\s*[[{]/.test(text) ? JSON.parse(text) : text
+  } catch {
+    return [text]
+  }
+
+  const strings: string[] = []
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') {
+      strings.push(node)
+    } else if (node !== null && typeof node === 'object') {
+      for (const [key, child] of Object.entries(node)) {
+        strings.push(key)
+        walk(child)
+      }
+    }
+  }
+
+  walk(value)
+
+  return strings
+}
+
 // The CLI's alias file (~/.aws/cli/alias) runs any call, or any shell command, under a name the guard does not read (aws nuke).
+// A cli/alias path counts only in an .aws context: .aws in the command or the session's folder, or a move to a folder that is not
+// a plain written path (cd ~/.a*, cd -, popd), so git log -- cli/alias runs.
 // shortcut: only a command that names cli/alias; one written by the Write tool, or from inside the cli folder, is not seen.
-const aliasFile = (command: string): string | undefined =>
-  /(^|[^\w.-])cli[\\/]+alias(?![\w.-])/i.test(command) ? 'a change to the AWS CLI alias file' : undefined
+const MOVE =
+  /(?:^|[\s;&|({])(cd|chdir|pushd|popd|sl|set-location|push-location|pop-location|-C|--chdir|--directory|--cwd|-WorkingDirectory)(?=$|[\s;&|)}=])(?:(?:[ \t]+-\w+)*(?:[ \t]+|=)([^\s;&|)}]+))?/gi
+const PLAIN_DIR = /^[\w.~/\\:+-]+$/
+const aliasFile = (command: string, cwd: string): string | undefined => {
+  if (!/(^|[^\w.-])cli[\\/]+alias(?![\w.-])/i.test(command)) {
+    return undefined
+  }
+
+  // Quotes and escapes are dropped first, as the shell drops them: ~/".a"ws is ~/.aws, $HOME\.a`ws is $HOME\.aws.
+  const bare = command.replace(/["'`^]/g, '')
+  // A move with no folder goes home (cd), except a pop, which goes back to one the guard has not seen.
+  // sh -c is no move: only git's, make's and tar's capital -C is.
+  const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) =>
+    name === '-c' ? false : dir === undefined ? /^pop/i.test(name) : dir.startsWith('-') || !PLAIN_DIR.test(dir),
+  )
+
+  return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
+}
 
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
@@ -912,7 +957,7 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
-  on('tool.call', { tool: SHELL_TOOLS }, ($, e, next) => {
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
@@ -922,7 +967,7 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: ${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.` }
     }
 
-    const call = aliasFile(command) ?? denied(command) ?? throughVariables(command) ?? sdkCall(command) ?? cliInCode(command)
+    const call = aliasFile(command, await $.session.cwd()) ?? denied(command) ?? throughVariables(command) ?? sdkCall(command) ?? cliInCode(command)
 
     return call === undefined
       ? next(e)

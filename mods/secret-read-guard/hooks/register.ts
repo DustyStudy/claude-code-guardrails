@@ -2048,7 +2048,11 @@ export const register: Register = on => {
         try {
           return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
         } catch {
-          return undefined
+          // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
+          // lists as empty. A link (zip follows it) or any other failure is still unchecked.
+          const stat = await $.fs.stat(path).catch(() => undefined)
+
+          return stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined ? [] : undefined
         }
       }
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))

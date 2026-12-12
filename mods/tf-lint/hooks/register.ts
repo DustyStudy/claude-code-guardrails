@@ -61,9 +61,10 @@ const secretIn = (text: string) =>
 // A secret an Edit completes with the file around it: a key whose name the file already holds and whose value the Edit fills
 // in (aws_secret_access_key = CHANGEME). Only a match that reaches into a replaced span counts, so a file that already holds
 // a key does not deny every other edit to it.
-const secretAcross = (file: string, old: string, added: string, isAll: boolean) => {
+// nth picks which match a single replacement lands on.
+const secretAcross = (file: string, old: string, added: string, isAll: boolean, nth = 0) => {
   const parts = old === '' ? [] : file.split(old)
-  const kept = isAll || parts.length < 3 ? parts : [parts[0] ?? '', parts.slice(1).join(old)]
+  const kept = isAll || parts.length < 3 ? parts : [parts.slice(0, nth + 1).join(old), parts.slice(nth + 1).join(old)]
   // Each replaced span as a start and an end, in order.
   const spans: number[] = []
   let text = kept[0] ?? ''
@@ -87,6 +88,21 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean) 
 
       if (i < spans.length && (spans[i] ?? 0) <= start + match[0].length && (pattern !== TOKENS || hasToken(match[0]))) {
         return kind
+      }
+    }
+  }
+
+  // A base64 value that reaches into a replaced span is decoded with the file around it (an Edit that fills in its last characters).
+  for (const match of text.matchAll(BASE64_VALUE)) {
+    const value = match[1] ?? ''
+    const end = (match.index ?? 0) + match[0].length
+    const start = end - value.length
+
+    if (spans.some((at, j) => j % 2 === 0 && at <= end && (spans[j + 1] ?? 0) >= start)) {
+      const secret = decodedSecret(match[0])
+
+      if (secret !== undefined) {
+        return secret
       }
     }
   }
@@ -873,7 +889,19 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.` }
     }
 
-    const secret = secretInText(text) ?? (before === undefined ? undefined : secretAcross(before, old, text, isAll))
+    // The Edit tool takes an exact match first and a loose one only without it, so the replacement is simulated where the tool
+    // makes it; a loose match found more than once is checked at each place.
+    const isExact = read !== undefined && rawOld !== '' && read.includes(rawOld)
+    const [base, needle] = isExact ? [read, rawOld] : [before, old]
+    const count = base === undefined || needle === '' || isAll ? 1 : Math.max(1, base.split(needle).length - 1)
+
+    if (count > MOST) {
+      return { deny: `${$.plugin.name}: old_string matches ${file} in more places than are checked for a secret it completes. Give more of the text around it.` }
+    }
+
+    const secret =
+      secretInText(text) ??
+      (base === undefined ? undefined : Array.from({ length: count }, (_, nth) => secretAcross(base, needle, text, isAll, nth)).find(Boolean))
 
     if (secret !== undefined) {
       return {

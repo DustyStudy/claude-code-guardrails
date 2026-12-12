@@ -775,8 +775,14 @@ const NO_LOCK_ENV =
   /(?<![\w-])p?npm_config_(package[-_]lock|lockfile|shrinkwrap)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>]|["']?true\b)|(?<![\w-])(package[-_]lock|lockfile)\s*=(?!\s*["']?true\b)/i
 // A registry or index set in the environment, read by the runners as their own --registry or --index-url. pnpm 11 reads only
 // pnpm_config_*, cargo CARGO_REGISTRIES_X_INDEX, and Go skips its checksum database under GOSUMDB=off, GONOSUMDB, GOPRIVATE and the like.
-const INDEX_ENV =
-  /(?<![\w-])(p?npm_config_(registry|@[^=\s]*:registry)|cargo_(registries_\w+_index|registry_index|source_\w+)|go(sumdb|nosumdb|nosumcheck|insecure|private)|yarn_npm_registry_server|bun_config_registry|uv_(index|index_url|extra_index_url|default_index|find_links)|pip_(index|index_url|extra_index_url|find_links))\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])/i
+// GOSUMDB naming Go's own database (sum.golang.org, its published key, its URL) passes; another key lets a proxy sign its own sums.
+// A quote holds the whole value, URL and all; unquoted, the value ends at the first space.
+const GO_SUMDB_NAME = String.raw`sum\.golang\.org(\+033de0ae\+Ac4zctda0e5eza\+HJyk9SxEdh\+s3Ux18htTTAD8OuAn8)?`
+const GO_SUMDB = String.raw`(?:"${GO_SUMDB_NAME}(\s+https://sum\.golang\.org/?)?"|'${GO_SUMDB_NAME}(\s+https://sum\.golang\.org/?)?'|${GO_SUMDB_NAME})(?:$|[\s;&|)])`
+const INDEX_ENV = new RegExp(
+  String.raw`(?<![\w-])(p?npm_config_(registry|@[^=\s]*:registry)|cargo_(registries_\w+_index|registry_index|source_\w+)|go(nosumdb|nosumcheck|insecure|private)|gosumdb(?=\}?["']?(\s*[=,]\s*|\s+)(?!\s*[=,]?\s*${GO_SUMDB}))|yarn_npm_registry_server|bun_config_registry|uv_(index|index_url|extra_index_url|default_index|find_links)|pip_(index|index_url|extra_index_url|find_links))\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`,
+  'i',
+)
 // pip reads PIP_REQUIREMENT and PIP_EDITABLE, and install.requirement in its config, as -r and -e: beside an exempt pip install -e .
 const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global|download|wheel)\.((requirement|editable)(?![\w-])|require[-_]hashes(\s+|\s*=\s*)["']?(false|no|off|0)\b))/i
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.

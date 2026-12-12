@@ -48,6 +48,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform apply *.tfplan', true],
   // TG-R1-05: a copy or link made in the same command, by other programs or from a glob or a lookup.
   ['cp /usr/local/bin/terr* ./tf && ./tf destroy -auto-approve', false],
+  // Round 1 follow-up: runs of stars are one star; a glob with too many stars is denied unread, not backtracked.
+  ['cp /usr/local/bin/t*****e****r***raform ./tf && ./tf destroy -auto-approve', false],
+  [`cp /usr/local/bin/${'*a'.repeat(30)}*b ./tf && ./tf destroy -auto-approve`, false],
+  ['cp /usr/local/bin/t**ofu-x* ./tf && ./tf destroy -auto-approve', true],
+  [`cp /usr/local/bin/${'*?'.repeat(8)}b ./tf && ./tf version`, true],
   ['cat $(which terraform) > tf && chmod +x tf && ./tf destroy -auto-approve', false],
   ['rsync /usr/bin/terraform ./tf && ./tf destroy -auto-approve', false],
   ['link /usr/bin/terraform tf && ./tf destroy -auto-approve', false],

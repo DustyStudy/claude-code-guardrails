@@ -7,6 +7,7 @@ const NPM_TOKEN = `${'npm'}_${'aB3d'.repeat(9)}`
 const K = `${'wJalrXUtnFEMIK7MDENGbPxRfiCY'}abcdefghijkl`
 const SAMPLE_K = `wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLEKEY`
 const GH = 'token.actions.githubusercontent.com'
+const B64_KEY = btoa(`${'AKIA'}${'0'.repeat(16)}`)
 
 // [name, command, denied]: each runs through every shell tool.
 const SHELL: readonly (readonly [string, string, boolean])[] = [
@@ -176,6 +177,14 @@ const EDITS: readonly (readonly [string, string, string, string, boolean])[] = [
   ['an edit two lines after a key', `id = ${KEY}\nregion = a\n`, 'region = a', 'region = b', false],
   ['an edit that removes a key', `id = ${KEY}\nregion = a\n`, `id = ${KEY}\n`, '', false],
   ['an ordinary edit in a file with curly quotes', 'say \u201Chello\u201D\n', '"hello"', '"goodbye"', false],
+  // Round 1 follow-up: an exact match wins over a curly-quoted near-match before it, and an ambiguous near-match checks each.
+  ['an exact match after a curly-quoted one', `note \u201CX\u201D\n${'AKIA'}${'0'.repeat(15)}"X"\n`, '"X"', '0', true],
+  ['the second of two curly-quoted near-matches', `note \u201CX\u201D\n${'AKIA'}${'0'.repeat(15)}\u201CX\u201D\n`, '"X"', '0', true],
+  ['an exact match in a file with a curly-quoted near-match', `note \u201CX\u201D\nid = "X"\n`, '"X"', '"Y"', false],
+  // Round 1 follow-up: a base64 value the Edit completes is decoded with the file around it.
+  ['completing a base64-encoded key', `data:\n  id: ${B64_KEY.slice(0, -4)}XXXX\n`, 'XXXX', B64_KEY.slice(-4), true],
+  ['an edit two lines after a base64-encoded key', `data:\n  id: ${B64_KEY}\nregion = a\n`, 'region = a', 'region = b', false],
+  ['completing an ordinary base64 value', `data:\n  id: ${btoa('nothing secret in this value')}XXXX\n`, 'XXXX', 'abcd', false],
 ]
 
 for (const [name, before, old_string, new_string, isDenied] of EDITS) {
