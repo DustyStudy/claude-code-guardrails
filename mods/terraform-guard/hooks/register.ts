@@ -25,8 +25,9 @@ const MOST_STARTS = 16
 // --working-dir live), which must not pass for a plan file or a subcommand.
 const BARE_FLAG =
   /^--?(no-color|json|compact-warnings|concise|show-sensitive|destroy|refresh-only|input|lock|refresh|non-interactive|terragrunt-non-interactive|all|a|graph)$/
+// An empty word ('', "") is no plan file: Terraform loads one only when the path is not empty.
 const positional = (args: readonly string[]) =>
-  args.filter((word, i) => !word.startsWith('-') && !(/^-[^=]*$/.test(args[i - 1] ?? '') && !BARE_FLAG.test(args[i - 1] ?? '')))
+  args.filter((word, i) => word !== '' && !word.startsWith('-') && !(/^-[^=]*$/.test(args[i - 1] ?? '') && !BARE_FLAG.test(args[i - 1] ?? '')))
 const HOW = 'Run `terraform plan -out=tfplan`, review it, then `terraform apply tfplan`.'
 
 // Subcommands that take `apply` or `destroy` only as a value (`terraform output apply`, `state show destroy`).
@@ -38,7 +39,8 @@ const HELP = /^(-h|-help|--help)$/
 const STOP = /^(--|;|\+)$/
 // A word the shell fills in from a variable or a glob, which the parser leaves as written: $v, ${v}, PowerShell's $_ and @splat,
 // cmd's %v% and %v:~1%, !v!, and an unquoted *, ? or [ before any = (destr[o]y).
-const HIDDEN = /\$[\w{]|^@\w|%\w+(:[^%]*)?%|!\w+!|^[^=]*[*?[]/
+// Also cmd's for variable (%i, %%i) and a batch file's arguments (%1, %~1, %*).
+const HIDDEN = /\$[\w{]|^@\w|%\w+(:[^%]*)?%|%%?[A-Za-z](?![\w%])|%~?[a-z]*\d|%\*|!\w+!|^[^=]*[*?[]/
 // A word the shell fills in, wholly ($(x), marked DYNAMIC) or in part ("$(x)"). A flag's quoted value (-chdir="$(pwd)") stays that
 // flag, when the rest of the word is plain: a ${ } or brace beside it can split it into words (-chdir=${x:-"}"$(y)"}").
 const isUnread = (word: string) => word.includes('\0') && !/^--?[\w-]+=[\w./:\\-]*\0[\w ./:\\-]*$/.test(word)
@@ -108,6 +110,11 @@ const VERB = /^(apply|destroy)(-all)?$/
 const EVERY_UNIT = /^(run-all|graph|stack|-a|destroy-all|--(all|graph)(=(?!(0|f|F|false|False|FALSE)$).*)?)$/
 // --all and --graph set from the environment (TG_ALL=1 terragrunt destroy), in the command or inherited; only an explicit 0 or false passes.
 const TG_EVERY_UNIT = /(?<!\w)TG_(ALL|GRAPH)(?!\w)(?!\s*=\s*['"]?(0|false)\b)/i
+// A file written in the same command that a destroy can take flags from: an env file (dotenv, envdir, chpst, --env-file),
+// terragrunt.hcl, or one that names TF_CLI_ARGS. Written in pieces (printf '-auto-%s' approve > f) it holds no -auto-approve text.
+// shortcut: TF_CLI_ARGS=-no-color terraform destroy > log is denied too; read which file is written if that bites.
+const WRITES = /(?<![\d&>])>(?!&)|(?<![\w-])(tee|Set-Content|Add-Content|Out-File|sc|ac)(?![\w-])/i
+const FLAG_FILE = /TF_CLI_ARGS|extra_arguments|\.hcl\b|(?<![\w-])(dotenv|envdir|chpst|direnv)(?![\w-])|env-file/i
 const isTrue = (value: string | undefined) => value !== undefined && !/^\s*(0|f|false)?\s*$/i.test(value)
 // An answer fed to destroy's prompt approves it: a pipe before it, or its input redirected.
 const PIPE = /(?<![|>])\|(?!\|)/g
@@ -116,15 +123,18 @@ const DESTROY = /(?<![\w.-])d["'\\`^]*e["'\\`^]*s["'\\`^]*t["'\\`^]*r["'\\`^]*o[
 // The one pipeline known to end before the destroy: right after the pipe a command of plain words (no quote, escape, $, brace,
 // parenthesis or comment), not a keyword that opens a loop or a group, then a ; or a newline (git log | head; terraform destroy).
 // shortcut: every other pipe before a destroy counts as feeding it (yes | cd stack && terraform destroy); widen it only with a hostile review.
-const ENDS = /[ \t]*(?!(?:while|until|if|for|case|select|do|then|else|elif|time|coproc|function|exec)\b)[\w./:=@%+,~-][\w \t./:=@%+,~-]*[;\n]/y
+const ENDS = /[ \t]*(?!(?:while|until|if|for|case|select|do|then|else|elif|time|coproc|function|exec|repeat|foreach|nocorrect|noglob)\b)[\w./:=@%+,~-][\w \t./:=@%+,~-]*[;\n]/y
+// Where the call can stand when its verb is written earlier (set -- destroy; yes | terraform "$@"): the program's name or a variable.
+// shortcut: so terraform destroy | tee $LOG is denied too (a destroy's prompt cannot be answered from the Bash tool anyway).
+const CALL_AT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(\.exe)?(?![\w.-])|\$[\w@*{]|%\w/gi
 // A destroy started in a terminal multiplexer waits for an answer that send-keys or stuff types in, in this command or a later one.
 const MULTIPLEXER = /^(.*[\\/])?(tmux|screen|byobu)(\.exe)?$/i
 
 // Each pipe is read once from where it stands, not the rest of the command from every pipe.
 const isFed = (command: string) => {
-  const lastDestroy = [...command.matchAll(DESTROY)].at(-1)?.index ?? -1
-  // Functions and groups can inherit stdin from a pipe anywhere in the command.
-  const grouped = /[{}()]|\bfunction\s+\w+/.test(command)
+  const lastDestroy = Math.max([...command.matchAll(DESTROY)].at(-1)?.index ?? -1, [...command.matchAll(CALL_AT)].at(-1)?.index ?? -1)
+  // Functions, groups and aliases (alias w=while, alias d='terraform destroy') can take stdin from a pipe anywhere in the command.
+  const grouped = /[{}()]|\bfunction\s+\w+|\b(alias|set-alias|new-alias|sal|nal)\s/i.test(command)
 
   return (
     command.includes('<') ||
@@ -217,48 +227,76 @@ const inContainer = (args: readonly string[], isKube: boolean): string[][] => {
   // An image or service with a house name (myorg/tf-runner, compose service tf) whose words hold apply or destroy and -auto-approve.
   const firstVerb = words.findIndex(word => VERB.test(word))
   const approved = firstVerb >= 0 && words.some(word => isApproval(word, 'apply')) ? [words.slice(firstVerb)] : []
+  // So is a destroy, and a verb with TF_CLI_ARGS or an open stdin (-e TF_CLI_ARGS_destroy=..., echo yes | docker run -i img destroy,
+  // img destroy -force): the call gets every check. For kubectl and oc only after the --, as kubectl apply is kubectl's own.
+  const houseAt = words.findIndex((word, i) => VERB.test(word) && (!isKube || (dashes >= 0 && i > dashes)))
+  const house =
+    houseAt >= 0 && (words[houseAt]?.startsWith('destroy') || words.some(word => /TF_CLI_ARGS|^-[a-z]*i[a-z]*$|^--interactive/i.test(word)))
+      ? [words.slice(houseAt)]
+      : []
 
-  return starts.length > MOST_STARTS ? [[DYNAMIC]] : [...lines, ...approved, ...starts.map(at => words.slice(at))]
+  return starts.length > MOST_STARTS ? [[DYNAMIC]] : [...lines, ...approved, ...house, ...starts.map(at => words.slice(at))]
 }
 
 // Every call of a terraform program: named itself, or after a launcher, whose quoted argument (npx -c "terraform ...") is split into words.
 // The arguments stay in place, DYNAMIC where the shell fills one in; one that stood before the program is put last.
-const calls = (command: string) => [
-  ...invocations(command, BINARY, true),
-  ...invocations(command, LAUNCHER, true).flatMap(args => {
-    const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
-    const at = words.findIndex(word => BINARY.test(word))
+const calls = (command: string) => {
+  // A program the shell names ($TF destroy) gets every check a written one does, once it has an apply or destroy. Read before
+  // aliased, which parses another line: the parser keeps one line's reading, and a 64 KB line read twice is the bulk of the time.
+  const byShell = namedByShell(command).filter(args => args.some(word => VERB.test(word)))
 
-    // A variable before the program can add words too (noglob env $FLAGS terraform apply tfplan).
-    return at < 0 ? [] : [[...words.slice(at + 1), ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
-  }),
-  ...invocations(command, CONTAINER, true).flatMap(args => inContainer(args, false)),
-  ...invocations(command, KUBE, true).flatMap(args => inContainer(args, true)),
-  ...aliased(command),
-  // A program the shell names ($TF destroy) gets every check a written one does, once it has an apply or destroy.
-  ...namedByShell(command).filter(args => args.some(word => VERB.test(word))),
-]
+  return [
+    ...invocations(command, BINARY, true),
+    ...invocations(command, LAUNCHER, true).flatMap(args => {
+      const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
+      const at = words.findIndex(word => BINARY.test(word))
+
+      // A variable before the program can add words too (noglob env $FLAGS terraform apply tfplan).
+      return at < 0 ? [] : [[...words.slice(at + 1), ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
+    }),
+    ...invocations(command, CONTAINER, true).flatMap(args => inContainer(args, false)),
+    ...invocations(command, KUBE, true).flatMap(args => inContainer(args, true)),
+    ...aliased(command),
+    ...byShell,
+  ]
+}
 
 // Interpreters that run code from their arguments (python -c, node -e, expect -c) or from stdin, which the parser hands on as
 // their last words (python - <<EOF, echo ... | node): code that names a terraform program and then apply or destroy is not
 // read, it is denied. Two searches, not one pattern, so the work stays linear.
 // shortcut: a script file, and stdin from a file or a program (python < f, cat f | python), are not read; read them if that bites.
-const INTERPRETER = /^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|expect|tclsh|wish|lua|osascript|Rscript|julia)(\.exe)?$/i
-// Strings joined where they stand ('terra' + 'form', "terra" "form", 'terra' . 'form') are read joined.
+const INTERPRETER =
+  /^(.*[\\/])?(i?python[\d.]*[tw]?|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|expect|tclsh|wish|lua|luajit|osascript|R|Rscript|julia|bb|elixir|guile|racket)(\.exe)?$/i
+// Strings joined where they stand ('terra' + 'form', "terra" "form", 'terra' . 'form') are read joined, and escapes decoded (\x74,
+// \u plus 4 hex digits, \u{74}, \164).
 // shortcut: a name built from variables (c = 'terra'; system(c + 'form destroy')) is not read, in any interpreter.
 const JOINED = /["']\s*(?:[+.]\s*)?["']/g
-const runsVerb = (raw: string) => {
-  const code = raw.replace(JOINED, '')
-  const at = code.search(/(?<![\w.-])(terraform|tofu|terragrunt)(?![\w-])/i)
+const ESCAPE = /\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{([\da-f]{1,6})\}|([0-7]{1,3}))/gi
+// The names BINARY takes, inside a line: a version (terraform_1.9.8), opentofu and the 8.3 name.
+const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)([-_.]?v?\d[\w.]*)?(?![\w-])/i
+const decoded = (raw: string) =>
+  raw.replace(ESCAPE, (_, hex?: string, uni?: string, braced?: string, oct?: string) => {
+    const hexed = hex ?? uni ?? braced
+    const point = hexed === undefined ? parseInt(oct ?? '', 8) : parseInt(hexed, 16)
 
-  return at >= 0 && /(?<![\w-])(apply|destroy)(?![\w-])/i.test(code.slice(at))
-}
+    return point <= 0x10ffff ? String.fromCodePoint(point) : ''
+  })
+// As written and decoded, so a decoded escape cannot hide a name that was readable before.
+const runsVerb = (raw: string) =>
+  [raw, decoded(raw)].some(text => {
+    const code = text.replace(JOINED, '')
+    const at = code.search(NAME_IN_TEXT)
+
+    return at >= 0 && /(?<![\w-])(apply|destroy)(?![\w-])/i.test(code.slice(at))
+  })
 // More programs that run a command line this guard does not read as one, when the command names terraform and apply or destroy:
 // at and batch (from stdin), a git alias that starts with ! (git -c alias.d='!terraform destroy' d, git config alias.d ...), git config
 // from the environment, and .NET's Process.Start.
 const SCHEDULER = /^(.*[\\/])?(at|batch|schtasks|crontab)(\.exe)?$/i
 // Environment variables whose value git, less, man or an editor's caller runs as a command line (GIT_SSH_COMMAND='terraform ...' git fetch).
-const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
+// Any prefix too (GH_PAGER, SUDO_EDITOR, KUBE_EDITOR). Read from a word's start only, so the work stays linear.
+const ENV_RUNNER =
+  /(?<!\w)(?:\w*_)?(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|PAGER|MANPAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER|RSYNC_RSH|BASH_ENV)\b/
 // make's recipes from its arguments or stdin (make --eval='x:;terraform destroy', make -f - <<EOF).
 const MAKE = /^(.*[\\/])?(g?make|just)(\.exe)?$/i
 const makeReadsText = (args: readonly string[]) =>
@@ -270,12 +308,15 @@ const makeReadsText = (args: readonly string[]) =>
   )
 // PowerShell's other ways to start a process or run a string, scheduled tasks, git config from the environment, and tar's own commands.
 const RUNNER_TEXT =
-  /Diagnostics\.Process|ProcessStartInfo|\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
+  /Diagnostics\.Process|ProcessStartInfo|\[Process\]|Process\.Start|Interaction\]?(::|\.)Shell|ShellExecute|CreateProcess|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
 const GIT = /^(.*[\\/])?git(\.exe)?$/i
 // A git config value or option that git runs (-c core.editor=..., -c alias.d='!...', --exec, git config ...), and the command lines
-// of submodule foreach and bisect run. A commit message (-m "terraform apply") is none of them.
+// of submodule foreach and bisect run. Also filter-branch's filters, fetch's and push's --upload-pack and --receive-pack (clone -u),
+// and grep's pager (-O). A commit message (-m "terraform apply") or a search (git grep 'terraform apply') is none of them.
+const GIT_RUNS_FLAG = /^(-[cxuO]|--(exec|extcmd|upload-pack|receive-pack|open-files-in-pager|(tree|index|msg|commit|env|parent|tag-name)-filter))$/
+const GIT_RUNS_JOINED = /^(-[cxuO].|--(exec|extcmd|upload-pack|receive-pack|open-files-in-pager|(tree|index|msg|commit|env|parent|tag-name)-filter)=)/
 const gitRuns = (args: readonly string[]) =>
-  args.some((word, i) => (/^(-c|--exec|-x|--extcmd)$/.test(args[i - 1] ?? '') || /^(-c.|--exec=|--extcmd=)/.test(word)) && runsVerb(word)) ||
+  args.some((word, i) => (GIT_RUNS_FLAG.test(args[i - 1] ?? '') || GIT_RUNS_JOINED.test(word)) && runsVerb(word.replace(/^(-[cxuO]|--[\w-]+=)/, ''))) ||
   (args.some(word => /^(config|submodule|bisect)$/.test(word)) && runsVerb(args.join(' ')))
 // awk runs a command line only from system(), getline or a print to a pipe: only then is its program read, regexes (/a|b/) aside.
 const AWK = /^(.*[\\/])?[gmn]?awk(\.exe)?$/i
@@ -283,10 +324,15 @@ const AWK_RUNS = /system\s*\(|getline|\|/
 // GNU sed's e command (1e cmd, /x/e cmd) and s///e flag run a command line.
 // shortcut: an s command with another delimiter than / (s|a|b|e) is not read for its e flag.
 const SED = /^(.*[\\/])?g?sed(\.exe)?$/i
-const SED_EXEC = /(?:^|[\d$/;{}!,])\s*e(?:\s|$)|\/[gpiImMw\d]*e[gpiImM\d]*$/
+const SED_EXEC = /(?:^|[\d$/;{}!,\n])\s*e(?:\s|$)|\/[gpiImMw\d]*e[gpiImM\d]*$/
+// The script in an option word (--expression='e cmd', -ee cmd, -nee cmd) is read without the option.
+const sedScript = (word: string) => word.replace(/^(--expression=|-[a-zA-Z]*?e)/, '')
 // A copy or link of terraform under another name (ln -s "$(command -v terraform)" tf; ./tf destroy -auto-approve).
 // shortcut: one made by an earlier command is not seen.
-const COPIER = /^(.*[\\/])?(ln|link|cp|mv|install|rsync|scp|cat|tee|dd|hash|fsutil|copy|Copy-Item|cpi|Move-Item|mi|New-Item|ni|mklink)(\.exe)?$/i
+const COPIER =
+  /^(.*[\\/])?(ln|link|cp|mv|install|rsync|scp|cat|tee|dd|hash|fsutil|copy|xcopy|robocopy|ren|rename|base64|curl|tar|cpio|ditto|Copy-Item|cpi|Move-Item|mi|Rename-Item|rni|New-Item|ni|mklink)(\.exe)?$/i
+// .NET's file copies, which are no program: [IO.File]::Copy((gcm terraform).Source, 'tf.exe').
+const DOTNET_COPY = /IO\.File\]::(Copy|Move|Replace)|Create(Symbolic|Hard)Link/i
 const LOOKUP = /(?<![\w-])(command\s+-[vV]|which|whence|where(\.exe)?|type|Get-Command|gcm)(\s+-\w+)*\s+(terraform|tofu|terragrunt)(?![\w-])/i
 const NAMES_BINARY = /(?<![\w.-])(terraform|tofu|terragrunt)(\.exe)?(?![\w.-])/i
 const SHORT_NAMES = ['terraform', 'tofu', 'terragrunt', 'terraform.exe', 'tofu.exe', 'terragrunt.exe']
@@ -320,11 +366,12 @@ const runsElsewhere = (command: string) => {
   const copiers = invocations(command, COPIER)
 
   return (
-    (runsVerb(text) &&
+    // Raw too, where an escape the shell keeps (\x74erraform) is the name.
+    ((runsVerb(text) || runsVerb(command)) &&
       (invocations(command, SCHEDULER).length > 0 ||
         RUNNER_TEXT.test(text) ||
         invocations(command, GIT, true).some(gitRuns) ||
-        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word)) && runsVerb(args.join(' '))) ||
+        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word) || SED_EXEC.test(sedScript(word))) && runsVerb(args.join(' '))) ||
         ENV_RUNNER.test(text) ||
         invocations(command, MAKE, true).some(makeReadsText) ||
         // A Dockerfile or manifest in a heredoc (docker build - <<EOF, kubectl apply -f - <<EOF).
@@ -332,10 +379,12 @@ const runsElsewhere = (command: string) => {
     invocations(command, AWK, true).some(args => {
       const code = args.join(' ')
 
-      return AWK_RUNS.test(code.replace(/\/[^/\n;"]*\//g, ' ')) && runsVerb(code)
+      // system( and getline as written too: a division (x=1/1 system(c)/1) reads like a regex.
+      return (AWK_RUNS.test(code.replace(/\/[^/\n;"]*\//g, ' ')) || /system\s*\(|getline/.test(code)) && runsVerb(code)
     }) ||
     // Inline code that names the program can copy it too (python -c "shutil.copy(shutil.which('terraform'), 'tf')").
     (((copiers.length > 0 && (copiers.some(args => args.some(isSource)) || LOOKUP.test(text))) ||
+      (DOTNET_COPY.test(text) && (LOOKUP.test(text) || NAMES_BINARY.test(command))) ||
       invocations(command, INTERPRETER).some(args => NAMES_BINARY.test(args.join(' ')))) &&
       /(?<![\w.-])(apply|destroy)(?![\w.-])/.test(text))
   )
@@ -362,7 +411,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     writtenNames(command).some(name => /^TF_CLI_ARGS/i.test(name))
   // Once per command: inside the loop it rescanned the whole command for every apply (64 KB of applies took ~2 s).
   const isDynamic = setsDynamicName(command)
-  const approvesAnywhere = ANY_APPROVES.test(cooked(command))
+  const approvesAnywhere = ANY_APPROVES.test(cooked(command)) || (WRITES.test(command) && FLAG_FILE.test(cooked(command)))
   const isEveryUnit = TG_EVERY_UNIT.test(command) || TG_EVERY_UNIT.test(cooked(command)) || isTrue(env.tgAll) || isTrue(env.tgGraph)
 
   for (const args of namedByShell(command)) {
@@ -442,7 +491,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
 
     // Written anywhere else in the command, it can reach the destroy (terragrunt.hcl's extra_arguments, an envdir file).
     if (verb === 'destroy' && approvesAnywhere) {
-      return `-auto-approve is written in the same command as ${args[verbAt]}, where a config or env file can add it. Run them apart, or: ${HOW}`
+      return `-auto-approve, or a config or env file that can add it, is written in the same command as ${args[verbAt]}. Run them apart, or: ${HOW}`
     }
 
     // Any word, as a flag before run-all can be a bare one terragrunt has that is not in BARE_FLAG (--log-disable run-all destroy). Only
@@ -469,8 +518,9 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
   return undefined
 }
 
-// Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']
+// Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
+// and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
 
 export const register: Register = on => {

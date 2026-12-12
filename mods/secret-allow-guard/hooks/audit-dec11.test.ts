@@ -10,7 +10,7 @@ const B64 = ['dXNlcjpw', 'YXNz'].join('')
 
 const settings = (...allow: string[]) => JSON.stringify({ permissions: { allow } })
 
-const start = async ($: EngineInterface, on: On, files: Record<string, string>) => {
+const start = async ($: EngineInterface, on: On, files: Record<string, string>, cwd = '/repo') => {
   const toasts: string[] = []
   mock.env(on, { USERPROFILE: '/home/me' })
   const find = (path: string) => Object.keys(files).find(one => path.replace(/\\/g, '/').endsWith(one))
@@ -31,7 +31,7 @@ const start = async ($: EngineInterface, on: On, files: Record<string, string>) 
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd, surface: 'terminal', isInteractive: true })
 
   return toasts.join('\n')
 }
@@ -221,6 +221,203 @@ for (const fragment of ['setx a_token ', "SetEnvironmentVariable('a_token', '", 
     const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
     const began = Date.now()
     await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big, env: { A_TOKEN: big } } } }), [LOCAL]: big })
+    expect(Date.now() - began < 3_000).toBe(true)
+  })
+}
+
+// Round 2 (SAG-R2-1 to SAG-R2-12).
+const AGE = `${['AGE', 'SECRET', 'KEY', '1'].join('-')}${'Q7'.repeat(29)}`
+const PPK = [`${['PuTTY', 'User', 'Key', 'File', '3:'].join('-')} ssh-ed25519`, 'Encryption: none', 'Public-Lines: 1', `AAAAC3Nz${'aC1l'.repeat(6)}`, 'Private-Lines: 1', `AAAAIBd2${'x9'.repeat(16)}`, `Private-MAC: ${'ab12'.repeat(16)}`].join('\n')
+const SSH2 = [['----', 'BEGIN', 'SSH2', 'ENCRYPTED', 'PRIVATE', 'KEY', '----'].join(' '), `P2/56wAAAi4AAAA3${'aWYt'.repeat(12)}`, ['----', 'END', 'SSH2', 'ENCRYPTED', 'PRIVATE', 'KEY', '----'].join(' ')].join('\n')
+const SENDGRID = ['SG', 'a1B2c3D4'.repeat(3), 'Zx9Yw8Vu'.repeat(5)].join('.')
+
+const RULES2: readonly (readonly [string, boolean])[] = [
+  // SAG-R2-3: PASS glued after letters.
+  [`Bash(SSHPASS=${PW} sshpass -e ssh root@203.0.113.7)`, true],
+  [`Bash(DBPASS=${PW} ./migrate)`, true],
+  ['Bash(sshpass -e ssh root@203.0.113.7)', false],
+  ['Bash(SSHPASS=$PW sshpass -e ssh root@203.0.113.7)', false],
+  ['Bash(BYPASS=1 ./run)', false],
+  // SAG-R2-4: more password flags.
+  [`Bash(keytool -importkeystore -srckeystore a.p12 -srcstorepass ${PW} -deststorepass ${PW} -destkeystore b.jks)`, true],
+  [`Bash(ldapsearch -x -D cn=admin -w ${PW} -b dc=example)`, true],
+  [`Bash(7z x -p${PW} secrets.7z)`, true],
+  [`Bash(rar a -p${PW} a.rar f)`, true],
+  [`Bash(smbclient //fs/share -U admin%${PW})`, true],
+  [`Bash(xfreerdp /v:203.0.113.7 /u:admin /p:${PW})`, true],
+  // R3: the password flag as the first option.
+  [`Bash(xfreerdp /p:${PW} /v:lab.invalid)`, true],
+  [`Bash(ldapsearch -w ${PW} -x)`, true],
+  [`Bash(ldapsearch -x -w ${PW})`, true],
+  [`Bash(7z -p${PW} x secrets.7z)`, true],
+  [`Bash(mosquitto_pub -P ${PW} -h broker -t t -m x)`, true],
+  [`Bash(mosquitto_pub -h broker -u admin -P ${PW} -t t -m x)`, true],
+  [`Bash(openssl enc -d -aes-256-cbc -k ${PW} -in f)`, true],
+  [`Bash(openssl pkcs12 -in a.p12 -passin pass:${PW} -nokeys)`, true],
+  [`Bash(htpasswd -b .htpasswd admin ${PW})`, true],
+  [`Bash(htpasswd -nbB admin ${PW})`, true],
+  ['Bash(keytool -list -keystore b.jks)', false],
+  ['Bash(keytool -list -keystore b.jks -storepass:env STORE_PW)', false],
+  ['Bash(keytool -list -keystore b.jks -storepass $STORE_PW)', false],
+  ['Bash(ldapsearch -x -D cn=admin -W -b dc=example)', false],
+  ['Bash(ldapsearch -x -D cn=admin -w $LDAP_PW -b dc=example)', false],
+  ['Bash(7z x secrets.7z -oout)', false],
+  ['Bash(7z x -p secrets.7z)', false],
+  ['Bash(7z a -p$ZIP_PW a.7z f)', false],
+  ['Bash(unrar x -p- a.rar)', false],
+  ['Bash(smbclient //fs/share -U admin)', false],
+  ['Bash(smbclient //fs/share -U admin%$SMB_PW)', false],
+  ['Bash(smbclient //fs/share -A creds.txt)', false],
+  ['Bash(xfreerdp /v:203.0.113.7 /u:admin)', false],
+  ['Bash(xfreerdp /v:203.0.113.7 /u:admin /p:$RDP_PW)', false],
+  ['Bash(mosquitto_sub -h broker -p 8883 -t t)', false],
+  ['Bash(openssl enc -d -aes-256-cbc -pass env:ENC_PW -in f)', false],
+  ['Bash(openssl pkcs12 -in a.p12 -passin file:pw.txt)', false],
+  ['Bash(openssl req -new -key k.pem -out r.csr)', false],
+  ['Bash(htpasswd -c .htpasswd admin)', false],
+  ['Bash(htpasswd -b .htpasswd admin $PW)', false],
+  ['Bash(htpasswd -D .htpasswd admin)', false],
+  ["Bash(curl https://ldap.example.com/api -w '%{http_code}')", false],
+  ['Bash(cp backup.rar /mnt/b -pv)', false],
+  ['Bash(curl --cacert /etc/ssl/openssl.pem -k https://api.example.com)', false],
+  // SAG-R2-5: other setters with a positional value.
+  [`PowerShell(Set-Item Env:API_TOKEN 'Xyz123${PW}')`, true],
+  [`PowerShell(New-Item -Path Env:DB_PASSWORD -Value '${PW}')`, true],
+  [`Bash(dotnet user-secrets set "Db:Password" "${PW}")`, true],
+  [`Bash(launchctl setenv DB_PASSWORD ${PW})`, true],
+  [`Bash(fish -c "set -gx API_TOKEN Xyz123${PW}")`, true],
+  ['PowerShell(Set-Item Env:API_TOKEN $token)', false],
+  ['PowerShell(Remove-Item Env:API_TOKEN)', false],
+  ["PowerShell(Set-Item Env:PATH 'C:\\tools')", false],
+  ['PowerShell(New-Item -Path Env:DB_PASSWORD -Value $pw)', false],
+  ['Bash(dotnet user-secrets list)', false],
+  ['Bash(dotnet user-secrets remove "Db:Password")', false],
+  ['Bash(dotnet user-secrets set "Db:Password" "$DB_PW")', false],
+  ['Bash(launchctl getenv DB_PASSWORD)', false],
+  ['Bash(launchctl setenv PATH /usr/local/bin)', false],
+  ['Bash(fish -c "set -gx PATH /opt/bin $PATH")', false],
+  ['Bash(fish -c "set -e API_TOKEN")', false],
+  ['Bash(fish -c "set -gx API_TOKEN $TOKEN")', false],
+  // SAG-R2-6: secret stores set with --value.
+  [`Bash(az keyvault secret set --vault-name v --name db-password --value ${PW})`, true],
+  [`Bash(aws ssm put-parameter --name /prod/db/password --type SecureString --value ${PW})`, true],
+  ['Bash(az keyvault secret set --vault-name v --name db-password --file secret.txt)', false],
+  ['Bash(az keyvault secret set --vault-name v --name db-password --value $SECRET)', false],
+  ['Bash(az keyvault secret show --vault-name v --name db-password)', false],
+  ['Bash(aws ssm put-parameter --name /app/max-workers --type String --value 42)', false],
+  ['Bash(aws ssm put-parameter --name /prod/db/password --type SecureString --value file://pw.txt)', false],
+  // SAG-R2-7: ' or / in a URL password.
+  [`Bash(psql "postgres://app:it's9${PW}@db.example.com/prod")`, true],
+  ['Bash(curl https://registry.example.com:8443/@scope/pkg)', false],
+  ['Bash(curl https://api.example.com/users/@me)', false],
+  // SAG-R2-8: age identity.
+  [`Bash(age -d -i <(echo ${AGE}) f.age)`, true],
+  ['Bash(age -d -i key.txt f.age)', false],
+  // SAG-R2-10: the flag at the end of a short-option cluster.
+  [`Bash(curl -su admin:${PW} https://api.example.com)`, true],
+  [`Bash(curl -fsSu admin:${PW} https://api.example.com)`, true],
+  [`Bash(unzip -qP ${PW} a.zip)`, true],
+  [`Bash(ssh-keygen -t ed25519 -qN ${PW} -f k)`, true],
+  ['Bash(curl -fsSL https://example.com/install.sh)', false],
+  ['Bash(curl -su admin https://api.example.com)', false],
+  ['Bash(curl -fsSu $API_USER:$API_PASS https://api.example.com)', false],
+  ['Bash(unzip -qo a.zip -d out)', false],
+  ['Bash(ssh-keygen -t ed25519 -qN "" -f k)', false],
+  ['PowerShell(curl -Uri https://example.com/a.zip -OutFile C:\\tmp\\a.zip)', false],
+  // SAG-R2-11: an unquoted ConvertTo-SecureString literal.
+  [`PowerShell($p = ConvertTo-SecureString ${PW}X9 -AsPlainText -Force)`, true],
+  [`PowerShell(ConvertTo-SecureString -String ${PW}X9 -AsPlainText -Force)`, true],
+  ['PowerShell($p = ConvertTo-SecureString $pw -AsPlainText -Force)', false],
+  ['PowerShell(Get-Content pw.txt | ConvertTo-SecureString -AsPlainText -Force)', false],
+  ['PowerShell(ConvertTo-SecureString (Get-Content pw.txt) -AsPlainText -Force)', false],
+  ['PowerShell($s = ConvertTo-SecureString $enc)', false],
+]
+
+for (const [rule, isSecret] of RULES2) {
+  test(`${isSecret ? 'flags' : 'passes'} ${rule}`, async ($, on) => {
+    const toast = await start($, on, { [LOCAL]: settings('Bash(ls)', rule) })
+    expect(/literal secret/.test(toast)).toBe(isSecret)
+  })
+}
+
+const ENV2: readonly (readonly [Record<string, string>, boolean])[] = [
+  // SAG-R2-2: a suffix after the secret word.
+  [{ SMTP_PASSWORD_GMAIL: 'abcd efgh ijkl mnop' }, true],
+  [{ DB_PASSWORD_PROD: 'admin' }, true],
+  [{ DB_PASSWORD_RO: `p,w ${PW}` }, true],
+  [{ PASSWORD_MIN_LENGTH: '12' }, false],
+  [{ TOKEN_REFRESH_ENABLED: 'true' }, false],
+  [{ API_TOKEN_EXPIRY: '1h' }, false],
+  [{ DB_PASSWORD_FILE: '/run/secrets/db' }, false],
+  [{ DB_PASSWORD_PROD: '$DB_PW' }, false],
+  [{ GITHUB_TOKEN_NAME: 'ci' }, false],
+  // SAG-R2-3
+  [{ SSHPASS: PW }, true],
+  [{ DBPASS: PW }, true],
+  [{ SMTPPASS: 'pw' }, true],
+  [{ PROXY_BYPASS: 'localhost' }, false],
+  [{ SSHPASS: '' }, false],
+  // SAG-R2-7
+  [{ DATABASE_URL: `postgres://app:it's9${PW}@db.example.com/prod` }, true],
+  [{ DATABASE_URL: `postgres://app:ab/cd+Ef12${PW}==@db.example.com/prod` }, true],
+  [{ REGISTRY: 'https://registry.example.com:8443/@scope/pkg' }, false],
+  // SAG-R2-8
+  [{ DEPLOY_KEY: PPK }, true],
+  [{ DEPLOY_SSH_KEY: SSH2 }, true],
+  // SAG-R2-9
+  [{ SENDGRID_KEY: SENDGRID }, true],
+  [{ APP_KEY: `base64:${'Zm9vYmFy'.repeat(4)}MTIz` }, true],
+  [{ S3_KEY: 'uploads/2024/report.csv' }, false],
+  [{ CACHE_KEY: 'v1' }, false],
+]
+
+for (const [env, isSecret] of ENV2) {
+  test(`${isSecret ? 'flags' : 'passes'} env ${JSON.stringify(env).slice(0, 80)}`, async ($, on) => {
+    const toast = await start($, on, { [SHARED]: JSON.stringify({ env }), [MCP]: JSON.stringify({ mcpServers: { a: { command: 'npx', env } } }) })
+    expect(toast.includes(`${SHARED}: 1 entry looks`)).toBe(isSecret)
+    expect(toast.includes(`${MCP}: 1 entry looks`)).toBe(isSecret)
+    expect(isSecret || toast === '').toBe(true)
+  })
+}
+
+// a file, its text, then whether it is flagged, and the session's folder
+const FILES2: readonly (readonly [string, string, string, boolean, string?])[] = [
+  // SAG-R2-1: Claude Code also loads the .mcp.json of every folder above the session's.
+  ['a parent .mcp.json', '/work/.mcp.json', JSON.stringify({ mcpServers: { gh: { command: 'npx', env: { GITHUB_TOKEN: GITHUB } } } }), true, '/work/repo'],
+  ['a .mcp.json three folders up', '/work/.mcp.json', JSON.stringify({ mcpServers: { db: { command: 'npx', env: { DB_PASSWORD: PW } } } }), true, '/work/repo/packages/api'],
+  ['a Windows parent .mcp.json', 'C:/work/.mcp.json', JSON.stringify({ mcpServers: { gh: { command: 'npx', env: { GITHUB_TOKEN: GITHUB } } } }), true, 'C:\\work\\repo'],
+  ['an ordinary parent .mcp.json', '/work/.mcp.json', JSON.stringify({ mcpServers: { gh: { command: 'npx', env: { GITHUB_TOKEN: '${GITHUB_TOKEN}' } } } }), false, '/work/repo'],
+  // SAG-R2-8
+  ['an age identity in MCP args', MCP, JSON.stringify({ mcpServers: { a: { command: 'sops-mcp', args: ['--age-identity', AGE] } } }), true],
+  ['a PuTTY key in MCP args', MCP, JSON.stringify({ mcpServers: { a: { command: 'ssh-mcp', args: ['--key', PPK] } } }), true],
+  ['an age recipient in MCP args', MCP, JSON.stringify({ mcpServers: { a: { command: 'sops-mcp', args: ['--age', `age1${'q7'.repeat(29)}`] } } }), false],
+  // SAG-R2-12: the pair matchers in a file strict JSON rejects.
+  ['a short password in a broken file', SHARED, '{ // c\n "env": {"DB_PASSWORD": "admin"} }', true],
+  ['a spaced password in a broken file', SHARED, '{ // c\n "env": {"SMTP_PASSWORD": "abcd efgh ijkl mnop"} }', true],
+  ['a NAME_KEY value in a broken file', SHARED, `{ // c\n "env": {"AZURE_OPENAI_KEY": "${'0123456789abcdef'.repeat(2)}"} }`, true],
+  ['a long password in a broken file', SHARED, `{ // c\n "env": {"DB_PASSWORD": "${PW}"} }`, true],
+  ['an ordinary broken file', SHARED, '{ // c\n "env": {"DB_HOST": "db", "PASSWORD_MIN_LENGTH": "12"} }', false],
+]
+
+for (const [name, path, text, isSecret, cwd] of FILES2) {
+  test(`${isSecret ? 'flags' : 'passes'} ${name}`, async ($, on) => {
+    const toast = await start($, on, { [path]: text }, cwd)
+    expect(toast.replace(/\\/g, '/').includes(`${path}: 1 entry looks`)).toBe(isSecret)
+    expect(isSecret || toast === '').toBe(true)
+    expect(toast.includes(PW) || toast.includes(GITHUB) || toast.includes(AGE)).toBe(false)
+  })
+}
+
+for (const fragment of [
+  'SSHPASS=', 'keytool -storepass ', 'ldapsearch -w ', '7z -p', 'smbclient -U a', 'xfreerdp /p:', 'mosquitto_pub -P ', 'openssl -k ',
+  'htpasswd -b a ', 'Set-Item Env:a_token ', 'user-secrets set a_token ', 'set -gx a_token ', 'az keyvault secret set --value ',
+  'aws ssm put-parameter --type SecureString ', 'postgres://a:b', 'curl -fsSu a:', 'ConvertTo-SecureString -AsPlainText ', 'A_PASSWORD_X',
+  '"A_PASSWORD": "', 'Private-Lines: 1\n', 'base64:a.',
+]) {
+  test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start (round 2)`, async ($, on) => {
+    const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
+    const began = Date.now()
+    await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big, env: { A_TOKEN: big, [`${big.slice(0, 300)}_KEY`]: big } } } }), [LOCAL]: big })
     expect(Date.now() - began < 3_000).toBe(true)
   })
 }

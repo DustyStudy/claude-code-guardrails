@@ -61,6 +61,23 @@ const READER = /^(.*[\\/])?(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|ya
 // after builtin or command and their flags if any.
 const SOURCER = /^(source|\.)$/
 const BUILTIN = /^(builtin|command|--|-[a-zA-Z]+)$/
+// Programs that start a shell on their input when given no command (su, ssh host, wsl, aws-vault exec p, script, at, batch; sudo
+// and doas with -s, -i, --shell or --login), as the program or after wrappers: their input is read as a command line whatever
+// follows them, which denies only a guarded call.
+const STDIN_SHELL = /^(.*[\\/])?(su|runuser|ssh|sshpass|wsl|aws-vault|script|at|batch)(\.exe)?$/i
+const ELEVATE = /^(.*[\\/])?(sudo|doas|run0|gsudo)(\.exe)?$/i
+const opensShell = (list: readonly string[]) => {
+  const at = list.findIndex(word => READER.test(word) || STDIN_SHELL.test(word))
+  const elevateAt = list.findIndex(word => ELEVATE.test(word))
+
+  return (
+    (at >= 0 && leads(list.slice(0, at))) ||
+    (elevateAt >= 0 && leads(list.slice(0, elevateAt)) && list.some(word => /^-([a-zA-Z]*[si][a-zA-Z]*|-shell|-login)$/.test(word)))
+  )
+}
+// A word the shell fills in: a substitution's NUL or a variable, bash's special parameters too ($@, $*, $!, $#, $?, $$, $-).
+const FILLED = /\0|\$[\w{@*!#?$-]/
+const NO_PIECES: ReadonlySet<number> = new Set()
 // Wrappers that add words from their input to the call: what they run has arguments the shell fills in (echo apply | xargs prog),
 // named on their own or inside a script a wrapper runs (sh -c 'xargs "$@"' sh prog).
 const FEEDER = /(^|[\s;&|(`'"\\/])(g?xargs|parallel)(\.exe)?(?=[\s;&|)`'"]|$)/i
@@ -268,6 +285,8 @@ const NAMED: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b'
 // (-{auto-approve,x}) and runs ` `; PowerShell drops <# #> and takes ( ) as an argument; cmd has no # comment.
 type Shell = 'bash' | 'powershell' | 'cmd'
 const ESCAPE: Record<Shell, string> = { bash: '\\', powershell: '`', cmd: '^' }
+// cmd's %V% and !V!, with a substring or substitution after a colon too (%OS:~0,0%, %OS:x=%).
+const CMD_VAR = /%\w+(?::[^%\s]*)?%|!\w+(?::[^!\s]*)?!/
 
 // isAnsi: whether this reading takes $'...' as bash does. A shell without it (an older dash) reads a $ and plain quotes, and a \'
 // closes there what it does not close in bash, so a line that holds one is read both ways.
@@ -289,7 +308,19 @@ type State = {
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isCalled: PowerShell's & or . calls its first ( ).
-type Command = { raw: string[]; words: string[]; dynamic: number[]; isPiped: boolean; stdin: string[]; isGroup: boolean; isCalled: boolean }
+// glued: the words a substitution is glued to with no blank between (aw$(x), $(x)s); joins: each glued word that goes on in the
+// next one, both pieces of one word (a$(x)w).
+type Command = {
+  raw: string[]
+  words: string[]
+  dynamic: number[]
+  isPiped: boolean
+  stdin: string[]
+  isGroup: boolean
+  isCalled: boolean
+  glued: number[]
+  joins: number[]
+}
 
 const spend = (state: State, cost: number) => {
   state.left -= cost
@@ -490,27 +521,56 @@ const skip = (text: string, at: number, shell: Shell, state: State, depth = 0): 
   return at
 }
 
-// PowerShell's block comment. One never closed is left in.
+// PowerShell's block comment, only where a <# stands outside a string and a line comment ("<#", '<#', # <#). One never closed is
+// left in. A here-string (@' or @" at a line's end) is a string to its '@ or "@.
 const withoutBlocks = (text: string) => {
   let out = ''
   let at = 0
+  let hasClose = true
 
-  for (let open = text.indexOf('<#'); open >= 0; open = text.indexOf('<#', at)) {
-    const close = text.indexOf('#>', open + 2)
+  while (at < text.length) {
+    const char = text[at] ?? ''
+    let end = at + 1
 
-    if (close < 0) {
-      break
+    if (char === '@' && /['"]/.test(text[at + 1] ?? '') && /^[ \t]*\r?\n/.test(text.slice(at + 2, at + 260))) {
+      const close = text.indexOf(`\n${text[at + 1]}@`, at + 2)
+
+      end = close < 0 ? text.length : close + 3
+    } else if (char === "'" || char === '"') {
+      // '' and "" go on in the string, and in "..." a backtick keeps the character after it.
+      while (end < text.length && !(text[end] === char && text[end + 1] !== char)) {
+        end += (char === '"' && text[end] === '`') || text[end] === char ? 2 : 1
+      }
+
+      end++
+    } else if (char === '`') {
+      end = at + 2
+    } else if (char === '#' && /^$|[\s;|&(){}]/.test(text[at - 1] ?? '')) {
+      const line = text.indexOf('\n', at)
+
+      end = line < 0 ? text.length : line
+    } else if (hasClose && text.startsWith('<#', at)) {
+      const close = text.indexOf('#>', at + 2)
+
+      // None after this one: none after a later one either, so the text is searched once.
+      hasClose = close >= 0
+
+      if (hasClose) {
+        out += ' '
+        at = close + 2
+        continue
+      }
     }
 
-    out += `${text.slice(at, open)} `
-    at = close + 2
+    out += text.slice(at, end)
+    at = end
   }
 
-  return out + text.slice(at)
+  return out
 }
 
 // Hands the body of every $( ) and, where the shell has them, ` ` to `nested`, innermost first, and leaves a NUL where each stood:
-// what it puts there is not known.
+// what it puts there is not known. Text glued to it stays glued (aw$(x), $(x)s), so lex can tell the word it is part of.
 // shortcut: quotes and escapes are not read here, so '$(prog)' and \$(prog) count as calls; read them if that bites.
 // shortcut: a case inside $( ) is refused, not read: its pattern's ) would end the substitution early and hide the rest
 // ($(case x in a) prog ;; esac)). Read the case if that bites.
@@ -536,7 +596,7 @@ const substitute = (text: string, hasBackticks: boolean, nested: (body: string) 
       const end = braceEnd(text, at, state, false)
 
       nested(text.slice(at + (text[at + 2] === '|' ? 3 : 2), end - 1))
-      out += '\0 '
+      out += '\0'
       at = end - 1
     } else if (char === '(') {
       outer.push([out, '('])
@@ -550,7 +610,7 @@ const substitute = (text: string, hasBackticks: boolean, nested: (body: string) 
         }
 
         nested(out)
-        out = `${before}\0 `
+        out = `${before}\0`
       } else {
         out = `${before}${opener}${out}${char}`
       }
@@ -565,7 +625,7 @@ const substitute = (text: string, hasBackticks: boolean, nested: (body: string) 
         out += char
       } else {
         nested(body)
-        out += '\0 '
+        out += '\0'
         at = end
       }
     } else {
@@ -592,6 +652,9 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
   // as arithmetic may span lines.
   let parens = 0
   let brackets = 0
+  // ( less ) and ` since the line's first heredoc opened.
+  let opened = 0
+  let ticks = 0
 
   for (let at = 0; at < text.length; ) {
     const end = skip(text, at, shell, state)
@@ -623,7 +686,22 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
       // the count of ( and [ may be wrong (\$[, a case's ((a)): taken as a heredoc whose body is also read as commands, so
       // its lines are read either way and a quote in them hides nothing after it.
       const word = opener[2] ?? ''
-      const tag = word.replace(/\\([\s\S])|'([^']*)'|"([^"]*)"/g, (_, escaped?: string, single?: string, double?: string) => escaped ?? single ?? double ?? '')
+      // $'...' and $"..." quote too ($'EOF' ends at EOF). A $( ) in the tag is part of it as written (E$(x)F), which OPENER
+      // does not read: refused.
+      const tag = word.replace(/\\([\s\S])|(\$?)'([^']*)'|\$?"([^"]*)"/g, (_, escaped?: string, dollar?: string, single?: string, double?: string) =>
+        escaped ?? (single === undefined ? (double ?? '') : dollar ? decode(single) : single),
+      )
+
+      if (text[at + opener[0].length] === '(') {
+        throw new Unreadable('a heredoc tag with a ( in it cannot be read')
+      }
+
+      // A $( ), ` ` or <( ) opened after the first << of a line and still open at its end: bash reads its lines as commands and
+      // starts the body after it; refused at the line's end.
+      if (waiting.length === 0) {
+        opened = 0
+        ticks = 0
+      }
 
       waiting.push([/['"\\]/.test(word) ? 'quoted' : '', `${opener[1] ? '\\t*' : ''}${tag.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}`, state.bodies.push('') - 1, parens > 0 || brackets > 0])
       out += ` ${BODY}${state.bodies.length - 1}${BODY}`
@@ -633,6 +711,10 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
     }
 
     if (char === '\n' && waiting.length > 0) {
+      if (opened > 0 || ticks % 2 === 1) {
+        throw new Unreadable("a substitution left open on a heredoc's first line cannot be read")
+      }
+
       // The opening line as it runs: comments and the << tags gone, so a tag named SH names no shell.
       const opening = out.slice(lineAt)
       let from = at
@@ -700,6 +782,9 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
       brackets--
     }
 
+    opened += char === '(' ? 1 : char === ')' ? -1 : 0
+    ticks += char === '`' && shell === 'bash' ? 1 : 0
+
     // bash starts a comment only after a blank or ; | & ( : not after } { or a CR, nor after the ) that closes a $( ) ($(x)#; prog).
     isWordStart = (shell === 'bash' ? ' \t\n;|&(' : ' \t\r\n;|&(){}').includes(char)
     at++
@@ -728,6 +813,8 @@ const decode = (inner: string) =>
             ? String.fromCharCode(code.charCodeAt(1) & 31)
             : (NAMED[code] ?? (/[\\'"?]/.test(code) ? code : `\\${code}`)),
     )
+    // bash ends the string at a NUL (\0, \x00, \c@): $'aws\0x' is aws.
+    .replace(/\0[\s\S]*/, '')
     // A decoded character must not pass for one of the parser's own marks.
     .replace(/[\0\uFDD0-\uFDD2\uFDD5]/g, '\uFFFD')
 
@@ -755,12 +842,14 @@ const expand = (word: string, state: State, out: string[] = []): string[] => {
 // on, quotes and escapes gone. ; | & and a newline end a command, and so do ( ) ` and a brace that is no list: a group, or a
 // PowerShell script block.
 const lex = (text: string, shell: Shell, state: State): Command[] => {
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isCalled: false })
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isCalled: false, glued: [], joins: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
   let word = ''
   let isOpen = false
+  // Whether the last NUL was glued to text before it: a NUL right after it is too (a$(x)$(y)w).
+  let isAfterText = false
 
   const endCommand = (isPiped: boolean) => {
     // Nothing between a pipe and a & or a line end (|& prog, a | at the end of a line): the pipe goes on to the next command.
@@ -792,8 +881,8 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
 
     if (
       (shell === 'powershell' && (isSplat || /^[@$]args$/i.test(cooked))) ||
-      /^%\w+%$/.test(cooked) ||
-      (shell === 'cmd' && /%\w+%|!\w+!/.test(cooked))
+      /^%\w+(?::[^%\s]*)?%$/.test(cooked) ||
+      (shell === 'cmd' && CMD_VAR.test(cooked))
     ) {
       command.dynamic.push(command.words.length)
       return
@@ -906,7 +995,24 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
       command.stdin.push(state.bodies[Number(text.slice(at + 1, close))] ?? '')
       at = close < 0 ? text.length : close
     } else if (char === '\0') {
+      const isBefore = isOpen || (text[at - 1] === '\0' && isAfterText)
+      const isAfter = /[^\s;|&()<>`\0]/.test(text[at + 1] ?? ' ')
+
       endWord()
+
+      if (isBefore) {
+        command.glued.push(command.words.length - 1)
+      }
+
+      if (isAfter) {
+        command.glued.push(command.words.length)
+      }
+
+      if (isBefore && isAfter) {
+        command.joins.push(command.words.length - 1)
+      }
+
+      isAfterText = isBefore
       command.dynamic.push(command.words.length)
     } else if (shell === 'bash' && text.startsWith('$IFS', at) && !/\w/.test(text[at + 4] ?? '')) {
       endWord()
@@ -995,8 +1101,10 @@ const SETS = new RegExp(
   String.raw`(?<![\w$@%.-])(?:\$${SCOPE}(\w+)[ \t]*\+?|(\w+)\+?)=[ \t]*((?:\[ordered\])?@\{[^{}]*\}|@?\([^()]*\)|${SET_VALUE}(?:[ \t]*,[ \t]*${SET_VALUE})*)`,
   'gi',
 )
-// A key added to a hashtable later: $p.Terminate = $true, $p['Terminate'] = $true.
+// A key added to a hashtable later: $p.Terminate = $true, $p['Terminate'] = $true, and by a method: $p.Add('Terminate', $true),
+// $p.set_Item(...), an [ordered] one's $p.Insert(0, 'Terminate', $true).
 const MEMBER = new RegExp(String.raw`\$(\w+)(?:\.(\w+)|\[['"](\w+)['"]\])[ \t]*=[ \t]*(\$\w+|${SET_VALUE})`, 'gi')
+const METHOD_KEY = new RegExp(String.raw`\$(\w+)\.(?:add|set_item|insert)\([ \t]*(?:\d+[ \t]*,[ \t]*)?['"](\w+)['"][ \t]*,[ \t]*(\$\w+|${SET_VALUE})[ \t]*\)`, 'gi')
 // A PowerShell assignment's own target ($p = ...) is no use. ${c:-x}, ${=c} and the like use c.
 const USES = new RegExp(
   String.raw`\$\{${SCOPE}[=~^#!]?(\w+)(?:[^\w}][^{}$]*)?\}|\$${SCOPE}(\w+)(?!\w)(?![ \t]*[-+*/%]?=(?!=))|(?<![\w@])@(\w+)(?=[\s;|&)]|$)|%(\w+)%|\$\{?([@*])\}?`,
@@ -1006,8 +1114,8 @@ const USES = new RegExp(
 const SET_ARGS = /\bset\s+--\s+([^;\n|&]*)/g
 const BASH_ALIAS = /\balias\s+(?:-\S*\s+)*([\w.-]+)=('[^']*'|"[^"]*"|[^\s;&|]*)/gi
 // Set-Alias, Set-Variable and an item on the Alias: drive (New-Item -Path Alias:n -Value npm).
-// PowerShell's function: drive: $function:n = 'npm ...', ${function:n} = { npm ... }.
-const PS_FUNCTION = new RegExp(String.raw`\$\{?function:([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE})`, 'gi')
+// PowerShell's function: and alias: drives: $function:n = 'npm ...', ${function:n} = { npm ... }, $alias:n = 'npm'.
+const PS_FUNCTION = new RegExp(String.raw`\$\{?(?:function|alias):([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE})`, 'gi')
 // The setters' switches, by any prefix (-Force, -PassThru, -WhatIf, -Confirm, -Verbose, -Debug): no value follows them.
 const PS_SWITCH = /^-(f\w*|pas\w*|wh\w*|conf\w*|verb\w*|deb\w*)$/i
 const PS_SETTER = /\b(set-alias|new-alias|sal|nal|set-variable|new-variable|sv|nv|new-item|ni|set-item|si)\s+([^;\n|&]*)/gi
@@ -1027,8 +1135,9 @@ const NOT_FOUND = /command_not_found_handler?[ \t]*\(|function[ \t]+command_not_
 const LOOKUP =
   /\(\s*(?:get-command|gcm)\s+(?:-name[:\s]\s*)?(['"]?)([\w.\\/:*?-]+)\1(?:\s+-[^()]*)?\s*\)(?:\[\d+\])?(?:\.\w+)*|\b(?:get-command|gcm)(?<==[ \t]*(?:get-command|gcm))\s+(?:-name[:\s]\s*)?(['"]?)([\w.\\/:*?-]+)\3(?=[ \t]*(?:[;|&\n)]|$))|\.getcommand\(\s*(['"])([\w.-]+)\5[^()]*\)/gi
 
-// A ( ) after & that names its program plainly: ('prog'), (Get-Command prog).Source, which the readings take as prog already.
-const CALLED_NAME = /^\(\s*(?:(['"]?)[\w.\\/:-]+\1|(?:get-command|gcm)\s+(?:-name[:\s]\s*)?(['"]?)(?!-)[\w.\\/:*?-]+\2(?:\s+-[^()]*)?)\s*\)/i
+// A ( ) after & that names its program plainly: ('prog'), (Get-Command prog).Source, which the readings take as prog already. A
+// wildcard lookup (gcm aw*, gcm a?s) does not: which program it finds is the shell's.
+const CALLED_NAME = /^\(\s*(?:(['"]?)[\w.\\/:-]+\1|(?:get-command|gcm)\s+(?:-name[:\s]\s*)?(['"]?)(?!-)[\w.\\/:-]+\2(?:\s+-[^()]*)?)\s*\)/i
 
 const unquoted = (value: string) => value.replace(/^(['"])([\s\S]*)\1$/, '$2')
 
@@ -1072,6 +1181,10 @@ const withNamesSet = (source: string, state: State): string => {
     put(values, name, parameter(key ?? quotedKey ?? '', one))
   }
 
+  for (const [, name = '', key = '', one = ''] of looked.matchAll(METHOD_KEY)) {
+    put(values, name, parameter(key, one))
+  }
+
   for (const [, value = ''] of looked.matchAll(SET_ARGS)) {
     put(values, '@', value.trim())
   }
@@ -1112,6 +1225,11 @@ const withNamesSet = (source: string, state: State): string => {
   for (const [, name, other, braced, inParens] of looked.matchAll(FUNCTION)) {
     const body = braced ?? inParens ?? ''
 
+    // FUNCTION reads no quotes, so a quoted } or ) ends the body early (tf() { : '}'; prog "$@"; }): refused.
+    if (endsQuoted(body)) {
+      throw new Unreadable("a function whose body has a quoted } or ) cannot be read")
+    }
+
     put(commands, name ?? other ?? '', body.replace(/"?\$(?:[@*]|\{[@*]\}|args\b)"?|@args\b/gi, ' ').replace(/[{}()]/g, ' ').trim().replace(/[\s;]+$/, ''))
   }
 
@@ -1125,7 +1243,65 @@ const withNamesSet = (source: string, state: State): string => {
       ? looked
       : looked.replace(/"(\$\{?[@*]\}?|\$\{\w+\[[@*]\]\})"/g, '$1').replace(USES, (use: string, ...names: (string | undefined)[]) => used(values, (names.slice(0, 5).find(Boolean) ?? '').replaceAll('*', '@'), use))
 
-  return commands.size === 0 ? withValues : withValues.replace(FUNCTION, ' ').replace(WORD, word => used(commands, word, word))
+  if (commands.size === 0) {
+    return withValues
+  }
+
+  // A body's call of its own name (alias ls='ls -la', tf() { command tf "$@"; }) runs the program or the same body again: \name,
+  // which WORD skips and the shell reads as name.
+  for (const [name, set] of commands) {
+    const own = new RegExp(`(?<![\\w.$@%\\\\/-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'gi')
+
+    commands.set(name, new Set([...set].map(body => body.replace(own, '\\$&'))))
+  }
+
+  // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left. A
+  // chain is no longer than the names set, so a name still left after that many passes is a cycle (a calls b, b calls a): refused.
+  let out = withValues.replace(FUNCTION, ' ')
+
+  for (let turn = 0; ; turn++) {
+    // Each pass reads the whole line: paid for, so a long chain of names stops at the work limit.
+    spend(state, out.length)
+
+    const next = out.replace(WORD, word => used(commands, word, word))
+
+    if (next === out) {
+      break
+    }
+
+    if (turn === commands.size) {
+      throw new Unreadable('a function or alias that calls itself through another cannot be read')
+    }
+
+    out = next
+  }
+
+  return out
+}
+
+// Whether a function body as FUNCTION reads it ends inside a quote. A # comment's quote (# don't) is none.
+const endsQuoted = (body: string) => {
+  let quote = ''
+
+  for (let at = 0; at < body.length; at++) {
+    const char = body[at] ?? ''
+
+    if (quote === "'") {
+      quote = char === "'" ? '' : quote
+    } else if (char === '\\') {
+      at++
+    } else if (quote === '"') {
+      quote = char === '"' ? '' : quote
+    } else if (char === "'" || char === '"') {
+      quote = char
+    } else if (char === '#' && /^$|[\s;&|(){]/.test(body[at - 1] ?? '')) {
+      const end = body.indexOf('\n', at)
+
+      at = end < 0 ? body.length : end
+    }
+  }
+
+  return quote !== ''
 }
 
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
@@ -1242,6 +1418,16 @@ const read = (source: string, depth: number, state: State): string[][] => {
     nested([...source.matchAll(/\.add(?:command|argument|parameter)\s*\(\s*(?:'([^']*)'|"([^"]*)")/gi)].map(([, single, double]) => single ?? double ?? '').join(' '))
   }
 
+  // Shell.Application's ShellExecute(file, arguments, ...) runs the two joined.
+  for (const [, ...parts] of source.matchAll(/\.shellexecute\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*,\s*(?:'([^']*)'|"([^"]*)")/gi)) {
+    nested(parts.filter(part => part !== undefined).join(' '))
+  }
+
+  // cmd's for /f ... in ('command') and in (`command`) with usebackq run the command.
+  for (const [, single, backtick] of source.matchAll(/\bfor\s+\/f\b[^(\n]{0,200}\(\s*(?:'([^'\n]*)'|`([^`\n]*)`)/gi)) {
+    nested(single ?? backtick ?? '')
+  }
+
   // A second reading with the names the line itself sets put in where they are used.
   const named = state.isNamed ? source : withNamesSet(source, state)
 
@@ -1259,7 +1445,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     shells.push('powershell')
   }
 
-  if (/\^|\bcmd\b|%\w+%|!\w+!/i.test(source)) {
+  if (/\^|\bcmd\b|%\w+:[^%\s]*%|%\w+%|!\w+!/i.test(source)) {
     shells.push('cmd')
   }
 
@@ -1279,7 +1465,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     // line end.
     const text =
       shell === 'powershell'
-        ? withoutBlocks(source).replace(/[‘-‛]/g, "'").replace(/[“-„]/g, '"').replace(/[\u2013-\u2015]/g, '-').replace(/\r(?!\n)/g, '\n')
+        ? withoutBlocks(source.replace(/[‘-‛]/g, "'").replace(/[“-„]/g, '"').replace(/[\u2013-\u2015]/g, '-').replace(/\r(?!\n)/g, '\n'))
         : source
     const visible = cut(text, shell, state, nested)
     let isQuoted = false
@@ -1296,6 +1482,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     // ($(echo ')'; prog; echo ')'), echo '$('; prog; echo ')'): the text is read with them left in place too, so no command is hidden.
     const commands = [...lex(substituted, shell, state), ...(isQuoted ? lex(visible.replaceAll('$(', ' ('), shell, state) : [])]
     let feeds = false
+    let readsFd = false
     // Whether a command after this one reads its input as a script: a group, subshell or compound piped into reads its input there.
     let readerAfter = false
     // A coproc that runs a shell reads what any command writes to it (coproc bash; echo "prog ..." >&"${COPROC[1]}").
@@ -1309,12 +1496,15 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // A bare > before a ( is a process substitution written into (echo "prog ..." > >(bash)): a pipe of its own.
       const isWritten = isPiped || /^\d*>$/.test(raw.at(-1) ?? '')
       const opensGroup = commands[i + 1]?.isGroup === true || /^(if|while|until|for|case|select)$/.test(next[0] ?? '')
+      // A shell the shell names (| $SHELL, | "$BASH", | $(which bash)).
+      const isNamedNext = shell === 'bash' && (/^["']?\$/.test(commands[i + 1]?.raw[0] ?? '') || commands[i + 1]?.dynamic[0] === 0)
 
       // Piped to a shell, straight or through other commands (echo "prog ..." | tee log | bash), or anywhere inside a group or
       // compound piped into (| { true; bash; }, | if :; then bash; fi): every command up to the line's end is taken as inside it.
       feeds =
         (isWritten &&
-          ([next, body].some(list => list.some(word => READER.test(word)) || sources(list)) ||
+          ([next, body].some(list => list.some(word => READER.test(word)) || sources(list) || opensShell(list)) ||
+            isNamedNext ||
             ((feeds || state.isReader) && next.length > 0) ||
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
@@ -1366,8 +1556,14 @@ const read = (source: string, depth: number, state: State): string[][] => {
               continue
             }
 
-            // socat's EXEC: and SYSTEM: addresses run their command line.
-            nested(word.replace(/^(--?[\w-]+=|<<<|(?:exec|system):)/i, ''), isFed, fedBy)
+            // socat's EXEC: and SYSTEM: addresses run their command line, and so may a Name= value (ssh -o 'ProxyCommand=...').
+            const script = word.replace(/^(--?[\w-]+=|\d*<<<|(?:exec|system):)/i, '')
+
+            nested(script, isFed, fedBy)
+
+            if (/^[\w.-]+=/.test(script)) {
+              nested(script.replace(/^[\w.-]+=/, ''), isFed, fedBy)
+            }
 
             // A short option's attached script (env -vS'...', su -c'...', script -qefc'...'): what follows the letters where a quote
             // starts it as written, and otherwise what follows each of the first 4 letters and of the first 4 S or c letters.
@@ -1387,12 +1583,12 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
         // A wrapper that joins its words into one command line runs them joined: a program and its verb quoted apart from a flag
         // (eval 'prog verb' -flag), and a quoted ; & | or # (ssh h prog ';' echo --dry-run) reach its shell as written. cmd's
-        // switch may be glued to the program (cmd /cprog).
+        // switch may be glued to the program, after other switches too (cmd /cprog, cmd /d/cprog).
         const joinAt = state.isJoined ? -1 : kept.findIndex(word => JOINER.test(word))
 
         if (joinAt >= 0) {
           const isCmd = /^(.*[\\/])?cmd(\.exe)?$/i.test(kept[joinAt] ?? '')
-          const joined = kept.slice(joinAt).map(word => (isCmd ? word.replace(/^\/([ckr])(?=\S)/i, '/$1 ') : word))
+          const joined = kept.slice(joinAt).map(word => (isCmd ? word.replace(/^((?:\/[a-z](?::\w+)?)*)\/([ckr])(?=\S)/i, '$1/$2 ') : word))
 
           if (
             joined.some(
@@ -1454,7 +1650,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       if (feeds) {
-        for (const word of kept.filter(one => /\s/.test(one))) {
+        // Its heredoc bodies and here-strings too (cat <<'EOF' | sudo -s).
+        for (const word of [...kept.filter(one => /\s/.test(one)), ...stdinOf(commands[i])]) {
           nested(word)
         }
 
@@ -1464,14 +1661,18 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // Kept as written: DYNAMIC where each unread word stood (one in the program's own place is not an argument), NULs left in.
       const marks = new Set(dynamic)
       const placed: string[] = []
+      // The word each placed one is, or for a DYNAMIC the word after it.
+      const placedAt: number[] = []
 
       for (let at = from, taken = 0; at <= words.length; at++) {
         if (at > from && marks.has(at)) {
           placed.push(DYNAMIC)
+          placedAt.push(at)
         }
 
         if (at < words.length && isKept(at)) {
           placed.push(kept[taken++] ?? '')
+          placedAt.push(at)
         }
       }
 
@@ -1519,13 +1720,50 @@ const read = (source: string, depth: number, state: State): string[][] => {
         add([DYNAMIC, ...placed])
       }
 
+      // A substitution glued into the program's word, first or after a wrapper (aw$(x), $(x)s, a$(x)w, sudo $(x)s), fills in the
+      // program: read again with each glued word and the substitutions in it as one DYNAMIC, so the program is one the shell names.
+      // Most calls have none: no Set is made for them.
+      const pieces = commands[i]?.glued.length ? new Set(commands[i]?.glued) : NO_PIECES
+
+      if (pieces.size > 0 && (pieces.has(from) || (WRAPPER_NAME.test(kept[0] ?? '') && [...pieces].some(at => at > from)))) {
+        add(
+          placed
+            .map((word, k) => (pieces.has(placedAt[k] ?? -1) || (word === DYNAMIC && pieces.has((placedAt[k] ?? 0) - 1)) ? DYNAMIC : word))
+            .filter((word, k, all) => word !== DYNAMIC || all[k - 1] !== DYNAMIC),
+        )
+      }
+
+      // A program that reads its input as a script, the shell's own or one the shell names ($SHELL <<EOF, "$BASH" <<< "...", sudo -s
+      // <<EOF), reads each heredoc body and here-string it gets as a command line; so does one reading an fd another command
+      // saved a body on (exec 3<<EOF ... bash <&3).
+      // Asked only of a call that gets input (a body, a here-string or an fd, each written with a <): on a 64 KB line of thousands
+      // of calls the checks below are the parser's main cost.
+      const getsInput = (commands[i]?.stdin.length ?? 0) > 0 || raw.some(word => word.includes('<'))
+      const readsInput =
+        getsInput &&
+        (isNamed ||
+          marks.has(from) ||
+          pieces.has(from) ||
+          FILLED.test(kept[0] ?? '') ||
+          (WRAPPER_NAME.test(kept[0] ?? '') && placed.slice(1).some(word => FILLED.test(word))) ||
+          opensShell(kept) ||
+          sources(kept))
+
+      if (readsInput) {
+        for (const one of stdinOf(commands[i])) {
+          nested(one)
+        }
+      }
+
+      readsFd ||= readsInput && raw.some((word, k) => /^\d*<&\d/.test(word) || (/^\d*<&$/.test(word) && /^\d/.test(raw[k + 1] ?? '')))
+
       // bash splits an unquoted expansion's value on blanks, and any value may hold one (${IFS[0]}, ${PS4:1}): a word with one
       // glued between other text (terraform${X}destroy) is read split there too.
       if (shell === 'bash' && placed.some(word => GLUED.test(word))) {
         add(placed.flatMap(word => (GLUED.test(word) ? word.split(EXPANSION).filter(Boolean) : [word])))
       }
 
-      const isVariable = (word: string) => /\$[\w{@*]/.test(word)
+      const isVariable = (word: string) => /\$[\w{@*!#?$-]/.test(word)
 
       evaluates ||=
         isRunAsCode ||
@@ -1536,7 +1774,15 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
       for (const word of words) {
         if (/\s/.test(word) || ASSIGNMENT.test(word)) {
-          strings.add(word.replace(ASSIGNMENT, '').replace(/^<<</, ''))
+          strings.add(word.replace(ASSIGNMENT, '').replace(/^\d*<<</, ''))
+        }
+      }
+    }
+
+    if (readsFd) {
+      for (const command of commands) {
+        for (const one of stdinOf(command)) {
+          nested(one)
         }
       }
     }
@@ -1647,8 +1893,8 @@ const factsOf = (placed: string[]) => {
   let facts = callFacts.get(placed)
 
   if (facts === undefined) {
-    // zsh's =prog is prog's path.
-    const names = placed.map(word => word.replaceAll('\0', '').replace(/^=(?=[\w./\\])/, ''))
+    // zsh's =prog is prog's path. A quoted substitution's NUL is a blank, so "$(pwd)" and "$(x)/src" name no plain path.
+    const names = placed.map(word => word.replaceAll('\0', ' ').replace(/^=(?=[\w./\\])/, ''))
     // Each name after the first, with every place it stands: a program is looked for once per name, in the order they stand.
     const distinct = new Map<string, number[]>()
 
@@ -1733,8 +1979,8 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
 
 /** The argument list of every call whose program is a variable or a substitution, first or after a wrapper. Throws Unreadable. */
 export const namedByShell = (source: string): string[][] => {
-  // Any variable in the word counts, glued to other text too ($TF.exe, $T$F, TF_CLI_ARGS$A).
-  const isFilled = (word: string) => word.includes('\0') || /\$[\w{]/.test(word)
+  // Any variable in the word counts, glued to other text too ($TF.exe, $T$F, TF_CLI_ARGS$A, terr$@aform).
+  const isFilled = (word: string) => FILLED.test(word)
 
   return commandsOf(source).flatMap(placed => {
     const at =

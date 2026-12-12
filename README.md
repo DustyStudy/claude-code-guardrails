@@ -353,9 +353,10 @@ when it would be worth lifting.
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.
-- **Every command guard** checks the four tools that hand a command line
-  to a shell: `Bash`, `PowerShell`, `Monitor` and the desktop app's
-  `mcp__terminal__run_in_terminal`. Calls made inside subagents and
+- **Every command guard** checks the five tools that hand a command line
+  to a shell: `Bash`, `PowerShell`, `Monitor`, the desktop app's
+  `mcp__terminal__run_in_terminal` and Cowork's `mcp__workspace__bash`
+  (Claude Code treats it as Bash). Calls made inside subagents and
   workflow agents are checked the same way. A command run by any other MCP
   tool (a server with a `command` or `script` argument) is not read: block
   such a tool by name in managed settings with
@@ -556,6 +557,39 @@ when it would be worth lifting.
   read only for key formats; a camelCase name ending `Key` (`AzureOpenAIKey`)
   is not read as a key name.
 
+Round 2 of the same audit added these:
+
+- **terraform-guard.** A command that defines an alias treats every pipe in
+  it as feeding a destroy, and a destroy piped into anything that names a
+  variable after the pipe (`terraform destroy | tee $LOG`) is denied. A
+  destroy in a command that writes a file and names `TF_CLI_ARGS` is denied.
+  `curl` and `tar` count as copiers of the binary. A house-image apply with no
+  `TF_CLI_ARGS`, no `-i` and no literal approval is not read.
+- **aws-guard.** A copy or link of aws is followed only when made in the
+  same command. A container counts as the AWS CLI only when a guarded service
+  and a denied operation are written after it; a filled-in operation (`$OP`)
+  after a custom image runs. Command lines carried by git aliases,
+  schedulers, editor and pager variables and similar are read only where the
+  command writes them, not from a config file or an earlier command. Inline
+  SDK code that calls any `.delete`/`.remove` (a JS Map, a Python list) is
+  denied. The AWS Tools noun prefixes for the new database deletes follow the
+  modules' naming and were not checked against them.
+- **supply-chain-guard.** `deno --import-map` with a URL is not read. Denied
+  though harmless: a conda or pixi channel off the well-known list, any
+  `CONDA_CHANNELS` or `CARGO_ALIAS_*` in the command, `pnpm --lockfile-dir`,
+  more than 8 unknown options before a runner's package, and an Edit of a
+  watched config whose `old_string` is not in it.
+- **secret-read-guard.** The Grep tool with a glob lists the folder it
+  matches in, since a glob turns `.gitignore` off; without a glob it is left
+  to `.gitignore`. Exclude filters other than PowerShell's are matched
+  case-sensitively, as the tools do.
+- **tf-lint.** sed's `w` flag and any writer off the list pass. An unclosed
+  `${` in a Terraform string can still hide text up to the next `}`, and a
+  port number inside a quoted description is still read as a setting.
+- **secret-allow-guard.** A suffixed secret name (`DB_PASSWORD_X`) whose
+  value is a number, a duration or a yes/no word is read as a setting and
+  passes.
+
 ### Still open after the Dec 8 audit
 
 0.10.0 closed every item a text guard can close, 0.10.1 and 0.10.2 closed the
@@ -637,8 +671,8 @@ the real limits on what a command can do.
   fills only the file name of a program path (`pnpm exec /usr/bin/$X install
   x`) is not read. A registry set in `.npmrc`, `pip.conf`, `uv.toml` or a
   cargo config file is not read; only the command line and environment
-  assignments in the command are. `deno eval` with an `https:` import and a
-  pixi exec `-c` channel are not read. A download reaches a shell only
+  assignments in the command are. `deno eval` with an `https:` import and
+  `deno --import-map` with a URL are not read. A download reaches a shell only
   through a pipe or a substitution that is read: `curl x | tee f | sh` and a
   download kept in a variable or file first run. Denied though harmless:
   `cargo add serde` without `crate@=x.y.z`, `cargo install --locked ripgrep`
@@ -695,8 +729,7 @@ the real limits on what a command can do.
   hunterpassword`) is read as prose and passes; quoted, or with a digit, it
   flags. A mongo `-p` value shaped like a port map passes. Not covered:
   `-Credential` and splatted PowerShell hashtables, `gh variable set`,
-  `Invoke-Sqlcmd -Password` under 5 characters, and `openssl -pass
-  pass:<value>`. Flagged though harmless: a quoted name with a 6-character
+  and `Invoke-Sqlcmd -Password` under 5 characters. Flagged though harmless: a quoted name with a 6-character
   or longer quoted value off the deny-listed suffixes (`{'password_hint':
   'strict'}`). *Covered by:* gitleaks on commit and in CI.
 - **tf-lint.** A `cp` or `mv` of a generated file, a key transformed in the

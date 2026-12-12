@@ -97,6 +97,90 @@ nearest must-allow commands.
 - secret-read-guard (tests): the 64 KB timing test runs each command and tool as
   its own test, so 32 calls no longer share the engine's 5 s limit on CI.
 
+Dec 11 security audit, round 2: 131 more confirmed bypasses closed (10
+rejected). Round 2 ships with round 1, so the versions above stand. Each fix
+has a must-deny test in `hooks/audit-dec11.test.ts`, `parser-dec11-r2.test.ts`
+or `repo-dec11.test.ts`.
+
+- aws-guard, secret-read-guard, supply-chain-guard, terraform-guard, tf-lint:
+  Cowork's shell tool `mcp__workspace__bash` is checked like Bash; it ran
+  every command unchecked before.
+- Shared parser (aws-guard, secret-read-guard, supply-chain-guard,
+  terraform-guard): reads a substitution or `$@`/`$*` glued into the program
+  word; cuts `$'...'` at a NUL; reads `$'EOF'` heredoc tags and refuses a tag
+  with `(` or a `$( )`, backtick or `<( )` left open on a heredoc's first
+  line; reads heredocs, here-strings and pipes into a shell the line names
+  (`$SHELL`, `` `which bash` ``) or a program that starts one (`sudo -s`,
+  `su`, `ssh host`, `wsl`, `aws-vault exec`, `script`, `at`); reads fd
+  here-strings and bodies saved on an fd; reads cmd's `%VAR:~a,b%`,
+  `%VAR:x=y%`, `for /f ('cmd')` and `/c` glued after another switch; follows
+  ShellExecute's argument string, PowerShell's `alias:` drive, function and
+  alias chains up to four levels, `Name=command` values (`ssh -o
+  ProxyCommand=...`) and hashtable keys added by `.Add`/`.set_Item`/`.Insert`
+  before a splat; takes `<# #>` as a comment only outside strings.
+- terraform-guard: an empty plan-file argument (`terraform apply ''`) is no
+  plan; a destroy fed by a pipe is denied when its verb comes from `set --`,
+  an alias or a variable written before the pipe; a house container image
+  that runs destroy gets the full checks (TF_CLI_ARGS env, piped answer,
+  `-force`); more interpreters (pypy, pythonw, R, luajit, tsx, ...), escaped
+  and versioned binary names, prefixed pager/editor variables, git
+  filter-branch/`--upload-pack`/`grep -O`, sed's `e` command in every
+  spelling, awk `system()` between division slashes, cmd's `%i`/`%1`, more
+  copiers of the binary and .NET process starts are read.
+- aws-guard: denies Security Hub V2 (OCSF) suppression; decodes JSON `\u`
+  escapes and string escapes in inline code; treats `http(s)://` parameter
+  values as unread; reads command lines other programs carry (git `-c`/exec
+  hooks, schedulers, PAGER/EDITOR, `tar --to-command`, make, vim, expect);
+  reads a same-command copy or link of aws; reads any container run that
+  names a guarded service and a denied operation; denies SDK removal methods
+  whatever the resource is called, `python -m runpy awscli`, cmd substring
+  expansions, a cmdlet reached by a wildcard `Get-Command` lookup, and
+  MemoryDB, Keyspaces, Timestream, Lightsail, ElastiCache and OpenSearch
+  deletes.
+- supply-chain-guard: 22 fixes, among them unknown npm runner options before
+  the package, installs through an argument list in inline code, more tool
+  entry points (uvw, composer.phar, go1.x.y), `--no-require-hashes`, cargo
+  aliases, `bun c`/`bun up`, managers run through `deno run` or `gem exec`,
+  `npm audit fix -qf`, downloads piped through more wrappers, groups and
+  PowerShell eval sinks, wget2 and `gh api` fetchers, conda/pixi channels off
+  a well-known list, registries set in the environment, lockfile-off switches,
+  pnpm-workspace.yaml in YAML flow form, and a CRLF `.npmrc` Edit.
+- secret-read-guard: 35 fixes, among them Grep tool globs (which turn
+  `.gitignore` off), `git add -f`, `scp -r`/`rsync`/`Compress-Archive`/
+  `robocopy` of a folder holding a credential file, case-sensitive exclude
+  filters, NT object-manager paths (`\??\C:`), `${HOME%/}`, more credential
+  and history folders, `.env~` backups, a program named by `$(...)` or a
+  variable, `file:` URL respellings, a saved plan's `tfstate` member, more
+  secret-injecting runners and printers, and more CLI and AWS Tools commands
+  that print a stored or new credential.
+- tf-lint: a writer is read through shell quotes and escapes (`t''ee`,
+  `Set-`Content`), plus `tee.exe`, `sed --in`, `npm c set`, `epcsv` and
+  `cp -t DIR /dev/stdin`; a key written with a character escape or as base64
+  anywhere is decoded; `secret_key` is read apart from its value; an Edit that
+  fills in a Kubernetes or ECS env value beside a secret name is denied; Slack
+  `xoxe-` and more GitLab token prefixes; Monitor's WebSocket url. Lint:
+  workflow input names in any case, `secrets` anywhere in a `${{ }}`,
+  `$${` and heredoc `/*` no longer hide rules, heredoc bodies and strings no
+  longer satisfy a setting, OIDC `:sub` only under StringEquals/StringLike,
+  and `aws_lambda_permission` with `principal = "*"`.
+- secret-allow-guard: scans the `.mcp.json` of every folder above the
+  session's; reads suffixed secret names (`DB_PASSWORD_PROD`) and `SSHPASS`-
+  style names; more password flags and name-then-value setters, short-option
+  clusters, `az keyvault secret set --value`, SecureString parameters,
+  user:pass URLs with `'` or `/`, PuTTY/SSH2/age keys, dotted `*_KEY` values
+  and unquoted `ConvertTo-SecureString`.
+- Round 2 review follow-ups (Codex): tf-lint checks Cowork's shell for a
+  literal key sent out (as before the shell route) and runs Write's full
+  content check, base64 included, on shell writes; secret-read-guard keeps
+  listed names as spelled so case-sensitive excludes match the real file
+  (`--exclude=.env` no longer leaves `.ENV` out), checks only the archive
+  operand of `unzip` for a saved plan, and lets `git add -f -u` run; the
+  shared parser denies a function chain it cannot finish (deeper than its
+  names, or a cycle); secret-allow-guard reads a password flag placed first
+  (`xfreerdp /p:`, `ldapsearch -w`); supply-chain-guard reads only the
+  receiving stage of a download pipe; aws-guard finds git's subcommand
+  before reading its arguments as code (`git grep ... -- config` runs).
+
 ## 0.11.0 (2026-12-08)
 
 Fixes and new denies from the Dec 8 audit and two review rounds. Mods:
