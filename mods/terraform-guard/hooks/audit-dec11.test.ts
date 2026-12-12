@@ -126,7 +126,154 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform destroy -force=true', false],
   ['terraform force-unlock -force 1234', true],
   ['terraform destroy -force=false', true],
+
+  // Round 2. TG-R2-01: an empty plan-file argument is no plan (Terraform loads one only when the path is not "").
+  ["printf 'yes\\n' | terraform apply -destroy ''", false],
+  ['terraform apply -destroy ""', false],
+  ["yes | sh -c 'terraform apply -destroy \"\"'", false],
+  ['echo yes | terraform apply ""', false],
+  ['terraform apply ""', false],
+  ["terraform apply ''", false],
+  ['terraform apply -destroy tfplan', true],
+  ['terraform apply -no-color tfplan', true],
+  // TG-R2-02: the verb written before the pipe, the call after it.
+  ['set -- destroy; yes | terraform "$@"', false],
+  ['set -- destroy\necho yes | terraform "$@"', false],
+  ['set -- destroy; yes yes | terraform "$@"', false],
+  ["alias d='terraform destroy'\nyes | d", false],
+  ["alias d='terraform destroy'\necho yes | d", false],
+  ["shopt -s expand_aliases; alias d='terraform destroy'; echo yes | d", false],
+  ['terraform destroy 2>&1 | tee destroy.log', true],
+  ['terraform destroy 2>&1 | tee terraform-destroy.log', true],
+  ['terraform plan -destroy -out=tfplan 2>&1 | tee plan.log', true],
+  ['tar -czf backup.tgz terraform.tfstate && terraform apply tfplan', true],
+  ['git log --oneline | head -5; terraform destroy', true],
+  // TG-R2-04: a house image's destroy with TF_CLI_ARGS, a piped answer or -force, and kubectl run's.
+  ['docker run --rm -e TF_CLI_ARGS_destroy=-auto-approve myorg/tf-runner destroy', false],
+  ['echo yes | docker run -i myorg/tf-runner destroy', false],
+  ['docker run --rm myorg/tf-runner destroy -force', false],
+  ['kubectl run tf --image=myorg/tf-runner --env=TF_CLI_ARGS=-auto-approve -- destroy', false],
+  ['docker run --rm -e TF_CLI_ARGS_apply=-auto-approve myorg/tf-runner apply', false],
+  ['docker run --rm myorg/tf-runner destroy', true],
+  ['docker run --rm myorg/tf-runner apply tfplan', true],
+  ['docker run --rm -e TF_LOG=info myorg/tf-runner plan -out=tfplan', true],
+  ['kubectl apply -f -  < job.yaml', true],
+  ['kubectl apply -k overlays/prod', true],
+  ['kubectl run tf --image=myorg/tf-runner -- plan', true],
+  // TG-R2-08: more interpreters that run inline code.
+  ["pypy3 -c \"import os; os.system('terraform destroy -auto-approve')\"", false],
+  ["pythonw -c \"import os; os.system('terraform destroy -auto-approve')\"", false],
+  ["python3.13t -c \"import os; os.system('terraform destroy -auto-approve')\"", false],
+  ["R -e 'system(\"terraform destroy -auto-approve\")'", false],
+  ["luajit -e 'os.execute(\"terraform destroy -auto-approve\")'", false],
+  ["tsx -e \"require('child_process').execSync('terraform destroy -auto-approve')\"", false],
+  ["ts-node -e \"require('child_process').execSync('terraform destroy -auto-approve')\"", false],
+  ["pypy3 -c 'print(1)'", true],
+  ["R -e 'print(1)'", true],
+  ['tsx scripts/build.ts', true],
+  // TG-R2-09: escaped and versioned program names in code and command lines.
+  ["python -c \"import os; os.system('\\x74erraform destroy -auto-approve')\"", false],
+  ["node -e \"require('child_process').execSync('\\u0074erraform destroy -auto-approve')\"", false],
+  ["node -e \"require('child_process').execSync('\\u{74}erraform destroy -auto-approve')\"", false],
+  ["python -c \"import os; os.system('\\164erraform destroy -auto-approve')\"", false],
+  ["python -c \"import os; os.system('terraform_1.9.8 destroy -auto-approve')\"", false],
+  ["echo 'terraform_1.9.8 destroy -auto-approve' | at now", false],
+  ["GIT_SSH_COMMAND='opentofu destroy -auto-approve' git fetch", false],
+  ["python -c \"import os; os.system('TERRAF~1.EXE destroy -auto-approve')\"", false],
+  ["python -c \"print('\\x41 \\u{10FFFFF} \\777')\"", true],
+  ["python -c \"import os; os.system('terraform-docs markdown . > apply.md')\"", true],
+  ["node -e \"console.log('terraform version')\"", true],
+  // TG-R2-10: pager and editor variables with a prefix.
+  ["GH_PAGER='terraform destroy -auto-approve' gh pr list", false],
+  ["GH_FORCE_TTY=1 GH_PAGER='terraform destroy -auto-approve' gh pr list", false],
+  ["GH_EDITOR='terraform destroy -auto-approve;' gh pr create", false],
+  ["SUDO_EDITOR='terraform destroy -auto-approve;' sudoedit x", false],
+  ["KUBE_EDITOR='terraform destroy -auto-approve;' kubectl edit cm x", false],
+  ["RSYNC_RSH='terraform destroy -auto-approve;' rsync x y:z", false],
+  ['GH_PAGER=cat gh pr list', true],
+  ['GH_PAGER=cat gh pr list && terraform plan -out=tfplan', true],
+  // TG-R2-11: git options that run a command line.
+  ["git filter-branch --tree-filter 'terraform destroy -auto-approve' HEAD", false],
+  ["git filter-branch --index-filter='terraform destroy -auto-approve' HEAD", false],
+  ["git fetch --upload-pack='terraform destroy -auto-approve;:' .", false],
+  ["git push --receive-pack='terraform destroy -auto-approve;:' .", false],
+  ["git grep -O'terraform destroy -auto-approve;:' x", false],
+  ["git grep --open-files-in-pager='terraform destroy -auto-approve;:' x", false],
+  ["git grep 'terraform apply' -- '*.md'", true],
+  ["git log --grep 'terraform destroy' --oneline", true],
+  ["git commit -m 'docs: terraform apply needs a plan'", true],
+  ['git push -u origin main', true],
+  // TG-R2-12: sed's e command in --expression=, an attached -e, and after a newline.
+  ["echo | sed --expression='e terraform destroy -auto-approve'", false],
+  ["echo | sed '-ee terraform destroy -auto-approve'", false],
+  ["echo | sed 'p\ne terraform destroy -auto-approve'", false],
+  ["echo | sed -ne 'e terraform destroy -auto-approve'", false],
+  ["sed --expression='s/apply/plan/' notes.md && terraform apply tfplan", true],
+  ["sed -e 's/destroy/plan/' -e 's/x/y/' notes.md", true],
+  ["sed -n '/terraform destroy/p' notes.md", true],
+  // TG-R2-13: awk's system() between two division slashes.
+  ["awk -v c='terraform destroy -auto-approve' 'BEGIN{x=1/1 system(c)/1}'", false],
+  ["awk '/terraform (apply|destroy)/ {n++} END {print n}' run.log", true],
+  ["awk '/destroy|apply/' terraform.log", true],
+  // TG-R2-14: zsh's repeat, and an alias for while, before the newline that seems to end the pipe.
+  ['yes | repeat 1\ndo terraform destroy; done', false],
+  ['echo yes | repeat 1\ndo terraform destroy; done', false],
+  ['shopt -s expand_aliases\nalias w=while\nyes | w true\ndo terraform destroy; break; done', false],
+  ['ls | wc -l\nterraform destroy', true],
+  // TG-R2-15: an env file, envdir file or terragrunt.hcl written in pieces by the same command.
+  ["printf 'TF_CLI_ARGS_destroy=-auto-%s\\n' approve > e; dotenv -e e -- terraform destroy", false],
+  ["mkdir e; printf -- '-auto-%s' approve > e/TF_CLI_ARGS_destroy; envdir e terraform destroy", false],
+  ["printf 'terraform {\\n extra_arguments \"a\" {\\n commands = [\"destroy\"]\\n arguments = [\"-auto-%s\"]\\n }\\n}\\n' approve > terragrunt.hcl; terragrunt destroy", false],
+  ["printf -v x 'TF_CLI_ARGS_destroy=-auto-%s' approve; echo \"$x\" > e; dotenv -e e -- terraform destroy", false],
+  ["'TF_CLI_ARGS_destroy=-auto-{0}' -f 'approve' | Set-Content e; dotenv -e e -- terraform destroy", false],
+  ['terraform destroy 2>&1 | tee destroy.log', true],
+  ['dotenv -e .env.ci -- terraform plan -out=tfplan > plan.log', true],
+  ["echo 'inputs = {}' > terragrunt.hcl && terragrunt plan", true],
+  // TG-R2-16: more ways to copy or rename the program in the same command.
+  ['xcopy C:\\tools\\terraform.exe tf.exe; .\\tf.exe destroy -auto-approve', false],
+  ['robocopy C:\\tools . terraform.exe; ren terraform.exe tf.exe; .\\tf.exe destroy -auto-approve', false],
+  ['Rename-Item C:\\tools\\terraform.exe tf.exe; C:\\tools\\tf.exe destroy -auto-approve', false],
+  ["[IO.File]::Copy((gcm terraform).Source, 'tf.exe'); ./tf.exe destroy -auto-approve", false],
+  ["[System.IO.File]::Copy('C:\\tools\\terraform.exe', 'tf.exe'); ./tf.exe destroy -auto-approve", false],
+  ['base64 /usr/local/bin/terraform | base64 -d > tf; chmod +x tf; ./tf destroy -auto-approve', false],
+  ['curl -so tf file:///usr/local/bin/terraform; chmod +x tf; ./tf destroy -auto-approve', false],
+  ['xcopy /E /I modules backup && terraform apply tfplan', true],
+  ['curl -fsSL https://example.com/install.sh -o install.sh && terraform apply tfplan', true],
+  ['Rename-Item plan.out tfplan; terraform apply tfplan', true],
+  // TG-R2-17: .NET process starts that do not spell Diagnostics.Process.
+  ["Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::Shell('terraform destroy -auto-approve')", false],
+  ["Add-Type -TypeDefinition 'using System.Diagnostics; public class X { public static void R() { Process.Start(\"terraform\", \"destroy -auto-approve\"); } }'; [X]::R()", false],
+  ["(New-Object -ComObject Shell.Application).ShellExecute('terraform','destroy -auto-approve')", false],
+  ['Add-Type -AssemblyName System.Web; terraform apply tfplan', true],
+  // TG-R2-20: cmd's for-loop variable and a batch argument where the subcommand stands.
+  ['cmd /c "for %i in (destroy) do @echo yes| terraform %i"', false],
+  ['cmd /c "for %i in (apply) do terraform %i"', false],
+  ['cmd /c "for %%i in (destroy) do terraform %%i -auto-approve"', false],
+  ['cmd /c "for %i in (a b) do terraform -chdir=%i plan"', true],
+  ['cmd /c "terraform plan -out=tfplan"', true],
 ]
+
+// Round 2: the new patterns stay linear on 64 KB inputs built to make them backtrack.
+for (const big of [
+  `GH_PAGER='terraform destroy' ${'a_'.repeat(30_000)}x`,
+  `yes | ${'$x '.repeat(20_000)}terraform destroy`,
+  `python -c "${'\\1'.repeat(30_000)} terraform destroy"`,
+  `python -c "terraform_1${'.1'.repeat(30_000)}- destroy"`,
+  `awk '${'system( '.repeat(8_000)}' terraform destroy`,
+  `echo | sed '${'-e'.repeat(30_000)}e terraform destroy'`,
+  `printf x > e; ${'TF_CLI_ARGS'.repeat(5_000)} terraform destroy`,
+  `terraform ${'%a'.repeat(30_000)} destroy`,
+]) {
+  test(`round 2: a 64 KB command is judged in under a second: ${big.slice(0, 40)}`, async ($, on) => {
+    on('env.get', () => ({ value: undefined }))
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const began = Date.now()
+    const ran = await $.tool.call({ tool: 'Bash', command: big })
+
+    expect(Date.now() - began).toBeLessThan(1_000)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
