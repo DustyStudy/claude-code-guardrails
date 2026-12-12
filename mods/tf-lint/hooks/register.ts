@@ -33,12 +33,16 @@ const TOKENS = new RegExp(
     String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}`,
     String.raw`\bgithub_pat_[A-Za-z0-9_]{60,}`,
     String.raw`\bglpat-[A-Za-z0-9_-]{20,}`,
+    // GitLab's runner, deploy, trigger, CI build, OAuth, feed, incoming mail and agent tokens.
+    String.raw`\bgl(?:rt|dt|ptt|cbt|oas|ft|imt|agent)-[A-Za-z0-9_-]{20,}`,
     String.raw`\bnpm_[A-Za-z0-9]{36}\b`,
     // A Slack bot, user or legacy token leads with a digit, so a placeholder made of words passes; a workspace or refresh
     // token may not, so those two are read as before.
     String.raw`\bxox[bps]-\d[A-Za-z0-9-]{9,}`,
     String.raw`\bxox[ar]-[A-Za-z0-9-]{10,}`,
     String.raw`\bxapp-\d-[A-Za-z0-9-]{10,}`,
+    // A Slack rotating refresh token.
+    String.raw`\bxoxe-\d-[A-Za-z0-9-]{10,}`,
     String.raw`hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{20,}`,
     // Anthropic and OpenAI: sk-ant-..., sk-proj-..., and the older bare sk- with one long run (a CSS class sk-fade-in-... has none).
     String.raw`\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`,
@@ -57,6 +61,15 @@ const AWS_KEY = 'an AWS access key'
 const API_TOKEN = 'a private key or API token'
 const secretIn = (text: string) =>
   KEY_ID.test(text) || SECRET.test(text) ? AWS_KEY : hasToken(text) ? API_TOKEN : undefined
+// The escapes a shell ($'..', printf, echo -e), PowerShell, JSON, HCL, YAML or a URL turns into one character: \xHH, \uHHHH,
+// \NNN and \0NNN (octal), `u{H..} and %HH. A code point out of range stays as written.
+const ESCAPE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\0?([0-7]{3})|\x60u\{([0-9A-Fa-f]{1,6})\}|%([0-9A-Fa-f]{2})/g
+const decodeEscapes = (text: string) =>
+  text.replace(ESCAPE, (all: string, x?: string, u?: string, octal?: string, braced?: string, percent?: string) => {
+    const code = octal === undefined ? parseInt(x ?? u ?? braced ?? percent ?? '', 16) : parseInt(octal, 8)
+
+    return code > 0x10ffff ? all : String.fromCodePoint(code)
+  })
 
 // A secret an Edit completes with the file around it: a key whose name the file already holds and whose value the Edit fills
 // in (aws_secret_access_key = CHANGEME). Only a match that reaches into a replaced span counts, so a file that already holds
@@ -107,6 +120,24 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
     }
   }
 
+  // A secret key's value in its own field (a Kubernetes or ECS env's value:) filled in beside a name the file holds: each word
+  // that reaches into a replaced span is read as a written text's is.
+  if (SECRET_NAMED.test(text)) {
+    let i = 0
+
+    for (const word of text.matchAll(/[^\s"'`=,;()<>]+/g)) {
+      const start = word.index ?? 0
+
+      while (i < spans.length && (spans[i + 1] ?? 0) < start) {
+        i += 2
+      }
+
+      if (i < spans.length && (spans[i] ?? 0) <= start + word[0].length && bareSecret(word[0])) {
+        return AWS_KEY
+      }
+    }
+  }
+
   return undefined
 }
 
@@ -118,7 +149,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
 // run, or that ends in / (a folder): a 40-character word given alone, x/<value> (the shell can strip the x/), a sed s|x|value| or a value with escaped \/ is
 // still read as a key. Words split at spaces, quotes and = , ; ( ) < >.
 // shortcut: a path whose suffix is stripped later (${v%.t}, cut) still passes; upgrade to shell.ts to follow the value.
-const SECRET_NAMED = /secret[_.-]?access[_.-]?key|(?<![A-Za-z0-9])aws[_.-]?secret(?![A-Za-z0-9])|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
+const SECRET_NAMED = /secret[_.-]?(?:access[_.-]?)?key|(?<![A-Za-z0-9])aws[_.-]?secret(?![A-Za-z0-9])|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
 const SECRET_BODY = String.raw`(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}`
 const BARE_SECRET = new RegExp(String.raw`(?<![A-Za-z0-9+])${SECRET_BODY}(?![A-Za-z0-9+])`, 'g')
 const KEY_CHAR = /[A-Za-z0-9/+]/
@@ -172,9 +203,10 @@ const bareSecret = (command: string) =>
 
     return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
   })
-// A value after : or = that may be base64 (a Kubernetes Secret's data:), decoded and read again.
+// A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
+// base64decode() argument, a bare tool field), decoded and read again.
 // shortcut: only the first 4000 characters of a run are decoded; a longer encoded file passes.
-const BASE64_VALUE = /[:=]\s*["']?([A-Za-z0-9+/]{24,4000}={0,2})/g
+const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,4000}={0,2})/g
 const decodedSecret = (text: string) => {
   for (const [, value = ''] of text.matchAll(BASE64_VALUE)) {
     let decoded: string
@@ -195,9 +227,10 @@ const decodedSecret = (text: string) => {
   return undefined
 }
 // Text written to a file or sent to a tool: a secret key whose value sits apart from its name (a Kubernetes env's name: and
-// value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, and a base64 value is decoded.
+// value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, a base64 value is decoded, and so is each escape of the
+// file's or the URL's format (A, \x41, %41).
 const secretInText = (text: string) =>
-  secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text))
+  secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text) ?? secretIn(decodeEscapes(text)))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
@@ -215,13 +248,17 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // Tools that neither write nor send their text: a search for a leaked key (Grep) passes. Edit, Write and NotebookEdit have
 // their own check, which lets an Edit remove a key.
 const LOCAL_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'TodoWrite', 'AskUserQuestion', 'ExitPlanMode']
+// tee.exe is tee on Windows. npm takes c and conf for config, and options before set. A PowerShell command starts after |, ;,
+// &, (, {, =, a line break or lone CR, or the dot that invokes it (. ac f x). epcsv is Export-Csv's alias. cp -t DIR /dev/stdin
+// copies stdin into DIR (up to 8 words before it, so a run of cp words stays linear).
 const WRITES =
-  />>?(?!&[\d-])|(?<![\w.-])tee(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml))\b|(?:^|[|;&({\n=])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\bconfig(?:ure)?\s+set\b|\b(?:npm|pnpm)\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n=])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:-\S+\s+)*["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
+  />>?(?!&[\d-])|(?<![\w.-])tee(?:\.exe)?(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml)|epcsv)\b|(?:^|[|;&({\n\r=.])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\b(?:config(?:ure)?|p?npm\s+(?:c|conf))\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*set\b|\bp?npm\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n\r=.])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:[^\s;|&]+\s+){0,8}?["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
 // sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push. Each
 // is two words anywhere in the command, read apart. (gh is in WRITES: its api, gist, release and comment forms post at once.)
+// GNU sed takes any prefix of --in-place (--i, --in, --in-pl=.bak).
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [
-  [/\b(?:g?sed|perl)\b/i, /\s-[a-z0-9]*i|--in-place/i],
+  [/\b(?:g?sed|perl)\b/i, /\s-[a-z0-9]*i|--i(?:n(?:-(?:p(?:l(?:a(?:ce?)?)?)?)?)?)?(?![\w-])/i],
   [/\bgit\b/i, /\b(?:config|commit|tag)\b/i],
 ] as const
 // A Terraform file a shell command names: a whole word (after a space, quote, = or shell operator) ending .tf, .tofu, .hcl or
@@ -235,8 +272,12 @@ const TF_TARGET = new RegExp(String.raw`(?:(?<!-)>>?|\bof=)\s*["']?${TF_FILE.sou
 const WRITER_HEAD = /^\s*(?:sudo(?:\s+-\S+)*\s+)?(?:tee|Set-Content|Add-Content|Out-File|New-Item|sc|ac|ni)\s|::(?:Write|Append)All\w*\s*\(/i
 const writesTerraform = (command: string) =>
   TF_TARGET.test(command) || command.split(/[|;&\n]/).some(part => WRITER_HEAD.test(part) && TF_NAME.test(part))
+// The shell or PowerShell drops quotes and a \ or ` before a letter before it runs a word, so t''ee, sed "-i", aws configure
+// 'set', [IO.File]::'WriteAllText' and Set-`Content are read without them too.
 const writes = (command: string) =>
-  WRITES.test(command) || WRITE_PAIRS.some(([tool, flag]) => tool.test(command) && flag.test(command))
+  [command, command.replace(/\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])|["']/g, '')].some(
+    text => WRITES.test(text) || WRITE_PAIRS.some(([tool, flag]) => tool.test(text) && flag.test(text)),
+  )
 const WORLD = /0\.0\.0\.0\/0|::\/0/
 const MANAGEMENT_PORTS = [22, 3389]
 
@@ -306,17 +347,42 @@ const bodiesOf = (text: string, header: RegExp) => blocksOf(text, header).map(({
 const eachString = (text: string, to: (quoted: string) => string) =>
   text.replace(/"(?:\\.|[^"\\])*("?)/g, (quoted: string, end: string) => (end === '' ? quoted : to(quoted)))
 
+// Each HCL heredoc body (<<TAG or <<-TAG ending a line after =, (, [ or ,) as spaces, so a description that reads like a
+// setting is not one; offsets and line breaks hold. A shell heredoc (cat > f <<'EOF') is not one. One never closed runs to the end.
+const blankHeredocs = (text: string) => {
+  let tag: string | undefined
+
+  return text
+    .split('\n')
+    .map(line => {
+      if (tag === undefined) {
+        tag = /[=(,[]\s*<<-?([A-Za-z_]\w*)\s*$/.exec(line)?.[1]
+
+        return line
+      }
+
+      if (line.trim() === tag) {
+        tag = undefined
+
+        return line
+      }
+
+      return ' '.repeat(line.length)
+    })
+    .join('\n')
+}
+
 // The text without each span from a match of open to the next close; a span never closed stays. Linear, where a regex
-// from open to close starts over at every open.
-const cut = (text: string, open: RegExp, close: string) => {
+// from open to close starts over at every open. Both are found in `search`, a copy of the same length (strings blanked).
+const cut = (text: string, open: RegExp, close: string, search = text) => {
   let out = ''
   let from = 0
 
   for (;;) {
     open.lastIndex = from
 
-    const match = open.exec(text)
-    const end = match === null ? -1 : text.indexOf(close, match.index + match[0].length)
+    const match = open.exec(search)
+    const end = match === null ? -1 : search.indexOf(close, match.index + match[0].length)
 
     if (match === null || end === -1) {
       return out + text.slice(from)
@@ -335,6 +401,7 @@ const NO_FIPS_BACKEND = 'configures a GovCloud S3 backend without use_fips_endpo
 const notSensitive = (kind: string, name: string) => `declares ${kind} "${name}" without sensitive = true`
 const literalDefault = (name: string) =>
   `gives variable "${name}" a literal default; pass it in from a secret store or TF_VAR_${name}`
+const WILD_PRINCIPAL = 'grants a policy to Principal "*" with no condition; name the principals or add a Condition (aws:PrincipalOrgID, aws:SourceArn)'
 const openPorts = (open: number[]) => `opens port ${open.join(' and ')} to 0.0.0.0/0; restrict the source CIDR`
 
 // The NIST rules for KMS keys, GovCloud providers and secret variables and outputs, read from whole blocks. Each takes the
@@ -369,7 +436,10 @@ const kmsFindings = (text: string): string[] => {
   return found
 }
 
-const noFips = (body: string) => /\bregion\s*=\s*"us-gov-/.test(body) && !/\buse_fips_endpoint\s*=\s*(?:true\b|"true")/.test(body)
+// A string that says use_fips_endpoint = true is not the setting.
+const noFips = (body: string) =>
+  /\bregion\s*=\s*"us-gov-/.test(body) &&
+  !/\buse_fips_endpoint\s*=\s*(?:true\b|"true")/.test(eachString(body, quoted => (quoted === '"true"' ? quoted : '""')))
 // An S3 backend in GovCloud sends state to S3, STS and DynamoDB, so it needs FIPS endpoints too; so does a terraform_remote_state
 // read from one (its settings sit in its config map).
 // shortcut: a partial backend config (backend.hcl, *.tfbackend for -backend-config) is not read; use_fips_endpoint may sit in
@@ -433,15 +503,15 @@ const oidcFindings = (text: string, isGithub: boolean): string[] => {
   if (!isGithub) {
     // A * before the sub's last : (system:serviceaccount:*:*) lets any namespace or workload in, as a bare * does.
     return [
-      ...(/:sub"/.test(text) && !subs.some(sub => /^\*$|\*[^:]*:/.test(sub))
+      ...(/:sub"/.test(text) && !subs.some(sub => /^[*?]+$|[*?][^:]*:/.test(sub))
         ? []
         : ['trusts an OIDC provider without a :sub condition, so any identity it issues can assume the role; pin :sub to the workload']),
       ...(hasAud ? [] : ['trusts an OIDC provider without a :aud condition; require the audience the role expects']),
     ]
   }
 
-  // *, repo:*, repo:org/* and repo:org/prefix-*: a star before the repo's own qualifier lets other repositories in.
-  const wild = subs.filter(sub => /^\*$|^repo:[^:]*\*/.test(sub))
+  // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in.
+  const wild = subs.filter(sub => /^[*?]+$|^repo:[^:]*[*?]/.test(sub))
 
   if (!/:sub"/.test(text)) {
     found.push('trusts GitHub Actions OIDC without a :sub condition, so any repository can assume it; pin it to repo:<org>/<repo>:...')
@@ -476,21 +546,42 @@ const ACTION_VALUES = /\bactions?\\?"?\s*[=:]\s*(\[[^\]{}]{0,400}|\\?"[^"\\\n]{0
 
 // A workflow that hands the job a stored key; full-line comments are skipped. A key next to role-to-assume is still a static key,
 // while one from an earlier step's, job's or env output is a temporary credential.
+// A ${{ }} expression that reads a stored secret anywhere in it (env.X || secrets.Y, (secrets.Y), format('{0}', secrets.Y)),
+// and one that reads only an earlier step's, job's or env output.
+const FROM_SECRETS = String.raw`["']?\$\{\{(?:(?!\}\})[^\n]){0,300}?\bsecrets\s*[.[]`
+const FROM_OUTPUT = String.raw`["']?\$\{\{\s*(?:steps|needs|env)\.(?:(?!\}\}|secrets)[^\n])*\}\}`
+const STATIC_AWS = 'passes a static AWS key to the job; use aws-actions/configure-aws-credentials with role-to-assume and permissions: id-token: write'
+const STATIC_CLOUD =
+  'passes a static Azure or Google credential to the job; use workload identity federation (id-token: write, with azure/login client-id, tenant-id and subscription-id, or google-github-actions/auth with workload_identity_provider)'
+// An action's input names are read in any case (the runner upper-cases them); env names are case-sensitive.
 const WORKFLOW_RULES = [
   [
-    // The env name set in env: (the value may sit under a block scalar, >- or |) or in a run: step (export NAME=, NAME= into
-    // $GITHUB_ENV), and aws configure set with a stored key. An output a workflow or action declares under the input's name
-    // (the bare key, then value: from anything but secrets) is not a key handed to the job.
-    /\baws-(?:access-key-id|secret-access-key)["']?\s*:(?!\s*["']?\$\{\{\s*(?:steps|needs|env)\.)(?![^\S\n]*\n(?:\s+description\s*:[^\n]*\n)?\s+value\s*:(?!\s*["']?\$\{\{\s*secrets[.[]))|\bAWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)["']?\s*[:=]\s*(?:[>|][-+\d]*\s*)?["']?\$\{\{\s*secrets[.[]|\bconfigure\s+set\s+(?:[\w.-]+\.)?aws_(?:access_key_id|secret_access_key)\s+["']?\$\{\{\s*secrets[.[]/,
-    'passes a static AWS key to the job; use aws-actions/configure-aws-credentials with role-to-assume and permissions: id-token: write',
+    // An output a workflow or action declares under the input's name (the bare key, then value: from anything but secrets) is
+    // not a key handed to the job.
+    new RegExp(
+      String.raw`\baws-(?:access-key-id|secret-access-key)["']?\s*:(?!\s*${FROM_OUTPUT})(?![^\S\n]*\n(?:\s+description\s*:[^\n]*\n)?\s+value\s*:(?!\s*${FROM_SECRETS}))`,
+      'i',
+    ),
+    STATIC_AWS,
   ],
   [
-    // The env names (the Terraform azurerm and google providers' too), google-github-actions/auth's credentials_json and
+    // The env name set in env: (the value may sit under a block scalar, >- or |) or in a run: step (export NAME=, NAME= into
+    // $GITHUB_ENV), and aws configure set with a stored key.
+    new RegExp(
+      String.raw`\bAWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)["']?\s*[:=]\s*(?:[>|][-+\d]*\s*)?${FROM_SECRETS}|\bconfigure\s+set\s+(?:[\w.-]+\.)?aws_(?:access_key_id|secret_access_key)\s+${FROM_SECRETS}`,
+    ),
+    STATIC_AWS,
+  ],
+  [
+    // The env names (the Terraform azurerm and google providers' too), then google-github-actions/auth's credentials_json and
     // azure/login's creds, each only when it comes from secrets. The key may be quoted, and the value may sit under a block
     // scalar (>- or |).
-    /(?<![\w-])(?:AZURE_CLIENT_SECRET|ARM_CLIENT_SECRET|ARM_CLIENT_CERTIFICATE_PASSWORD|GOOGLE_CREDENTIALS|GOOGLE_APPLICATION_CREDENTIALS_JSON|GOOGLE_CLOUD_KEYFILE_JSON|credentials_json|creds)["']?\s*:\s*(?:[>|][-+]?\s*)?["']?\$\{\{\s*secrets[.[]/,
-    'passes a static Azure or Google credential to the job; use workload identity federation (id-token: write, with azure/login client-id, tenant-id and subscription-id, or google-github-actions/auth with workload_identity_provider)',
+    new RegExp(
+      String.raw`(?<![\w-])(?:AZURE_CLIENT_SECRET|ARM_CLIENT_SECRET|ARM_CLIENT_CERTIFICATE_PASSWORD|GOOGLE_CREDENTIALS|GOOGLE_APPLICATION_CREDENTIALS_JSON|GOOGLE_CLOUD_KEYFILE_JSON)["']?\s*:\s*(?:[>|][-+]?\s*)?${FROM_SECRETS}`,
+    ),
+    STATIC_CLOUD,
   ],
+  [new RegExp(String.raw`(?<![\w-])(?:credentials_json|creds)["']?\s*:\s*(?:[>|][-+]?\s*)?${FROM_SECRETS}`, 'i'), STATIC_CLOUD],
 ] as const
 
 // Each line without its comment: a mark at the line's start or after a space, and not inside a string ("DB #1" is a value).
@@ -518,9 +609,27 @@ const resourceFindings = (text: string): string[] =>
     new RegExp(`\\bresource\\s+"?${type}\\b|"${type}"\\s*:\\s*[\\[{]`).test(text) ? [finding] : [],
   )
 
+// Only StringEquals and StringLike (IgnoreCase, IfExists, ForAllValues: and ForAnyValue:) pin a :sub or :aud; under any other
+// operator (StringNotLike, Null) its key is renamed, so the trust is read as if it were not there. An operator map holds no
+// braces, so each read is bounded.
+const PINNING = /^(?:For(?:AllValues|AnyValue):)?String(?:Equals|Like)(?:IgnoreCase)?(?:IfExists)?$/
+const OPERATOR = /^(?:For(?:AllValues|AnyValue):)?(?:String|Arn|Numeric|Date|Bool|Null|Binary|IpAddress|NotIpAddress)/
+const unpin = (block: string) => block.replace(/:(sub|aud)"/g, ':not-$1"')
+const unpinned = (text: string) =>
+  text
+    .replace(/(?<![\w:])((?:For(?:AllValues|AnyValue):)?[A-Z]\w*)"?\s*[=:]\s*\{[^{}]{0,2000}\}/g, (block: string, operator: string) =>
+      OPERATOR.test(operator) && !PINNING.test(operator) ? unpin(block) : block,
+    )
+    .replace(/\bcondition\s*\{[^{}]{0,2000}\}/g, block => {
+      const operator = /\btest\s*=\s*"([^"]*)"/.exec(block)?.[1]
+
+      return operator !== undefined && !PINNING.test(operator) ? unpin(block) : block
+    })
+
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
 // A trust may name the provider only by reference (aws_iam_openid_connect_provider.github.arn).
-const trustFindings = (text: string): string[] => {
+const trustFindings = (source: string): string[] => {
+  const text = unpinned(source)
   // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
   const isGithub =
     /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
@@ -594,10 +703,17 @@ const principalFindings = (source: string): string[] => {
     return statement === undefined ? conditions.length === 0 : !hasCondition(statement)
   })
 
-  return bare
-    ? ['grants a policy to Principal "*" with no condition; name the principals or add a Condition (aws:PrincipalOrgID, aws:SourceArn)']
-    : []
+  return bare ? [WILD_PRINCIPAL] : []
 }
+
+// A Lambda permission to principal "*" writes a resource-policy statement for everyone; source_arn, source_account and
+// principal_org_id are its conditions.
+const lambdaFindings = (text: string): string[] =>
+  bodiesOf(text, /resource\s+"?aws_lambda_permission"?\s+"?[\w-]*"?/).some(
+    body => /\bprincipal\s*=\s*"\*"/.test(body) && !/\b(?:source_arn|source_account|principal_org_id)\s*=/.test(body),
+  )
+    ? [WILD_PRINCIPAL]
+    : []
 
 const policyFindings = (text: string): string[] => {
   const found: string[] = []
@@ -688,10 +804,10 @@ const portFindings = (text: string): string[] => {
     // aws_vpc_security_group_ingress_rule "egress_proxy" is an ingress rule.
     const kind = /^\s*(?:(?:resource|data|dynamic)\s+)?"?([\w-]+)/.exec(head)?.[1] ?? list
     // A network ACL rule says egress = true, and one that denies closes the port; in a description those words are text.
-    const values = eachString(body, quoted => (quoted === '"deny"' ? quoted : '""'))
+    const values = eachString(body, quoted => (quoted === '"deny"' || quoted === '"egress"' ? quoted : '""'))
     const isExempt =
       /egress/.test(kind) ||
-      /type\s*=\s*"egress"/.test(body) ||
+      /type\s*=\s*"egress"/.test(values) ||
       /(?<![\w-])egress\s*=\s*true\b/.test(values) ||
       /(?<![\w-])(?:rule_)?action\s*=\s*"deny"/.test(values)
     const from = port(body, 'from_port')
@@ -813,9 +929,12 @@ const jsonFindings = (source: string): string[] => {
 // shortcut: reads only the text being written, block by block (after an Edit, the whole file too); a rule built from
 // variables is missed, upgrade to checkov on the file if that matters.
 const findings = (source: string): string[] => {
-  // A block comment, only when it starts its line: "bucket/*" and "cron(0 */2 * * ? *)" in strings are not one.
-  const text = cut(uncomment(cut(source, /^[^\S\n]*\/\*/gm, '*/'), HCL_COMMENT), /\$\{/g, '}')
-  const bare = eachString(text, quoted => quoted.replace(/[{}]/g, ''))
+  // A block comment, only when it starts its line and outside strings and heredocs: "bucket/*", "cron(0 */2 * * ? *)" and a
+  // heredoc line starting /* are not one. $${ is HCL's escape for a literal ${, not an interpolation.
+  const masked = eachString(blankHeredocs(source), quoted => ' '.repeat(quoted.length))
+  const text = cut(uncomment(cut(source, /^[^\S\n]*\/\*/gm, '*/', masked), HCL_COMMENT), /(?<!\$)\$\{/g, '}')
+  // The block rules read settings, so a heredoc body is not read as one.
+  const bare = eachString(blankHeredocs(text), quoted => quoted.replace(/[{}]/g, ''))
   const found: string[] = []
   let hasFailed = false
 
@@ -827,6 +946,7 @@ const findings = (source: string): string[] => {
     () => resourceFindings(text),
     () => trustFindings(text),
     () => principalFindings(text),
+    () => lambdaFindings(text),
     () => policyFindings(text),
     () => storageFindings(text),
     () => portFindings(bare),
@@ -863,6 +983,37 @@ const lint = (file: string, texts: string[]): string[] => {
   } catch {
     return [UNREAD]
   }
+}
+
+// A secret in a tool's arguments that it sends off the machine. JSON escapes a nested string's quotes, which hides
+// secret_key = "..." from SECRET, so each string is read on its own too, and one that is itself JSON (a body built with
+// JSON.stringify, to five levels) is decoded and read the same way.
+const sentSecret = (value: unknown) => {
+  const leaves: string[] = []
+  const collect = (one: unknown, depth: number): void => {
+    if (typeof one === 'string') {
+      leaves.push(one)
+
+      if (depth < 5 && /^\s*[[{"]/.test(one)) {
+        let inner: unknown
+
+        try {
+          inner = JSON.parse(one)
+        } catch {
+          return
+        }
+
+        leaves.push(JSON.stringify(inner))
+        collect(inner, depth + 1)
+      }
+    } else if (typeof one === 'object' && one !== null) {
+      Object.values(one).forEach(inner => collect(inner, depth))
+    }
+  }
+
+  collect(value, 0)
+
+  return [secretIn(JSON.stringify(value) ?? ''), ...leaves.map(secretInText)].find(found => found !== undefined)
 }
 
 export const register: Register = on => {
@@ -940,14 +1091,25 @@ export const register: Register = on => {
     const { tool, ...args } = e as unknown as { tool: string; [key: string]: unknown }
 
     if (SHELL_TOOLS.includes(tool)) {
+      // Monitor may open a WebSocket instead: its url and protocols go to a remote host, so they are read as a sent text is.
+      const sent = tool === 'Monitor' && args.ws !== undefined ? sentSecret(args.ws) : undefined
+
+      if (sent !== undefined) {
+        return { deny: `${$.plugin.name}: this would send ${sent} to ${tool}. Reference a secret store or the environment.` }
+      }
+
       const command = String(args.command ?? '')
       const isWrite = writes(command)
       // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
       const plain = command.replace(/\\(?=\/)/g, '')
       // The shell drops a \ (and a line continuation) and PowerShell a ` before a letter or digit, so AKIA\ABCD... writes a whole key.
       const unescaped = command.replace(/\\\r?\n|\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])/g, '')
+      // $'\x41', printf, echo -e and PowerShell's `u{41} write the character an escape names.
       const secret = isWrite
-        ? secretIn(plain) ?? secretIn(unescaped) ?? (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
+        ? secretIn(plain) ??
+          secretIn(unescaped) ??
+          secretIn(decodeEscapes(command)) ??
+          (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
         : undefined
 
       if (secret !== undefined) {
@@ -1007,34 +1169,7 @@ export const register: Register = on => {
       return next(e)
     }
 
-    // JSON escapes a nested string's quotes, which hides secret_key = "..." from SECRET, so each string is read on its own too,
-    // and one that is itself JSON (a body built with JSON.stringify, to five levels) is decoded and read the same way.
-    const leaves: string[] = []
-    const collect = (value: unknown, depth: number): void => {
-      if (typeof value === 'string') {
-        leaves.push(value)
-
-        if (depth < 5 && /^\s*[[{"]/.test(value)) {
-          let inner: unknown
-
-          try {
-            inner = JSON.parse(value)
-          } catch {
-            return
-          }
-
-          leaves.push(JSON.stringify(inner))
-          collect(inner, depth + 1)
-        }
-      } else if (typeof value === 'object' && value !== null) {
-        Object.values(value).forEach(inner => collect(inner, depth))
-      }
-    }
-
-    collect(args, 0)
-
-    const json = JSON.stringify(args)
-    const secret = [secretIn(json), ...leaves.map(secretInText)].find(found => found !== undefined)
+    const secret = sentSecret(args)
 
     return secret === undefined
       ? next(e)
