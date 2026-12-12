@@ -1101,13 +1101,6 @@ export const register: Register = on => {
     const { tool, ...args } = e as unknown as { tool: string; [key: string]: unknown }
 
     if (SHELL_TOOLS.includes(tool)) {
-      // Monitor may open a WebSocket instead: its url and protocols go to a remote host, so they are read as a sent text is.
-      const sent = tool === 'Monitor' && args.ws !== undefined ? sentSecret(args.ws) : undefined
-
-      if (sent !== undefined) {
-        return { deny: `${$.plugin.name}: this would send ${sent} to ${tool}. Reference a secret store or the environment.` }
-      }
-
       const command = String(args.command ?? '')
       const isWrite = writes(command)
       // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
@@ -1119,11 +1112,21 @@ export const register: Register = on => {
         ? secretIn(plain) ??
           secretIn(unescaped) ??
           secretIn(decodeEscapes(command)) ??
-          (SECRET_NAMED.test(command) && bareSecret(command) ? AWS_KEY : undefined)
+          // Write's own check too, so a base64 key echoed into a file is read as Write reads it.
+          secretInText(command)
         : undefined
 
       if (secret !== undefined) {
         return { deny: `${$.plugin.name}: this command would write ${secret} into a file. Reference a secret store or the environment.` }
+      }
+
+      // Monitor may open a WebSocket instead: its url and protocols go to a remote host, so they are read as a sent text is.
+      // A workspace shell runs remotely, so its whole call is sent and is read as any MCP tool's is.
+      const sent =
+        tool === 'mcp__workspace__bash' ? sentSecret(args) : tool === 'Monitor' && args.ws !== undefined ? sentSecret(args.ws) : undefined
+
+      if (sent !== undefined) {
+        return { deny: `${$.plugin.name}: this would send ${sent} to ${tool}. Reference a secret store or the environment.` }
       }
 
       // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a

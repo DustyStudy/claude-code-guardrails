@@ -18,6 +18,10 @@ const DENIED: readonly string[] = [
   `a() { ${P} "$@"; }\nb() { a "$@"; }\nb ${V} ${F}`,
   `a() { ${P} "$@"; }; b() { a "$@"; }; c() { b "$@"; }; c ${V} ${F}`,
   `tf() { : '}'; ${P} "$@"; }\ntf ${V} ${F}`,
+  // R3: a chain longer than a few calls, and two functions that call each other.
+  `a() { b "$@"; }; b() { c "$@"; }; c() { d "$@"; }; d() { e "$@"; }; e() { ${P} "$@"; }; a ${V} ${F}`,
+  `a() { b "$@"; }; b() { a "$@"; ${P} "$@"; }; a ${V} ${F}`,
+  `${P}() { command ${P} "$@"; }; ${P} ${V} ${F}`,
   // R2-P1: a substitution glued into the program word.
   `${HEAD}$(echo ${TAIL}) ${V} ${F}`,
   `${HEAD}\`echo ${TAIL}\` ${V} ${F}`,
@@ -109,6 +113,7 @@ const ALLOWED: readonly string[] = [
   'f() { echo "it\'s"; }; f',
   'deploy() {\n  # don\'t forget\n  echo "$@"\n}\ndeploy hi',
   "alias ls='ls -G'; ls",
+  'a() { b "$@"; }; b() { c "$@"; }; c() { d "$@"; }; d() { e "$@"; }; e() { echo "$@"; }; a hi',
   'echo $(date +%F)-backup',
   'cp notes.txt notes-$(date +%F).txt',
   'out=build-$(date +%s).log; echo $out',

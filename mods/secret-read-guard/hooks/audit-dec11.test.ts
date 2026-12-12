@@ -183,6 +183,9 @@ const LISTED: Record<string, string[]> = {
   'c:/repos/app': ['.env', 'README.md', 'main.tf', 'prod.tfvars', 'notes.txt', 'docs', 'deploy'],
   'c:/repos/app/docs': ['README.md', 'intro.md'],
   'c:/repos/app/web': ['.env', 'index.html'],
+  // Names in another case than the filters below: a case-sensitive filter matches the real spelling.
+  'c:/repos/app/certs': ['notes.DEMO.pem', 'README.md'],
+  'c:/repos/app/upper': ['.ENV', 'README.md'],
 }
 const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   // SRG-16: a folder archived.
@@ -643,6 +646,28 @@ const ON_DISK2: readonly (readonly [readonly string[], string, boolean])[] = [
   [B, "tar -cf - --exclude=.env --exclude='*.tfvars' . | base64", true],
   [B, 'aws s3 sync . s3://b --exclude .env --exclude "*.tfvars"', true],
   [P, 'gci -r -Include *.TS | sls TODO', true],
+  // R2 follow-up: a case-sensitive filter is matched against the name as listed, not its lower-case copy.
+  [B, "tar -cf bundle.tar --exclude='*.DEMO.*' certs", true],
+  [B, "tar -cf bundle.tar --exclude='*.demo.*' certs", false],
+  [B, 'tar -cf - --exclude=.env upper | base64', false],
+  [B, 'zip -r - upper -x .env', false],
+  [B, 'grep -r --exclude=.env TODO upper', false],
+  [B, "rg -uu -g '!.env' TODO upper", false],
+  [B, 'aws s3 sync upper s3://b --exclude .env', false],
+  [B, 'aws s3 sync upper s3://b --exclude .ENV', true],
+  [P, 'gci -r upper -Exclude .X?V | sls TODO', false],
+  // R2 follow-up: a saved-plan name is the archive's, not a member's.
+  [BP, 'unzip -p docs.zip plan', true],
+  [BP, 'unzip -p plan.out', false],
+  [BP, 'unzip -p plan README.md', false],
+  [BP, 'unzip -d out -p plan', false],
+  [BP, 'unzip -p docs.zip tfstate', false],
+  // R2 follow-up: -u stages tracked files only.
+  [BP, 'git add -f -u', true],
+  [BP, 'git add --force --update', true],
+  [BP, 'git add -fu', true],
+  [BP, 'git add -f -u .', false],
+  [BP, 'git add -f -u -A', false],
   // SRG2-26: ag with ignores off.
   [BP, 'ag -u TODO', false],
   [BP, 'ag -u TODO docs', true],

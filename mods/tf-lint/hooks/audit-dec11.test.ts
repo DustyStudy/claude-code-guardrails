@@ -49,10 +49,16 @@ const SHELL: readonly (readonly [string, string, boolean])[] = [
   ['gsed printing lines that hold a key', `gsed -n "/${KEY}/p" access.log`, false],
   // TFL-R1-07: the shell form was already denied; kept beside the Write form.
   ['a suffixed secret name in a shell write', `echo AWS_SECRET_ACCESS_${'KEY'}_PROD=${K} >> .env`, true],
+  // Codex r2: a base64 key written from a shell gets the check Write gives it.
+  ['a base64-encoded key echoed into a file', `echo ${B64_KEY} > sample.txt`, true],
+  ['an ordinary base64 value echoed into a file', `echo ${btoa('hello world, just a sample')} > sample.txt`, false],
 ]
 
-for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']) {
-  for (const [name, command, isDenied] of SHELL) {
+for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']) {
+  for (const [name, command, isWriteDenied] of SHELL) {
+    // The workspace shell sends its command off the machine, so a key in it is denied though nothing is written.
+    const isDenied = isWriteDenied || (tool === 'mcp__workspace__bash' && command.includes(KEY))
+
     test(`${tool}: ${name} ${isDenied ? 'is denied' : 'runs'}`, async ($, on) => {
       let hasRun = false
 
@@ -70,7 +76,11 @@ for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_term
       expect(hasRun).toBe(!isDenied)
 
       if (isDenied) {
-        expect(ran.deny).toMatch(/tf-lint: this command would write (an AWS access key|a private key or API token) into a file/)
+        expect(ran.deny).toMatch(
+          isWriteDenied
+            ? /tf-lint: this command would write (an AWS access key|a private key or API token) into a file/
+            : /tf-lint: this would send .* to mcp__workspace__bash/,
+        )
       }
     })
   }
@@ -95,6 +105,10 @@ const CALLS: readonly (readonly [string, Record<string, unknown> & { tool: strin
   ['a WebFetch of an ordinary URL', { tool: 'WebFetch', url: 'https://docs.aws.amazon.com/iam/', prompt: 'summarise' }, false],
   ['a Projects file with ordinary notes', { tool: 'Projects', method: 'project_write', path: 'notes.md', content: 'aws_secret_access_key comes from the vault' }, false],
   ['a durable CronCreate prompt with ordinary text', { tool: 'CronCreate', cron: '0 9 * * 1', prompt: 'check the build', durable: true }, false],
+  // Codex r2: a remote workspace shell is sent its command, so a key in it is denied with no file write too, as before it
+  // was read as a shell tool.
+  ['a workspace bash echoing a key', { tool: 'mcp__workspace__bash', command: `echo ${KEY}` }, true],
+  ['a workspace bash echoing ordinary text', { tool: 'mcp__workspace__bash', command: 'echo hello' }, false],
 ]
 
 for (const [name, call, isDenied] of CALLS) {

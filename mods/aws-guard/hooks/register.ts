@@ -863,10 +863,27 @@ const carries = (command: string) =>
 const GIT = /^(.*[\\/])?git(\.exe)?$/i
 // What git runs: a config value or option (-c alias.x='!aws ...', -c core.editor=..., --exec, -x), and the command lines of git config,
 // submodule foreach and bisect run. A commit message (-m "aws iam delete-role") is none of them.
-const gitCode = (args: readonly string[]): string[] =>
-  args.some(word => /^(config|submodule|bisect)$/.test(word))
-    ? [args.join(' ')]
-    : args.filter((word, i) => /^(-c|--exec|-x|--extcmd)$/.test(args[i - 1] ?? '') || /^(-c.|--exec=|--extcmd=)/.test(word))
+// The subcommand is the first word past git's own options (-C dir, -c x=y take the next word); a word the shell fills in may be any.
+// Past -- the words are paths, not code (git grep -e 'aws ...' -- config).
+const GIT_VALUED = /^(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source)$/
+const gitCode = (args: readonly string[]): string[] => {
+  let at = 0
+
+  while (at < args.length && /^-/.test(args[at] ?? '') && args[at] !== DYNAMIC && args[at] !== '--') {
+    at += GIT_VALUED.test(args[at] ?? '') ? 2 : 1
+  }
+
+  const sub = args[at] === '--' ? (args[at + 1] ?? '') : (args[at] ?? '')
+
+  if (/^(config|submodule|bisect)$/.test(sub) || sub.includes('\0')) {
+    return [args.join(' ')]
+  }
+
+  const end = args.indexOf('--', at + 1)
+  const own = end < 0 ? args : args.slice(0, end)
+
+  return own.filter((word, i) => /^(-c|--exec|-x|--extcmd)$/.test(own[i - 1] ?? '') || /^(-c.|--exec=|--extcmd=)/.test(word))
+}
 // GNU sed's e command (1e cmd, /x/e cmd) and s///e flag run a command line.
 // shortcut: an s command with another delimiter than / (s|a|b|e) is not read for its e flag.
 const SED = /^(.*[\\/])?g?sed(\.exe)?$/i

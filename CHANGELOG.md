@@ -169,6 +169,17 @@ or `repo-dec11.test.ts`.
   clusters, `az keyvault secret set --value`, SecureString parameters,
   user:pass URLs with `'` or `/`, PuTTY/SSH2/age keys, dotted `*_KEY` values
   and unquoted `ConvertTo-SecureString`.
+- Round 2 review follow-ups (Codex): tf-lint checks Cowork's shell for a
+  literal key sent out (as before the shell route) and runs Write's full
+  content check, base64 included, on shell writes; secret-read-guard keeps
+  listed names as spelled so case-sensitive excludes match the real file
+  (`--exclude=.env` no longer leaves `.ENV` out), checks only the archive
+  operand of `unzip` for a saved plan, and lets `git add -f -u` run; the
+  shared parser denies a function chain it cannot finish (deeper than its
+  names, or a cycle); secret-allow-guard reads a password flag placed first
+  (`xfreerdp /p:`, `ldapsearch -w`); supply-chain-guard reads only the
+  receiving stage of a download pipe; aws-guard finds git's subcommand
+  before reading its arguments as code (`git grep ... -- config` runs).
 
 ## 0.11.0 (2026-12-08)
 

@@ -61,12 +61,12 @@ const SECRET = [
   // ldap* -w, 7z and rar -p<glued>, smbclient -U user%password, xfreerdp /p:, mosquitto -P, openssl -k and -pass(in|out) pass:,
   // and htpasswd -b's password, the last word after the file and user (-n has no file). Each tool name must be a command word,
   // not part of a host or file name (https://ldap.example.com -w '%{http_code}', a.rar, openssl.cnf).
-  /(?<![\w.-])ldap\w{0,20}(?:\.exe)?\s[^;&|]{0,400}\s-w\s*["']?(?!\$(?!['"]))[^\s"'):]/,
-  /(?<![\w.-])(?:7z[ar]?|(?:un)?rar)(?:\.exe)?\s[^;&|]{0,400}\s-p["']?(?!\$(?!['"]))[^\s"'):-]/,
-  /(?<![\w.-])(?:smb|rpc)client(?:\.exe)?\s[^;&|]{0,400}\s(?:-U\s*|--user[= ])["']?[^\s"'%]+%(?!\$(?!['"]))[^\s"')]/,
-  /(?<![\w.-])[xw]freerdp3?(?:\.exe)?\s[^;&|]{0,400}\s[/-]p:["']?(?!\$(?!['"]))[^\s"')]/,
-  /(?<![\w.-])mosquitto_\w{1,10}(?:\.exe)?\s[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
-  /(?<![\w.-])openssl(?:\.exe)?\s[^;&|]{0,400}\s(?:-k\s+|-pass(?:in|out)?\s+["']?pass:)["']?(?!\$(?!['"]))[^\s"'):]/,
+  /(?<![\w.-])ldap\w{0,20}(?:\.exe)?\s(?:[^;&|]{0,400}\s)?-w\s*["']?(?!\$(?!['"]))[^\s"'):]/,
+  /(?<![\w.-])(?:7z[ar]?|(?:un)?rar)(?:\.exe)?\s(?:[^;&|]{0,400}\s)?-p["']?(?!\$(?!['"]))[^\s"'):-]/,
+  /(?<![\w.-])(?:smb|rpc)client(?:\.exe)?\s(?:[^;&|]{0,400}\s)?(?:-U\s*|--user[= ])["']?[^\s"'%]+%(?!\$(?!['"]))[^\s"')]/,
+  /(?<![\w.-])[xw]freerdp3?(?:\.exe)?\s(?:[^;&|]{0,400}\s)?[/-]p:["']?(?!\$(?!['"]))[^\s"')]/,
+  /(?<![\w.-])mosquitto_\w{1,10}(?:\.exe)?\s(?:[^;&|]{0,400}\s)?-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
+  /(?<![\w.-])openssl(?:\.exe)?\s(?:[^;&|]{0,400}\s)?(?:-k\s+|-pass(?:in|out)?\s+["']?pass:)["']?(?!\$(?!['"]))[^\s"'):]/,
   /\bhtpasswd(?:\.exe)?(?=[^;&|]{0,200}\s-[A-Za-z]{0,7}b)(?:\s+-[A-Za-z]{1,8}){1,4}(?:\s+["']?[^\s"'$-][^\s"']{0,200}["']?){1,2}\s+["']?(?!\$(?!['"])|\S{0,200}:\*)[^\s"'):-][^\s"']{0,200}?["']?(?=\s*(?:[);&|]|$))/,
   // setx NAME value and SetEnvironmentVariable('NAME', 'value'): %NAME% is cmd's variable.
   new RegExp(String.raw`\bsetx(?:\.exe)?\s+(?:[/-]m\s+)?["']?[\w.-]{0,60}?${WORD}["']?\s+["']?(?![$%])[^\s"')]`, 'i'),

@@ -1058,17 +1058,57 @@ const runsDownload = (text: string) => {
     .replace(/>&|&>/g, '>')
     .replace(/\|\s*&(?=\s)/g, '|')
 
+  // Characters the receiving stages' quoted code is read over, in all: past it the line is denied unread, so the work stays linear.
+  let left = 4 * joinedLines.length + 1024
+
   // Each stage, with the separator after it: a | that is not ||.
   return (
     SUBSTITUTED.test(joinedLines) ||
     [joinedLines.split(/(\|\||[;&|\n])/), groupedStages(joinedLines)].some(stages =>
       stages.some((stage, i) => {
         const piped = stages[i + 1] === '|' ? (stages[i + 2] ?? '') : ''
-        // Quotes are not read, so code with a ; in it (-c "import sys;exec(...)") runs on past the stage: read to the line's end.
+        // The split reads no quotes, so code with a ; in it (-c "import sys;exec(...)") runs on past its piece: the receiving stage
+        // is read to its first ; & | or newline outside quotes (stages alternate with their separators). Undefined past the budget.
         const line = () => {
-          const end = stages.indexOf('\n', i + 2)
+          let code = ''
+          let quote = ''
 
-          return stages.slice(i + 2, end < 0 ? undefined : end).join('')
+          for (let j = i + 2; j < stages.length; j++) {
+            const part = stages[j] ?? ''
+
+            if ((j - i) % 2 === 1 && quote === '') {
+              break
+            }
+
+            for (let at = 0; at < part.length; at++) {
+              const char = part[at] ?? ''
+
+              if (quote === "'") {
+                quote = char === "'" ? '' : quote
+              } else if (char === '\\') {
+                at++
+              } else if (quote === '"') {
+                quote = char === '"' ? '' : quote
+              } else if (char === "'" || char === '"') {
+                quote = char
+              }
+            }
+
+            left -= part.length
+
+            if (left < 0) {
+              return undefined
+            }
+
+            code += part
+          }
+
+          return code
+        }
+        const evalsLine = () => {
+          const code = line()
+
+          return code === undefined || evalsStdin(code)
         }
 
         // Or into an output substitution in the stage or the one it pipes to: curl x > >(bash), curl x | tee >(sh). A group piped to
@@ -1081,7 +1121,7 @@ const runsDownload = (text: string) => {
               const { shell, py, js, perl, ruby, php, rest = '' } = next?.groups ?? {}
               const family = py ? 'py' : js ? 'js' : perl ? 'perl' : ruby ? 'ruby' : php ? 'php' : 'other'
 
-              return next !== null && (shell !== undefined || READS_STDIN[family].test(rest) || (family !== 'other' && (evalsStdin(rest) || evalsStdin(line()))))
+              return next !== null && (shell !== undefined || READS_STDIN[family].test(rest) || (family !== 'other' && (evalsStdin(rest) || evalsLine())))
             }))
         )
       }),

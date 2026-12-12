@@ -329,7 +329,7 @@ const takesListed = (path: string, world: World) => {
 
   return (world.files?.get(dir) ?? []).some(
     // A dot file counts in every shell: bash's * takes one under dotglob. The name is judged first: the match is the costly part.
-    file => isSecretFile(`${dir}/${file}`, world) && witness(name, [...file]) !== undefined,
+    file => isSecretFile(`${dir}/${file.toLowerCase()}`, world) && witness(name, [...file.toLowerCase()]) !== undefined,
   )
 }
 
@@ -545,9 +545,9 @@ const untarred = (args: readonly string[]) => {
 // A saved Terraform plan is a zip that holds the prior state as its tfstate member: unzip -p plan.out tfstate, unzip -c tfplan
 // and tar -xOf plan.tfplan print it.
 const SAVED_PLAN = /(^|[\\/.])(tf)?plan(\.(out|bin|zip))?$/i
-const members = (words: readonly string[]) => [
+const members = (words: readonly string[], archives = words) => [
   ...words.map(word => (/^tfstate(-prev)?$/i.test(word) ? `${word}.tfstate` : word)),
-  ...(words.some(word => SAVED_PLAN.test(word)) ? ['terraform.tfstate'] : []),
+  ...(archives.some(word => SAVED_PLAN.test(word)) ? ['terraform.tfstate'] : []),
 ]
 // git show rev:.env, cat-file -p :.env, and diff, blame, archive, format-patch --stdout or log -p naming one print its content,
 // now or as it was. rev-parse rev:.env names the blob for a cat-file to print.
@@ -1288,7 +1288,7 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
     if (!isWild(dir)) {
       world.asked.set(dir, world.cased.get(dir) ?? dir)
 
-      const file = (world.files?.get(dir) ?? []).find(name => isSecretFile(`${dir}/${name}`, world) && !isLeftOut(name))
+      const file = (world.files?.get(dir) ?? []).find(name => isSecretFile(`${dir}/${name.toLowerCase()}`, world) && !isLeftOut(name))
 
       if (file !== undefined) {
         return `${dir}/${file}`
@@ -1298,17 +1298,18 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
 
   return undefined
 }
-// The wildcards an option names: --include=*.ts, --exclude .env, -Include *.ts,*.md. Names are listed in lower case, so a filter
-// is matched in lower case only where its tool ignores case (PowerShell) or where that takes in more (an include): tar, zip,
-// grep and the AWS CLI on Linux keep .env in with --exclude=.ENV.
+// The wildcards an option names: --include=*.ts, --exclude .env, -Include *.ts,*.md. Names are listed as spelled on disk; a filter
+// is matched in lower case, against the name in lower case, only where its tool ignores case (PowerShell) or where that takes in
+// more (an include). An exclude of tar, zip, grep, rg and the AWS CLI is matched as written against the name as spelled: they keep
+// .ENV in with --exclude=.env, and leave notes.DEMO.pem out with --exclude='*.DEMO.*'.
 const folded = (isFolded: boolean, glob: string) => tokensOf(isFolded ? glob.toLowerCase() : glob)
 const globsOf = (args: readonly string[], flag: RegExp, isFolded = false) =>
   fileOf(args, flag)
     .flatMap(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, '').split(','))
     .map(glob => folded(isFolded, glob))
 const matches = (globs: readonly (readonly string[])[], name: string) => globs.some(glob => witness(glob, [...name]) !== undefined)
-const leftOutBy = (includes: readonly (readonly string[])[], excludes: readonly (readonly string[])[]) => (name: string) =>
-  matches(excludes, name) || (includes.length > 0 && !matches(includes, name))
+const leftOutBy = (includes: readonly (readonly string[])[], excludes: readonly (readonly string[])[], isFolded = false) => (name: string) =>
+  matches(excludes, isFolded ? name.toLowerCase() : name) || (includes.length > 0 && !matches(includes, name.toLowerCase()))
 // aws s3 sync . s3://b uploads the folder; its --exclude and --include filters apply in order, the last that matches deciding.
 const uploaded = (args: readonly string[], world: World) => {
   const sub = args.findIndex(arg => /^(sync|cp|mv)$/.test(arg))
@@ -1325,7 +1326,7 @@ const uploaded = (args: readonly string[], world: World) => {
   // A folder that cannot be resolved ($SRC, $(…)) may be the one with the credential: denied.
   const unknown = local.find(arg => /[$`\u0000]/.test(arg.replace(/["']/g, '').replace(PWD, '.').replace(HOME_VAR, '~')))
 
-  return unknown ?? heldIn(local, world, name => [...filters].reverse().find(([, glob]) => witness(glob, [...name]) !== undefined)?.[0] === true)
+  return unknown ?? heldIn(local, world, name => [...filters].reverse().find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)?.[0] === true)
 }
 // gsutil rsync . gs://b, gcloud storage cp -r, azcopy sync and rclone copy upload a folder, as aws s3 sync does: the folders
 // they send. shortcut: one with a filter (-x, --exclude, --include, --filter) is not judged; read its filters as uploaded() does
@@ -1682,9 +1683,17 @@ const readParts = (command: string) => {
         : []),
     ].filter(args => args.length > 0),
     ...invocations(command, bin('git')).map(gitShown),
-    ...invocations(command, bin('tar|bsdtar')).map(untarred).map(members),
+    ...invocations(command, bin('tar|bsdtar')).map(untarred).map(words => members(words)),
     ...invocations(command, bin('7z|7za|7zr|7zz')).map(args => members(args.some(arg => /^-so$/i.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
-    ...invocations(command, bin('unzip')).map(args => members(args.some(arg => /^-[a-zA-Z]*[pc][a-zA-Z]*$/.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])),
+    // unzip's plan is its archive, the first operand that is no -d, -P, -O or -I value: unzip -p docs.zip plan prints a member.
+    ...invocations(command, bin('unzip')).map(args =>
+      args.some(arg => /^-[a-zA-Z]*[pc][a-zA-Z]*$/.test(arg))
+        ? members(
+            args.filter(arg => !arg.startsWith('-')),
+            args.filter((arg, i) => !arg.startsWith('-') && !/^-[dPOI]$/.test(args[i - 1] ?? '')).slice(0, 1),
+          )
+        : [],
+    ),
   ]
   // cat {.env,app.json}, cp .env{,.txt}: the shared parser ends a word at a brace, so brace words are read from the command.
   const braces = command.split(/[\s;|&()<>`"']+/).filter(word => /\{[^{},]*,[^{}]*\}|\{[^{}.]*\.\.[^{}.]*\}/.test(word))
@@ -1899,7 +1908,10 @@ const readParts = (command: string) => {
             .flatMap(arg => pathspec(arg).slice(-1))
             .map(arg => arg || '.')
 
-          return named.length > 0 ? named.filter(isFolderLike) : ['.']
+          // -u (--update) with no path stages only what is tracked; -A takes in the rest.
+          const isTrackedOnly = args.some(arg => /^(-[a-zA-Z]*u[a-zA-Z]*|--update)$/.test(arg)) && !args.some(arg => /^(-[a-zA-Z]*A[a-zA-Z]*|--all)$/.test(arg))
+
+          return named.length > 0 ? named.filter(isFolderLike) : isTrackedOnly ? [] : ['.']
         }),
     ],
     formed,
@@ -1991,7 +2003,7 @@ const finding = (command: string, world: World, tool = 'Bash'): string | undefin
     return searchDeny(searched)
   }
 
-  const walked = readers.length > 0 ? parts.walks.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes))).find(Boolean) : undefined
+  const walked = readers.length > 0 ? parts.walks.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes, true))).find(Boolean) : undefined
 
   if (walked !== undefined) {
     return fileDeny(walked)
@@ -2270,13 +2282,14 @@ export const register: Register = on => {
       // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
       // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
       // folder and lets a credential file through.
-      // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name), its names matched in lower case.
+      // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name). Its names are kept as
+      // spelled, for a case-sensitive filter, and judged in lower case.
       // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
         const path = dir === norm(cwd) ? cwd : written
 
         try {
-          return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
+          return (await $.fs.list(path)).map(entry => entry.name)
         } catch {
           // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
           // lists as empty. A link (zip follows it) or any other failure is still unchecked.

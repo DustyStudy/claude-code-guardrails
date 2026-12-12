@@ -1246,15 +1246,30 @@ const withNamesSet = (source: string, state: State): string => {
     return withValues
   }
 
-  // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left, a
-  // few times at most, as one may call itself.
+  // A body's call of its own name (alias ls='ls -la', tf() { command tf "$@"; }) runs the program or the same body again: \name,
+  // which WORD skips and the shell reads as name.
+  for (const [name, set] of commands) {
+    const own = new RegExp(`(?<![\\w.$@%\\\\/-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'gi')
+
+    commands.set(name, new Set([...set].map(body => body.replace(own, '\\$&'))))
+  }
+
+  // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left. A
+  // chain is no longer than the names set, so a name still left after that many passes is a cycle (a calls b, b calls a): refused.
   let out = withValues.replace(FUNCTION, ' ')
 
-  for (let turn = 0; turn < 4; turn++) {
+  for (let turn = 0; ; turn++) {
+    // Each pass reads the whole line: paid for, so a long chain of names stops at the work limit.
+    spend(state, out.length)
+
     const next = out.replace(WORD, word => used(commands, word, word))
 
     if (next === out) {
       break
+    }
+
+    if (turn === commands.size) {
+      throw new Unreadable('a function or alias that calls itself through another cannot be read')
     }
 
     out = next

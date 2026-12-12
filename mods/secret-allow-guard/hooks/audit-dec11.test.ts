@@ -245,6 +245,12 @@ const RULES2: readonly (readonly [string, boolean])[] = [
   [`Bash(rar a -p${PW} a.rar f)`, true],
   [`Bash(smbclient //fs/share -U admin%${PW})`, true],
   [`Bash(xfreerdp /v:203.0.113.7 /u:admin /p:${PW})`, true],
+  // R3: the password flag as the first option.
+  [`Bash(xfreerdp /p:${PW} /v:lab.invalid)`, true],
+  [`Bash(ldapsearch -w ${PW} -x)`, true],
+  [`Bash(ldapsearch -x -w ${PW})`, true],
+  [`Bash(7z -p${PW} x secrets.7z)`, true],
+  [`Bash(mosquitto_pub -P ${PW} -h broker -t t -m x)`, true],
   [`Bash(mosquitto_pub -h broker -u admin -P ${PW} -t t -m x)`, true],
   [`Bash(openssl enc -d -aes-256-cbc -k ${PW} -in f)`, true],
   [`Bash(openssl pkcs12 -in a.p12 -passin pass:${PW} -nokeys)`, true],
