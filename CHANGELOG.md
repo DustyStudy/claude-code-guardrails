@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+Dec 11 security audit, round 1: 127 confirmed bypasses closed across all six
+mods (aws-guard 0.10.0, secret-allow-guard 0.8.0, secret-read-guard 0.8.0,
+supply-chain-guard 0.7.0, terraform-guard 0.8.0, tf-lint 0.12.0). Every fix
+has a must-deny test in a new `hooks/*-dec11.test.ts` file next to the
+nearest must-allow commands.
+
+- Shared parser (aws-guard, secret-read-guard, supply-chain-guard,
+  terraform-guard): follows ~40 more program runners (wt, conhost, bwrap,
+  gosu, tini, rlwrap, psexec, socat, wmic, forfiles, ...), reads the joined
+  command line of eval, ssh, watch, parallel, wsl, `cmd /c` (also glued
+  `cmd /cprog`), `pwsh -c` and tmux, fills `sh -c SCRIPT NAME ARGS`
+  positionals, ends a heredoc only on the exact tag line and reads `<<\EOF`
+  and `<<"E"OF`, keeps quotes inside `"$( )"` from hiding the rest of a line,
+  follows `& ( … )`, the PowerShell `function:` drive and `Set-Alias -Force`,
+  reads pipes into `{ }`, `( )` and compound commands, `> >(bash)`, cmd, nu
+  and make reading a heredoc, and zsh's `if [[ … ]] prog`. It denies a glob in
+  the program word, a function whose body is not `{ }` or `( )`, a
+  `command_not_found_handle`, and reads every string as a command on a line
+  with arithmetic, `let`, `[[ -eq ]]`, `${!x}`, `${x@P}`, PS0-4,
+  PROMPT_COMMAND, BASH_ENV, WScript.Shell or Win32_Process.
+- terraform-guard: denies an apply or destroy whose subcommand comes from a
+  variable, `$_`, splat, `%var%`/`!var!` or a glob, and `-auto-approve` with no
+  subcommand written; a glob that bash can expand to `-auto-approve`; a pipe
+  into a quoted or escaped destroy; same-command copies by rsync, link, scp,
+  cat, tee, dd, `hash -p`, fsutil, a glob source, `=terraform`, whence or
+  inline code; npm exec/x, go run, envdir, chpst, 8.3 names, nix/pkgx/go
+  module refs; container runs of any image whose words hold apply/destroy and
+  `-auto-approve`; command lines in GIT_SSH_COMMAND, GIT_EDITOR, PAGER,
+  EDITOR, LESSOPEN and make/just `--eval` or stdin recipes; a destroy with
+  `-auto-approve` written elsewhere in the command (terragrunt.hcl
+  extra_arguments); and the legacy `destroy -force`.
+- aws-guard: denies dangerous parameters supplied by `$PSDefaultParameterValues`;
+  reads SDK code after Python NFKC and JS `\u` escapes, lower-case .NET SDK
+  calls, Ruby `Aws::` and PHP `Aws\`; treats pythonw, pyw, pypy, nodejs and
+  php as interpreters and `<( )` code as inline; reads awsv2; denies a
+  command naming `~/.aws/cli/alias`; reads SSM associations,
+  maintenance-window tasks and ECS run-task/start-task overrides; a cmdlet
+  called through `$_` after Get-Command; and adds Redshift, Redshift
+  Serverless, DSQL, RDS tenant database and FSx deletes, GuardDuty org admin
+  removal, log account policies and destinations, Config resource-type
+  disassociation, Security Hub configuration policies, S3 access point and
+  multi-region access point policies, and ownership controls that turn ACLs
+  back on.
+- supply-chain-guard: denies `curl x 2>&1 | sh`, pipes into deno, bun,
+  `uv run -`, nodejs and tsx, here-strings and `>( )` into shells, PowerShell
+  HttpClient/WebRequest fetches and InvokeScript/NewScriptBlock, command lines
+  quoted in `python -c`/`node -e` (also through yarn/npx/pnpm exec node), npm
+  options before `exec`, `--cal`, pnpm `-c`, `npm config set force`,
+  `uv run <URL>`, cargo/pnpm/Go registry and checksum-off settings (GOSUMDB,
+  GONOSUMDB, GOPRIVATE, GOINSECURE), yarnpkg, cargo-binstall, quickinstall,
+  pipx/pip option prefixes, pnpm and yarn lockfile-off config files,
+  `python -m runpy`, `composer g`, remote `-Source`, conda channel and pipenv
+  index URLs, deno serve/test/bench/repl `--eval-file`, `bundle inject`, and
+  config file names with a trailing dot or space.
+- secret-read-guard: denies the home folder by admin share, volume GUID or
+  `~user`; environment dumps behind a wrapper (`nice env`, `bash -lc env`,
+  `cmd /d /c set`); PowerShell `Environment::` and `FileSystem::` paths;
+  `Out-Host`/`Format-*`/`ConvertTo-*` of a token; `from os import environ`;
+  `{a..b}` braces; `kubectl get --raw` on secrets; abbreviated or
+  `--cli-input-json` AWS decrypt flags and `-WithD`; `gh auth status
+  --show-token=true`; `git-credential-*` helpers; sops/gpg to `/dev/stdout`;
+  `git update-index --add` and `git tag -F`; encoded and `?#` `file://` URLs;
+  `-Form` with `[IO.FileInfo]`; archiving a folder holding a credential file
+  to stdout; `rg -uu`/`--no-ignore` and `git grep --no-index`; `gci | gc`
+  without `-Recurse`; `git cat-file --batch`; `ipcsv`, `fhx`; `bash -v`/`-x`
+  on a credential file; Send-MailMessage, WebClient.UploadFile and BITS
+  uploads; the built-in Artifact and Projects tools; and more MCP path keys.
+- tf-lint: the secret check covers every built-in tool that writes or sends
+  text (Projects, RemoteTrigger, CronCreate, WebFetch, PushNotification,
+  SendUserFile, a remote Agent, ...); tee by any path or wrapper, Tee-Object,
+  Export-Csv, `npm set`, `gsed -i`, Ruby and PHP file writes, `->file`;
+  keys split by `\`, a continuation or a backtick; Edits that complete a key
+  at its border or rely on CRLF/quote normalisation; secret keys in their own
+  field (Kubernetes, ECS), with a suffix, or base64-encoded; PuTTY, RFC 4716
+  and age private keys and GOCSPX- secrets. Flags quoted workflow keys,
+  ARM_CLIENT_SECRET and GOOGLE_CREDENTIALS, generic OIDC trusts with
+  wildcards, and a wildcard principal anywhere in a list.
+- secret-allow-guard: reads every MCP server string field (headersHelper
+  included) and fileSuggestion, key formats across the whole file text after
+  JSON unescaping, secret-named values with punctuation or short values,
+  `NAME_KEY` values, empty-user `redis://:pw@` URLs, glued name suffixes,
+  setx, SetEnvironmentVariable, `os.environ[...] =`, more `login -p` tools,
+  `redis-cli --pass`, `-pw`, `ssh-keygen -N`, `zip -P`, and Basic auth.
+- Review follow-ups (Codex): tf-lint checks an Edit where the Edit tool
+  replaces (exact match first, then each loose match) and decodes a base64
+  value the Edit completes; terraform-guard denies a copy glob past 8 stars
+  instead of backtracking; aws-guard reads an SSM `--parameters` JSON value
+  as its strings and denies a `cli/alias` path only in an `.aws` context
+  (`git log -- cli/alias` runs); supply-chain-guard lets GOSUMDB name Go's
+  own checksum database; secret-read-guard judges a dotless archive operand
+  that is a regular file by its name (`tar -cf b.tar LICENSE` runs).
 - repo: RELEASE_CHECKLIST.md marks v0.11.0 released.
 - secret-read-guard (tests): the 64 KB timing test runs each command and tool as
   its own test, so 32 calls no longer share the engine's 5 s limit on CI.

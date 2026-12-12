@@ -975,6 +975,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       let hasRun = false
 
       on('tool.call', { tool: [tool] }, () => {
@@ -993,12 +994,14 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
 }
 
 test('a cmdlet is named in the deny as written', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
   const ran = await $.tool.call({ tool: 'PowerShell', command: 'Get-IAMRoleList | Remove-IAMRole -Force' })
   expect(JSON.stringify(ran)).toContain('`Remove-IAMRole` needs the user')
 })
 
 test('a command too long to read is denied with the reason', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
   const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: `aws s3 ls ${'a'.repeat(70_000)}` }))
   expect(ran).toContain('aws-guard: the command is longer than 64 KB')
@@ -1007,6 +1010,7 @@ test('a command too long to read is denied with the reason', async ($, on) => {
 
 // Reading inline code for aws calls stays linear: each of these near-64 KB commands is read in well under a second.
 test('inline code near 64 KB is read quickly', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
   for (const code of ["aws ',".repeat(10_000), 'x.main( '.repeat(7_000), 'python -c x | '.repeat(4_500), '[Amazon.S3 aws -'.repeat(3_900)]) {
@@ -1019,6 +1023,7 @@ test('inline code near 64 KB is read quickly', async ($, on) => {
 // Monitor and the desktop app's terminal tool hand a command line to a shell too: they are checked like Bash.
 for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal']) {
   test(`${tool} is denied what Bash is, and runs the rest`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
     
     const ran: string[] = []
 

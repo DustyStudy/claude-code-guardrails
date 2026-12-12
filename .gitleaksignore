@@ -6,3 +6,11 @@
 2628b3767bc13688b9ed334c6b67486b897d4e51:mods/tf-lint/hooks/register.ts:generic-api-key:6
 # A fake OAUTH2_CLIENT_ID_V2 test value in a branch commit of PR 97, split into two strings in 41abd85.
 1c8c4ba00118ed040208ca0c87a3982924d78eff:mods/secret-allow-guard/hooks/register.test.ts:generic-api-key:221
+# Fake key-shaped test values in the Dec 11 audit's secret-allow-guard tests (158940d); later built at run time so no scanner matches.
+158940db69a55fb6288063e040dd8bcee94ef7a8:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:153
+158940db69a55fb6288063e040dd8bcee94ef7a8:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:154
+158940db69a55fb6288063e040dd8bcee94ef7a8:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:157
+158940db69a55fb6288063e040dd8bcee94ef7a8:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:159
+158940db69a55fb6288063e040dd8bcee94ef7a8:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:186
+327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:153
+327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:186
