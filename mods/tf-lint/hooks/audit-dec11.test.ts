@@ -416,7 +416,7 @@ const R2_WRITES: readonly (readonly [string, string, string, boolean])[] = [
   ['a Slack refresh token', 'slack.env', `SLACK_REFRESH=${'xoxe'}-1-${'My0xLTE3OTQ'.repeat(6)}`, true],
   ['a GitLab runner token', 'config.toml', `token = "${'glrt'}-${'aB3_'.repeat(6)}"`, true],
   ['a GitLab deploy token', '.gitlab-ci.yml', `DEPLOY: ${'gldt'}-${'aB3_'.repeat(6)}`, true],
-  ['a GitLab runner token placeholder', 'config.toml', 'token = "glrt-EXAMPLEEXAMPLEEXAMPLEEXAMPLE"', false],
+  ['a GitLab runner token placeholder', 'config.toml', 'token = "glrt-' + 'EXAMPLE'.repeat(4) + '"', false],
 ]
 
 for (const [name, file_path, content, isDenied] of R2_WRITES) {
