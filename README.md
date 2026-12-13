@@ -3,6 +3,7 @@
 [![CI](https://github.com/DustyStudy/claude-code-guardrails/actions/workflows/ci.yml/badge.svg)](https://github.com/DustyStudy/claude-code-guardrails/actions/workflows/ci.yml)
 [![Security Scan](https://github.com/DustyStudy/claude-code-guardrails/actions/workflows/security-scan.yml/badge.svg)](https://github.com/DustyStudy/claude-code-guardrails/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/DustyStudy/claude-code-guardrails/badge)](https://scorecard.dev/viewer/?uri=github.com/DustyStudy/claude-code-guardrails)
 
 Guardrails for [Claude Code](https://code.claude.com/docs/en/overview)
 when it works on AWS and Terraform. Six mods that stop risky commands
