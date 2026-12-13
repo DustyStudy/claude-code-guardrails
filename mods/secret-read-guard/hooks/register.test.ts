@@ -1200,8 +1200,42 @@ const ON_DISK = [
   ['Bash', 'grep -r --include=*.ts TODO .', true],
   ['Bash', 'grep -r TODO docs', true],
   ['Bash', 'grep -r -l TODO .', true],
-  ['Bash', 'rg TODO', true],
-  ['Bash', 'git grep TODO', true],
+  // Dec 13: rg, ag, ack and git grep are read as grep -r; .gitignore may not name the file, or it may be tracked.
+  ['Bash', 'rg TODO', false],
+  ['PowerShell', 'rg TODO .', false],
+  ['Bash', 'rg TODO deploy', false],
+  ['Bash', 'cd deploy && rg TODO', false],
+  ['Bash', 'rg --hidden TODO web', false],
+  ['Bash', 'ag TODO', false],
+  ['PowerShell', 'ack TODO deploy', false],
+  ['Bash', 'ugrep -r TODO web', false],
+  ['Bash', 'git grep TODO', false],
+  ['Bash', 'git grep TODO HEAD', false],
+  ['Bash', 'git grep TODO HEAD~2 -- deploy', false],
+  ['Bash', 'git grep -n TODO -- .', false],
+  ['Bash', 'rg TODO docs', true],
+  ['PowerShell', 'rg -n TODO docs', true],
+  ['Bash', "rg -g '*.ts' TODO", true],
+  ['Bash', "rg -g '*.md' -g '!README.md' TODO", true],
+  ['Bash', 'rg -l TODO', true],
+  ['Bash', 'ag TODO docs', true],
+  ['Bash', 'git grep TODO -- docs', true],
+  ['Bash', 'git grep TODO main -- docs', true],
+  ['Bash', 'git grep -l TODO', true],
+  // Dec 13 review: rg's last matching glob decides; ag's -f and -t take no value; git -C and --work-tree move the search.
+  ['Bash', "rg -g '!prod.tfvars' -g '*.tfvars' KEY", false],
+  ['Bash', "rg --hidden -g '!.env' -g '.env' KEY", false],
+  ['Bash', 'ag -f KEY deploy', false],
+  ['PowerShell', 'ag -t KEY deploy', false],
+  ['Bash', 'pt -f KEY deploy', false],
+  ['Bash', 'ack --match KEY deploy', false],
+  ['Bash', 'ag -f KEY docs', true],
+  ['Bash', 'git -C deploy grep -e .', false],
+  ['Bash', 'git --work-tree=deploy grep x', false],
+  ['Bash', 'git --work-tree deploy grep x', false],
+  ['Bash', 'git -C $DIR grep x', false],
+  ['Bash', 'git -C docs grep TODO', true],
+  ['PowerShell', 'git -C docs grep TODO', true],
   ['PowerShell', 'findstr /s TODO *.ts', true],
   ['PowerShell', 'gci -r -Include *.ts | sls TODO', true],
   ['PowerShell', 'gci docs -Recurse | sls TODO', true],
@@ -1543,6 +1577,63 @@ for (const [input, isAllowed] of GREPS) {
   })
 }
 
+// Dec 13: a Grep with no glob reads every file its folder holds that .gitignore does not name, and .gitignore is not trusted.
+// The folder is listed as grep -r's is; a path that is a file lists as empty.
+const GREPS_ON_DISK = [
+  [{ pattern: 'x' }, false],
+  [{ pattern: 'x', path: '.' }, false],
+  [{ pattern: 'x', path: 'C:\\repos\\app' }, false],
+  [{ pattern: 'x', path: 'deploy' }, false],
+  [{ pattern: 'x', path: 'C:/repos/app/web/' }, false],
+  [{ pattern: 'x', path: 'missing' }, false],
+  [{ pattern: 'x', path: 'LINKED' }, false],
+  [{ pattern: 'x', path: 'huge' }, false],
+  [{ pattern: 'x', type: 'ts' }, false],
+  [{ pattern: 'x', path: 'docs' }, true],
+  [{ pattern: 'x', path: 'docs/README.md' }, true],
+  [{ pattern: 'x', path: 'LICENSE' }, true],
+  [{ pattern: 'x', glob: '*.md' }, true],
+  [{ pattern: 'x', path: 'deploy', glob: '*.sh' }, true],
+  [{ pattern: 'x', path: 'deploy', glob: '*.key' }, false],
+] as const
+
+for (const [input, isAllowed] of GREPS_ON_DISK) {
+  test(`with the folder listed, Grep ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(input)}`, async ($, on) => {
+    world(on, ENV, false, true)
+    on('fs.list', (_, e) => {
+      const path = e.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+      const names = LISTED[Object.keys(LISTED).find(dir => path === dir || path.endsWith(dir.slice(2))) ?? '']
+
+      if (names === undefined) {
+        throw new Error('ENOTDIR')
+      }
+
+      return { value: names.map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+    })
+    on('fs.stat', (_, e) => {
+      const name = e.path.replace(/\\/g, '/').split('/').at(-1) ?? ''
+
+      if (!/^(README\.md|LICENSE|LINKED)$/.test(name)) {
+        throw new Error('ENOENT')
+      }
+
+      return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: name === 'LINKED' } }
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Grep'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    const ran = await $.tool.call({ tool: 'Grep', ...input })
+
+    expect(hasRun).toBe(isAllowed)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
+
 test('the deny names the file, says why and what to do instead', async ($, on) => {
   world(on)
 
@@ -1562,6 +1653,31 @@ const EXEMPTED = [
   ['C:\\Users\\me\\work\\other\\.env', false],
   ['certs/ca.pem.bak.p12', false],
 ] as const
+
+// Dec 13: a repo's .claude/settings.json can set SECRET_READ_ALLOW, so a glob that opens .env anywhere or more than one kind
+// of credential file is dropped; the others still apply.
+for (const allowed of ['*', '**', '*.*', '.env*', '*.env', '**/.env', '.env', '*,*.pem', '?*', '**/*', '~/**', 'C:/**', '/**', 'app*/.env', '*/prod.tfvars', 'C:/repos/app/.env']) {
+  test(`with SECRET_READ_ALLOW=${allowed}, a credential file is still denied`, async ($, on) => {
+    world(on, { ...ENV, SECRET_READ_ALLOW: allowed })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Read', 'Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    for (const file_path of ['.env', 'deploy/.env.production', 'prod.tfvars', 'C:\\Users\\me\\.ssh\\id_rsa']) {
+      await $.tool.call({ tool: 'Read', file_path })
+      await $.tool.call({ tool: 'Bash', command: `cat ${file_path.replace(/\\/g, '/')}` })
+    }
+
+    expect(hasRun).toBe(false)
+
+    await $.tool.call({ tool: 'Read', file_path: allowed.includes('*.pem') ? 'certs/ca.pem' : 'README.md' })
+    expect(hasRun).toBe(true)
+  })
+}
 
 for (const [file_path, isAllowed] of EXEMPTED) {
   test(`with SECRET_READ_ALLOW, Read ${isAllowed ? 'runs' : 'is denied'}: ${file_path}`, async ($, on) => {

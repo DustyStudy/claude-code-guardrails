@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- secret-read-guard 0.9.0: the Grep tool without a glob, and `rg`, `ag`,
+  `ack`, `pt`, `ugrep -r` and `git grep` in a shell, list the folder they
+  search and are denied when it directly holds a credential file, as
+  `grep -r` is; `.gitignore` is no longer trusted to leave it out (a folder
+  that is no git work tree, a tracked `.env`). `SECRET_READ_ALLOW` ignores a
+  glob that opens `.env` anywhere or more than one kind of credential file
+  (`*`, `**`, `.env*`, `~/**`) or has a wildcard in a folder name, since a
+  repo's `.claude/settings.json` can set it. rg's `-g` globs are applied in
+  order, the last match deciding, and `git -C dir grep` lists `dir`.
 - repo: RELEASE_CHECKLIST.md marks v0.12.0 released.
 
 ## 0.12.0 (2026-12-12)
