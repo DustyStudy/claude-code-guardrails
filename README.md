@@ -278,7 +278,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 
 | Variable | Mod | Value |
 |---|---|---|
-| `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere. |
+| `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
 
 ## Development
 
@@ -456,8 +456,19 @@ when it would be worth lifting.
   recursive search or upload of a folder (`grep -r x .`, `gci -Recurse | sls`,
   `aws s3 sync .`) is denied when the folder directly holds a credential file
   and no filter leaves it out, and an upload of a folder it cannot resolve is
-  denied; subfolders are not listed, and `rg`, a plain `git grep` and the Grep tool are
-  left to `.gitignore`; a `git grep` that names a credential file is denied. A variable is judged by its name, so `echo $DB_CONN` runs even when
+  denied; subfolders are not listed. `rg`, `ag`, `ack`, `pt`, `ugrep -r`,
+  `git grep` and the Grep tool without a glob are read the same way:
+  `.gitignore` is not trusted, since the folder may be no git work tree, the
+  file may be tracked, or `.gitignore` may not name it. So `rg TODO` in a
+  folder that holds `.env` is denied; name a subfolder (`rg TODO src`), add
+  `-g '!.env'`, or give Grep a glob. `rg -t`/`--type` and Grep's `type` are
+  not read as filters (`terraform` takes in `*.tfvars`), and `git grep x main`
+  with no `--` is denied, since `main` may be a folder: write
+  `git grep x main -- src`. `git -C dir grep` and `--work-tree` are followed.
+  A `git grep` of a revision (`git grep x HEAD~5 -- .`) is judged by the
+  folder as it is on disk, so a credential file committed then deleted is
+  not seen. ag, ack and pt filters are not read, and every bare word after
+  the pattern is taken for a folder (a flag's value too, which is denied). A variable is judged by its name, so `echo $DB_CONN` runs even when
   it holds a password, and one printed by a program the guard does not
   know runs, while a quoted literal (`echo '$GITHUB_TOKEN'`) is denied. In
   PowerShell any expression that prints a credential variable is denied
@@ -580,10 +591,14 @@ Round 2 of the same audit added these:
   `CONDA_CHANNELS` or `CARGO_ALIAS_*` in the command, `pnpm --lockfile-dir`,
   more than 8 unknown options before a runner's package, and an Edit of a
   watched config whose `old_string` is not in it.
-- **secret-read-guard.** The Grep tool with a glob lists the folder it
-  matches in, since a glob turns `.gitignore` off; without a glob it is left
-  to `.gitignore`. Exclude filters other than PowerShell's are matched
-  case-sensitively, as the tools do.
+- **secret-read-guard.** The Grep tool lists the folder it searches: with
+  a glob, the files it matches; without one, every file directly in the
+  folder (Dec 13 fix: it used to be left to `.gitignore`). Exclude filters
+  other than PowerShell's are matched case-sensitively, as the tools do.
+  `SECRET_READ_ALLOW` is read from the process environment, which a repo's
+  `.claude/settings.json` `env` block also sets; over-broad globs are
+  ignored, and a narrow one set by a repo (`~/work/demo/.env`) still applies,
+  so set it in managed settings, which override the repo's value.
 - **tf-lint.** sed's `w` flag and any writer off the list pass. An unclosed
   `${` in a Terraform string can still hide text up to the next `}`, and a
   port number inside a quoted description is still read as a setting.

@@ -186,6 +186,7 @@ const LISTED: Record<string, string[]> = {
   // Names in another case than the filters below: a case-sensitive filter matches the real spelling.
   'c:/repos/app/certs': ['notes.DEMO.pem', 'README.md'],
   'c:/repos/app/upper': ['.ENV', 'README.md'],
+  'c:/users/me/.cargo/registry/src': ['serde-1.0'],
 }
 const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   // SRG-16: a folder archived.
@@ -210,12 +211,15 @@ const ON_DISK: readonly (readonly [readonly string[], string, boolean])[] = [
   [BP, 'rg --no-ignore --hidden token .', false],
   [BP, 'rg -u token web', false],
   [BP, 'git grep --no-index token', false],
-  [BP, 'rg TODO', true],
-  [BP, 'rg --hidden TODO', true],
+  // Dec 13: a plain rg or git grep is read as grep -r too; .gitignore is not trusted.
+  [BP, 'rg TODO', false],
+  [BP, 'rg --hidden TODO', false],
+  [BP, 'rg --hidden TODO docs', true],
   [BP, 'rg -uu TODO docs', true],
   [BP, "rg -uu -g '*.ts' TODO", true],
   [BP, 'git grep --no-index TODO docs', true],
-  [BP, 'git grep TODO', true],
+  [BP, 'git grep TODO', false],
+  [BP, 'git grep TODO -- docs', true],
   // SRG-18: a folder listed into a reader without -Recurse.
   [P, 'Get-ChildItem | Get-Content', false],
   [P, 'Get-ChildItem | Select-String token', false],
@@ -709,7 +713,8 @@ for (const [call, isAllowed] of [
   [{ tool: 'Grep', pattern: 'KEY', path: 'C:\\repos\\app\\docs', glob: '*' }, true],
   [{ tool: 'Grep', pattern: 'KEY', glob: '*.ts' }, true],
   [{ tool: 'Grep', pattern: 'KEY', glob: '*.md' }, true],
-  [{ tool: 'Grep', pattern: 'KEY' }, true],
+  [{ tool: 'Grep', pattern: 'KEY' }, false],
+  [{ tool: 'Grep', pattern: 'KEY', path: 'docs' }, true],
   // SRG2-06
   [{ tool: 'Grep', pattern: 'token', path: 'C:\\Users\\me\\.cargo', output_mode: 'content' }, false],
   [{ tool: 'Grep', pattern: 'token', path: 'C:\\Users\\me\\.pulumi' }, false],

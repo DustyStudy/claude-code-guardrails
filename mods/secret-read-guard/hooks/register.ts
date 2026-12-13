@@ -1275,7 +1275,7 @@ const aboveHome = (words: readonly string[], world: World) => {
 }
 
 // grep -r x ., gci -Recurse | sls x and aws s3 sync . read or send every file the folder holds, a credential file among them,
-// unless a filter leaves it out. rg, git grep and the Grep tool skip what .gitignore names, so they are not read here.
+// unless a filter leaves it out. rg, git grep and the Grep tool are read the same way: what .gitignore names is not trusted.
 // shortcut: only the files directly in the folder are listed, not those in its subfolders; walk them if one is seen in use.
 // The working folder by its variable: $PWD, ${PWD}, $pwd, $(pwd), and the same in quotes.
 const PWD = /^["']?(\$\{?pwd\}?|\$\(\s*pwd\s*\)|\$\{?env:pwd\}?)["']?(?=[\\/]|$)/i
@@ -1283,7 +1283,8 @@ const PWD = /^["']?(\$\{?pwd\}?|\$\(\s*pwd\s*\)|\$\{?env:pwd\}?)["']?(?=[\\/]|$)
 // or listed without -Recurse is not listed. Upgrade to a stat if one is seen in use.
 const isFolderLike = (word: string) => /(^|[\\/])\.{0,2}$|[\\/]$/.test(word) || !/\.[^\\/]*$/.test(word)
 const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false) => {
-  for (const dir of dirs.flatMap(word => pathsOf(word.replace(PWD, '.'), world))) {
+  // A long command repeats its words (git grep git grep ...): each is resolved once.
+  for (const dir of new Set([...new Set(dirs)].flatMap(word => pathsOf(word.replace(PWD, '.'), world)))) {
     // A wildcard is tried against the folder's files by isSecret.
     if (!isWild(dir)) {
       world.asked.set(dir, world.cased.get(dir) ?? dir)
@@ -1728,45 +1729,64 @@ const readParts = (command: string) => {
 
       return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/, true), globsOf(args, /^--exclude([=:]|$)/)] as const
     })
-  // rg -u, -uu, --no-ignore and git grep --no-index (or --untracked --no-exclude-standard) turn .gitignore off: read as grep -r.
-  // rg's -g '*.ts' keeps to its files, -g '!.env' leaves one out.
-  const unignored = [
-    ...invocations(command, bin('rg'))
-      .filter(args => args.some(arg => /^(-[a-zA-Z]*u[a-zA-Z]*|--unrestricted|--no-ignore[\w-]*)$/.test(arg)) && !isNamesOnly(args))
-      .map(args => {
-        const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
-        const globs = fileOf(args, /^(-g|--i?glob)([=:]|$)/).map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, ''))
+  // rg, ag, ack, pt, ugrep -r and git grep are read as grep -r: .gitignore is no filter the guard can trust. The folder may be no
+  // git work tree, the credential file may be tracked (git grep searches only those), or .gitignore may not name it.
+  // rg's -g '*.ts' keeps to its files, -g '!.env' leaves one out; the last glob that matches a name decides, as in rg.
+  const ordered = invocations(command, bin('rg'))
+    .filter(args => !isNamesOnly(args))
+    .map(args => {
+      const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
+      // Names are listed in lower case: an include is matched in lower case (it takes in more), an exclude as written (rg's
+      // globs are case-sensitive, so !.ENV leaves .env in).
+      const filters = fileOf(args, /^(-g|--i?glob)([=:]|$)/)
+        .map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, ''))
+        .map(glob => (glob.startsWith('!') ? ([true, tokensOf(glob.slice(1))] as const) : ([false, tokensOf(glob.toLowerCase())] as const)))
 
-        // Names are listed in lower case: an include is matched in lower case (it takes in more), an exclude as written (rg's
-        // globs are case-sensitive, so !.ENV leaves .env in).
-        return [
-          named.length > 0 ? named : ['.'],
-          globs.filter(glob => !glob.startsWith('!')).map(glob => tokensOf(glob.toLowerCase())),
-          globs.filter(glob => glob.startsWith('!')).map(glob => tokensOf(glob.slice(1))),
-        ] as const
+      return [named.length > 0 ? named : ['.'], filters] as const
+    })
+  const unignored = [
+    // ag, ack and pt flags are not grep's (ag -f and -t take no value): every bare word but the pattern is read as a folder,
+    // so a flag's value is too, which lists as nothing and is denied. ack --match names the pattern, so the first word is a folder.
+    // Their filters are not read: a folder that holds a credential file is denied whatever they leave out.
+    ...invocations(command, bin('ag|ack|pt'))
+      .filter(args => !isNamesOnly(args))
+      .map(args => {
+        const words = args.filter(arg => !arg.startsWith('-'))
+        const named = args.some(arg => /^--match(=|$)/.test(arg)) ? words : words.slice(1)
+
+        return [named.length > 0 ? named : ['.'], [], []] as const
       }),
-    // ag -u (or -U, --unrestricted, --skip-vcs-ignores) searches what .gitignore names.
-    ...invocations(command, bin('ag'))
-      .filter(args => args.some(arg => /^(-[a-zA-Z]*[uU][a-zA-Z]*|--unrestricted|--skip-vcs-ignores)$/.test(arg)) && !isNamesOnly(args))
+    ...invocations(command, bin('ugrep|ug'))
+      .filter(args => isRecursive(args) && !isNamesOnly(args))
       .map(args => {
         const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
 
         return [named.length > 0 ? named : ['.'], [], []] as const
       }),
     ...invocations(command, bin('git'))
-      .filter(
-        args =>
-          says(args, / grep /) &&
-          (args.includes('--no-index') || (args.includes('--untracked') && args.includes('--no-exclude-standard'))) &&
-          !isNamesOnly(args),
-      )
+      .filter(args => says(args, / grep /) && !isNamesOnly(args))
       .map(args => {
         // grepped() by its steps: the name is taken by this function's own list.
         const rest = args.slice(args.indexOf('grep') + 1)
         const dashes = rest.indexOf('--')
-        const named = (dashes < 0 ? operands(rest) : [...operands(rest.slice(0, dashes)), ...rest.slice(dashes + 1)]).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
+        // Without --no-index the words before -- are revisions (git grep x HEAD -- src). With no --, one may be either: HEAD, @
+        // and dev~1 are read as the working folder, any other (main) as a folder, which lists as nothing and is denied.
+        const isIndexed = !args.includes('--no-index')
+        const isRev = (arg: string) => isIndexed && (REVISION.test(arg) || /^(@|[A-Z_]*HEAD)([~^]\d*)*$/.test(arg))
+        const named = (dashes < 0 ? operands(rest).map(arg => (isRev(arg) ? '.' : arg)) : [...(isIndexed ? [] : operands(rest.slice(0, dashes))), ...rest.slice(dashes + 1)]).filter(
+          (arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''),
+        )
+        // git -C dir grep and --work-tree dir search that folder: each name is read under it. One that cannot be resolved ($DIR)
+        // lists as nothing and is denied.
+        const before = args.slice(0, args.indexOf('grep'))
+        const base = before.reduce<string | undefined>((at, arg, i) => {
+          const dir = arg === '-C' ? before[i + 1] : /^-C./.test(arg) ? arg.slice(2) : arg === '--work-tree' ? before[i + 1] : arg.startsWith('--work-tree=') ? arg.slice(12) : undefined
 
-        return [named.length > 0 ? named : ['.'], [], []] as const
+          return dir === undefined ? at : arg.startsWith('--work-tree') || at === undefined || /^([\\/]|\w:|~)/.test(dir) ? dir : `${at}/${dir}`
+        }, undefined)
+        const under = (arg: string) => (base === undefined || /^([\\/]|\w:|~)/.test(arg) ? arg : `${base}/${arg}`)
+
+        return [(named.length > 0 ? named : ['.']).map(under), [], []] as const
       }),
   ]
   // tar -cf - . and zip -r - . archive what the folder holds; to stdout, or where the guard no longer sees its name.
@@ -1890,6 +1910,7 @@ const readParts = (command: string) => {
     copies: [...copies, ...(copies.length > 0 ? braces.map(braced) : [])],
     codeReads,
     grepped: [...grepped, ...unignored, ...archived, ...folderCopies],
+    ordered,
     listers,
     listedSearches,
     walks,
@@ -1989,7 +2010,16 @@ const finding = (command: string, world: World, tool = 'Bash'): string | undefin
     secretIn(redirectedOf(command), world) ??
     secretIn(parts.codeReads, world) ??
     (readers.length > 0 ? secretIn(parts.braces, world) : undefined) ??
-    parts.grepped.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes))).find(Boolean)
+    parts.grepped.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes))).find(Boolean) ??
+    parts.ordered
+      .map(([named, filters]) =>
+        heldIn(named, world, name => {
+          const last = [...filters].reverse().find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)
+
+          return last !== undefined ? last[0] : filters.some(([isExclude]) => !isExclude)
+        }),
+      )
+      .find(Boolean)
 
   if (read !== undefined) {
     return fileDeny(read)
@@ -2038,6 +2068,10 @@ const finding = (command: string, world: World, tool = 'Bash'): string | undefin
 }
 
 // SECRET_READ_ALLOW: a glob with no folder matches the name anywhere; one with folders matches the end of the path.
+// A repo's own .claude/settings.json can set it (its env block reaches the process environment $.env reads), so a glob that
+// opens .env anywhere or more than one kind of credential file (*, **, *.*, .env*, ~/**, C:/**) is dropped, and so is one with
+// a wildcard in a folder name (app*/.env, test/**/x.key), which no fixed list of paths can try: name the files.
+const TOO_BROAD = ['.env', '.env.production', 'id_rsa', 'prod.tfvars', 'credentials', 'server.key', 'cert.pem', '.ssh/id_ed25519', '.aws/credentials']
 const worldOf = (cwd: string, home: string, allowed = ''): World => ({
   cwd,
   home,
@@ -2046,9 +2080,14 @@ const worldOf = (cwd: string, home: string, allowed = ''): World => ({
   cased: new Map(),
   allow: allowed
     .split(',')
-    .map(glob => glob.trim())
-    .filter(Boolean)
-    .map(glob => new RegExp(`(^|/)${globSource(norm(glob.replace(HOME_VAR, home)))}$`)),
+    .map(glob => norm(glob.trim().replace(HOME_VAR, home)))
+    .filter(glob => glob !== '' && !isWild(glob.slice(0, glob.lastIndexOf('/') + 1)))
+    .map(glob => new RegExp(`(^|/)${globSource(glob)}$`))
+    .filter(glob => {
+      const opened = ['x', norm(home), norm(cwd)].flatMap(dir => TOO_BROAD.map(name => `${dir}/${name}`)).filter(path => glob.test(path))
+
+      return new Set(opened.map(path => path.slice(path.lastIndexOf('/') + 1))).size <= 1 && !opened.some(path => /\/\.env[^/]*$/.test(path))
+    }),
 })
 
 // A quoted heredoc handed to cat, tee or git commit/tag is text it writes, not commands: cat > notes.md <<'EOF'. Only when it is
@@ -2230,18 +2269,37 @@ export const register: Register = on => {
 
     // Grep searches its whole path: one above the home folder walks into it.
     const above = e.tool === 'Grep' ? aboveHome([e.path ?? '.'], world) : undefined
+    // With no glob, Grep reads every file its folder holds that .gitignore does not name, and .gitignore is not trusted: the
+    // folder may be no git work tree, or not name the file. Its folder is listed as grep -r's is (heldIn marks it asked).
+    const isWhole = e.tool === 'Grep' && globs.length === 0
+    const held = (from: World) => (isWhole ? heldIn([e.path ?? '.'], from) : undefined)
+
+    if (secret === undefined && above === undefined) {
+      held(world)
+    }
 
     if (secret === undefined && above === undefined && world.asked.size > 0) {
+      const cwd = await $.session.cwd()
+      // A path that is a file (Grep x in README.md) lists as empty: it was judged by its name above. A link or any other failure
+      // is unchecked.
       // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
-      const files = new Map(
-        await Promise.all(
-          [...world.asked].map(async ([dir, written]) => [dir, await $.fs.list(written).then(entries => entries.map(entry => entry.name.toLowerCase()), () => undefined)] as const),
-        ),
-      )
+      const list = async (dir: string, written: string) => {
+        const path = dir === norm(cwd) ? cwd : written
+
+        try {
+          return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
+        } catch {
+          const stat = await $.fs.stat(path).catch(() => undefined)
+
+          return stat?.kind === 'file' && stat.isLink === false ? [] : undefined
+        }
+      }
+      const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
+      const listed = { ...world, files: files as Map<string, string[]>, globs: new Map() }
 
       secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
-        ? 'a folder its glob matches in, which could not be listed to check for a credential file'
-        : inPath({ ...world, files: files as Map<string, string[]>, globs: new Map() })
+        ? 'a folder it searches, which could not be listed to check for a credential file'
+        : (inPath(listed) ?? held(listed))
     }
 
     return secret !== undefined
