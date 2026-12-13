@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security problems through GitHub's private vulnerability
-reporting ("Report a vulnerability" on the Security tab), not in a public
+reporting (["Report a vulnerability"](https://github.com/DustyStudy/claude-code-guardrails/security/advisories/new) on the Security tab), not in a public
 issue. Include the mod, the exact command or file text, and what you expected
 the mod to do.
 
