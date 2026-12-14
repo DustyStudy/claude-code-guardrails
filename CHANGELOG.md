@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- repo: `npm test` retries a mod once when its only failure is the engine's
+  "the file did not load", also when the mod's other test files passed (main
+  CI run 49191602091 failed on that in supply-chain-guard).
 - secret-read-guard 0.9.0: the Grep tool without a glob, and `rg`, `ag`,
   `ack`, `pt`, `ugrep -r` and `git grep` in a shell, list the folder they
   search and are denied when it directly holds a credential file, as
