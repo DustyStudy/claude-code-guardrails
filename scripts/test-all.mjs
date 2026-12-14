@@ -80,14 +80,15 @@ const run = mod => {
 }
 
 // The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
-// twice). That one message is retried once; every assertion failure and any other error stays fatal.
+// three times, once with the mod's other test files passing). That one message is retried once; every assertion
+// failure and any other error stays fatal, and the retry must pass in full.
 const failed = mods.filter(mod => {
   let result = run(mod)
   const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
-  // Only a run in which no test passed and at most the load error failed; any other report stays fatal.
-  const loadOnly = lines.some(line => line.includes('did not load'))
-    && !lines.some(line => line.startsWith('(pass)') || /^[1-9]\d* pass\b/.test(line) || /^([2-9]|\d{2,}) fail\b/.test(line))
-    && lines.filter(line => line.startsWith('(fail)')).length <= 1
+  // Retry only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
+  const fails = lines.filter(line => line.startsWith('(fail)'))
+  const loadOnly = fails.length === 1 && fails[0] === '(fail) the file did not load'
+    && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
   if (result.status !== 0 && loadOnly) {
     console.error(`retrying ${mod}: the engine did not load its test file`)
     result = run(mod)
