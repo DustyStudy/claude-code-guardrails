@@ -12,6 +12,8 @@
   repo's `.claude/settings.json` can set it. rg's `-g` globs are applied in
   order, the last match deciding, and `git -C dir grep` lists `dir`.
 - repo: RELEASE_CHECKLIST.md marks v0.12.0 released.
+- repo: an OpenSSF Scorecard workflow and README badge; SECURITY.md links the
+  private vulnerability report form.
 
 ## 0.12.0 (2026-12-12)
 

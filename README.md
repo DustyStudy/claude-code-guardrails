@@ -298,9 +298,9 @@ terraform-guard, aws-guard, supply-chain-guard and secret-read-guard each carry 
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
 fails if the copies drift apart.
 
-### Latest test results
+### Latest test results (v0.12.0)
 
-v0.12.0 release candidate (bd1985a), Windows 11, Node 24.22.1, Claude Code 2.1.335
+The figures below are for v0.12.0 (release candidate bd1985a), Windows 11, Node 24.22.1, Claude Code 2.1.335
 (the pinned dev release), `npm test`: all 6 mods pass, 14,323 tests,
 0 failures; the four `shell.ts` copies match. Every new deny was first
 written as a failing test. The 64 KB timing tests pass within their 1 s limit (the fastest of up to 3 tries).
@@ -313,6 +313,9 @@ written as a failing test. The 64 KB timing tests pass within their 1 s limit (t
 | supply-chain-guard | 2,821 |
 | terraform-guard | 2,636 |
 | tf-lint | 1,630 |
+
+secret-read-guard has changed on main since v0.12.0 (0.9.0, unreleased), so its
+count will be updated at the next release.
 
 The tests run each guard through Claude Code's engine with mocked tool
 calls and a mocked file listing. secret-read-guard's folder listing was also
@@ -593,7 +596,8 @@ Round 2 of the same audit added these:
   watched config whose `old_string` is not in it.
 - **secret-read-guard.** The Grep tool lists the folder it searches: with
   a glob, the files it matches; without one, every file directly in the
-  folder (Dec 13 fix: it used to be left to `.gitignore`). Exclude filters
+  folder (Dec 13 fix, unreleased, secret-read-guard 0.9.0: it used to be left to
+  `.gitignore`). Exclude filters
   other than PowerShell's are matched case-sensitively, as the tools do.
   `SECRET_READ_ALLOW` is read from the process environment, which a repo's
   `.claude/settings.json` `env` block also sets; over-broad globs are
