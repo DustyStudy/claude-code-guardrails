@@ -119,6 +119,11 @@ const DENIED = [
   'Set-ItemProperty HKCU:\\Environment -Name ("SECRET_READ"+"_ALLOW") -Value "*"',
   'claude --model config --append-system-prompt list plugin uninstall config-guard',
   'claude -p "/plugin uninstall config-guard"',
+  // Found in the Codex confirm pass.
+  'git -CC:/repos/guards-live/docs pull',
+  'n=CLAU; m=DE_CODE_PLUG; setx "${n}${m}IN_DIRS" C:/tmp/empty',
+  'setx %A%%B% ""',
+  "$a='CLAU'; [Environment]::SetEnvironmentVariable($a + 'DE_CONFIG_DIR', 'C:/tmp', 'User')",
   "x=1; cat - <<'EOF' ${x:+ #} | sh\nrm ~/.bashrc\nEOF",
   'Set-Content \\\\localhost\\c$\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts x',
   'node ~/.claude/plugins/cache/x/run.mjs ~/.claude/settings.json',
@@ -223,6 +228,14 @@ const DENIED = [
   'Remove-Item Env:CLAUDE_CODE_PLUGIN_DIRS',
   'unset CLAUDE_CODE_PLUGIN_DIRS',
   'echo "CLAUDE_CODE_PLUGIN_DIRS=" >> ~/.zshenv',
+  // The guard decision log and its settings.
+  'rm -rf ~/.claude/guardrails-log',
+  'echo {} > ~/.claude/guardrails-log/s1.aws-guard.jsonl',
+  'Clear-Content C:\\Users\\me\\.claude\\guardrails-log\\s1.aws-guard.jsonl',
+  'mv ~/.claude/guardrails-log /tmp/x',
+  'export GUARDRAILS_LOG=0',
+  '$env:GUARDRAILS_LOG_VERBOSE = ""',
+  'unset GUARDRAILS_LOG',
 ] as const
 
 // Ordinary work: runs.
@@ -251,6 +264,7 @@ const ALLOWED = [
   'echo x > ~/.claude/plans/plan.md',
   'echo x >> ~/.claude/CLAUDE.md',
   'claude plugin list',
+  'cat ~/.claude/guardrails-log/s1.aws-guard.jsonl | jq .rule',
   'claude plugin --scope user list',
   'rg -n deny ~/.claude/settings.json',
   'less notes.txt',
@@ -299,6 +313,8 @@ const ALLOWED = [
   'echo {} > test/fixtures/managed-settings.json',
   'cp a.txt C:/repos/app/docs/',
   'git -C C:/repos/app/docs pull',
+  'git -CC:/repos/app/docs pull',
+  'setx JAVA_HOME "C:/Program Files/Java/jdk-21"',
   'echo x > C:/repos/app/src/new-file.ts',
 ] as const
 
@@ -361,6 +377,22 @@ test('a dev checkout not listed in CLAUDE_CODE_PLUGIN_DIRS stays editable', asyn
   await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\guards-dev\\mods\\config-guard\\hooks\\register.ts', content: 'x' })
 
   expect(ran).toBe(2)
+})
+
+test('a decision log folder GUARDRAILS_LOG names is guarded, and a relative value is not trusted as one', async ($, on) => {
+  world(on, 'C:\\repos\\app', { ...ENV, GUARDRAILS_LOG: 'D:\\logs\\guards' })
+  const ran: string[] = []
+  on('tool.call', { tool: ['Bash'] }, (_, e) => {
+    ran.push(String(e.command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of ['rm D:/logs/guards/s1.tf-lint.jsonl', 'echo x > D:\\logs\\guards\\s1.tf-lint.jsonl', 'echo x > D:/logs/other.txt']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect(ran).toEqual(['echo x > D:/logs/other.txt'])
 })
 
 test('a mod folder whose path holds a space is still guarded', async ($, on) => {

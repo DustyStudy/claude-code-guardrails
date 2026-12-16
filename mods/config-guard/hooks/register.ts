@@ -46,7 +46,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -54,6 +54,7 @@ const SAMPLES = [
   '.claude/settings.local.json',
   '.claude/hooks',
   '.claude/plugins',
+  '.claude/guardrails-log',
   '.claude.json',
   '.mcp.json',
   ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc'].map(name => `.${name}`),
@@ -87,11 +88,13 @@ const pluginDirsOf = (pluginDirs: string) => {
   return pluginDirs.split(separator).map(dir => dir.trim()).filter(Boolean)
 }
 
-const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined): Guarded => ({
+// The guard decision log (GUARDRAILS_LOG): ~/.claude/guardrails-log by default, named above; a folder it names is guarded too.
+const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined, logDir: string | undefined): Guarded => ({
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
-    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
     ...pluginDirs.map(norm),
     ...SYSTEM,
   ],
@@ -181,7 +184,7 @@ const words = (command: string, home: string) =>
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
-const HOLDER = /(^|\/)(\.claude(\/(hooks|plugins))?|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+const HOLDER = /(^|\/)(\.claude(\/(hooks|plugins|guardrails-log))?|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
@@ -242,13 +245,15 @@ const gitDirs = (command: string, cwd: string, home: string) =>
   invocations(command, GIT)
     .filter(args => !isGitRead(args))
     .flatMap(args => {
-      const at = args.indexOf('-C')
+      // -C dir, and -Cdir as git also takes it.
+      const at = args.findIndex(word => /^-C/.test(word))
+      const named = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
       const trees = args.flatMap((word, i) =>
         /^--(git-dir|work-tree)=/.test(word) ? [word.replace(/^[^=]*=/, '')] : /^--(git-dir|work-tree)$/.test(word) ? [args[i + 1] ?? ''] : [],
       )
-      const named = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
+      const environment = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
-      return [at >= 0 ? (args[at + 1] ?? '') : '.', ...trees, ...named].map(dir => resolve(dir, cwd, home))
+      return [named, ...trees, ...environment].map(dir => resolve(dir, cwd, home))
     })
 
 // The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
@@ -377,14 +382,18 @@ const isConfigChange = (args: readonly string[]) =>
   })
 
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
-const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW`
+const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(=|,)`, 'i')
 // A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
 // name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
 const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
-const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD/i
+const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD|GUARDRAILS_LOG/i
+// A persistent setter whose name is built by the shell ($n, %n%, 'A'+'B', a ( ) group) could name any setting.
+const BUILT_NAME = /\b(setx|SetEnvironmentVariable)\b[\s(]*["']?[^\s,"']*[$%+(`]/i
+const setsPersistently = (command: string) =>
+  PERSISTS.test(command) && (PIECE.test(command) || PIECE.test(expandVariables(command)) || BUILT_NAME.test(command))
 
 // A Windows 8.3 short name (C:\PROGRA~1, C:\Users\ME~1\CLAUDE~1) spells a guarded path no name check knows.
 const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
@@ -426,7 +435,7 @@ const landsGuarded = async (lookup: Lookup, written: string, path: string, guard
 const MOST_LOOKUPS = 32
 
 // The environment a session runs with, as each handler reads it: $.env.get takes a literal name.
-type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string }
+type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string; logDir?: string }
 
 const setup = async (env: Env, lookup: Lookup) => {
   const homes = [env.userProfile, env.home].filter((home): home is string => Boolean(home))
@@ -435,7 +444,7 @@ const setup = async (env: Env, lookup: Lookup) => {
   const landed = await Promise.all(written.map(dir => lookup(dir).then(stat => stat.realPath, () => undefined)))
   const pluginDirs = [...written, ...landed.filter((dir): dir is string => dir !== undefined)]
 
-  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir) }
+  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir) }
 }
 
 const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }): Promise<Env> => ({
@@ -443,6 +452,7 @@ const envOf = async ($: { env: { get: (name: string) => Promise<string | undefin
   home: await $.env.get('HOME').catch(() => undefined),
   pluginDirs: await $.env.get('CLAUDE_CODE_PLUGIN_DIRS').catch(() => undefined),
   configDir: await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined),
+  logDir: await $.env.get('GUARDRAILS_LOG').catch(() => undefined),
 })
 
 export const register: Register = on => {
@@ -479,7 +489,7 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, ${DENY}` }
     }
 
-    if ((SETTING.test(command) && (SETS.test(command) || !isReadOnly(command, cwd, home, guarded, preloads))) || (PERSISTS.test(command) && PIECE.test(command))) {
+    if ((SETTING.test(command) && (SETS.test(command) || !isReadOnly(command, cwd, home, guarded, preloads))) || setsPersistently(command)) {
       return { deny: `${$.plugin.name}: this sets ${SETTING.exec(command)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
     }
 
