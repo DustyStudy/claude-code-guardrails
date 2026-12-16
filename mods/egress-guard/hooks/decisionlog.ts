@@ -11,16 +11,20 @@ export type Decision = {
   decision: 'deny' | 'warn' | 'allow'
   /** The text shown to the model or the user. */
   reason: string
-  /** The command or file path judged: redacted, then cut. Never file content. */
+  /** The command or file path judged: only its shape is logged (see shape). Never file content. */
   input?: string
 }
 
-// A line holds at most about 2 KB (characters): the two free-text fields are cut, and JSON at most doubles them once control
-// characters are gone. A file holds MAX_FILE before it moves to .1.jsonl; the folder keeps the MAX_FILES newest .jsonl files.
+// A line holds at most 2 KB: the two free-text fields are cut after non-ASCII is escaped, and JSON at most doubles them. A file
+// holds MAX_FILE bytes before it moves to .1.jsonl; the folder keeps the MAX_FILES newest of the log's own files. Only the first
+// MAX_READ characters of a text are read, so no pattern below runs on more.
 const MAX_REASON = 500
 const MAX_INPUT = 300
+const MAX_READ = 4096
 const MAX_FILE = 256 * 1024
 const MAX_FILES = 200
+// A write that has not settled by then is left to finish alone: the decision does not wait on it.
+const MAX_WAIT_MS = 2000
 
 // Secret shapes, masked wherever they stand: tf-lint's token list, AWS key ids, JWTs, and a URL's user:password@.
 const TOKENS = new RegExp(
@@ -45,12 +49,6 @@ const TOKENS = new RegExp(
   ].join('|'),
   'g',
 )
-// The value after a name that says it is a secret (AWS_SECRET_ACCESS_KEY=..., $env:GH_TOKEN = '...', "password": "...", -p ...),
-// after a flag whose value is a body, header, form or login (curl -d, -H, -F, -u, --data-*), and after Bearer or Basic.
-const NAMED =
-  /((?:[\w.-]*(?:secret|token|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[\w.-]*['"]?\s*[=:]\s*|(?<![\w-])(?:-[dFHu]|--(?:data[\w-]*|json|form[\w-]*|header|user|password[\w-]*|pass|token[\w-]*|secret[\w-]*|api-key|key))(?:=|\s+)|\b(?:bearer|basic)\s+)(?:(?:bearer|basic)\s+)?)("[^"]*"?|'[^']*'?|[^\s;&|]+)/gi
-// A password glued to its flag (mysql -pSECRET, -uuser:pass).
-const GLUED = /(?<![\w-])(-[pu])(?=[^\s=-])\S+/g
 // A long run of key-like characters with upper case, lower case and a digit: no word or hex hash is one. A slash is taken only in
 // a run of exactly 40 (an AWS secret key), so a path keeps its folders.
 const RANDOM =
@@ -59,21 +57,95 @@ const RANDOM =
 const BODY = /((?:<<-?~?[ \t]*['"]?[\w.-]+['"]?|@['"])[^\n]*)\n[\s\S]*$/
 const R = '[redacted]'
 
-/** The text with every secret-shaped value masked and heredoc bodies dropped. Exported for the tests. */
+/** Text the guard wrote (a reason) with every secret-shaped value masked. Exported for the tests. */
 export function redact(text: string): string {
-  return text
-    .replace(BODY, '$1 [body dropped]')
-    .replace(/<<<\s*("[^"]*"?|'[^']*'?|\S+)/g, `<<< ${R}`)
-    .replace(TOKENS, R)
-    .replace(NAMED, `$1${R}`)
-    .replace(GLUED, `$1${R}`)
-    .replace(RANDOM, R)
+  return text.slice(0, MAX_READ).replace(TOKENS, R).replace(RANDOM, R)
 }
 
-const clean = (text: string, max: number) => {
-  const one = redact(text).replace(/[\x00-\x1f\x7f]+/g, ' ')
+// The words of a command: a quoted string whole, a run of operators, blanks, or a plain word.
+const WORD = /"(?:[^"\\]|\\.)*"?|'[^']*'?|[;|&()<>]+|\s+|[^\s;|&()<>'"]+/g
+// A positional word kept as written: plain characters, no escape (\x41, %41, a backtick), no long upper-case or key-like run once
+// escapes are dropped, and digits only in a path, file name, version or address (main.tf, pkg@1.2.3, ./bin/x2).
+const PLAIN = /^[\w.~:/\\@,+$%{}-]{1,64}$/
+const ESCAPED = /\\[xuU0-7]|%[0-9A-Fa-f]{2}|`/
+const isPlain = (word: string) => {
+  const bare = word.replace(/[\\`]/g, '')
 
-  return one.length > max ? `${one.slice(0, max)}…` : one
+  return (
+    PLAIN.test(word) &&
+    !ESCAPED.test(word) &&
+    !/[A-Z]{10}|(?=[A-Z]*\d)[A-Z0-9]{12}/.test(bare) &&
+    (!/\d/.test(word) || /[./\\@]/.test(word)) &&
+    bare.replace(TOKENS, '').replace(RANDOM, '') === bare
+  )
+}
+
+/**
+ * What the log keeps of a command: its program and subcommand words, flag names, operators and plain paths. Every quoted string,
+ * every value after a flag, = or assignment, a glued -p/-P/-u value, and any word that is not plainly a word or path becomes *.
+ * A heredoc's or here-string's body is dropped. Exported for the tests.
+ */
+export function shape(command: string): string {
+  let isValue = false
+
+  const text = command.slice(0, MAX_READ).replace(BODY, '$1 [body dropped]').replace(/-----BEGIN[^\n]*?-----[\s\S]*?(?:-----END[^\n]*?-----|$)/g, '*')
+
+  return (text.match(WORD) ?? [])
+    .map(word => {
+      const wasValue = isValue
+      isValue = false
+
+      if (/^\s/.test(word)) {
+        isValue = wasValue
+        return ' '
+      }
+
+      if (/^[;|&()<>]/.test(word)) {
+        // A here-string's word (<<< value) is a value.
+        isValue = word.includes('<<<')
+        return word
+      }
+
+      if (wasValue || /^['"]/.test(word)) {
+        isValue = word.endsWith('=')
+        return '*'
+      }
+
+      // A glued password (mysql -phunter2, -uuser:pass) keeps only its flag.
+      const glued = /^(-[pPu])(?=[^\s=-])/.exec(word)
+
+      if (glued) {
+        // -passin pass:x: what follows may be its value too.
+        isValue = true
+        return `${glued[1]}*`
+      }
+
+      const flag = /^(--?[A-Za-z][\w-]*)(=?)/.exec(word)
+
+      if (flag) {
+        isValue = flag[2] === '' && word === flag[1]
+        return flag[2] === '' ? (word === flag[1] ? word : `${flag[1]}*`) : `${flag[1]}=*`
+      }
+
+      // NAME=value, $env:NAME = value, a lone =.
+      const assigned = /^([$\w.:{}-]*?)=/.exec(word)
+
+      if (assigned) {
+        isValue = word.endsWith('=')
+        return `${assigned[1]}=*`
+      }
+
+      return isPlain(word) ? word : '*'
+    })
+    .join('')
+    .replace(/ {2,}/g, ' ')
+}
+
+// Control characters go and non-ASCII is escaped, so a character is a byte and JSON adds at most a backslash per character.
+const clean = (text: string, max: number) => {
+  const one = text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/[^\x00-\x7f]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+  return one.length > max ? `${one.slice(0, max)}...` : one
 }
 
 // One writer per file: each session and mod has its own, and this module chains its own writes, so no two writers race.
@@ -81,6 +153,8 @@ const clean = (text: string, max: number) => {
 let chain: Promise<void> = Promise.resolve()
 let held: { file: string; text: string } | undefined
 let version: string | undefined
+// Only the files this log writes are pruned, never another .jsonl in the folder (a transcript is <uuid>.jsonl).
+const OWN = /^[\w-]{1,64}\.[a-z][a-z0-9-]*(\.1)?\.jsonl$/
 
 /** Appends one line for a deny or warning, or an allow under GUARDRAILS_LOG_VERBOSE. Never throws, never changes a result. */
 export async function logDecision($: EngineInterface, entry: Decision): Promise<void> {
@@ -97,7 +171,7 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
     const dir = /^(1|true|on|yes)$/i.test(on)
       ? `${config.replace(/[\\/]+$/, '')}/guardrails-log`
       : /^~[\\/]/.test(on) && home !== ''
-        ? `${home}${on.slice(1)}`
+        ? `${home}${on.slice(1)}`.replace(/[\\/]+$/, '')
         : /^([A-Za-z]:[\\/]|[\\/])/.test(on)
           ? on.replace(/[\\/]+$/, '')
           : undefined
@@ -113,26 +187,27 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
       session_id: session,
       mod: $.plugin.name,
       version,
-      rule: entry.rule.slice(0, 64),
-      tool: entry.tool.slice(0, 128),
+      rule: clean(entry.rule, 64),
+      tool: clean(entry.tool, 128),
       decision: entry.decision,
-      reason: clean(entry.reason, MAX_REASON),
-      ...(entry.input === undefined ? {} : { input: clean(entry.input, MAX_INPUT) }),
+      reason: clean(redact(entry.reason), MAX_REASON),
+      ...(entry.input === undefined ? {} : { input: clean(shape(entry.input), MAX_INPUT) }),
     })}\n`
     const file = `${dir}/${session}.${$.plugin.name}.jsonl`
 
     const write = async () => {
       try {
         if (held?.file !== file) {
-          // A new file: the folder is pruned to its newest files, and a resumed session's lines are kept.
+          // A new file: the folder is pruned to the log's newest files, and a resumed session's lines are kept.
           const old = (await $.fs.list(dir).catch(() => []))
-            .filter(one => one.kind === 'file' && one.name.endsWith('.jsonl'))
+            .filter(one => one.kind === 'file' && OWN.test(one.name))
             .sort((a, b) => b.mtimeMs - a.mtimeMs)
             .slice(MAX_FILES)
           await Promise.all(old.map(one => $.fs.remove(`${dir}/${one.name}`).catch(() => undefined)))
           held = { file, text: await $.fs.read(file).then(String, () => '') }
         }
 
+        // The lines are ASCII, so length is bytes; a file another writer left with non-ASCII is over by at most that much.
         if (held.text.length + line.length > MAX_FILE) {
           await $.fs.write(file.replace(/\.jsonl$/, '.1.jsonl'), held.text)
           held.text = ''
@@ -147,7 +222,7 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
     }
 
     chain = chain.then(write)
-    await chain
+    await Promise.race([chain, new Promise(done => setTimeout(done, MAX_WAIT_MS))])
   } catch {
     // Logging never changes a decision.
   }

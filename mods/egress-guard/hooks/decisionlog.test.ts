@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { redact } from './decisionlog'
+import { redact, shape } from './decisionlog'
 
 // This mod's own calls; the rest of the file is the same in every mod.
 const MOD = 'egress-guard'
@@ -37,8 +37,17 @@ const setup = (on: On) => {
 
     return /plugin\.json$/.test(key(e.path)) ? { value: '{"version":"1.2.3"}' } : text === undefined || fail('fs.read') ? { deny: 'ENOENT' } : { value: text }
   })
-  on('fs.list', () => ({ value: [] }))
-  on('fs.remove', () => ({ value: undefined }))
+  on('session.cwd', () => ({ value: '/work' }))
+  // The log folder lists every file disk holds in it, newest by name.
+  on('fs.list', () => ({
+    value: [...disk.files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: Number(path.replace(/\D/g, '').slice(-9) || 0), isLink: false })),
+  }))
+  // The host may put a drive before /logs: a file is matched by its ending.
+  on('fs.remove', (_, e) => {
+    ;[...disk.files.keys()].filter(path => key(e.path).endsWith(path)).forEach(path => disk.files.delete(path))
+
+    return { value: undefined }
+  })
   on('fs.write', (_, e) => {
     if (fail('fs.write')) {
       return { deny: 'EACCES' }
@@ -143,7 +152,7 @@ test('the secrets in a denied command never reach the log', async ($, on) => {
 
   expect(ran.deny).toBeDefined()
   expect(lines(disk).length).toBe(1)
-  expect(text).toContain('[redacted]')
+  expect(text).toContain('=*')
   for (const secret of SECRETS) {
     expect(text).not.toContain(secret)
   }
@@ -167,33 +176,81 @@ test('a line is capped, and a full file moves to .1.jsonl', async ($, on) => {
   expect(lines(full).length).toBe(1)
 })
 
-test('redact masks real-looking keys and drops bodies', () => {
+test('the logged command keeps only its shape: no secret survives', () => {
+  const pw = ['hunter', '2xyz'].join('')
   const cases: [string, string][] = [
     [`aws configure set aws_secret_access_key ${SECRET_KEY}`, SECRET_KEY],
     [`export AWS_ACCESS_KEY_ID=${KEY_ID}`, KEY_ID],
     [`$env:GITHUB_TOKEN = '${GH}'`, GH],
+    [`$env:GITHUB_TOKEN = ${pw}`, pw],
     ['curl -H "Authorization: Bearer abc.def.ghi" https://x', 'abc.def.ghi'],
-    ["curl -H 'X-Api-Key: plainvalue1' https://x", 'plainvalue1'],
-    [`curl -d '{"user":"a","pass":"hunter2"}' https://x`, 'hunter2'],
-    ['curl --data-raw password=hunter2 https://x', 'hunter2'],
-    ['curl -u admin:hunter2 https://x', 'hunter2'],
-    ['git clone https://admin:hunter2@example.com/r.git', 'hunter2'],
-    ['mysql -phunter2 db', 'hunter2'],
+    [`curl -X POST -d "{\\"password\\":\\"${pw}\\"}" https://x`, pw],
+    [`curl --data-raw password=${pw} https://x`, pw],
+    [`curl -u admin:${pw} https://x`, pw],
+    [`curl -b "session=${pw}" https://x`, pw],
+    [`git clone https://admin:${pw}@example.com/r.git`, pw],
+    [`mysql -p${pw} db`, pw],
+    [`docker login -u bob -p ${pw} registry.example.com`, pw],
+    [`sshpass -p ${pw} ssh host`, pw],
+    [`sqlcmd -S db -P ${pw}`, pw],
+    [`$p = ConvertTo-SecureString '${pw}' -AsPlainText -Force`, pw],
+    [`export DB_PASS=${pw}`, pw],
+    [`REDIS_PW=${pw} redis-cli`, pw],
+    [`gh secret set API_KEY --body "${pw}"`, pw],
+    [`aws ssm put-parameter --name x --value ${pw}`, pw],
+    ['npm config set //registry.npmjs.org/:_authToken 1a2b3c4d-5e6f-7a8b-9c0d', '1a2b3c4d'],
+    ['openssl pkcs12 -passin pass:hunterxyz -in a.p12', 'hunterxyz'],
+    ['echo c2VjcmV0/cGFzc3dvcmQ/aHVudGVyMg== | base64 -d', 'c2VjcmV0'],
     [`echo ${'sk-ant-'}api03-${'Zx9'.repeat(10)}`, 'Zx9Zx9Zx9'],
     [`echo ${'eyJhbGciOiJIUzI1NiJ9'}.${'eyJzdWIiOiIxMjM0NTY3ODkwIn0'}.sig`, 'eyJzdWIi'],
     [`echo ${'-----BEGIN RSA PRIV'}${'ATE KEY-----'}\nMIIEow\n-----END RSA KEY-----`, 'MIIEow'],
+    // Escaped as a shell or PowerShell writes it, which tf-lint decodes before it denies.
+    [`echo ${KEY_ID.slice(0, 4)}\\${KEY_ID.slice(4)} > a.tf`, KEY_ID.slice(4, 12)],
+    [`echo \\x41${KEY_ID.slice(1)} > a.tf`, KEY_ID.slice(4, 12)],
+    [`echo %41${KEY_ID.slice(1)} > a.tf`, KEY_ID.slice(4, 12)],
     ["cat > creds <<'EOF'\n[default]\nsecret = topsecret\nEOF", 'topsecret'],
     ["$s = @'\ntopsecret\n'@", 'topsecret'],
     ['base64 -d <<< c2VjcmV0', 'c2VjcmV0'],
-    ['password: "hunter2"', 'hunter2'],
     ['echo q8Z2mN4kP7wR1tY5uV3xL9', 'q8Z2mN4kP7wR1tY5uV3xL9'],
   ]
 
   for (const [text, secret] of cases) {
-    expect(redact(text)).not.toContain(secret)
+    expect(shape(text)).not.toContain(secret)
   }
 
-  // What the log is for stays readable: paths, hashes, plain words and flags.
-  const plain = `git -C C:/Users/me/AppData/src show ${HASH} --stat; terraform plan -out=tfplan`
-  expect(redact(plain)).toBe(plain)
+  // What the log is for stays readable: programs, subcommands, flag names, operators and plain paths.
+  expect(shape(`git -C C:/Users/me/src show ${HASH} --stat && npm ci --no-audit`)).toBe('git -C * show * --stat && npm ci --no-audit')
+  expect(shape('cat ~/.aws/credentials | head')).toBe('cat ~/.aws/credentials | head')
+  expect(redact(`denied: ${GH}`)).toBe('denied: [redacted]')
+})
+
+test('shape and redact read 64 KB in linear time', () => {
+  const longs = ['a'.repeat(65536), 'a.'.repeat(32768), '-eyJ'.repeat(16384), "@'".repeat(32768), `token${'a'.repeat(95)}`.repeat(650), '"x\\" '.repeat(13000)]
+
+  for (const big of longs) {
+    const started = Date.now()
+    shape(big)
+    redact(big)
+    expect(Date.now() - started).toBeLessThan(500)
+  }
+})
+
+test('the folder keeps the 200 newest log files and never removes a file the log did not write', async ($, on) => {
+  const disk = setup(on)({ GUARDRAILS_LOG: '/logs' })
+  const transcript = '/logs/0f6c2a1e-1111-2222-3333-444455556666.jsonl'
+
+  disk.files.set(transcript, '{}\n')
+  disk.files.set('/logs/notes.txt', 'x')
+  for (let i = 100; i < 330; i++) {
+    disk.files.set(`/logs/old-${i}.some-guard.jsonl`, '{}\n')
+  }
+
+  await $.tool.call(CALL as never)
+  const own = [...disk.files.keys()].filter(path => /\/old-\d+\.some-guard\.jsonl$/.test(path))
+
+  expect(disk.files.has(transcript)).toBe(true)
+  expect(disk.files.has('/logs/notes.txt')).toBe(true)
+  expect(own.length).toBe(200)
+  expect(own.includes('/logs/old-329.some-guard.jsonl')).toBe(true)
+  expect(lines(disk).filter(line => line.mod === MOD).length).toBe(1)
 })
