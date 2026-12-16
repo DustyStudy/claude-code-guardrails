@@ -6,8 +6,9 @@ import { secretsAt } from './secrets'
 const MOST = 3
 const KEY_ID = 'an AWS access key id'
 const SECRET_KEY = 'an AWS secret access key'
-// AWS's documented sample secret keys, built in parts so no scanner takes them for real ones.
-const SAMPLES = ['wJalrXUtnFEMI/K7MDENG/' + 'bPxRfiCYEXAMPLEKEY', 'je7MtGbClwBF/2Zp9Utk/' + 'h3yCo8nvbEXAMPLEKEY']
+// AWS's two documented sample secret keys both end in EXAMPLEKEY; that ending is matched, not the keys, so no secret
+// scanner takes this file for one.
+const SAMPLE_END = 'EXAMPLE' + 'KEY'
 // A secret key's 40 characters with no name beside it (a credentials CSV, an `aws configure` session), mixing upper case,
 // lower case and digits. Read only when the prompt also holds a key id, since a 40-character run alone is as often a hash.
 const BARE_SECRET =
@@ -21,7 +22,7 @@ const findSecrets = (text: string) => {
   }
 
   const bare = [...text.matchAll(BARE_SECRET)]
-    .filter(([body]) => !SAMPLES.includes(body))
+    .filter(([body]) => !body.endsWith(SAMPLE_END))
     .map(match => ({ name: SECRET_KEY, index: match.index ?? 0 }))
 
   return [...found, ...bare].sort((a, b) => a.index - b.index)
