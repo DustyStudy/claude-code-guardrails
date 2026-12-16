@@ -190,6 +190,8 @@ test('destOf gives one spelling for a destination', () => {
   expect(destOf('C:/repos/x')).toBeUndefined()
   expect(destOf('../backup.git')).toBeUndefined()
   expect(allowOf('example.com, https://GitHub.com/acme/, mcp__claude-in-chrome__')).toEqual(['example.com', 'github.com/acme', 'mcp__claude-in-chrome__'])
+  // A whole code host, or every MCP tool, would open everything: ignored.
+  expect(allowOf('github.com,https://github.com/,GitLab.com,bitbucket.org,api.github.com,mcp__')).toEqual([])
 })
 
 for (const [tool, sinks, allowed] of [

@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "egress-guard",
+      "source": "./mods/egress-guard"
+    },
+    {
       "name": "secret-allow-guard",
       "source": "./mods/secret-allow-guard"
     },

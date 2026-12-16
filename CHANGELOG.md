@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- egress-guard 0.1.0: new mod. Once untrusted content enters a session
+  (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
+  a file read outside the project), it denies sending data out (HTTP sends,
+  raw sockets, ssh/scp, shell-built DNS names, package publish, `gh gist`,
+  `gh api` writes, `git push` to a URL that was not a remote at session
+  start, `git remote add`, network code in interpreter one-liners, MCP tools
+  not named for reading) except to the session's own git remotes and
+  `EGRESS_GUARD_ALLOW`, until the user types `/egress-release`.
+
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).

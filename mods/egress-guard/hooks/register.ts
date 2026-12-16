@@ -13,6 +13,7 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // The desktop app's own tools (panes, sessions, settings) talk to the app on this machine, not to a server.
 const LOCAL_MCP = /^mcp__ccd_/
 // An MCP tool named for reading (get_x, list_x, x_get, query-docs) only reads; any other may write or send.
+// shortcut: an MCP tool that writes under a read name (get_or_create, fetch with a URL) passes; deny it by name in managed settings if one bites.
 const READ_VERB =
   /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|preview|validate|whoami|balance)$/i
 const isReadName = (tool: string) => {
@@ -22,6 +23,7 @@ const isReadName = (tool: string) => {
 }
 
 // The tools whose result is text from outside: the web, and every MCP server's answer.
+// shortcut: WebFetch and an MCP fetch are sources, never sinks, so a GET that carries data in its URL passes; use the sandbox network allowlist.
 const FETCH_TOOLS = ['WebFetch', 'WebSearch']
 // The tools that read a file by path.
 const PATH_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Glob: 'path', NotebookEdit: 'notebook_path' }
@@ -76,6 +78,8 @@ export const allowOf = (setting: string | undefined) =>
     .split(/[\s,;]+/)
     .filter(Boolean)
     .map(entry => (entry.startsWith('mcp__') ? entry : (destOf(entry) ?? entry.toLowerCase().replace(/\/+$/, ''))))
+    // A whole code host would open every repository on it, the attacker's too.
+    .filter(entry => !/^((api\.|gist\.)?github\.com|gitlab\.com|bitbucket\.org|mcp__)$/.test(entry))
 
 const isAllowed = (allow: string[], dest: string) => allow.some(entry => !entry.startsWith('mcp__') && (dest === entry || dest.startsWith(`${entry}/`)))
 
@@ -308,6 +312,7 @@ export const scan = (command: string, tool: string): Scan => {
     ghScan(args, result, ghRepoSink)
   }
 
+  // shortcut: only inline code is read; a script file an interpreter runs (python send.py) is not. Read the file if this bites.
   // PowerShell runs .NET's network classes itself; any other interpreter's code is read for its own network calls.
   if ((tool === 'PowerShell' && DOTNET_API.test(command)) || (invocations(command, INTERPRETER, true).length > 0 && (NET_API.test(command) || DOTNET_API.test(command)))) {
     result.sinks.push({ what: 'code that opens a network connection' })
@@ -409,6 +414,7 @@ export const register: Register = on => {
     // A fresh start or /clear begins clean, with the git remotes as its allowlist. A resume, fork or compaction keeps what the
     // process holds; one with no record (a new process) starts tainted, as nothing says what the earlier session read.
     if (e.source === 'startup' || e.source === 'clear' || held === undefined) {
+      // shortcut: the remotes are read once, in the session's folder; a push from another repository needs EGRESS_GUARD_ALLOW.
       const remotes = await $.process.run(['git', 'remote', '-v']).catch(() => ({ stdout: '' }))
       const allow = [...new Set(remotes.stdout.split(/\r?\n/).flatMap(line => destOf(line.split(/\s+/)[1] ?? '') ?? []))]
       const isClean = e.source === 'startup' || e.source === 'clear'
