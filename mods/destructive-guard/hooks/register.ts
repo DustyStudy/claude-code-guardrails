@@ -42,13 +42,43 @@ const GIT = /^(.*[\\/])?git(\.exe)?$/i
 const FILTER_REPO = /^(.*[\\/])?git-filter-repo(\.py|\.exe)?$/i
 // git's own options that take the next word as their value.
 const GIT_VALUED = /^(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source|--list-cmds)$/
-// main, master and release branches, written as a name or a full ref.
-const PROTECTED = /^(refs\/heads\/)?(main|master|release([/_.-].*)?|releases\/.+)$/i
+// main, master and release branches (release, release/x, release-1.2, releases/x), as a name, heads/x or a full ref.
+const PROTECTED = /^((refs\/)?heads\/)?(main|master|release(\/.+|[-_.]?v?\d.*)?|releases\/.+)$/i
 // A target the guard cannot name: filled in by the shell, the current branch, or a glob.
 const isUnknown = (ref: string) => isFilled(ref) || /^(HEAD|@)$/i.test(ref) || ref.includes('*')
 const isGuarded = (ref: string) => isUnknown(ref) || PROTECTED.test(ref)
-// Pathspecs that name the whole tree: ., ./, *, :/, :(top), and a list of only excludes (:!x, :^x, :(exclude)x).
-const WHOLE_TREE = /^(\.[\\/]?\*?|\*|:[\\/]?[.*]?|:\(top\)[.*]?|:\([^)]*exclude[^)]*\).*|:[!^].*)$/i
+
+// A path with its . and .. folded away (a/./b/../c is a/c); a .. that climbs past ~, a drive or / leaves /.
+const folded = (path: string) => {
+  const isAbsolute = path.startsWith('/')
+  const parts: string[] = []
+
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') {
+      continue
+    }
+
+    if (part !== '..' || (parts.length === 0 && !isAbsolute) || parts.at(-1) === '..') {
+      parts.push(part)
+    } else if (parts.length === 0 || /^(~.*|[a-z]:)$/i.test(parts.at(-1) ?? '')) {
+      return '/'
+    } else {
+      parts.pop()
+    }
+  }
+
+  return (isAbsolute ? '/' : '') + parts.join('/')
+}
+// A pathspec that excludes (:!x, :^x, :(exclude)x), and one that names the whole tree: ., :/, :(top), *, *.*, src/.., or ..
+// from a subfolder, with any :(magic) taken off.
+const isExclude = (spec: string) => /^:[!^]|^:\([^)]*exclude/i.test(spec)
+const isWholeTree = (spec: string) => {
+  const path = folded(spec.replace(/^:\([^)]*\)|^:[\\/]?/, '').replace(/\\/g, '/'))
+
+  return path === '' || /(^|\/)\.\.$/.test(path) || /^[*?.]+$/.test(path)
+}
+// A list of only excludes means everything else.
+const discardsTree = (specs: Args) => specs.some(spec => !isExclude(spec) && isWholeTree(spec)) || (specs.length > 0 && specs.every(isExclude))
 
 const STASH_FIRST = 'Save the work first with `git stash push -u -m <tag>` or a WIP commit, then reset with `git reset --keep <commit>`, which stops instead of discarding changes,'
 
@@ -100,7 +130,8 @@ const pushRefusal = (rest: Args): string | undefined => {
 
     const letters = shortLetters(word, 'o')
     isForce ||= letters.includes('f') || isLong(word, 'force', 'force-with-lease')
-    isDelete ||= letters.includes('d') || isLong(word, 'delete')
+    // --prune deletes remote branches the refspecs do not list.
+    isDelete ||= letters.includes('d') || isLong(word, 'delete', 'prune')
     isAll ||= isLong(word, 'all', 'branches')
   }
 
@@ -133,11 +164,36 @@ const pushRefusal = (rest: Args): string | undefined => {
   return undefined
 }
 
-const gitRefusal = (args: Args): string | undefined => {
+// git clean's -n or --dry-run, read in order: a word after -e or --exclude is its value, and words after -- are paths.
+const isCleanDryRun = (rest: Args) => {
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i] ?? ''
+
+    if (word === '--') {
+      return false
+    }
+
+    const letters = shortLetters(word, 'e')
+
+    if (isLong(word, 'dry-run') || letters.includes('n')) {
+      return true
+    }
+
+    if ((letters.endsWith('e') && word === `-${letters}`) || (isLong(word, 'exclude') && !word.includes('='))) {
+      i++
+    }
+  }
+
+  return false
+}
+
+const gitRefusal = (args: Args, command: string): string | undefined => {
   const { global, sub, rest } = gitSplit(args)
 
-  if (global.some(word => /^alias\.|^--config-env=alias\./i.test(word))) {
-    return `a git alias set on the command line (-c alias.x=...) can run any git command. Write the git command out, ${USER}`
+  // Config set for this call (-c, --config-env, GIT_CONFIG_KEY_n, GIT_CONFIG_PARAMETERS) can make an alias, or turn a push into a
+  // mirror or a force push.
+  if (global.some(word => /^(--config-env=)?alias\./i.test(word)) || /GIT_CONFIG_(KEY_\d+|PARAMETERS)\b[^;&|\n]*alias\./i.test(command)) {
+    return `a git alias set for this one command (-c alias.x=..., GIT_CONFIG_KEY_n) can run any git command. Write the git command out, ${USER}`
   }
 
   if (sub === undefined) {
@@ -150,29 +206,37 @@ const gitRefusal = (args: Args): string | undefined => {
 
   const words = rest.filter(word => !isFlag(word) && word !== '--')
   const letters = rest.map(word => shortLetters(word)).join('')
+  const isForced = letters.includes('f') || rest.some(word => isLong(word, 'force', 'discard-changes'))
 
   switch (sub.toLowerCase()) {
     case 'push':
-      return pushRefusal(rest)
+      return global.some(word => /^(--config-env=)?(remote\.[^=]*\.(mirror|push)|push\.)/i.test(word)) ||
+        /GIT_CONFIG_(KEY_\d+|PARAMETERS)\b[^;&|\n]*(remote\.|push\.)/i.test(command)
+        ? `remote or push config set for this one command can turn the push into a mirror or a force push. Push without it, ${USER}`
+        : pushRefusal(rest)
+    case 'switch':
+      return isForced
+        ? `\`git switch --force\` or \`--discard-changes\` discards every uncommitted change for good. ${STASH_FIRST} ${USER}`
+        : undefined
     case 'reset':
       return rest.some(word => isLong(word, 'hard'))
         ? `\`git reset --hard\` discards uncommitted changes for good, and the hook cannot see whether there are any. ${STASH_FIRST} ${USER}`
         : undefined
     case 'checkout':
-      return words.some(word => WHOLE_TREE.test(word))
-        ? `\`git checkout\` of the whole tree (\`.\`) discards every uncommitted change for good. ${STASH_FIRST} or restore single files by name, ${USER}`
+      return isForced || discardsTree(words)
+        ? `\`git checkout\` of the whole tree (\`.\`), or with --force, discards every uncommitted change for good. ${STASH_FIRST} or restore single files by name, ${USER}`
         : undefined
     case 'restore': {
       const isStagedOnly =
         rest.some(word => isLong(word, 'staged') || shortLetters(word, 's').includes('S')) &&
         !rest.some(word => isLong(word, 'worktree') || shortLetters(word, 's').includes('W'))
 
-      return !isStagedOnly && words.some(word => WHOLE_TREE.test(word))
+      return !isStagedOnly && discardsTree(words)
         ? `\`git restore\` of the whole tree (\`.\`) discards every uncommitted change for good. ${STASH_FIRST} or restore single files by name, ${USER}`
         : undefined
     }
     case 'clean':
-      return rest.some(word => isLong(word, 'dry-run') || shortLetters(word, 'e').includes('n'))
+      return isCleanDryRun(rest)
         ? undefined
         : `\`git clean\` deletes untracked files (and with -x ignored ones such as .env) for good. Run \`git clean -n\` to list them, then delete the ones you mean by name, ${USER}`
     case 'branch':
@@ -188,7 +252,8 @@ const gitRefusal = (args: Args): string | undefined => {
         ? `\`git reflog ${words[0]}\` drops the record that lets lost commits be recovered. ${ASK}`
         : undefined
     case 'gc':
-      return rest.some(word => /^--pr/.test(word) && /=(now|all)$/i.test(word)) || global.some(word => /expire\w*=(now|all)$/i.test(word))
+      // Any expiry but never: --prune=1.second.ago is now too.
+      return rest.some(word => /^--pr[^=]*=(?!never$)/i.test(word)) || global.some(word => /^gc\.\w*expire\w*=(?!never$)/i.test(word))
         ? `\`git gc --prune=now\` deletes unreachable commits at once, with no grace period to recover them. Run \`git gc\` without it, ${USER}`
         : undefined
     case 'prune':
@@ -205,74 +270,94 @@ const gitRefusal = (args: Args): string | undefined => {
 const DELETER = /^(.*[\\/])?(rm|remove-item|ri|del|erase|rd|rmdir)(\.exe)?$/i
 // cmd's del, erase, rd and rmdir take /s; rm and PowerShell's aliases take -r, -R, --recursive, -Recurse.
 const CMD_STYLE = /^(.*[\\/])?(del|erase|rd|rmdir)(\.exe)?$/i
+// -Recurse:$true and -Recurse:1 too, not -Recurse:$false.
 const isRecursive = (word: string) =>
-  /^-[fiIrRdv]*[rR][fiIrRdv]*$/.test(word) || /^--rec/.test(word) || /^-r(e(c(u(r(s(e)?)?)?)?)?)?(:\$?true)?$/i.test(word)
+  /^-[fiIrRdv]*[rR][fiIrRdv]*$/.test(word) || /^--rec/.test(word) || /^-r(e(c(u(r(s(e)?)?)?)?)?)?(:(?!\$?false$|0$).*)?$/i.test(word)
+// cmd's /s, also run together with others (/s/q).
+const isCmdRecursive = (word: string) => /^(\/\w)*\/s(\/\w)*$/i.test(word)
 
-// A home or system folder written as a variable, so it is read as the place it names.
-const PLACES: readonly (readonly [RegExp, string])[] = [
-  [/\$\{?HOME\}?(?!\w)|\$env:(HOME|USERPROFILE)(?!\w)|\$\{env:(HOME|USERPROFILE)\}|%(USERPROFILE|HOME)%|%HOMEDRIVE%%HOMEPATH%/gi, '~'],
+// A home or system folder written as a variable is read as the place it names.
+const KNOWN_PLACES: readonly (readonly [RegExp, string])[] = [
+  [/\$env:HOMEDRIVE\$env:HOMEPATH|%HOMEDRIVE%%HOMEPATH%/gi, '~'],
+  [/\$\{?(HOME|USERPROFILE|HOMEPATH)\}?(?!\w)|\$env:(HOME|USERPROFILE|HOMEPATH)(?!\w)|\$\{env:(HOME|USERPROFILE|HOMEPATH)\}|%(USERPROFILE|HOME|HOMEPATH)%/gi, '~'],
   [/\$env:(SystemRoot|windir)(?!\w)|%(SystemRoot|windir)%/gi, 'C:/Windows'],
-  [/\$env:SystemDrive(?!\w)|%SystemDrive%/gi, 'C:'],
-  // ${DIR:?} stops on an empty DIR, and ${DIR:-x} fills one in: neither can leave the path empty.
-  [/\$\{\w+:\?[^}]*\}|\$\{\w+:?[-=][^}]+\}/g, 'x'],
-  // Any other variable or substitution can be empty: "$DIR/" is then /.
-  [/\$\{[^}]*\}|\$env:\w+|\$\w+|%\w+%|\0/gi, ''],
+  [/\$\{env:ProgramFiles\(x86\)\}|\$env:ProgramFiles(?!\w)|%ProgramFiles(\(x86\))?%/gi, 'C:/Program Files'],
+  [/\$env:ProgramData(?!\w)|%ProgramData%/gi, 'C:/ProgramData'],
+  [/\$env:(SystemDrive|HOMEDRIVE)(?!\w)|%(SystemDrive|HOMEDRIVE)%/gi, 'C:'],
+  // ${DIR:?} stops on an empty DIR; ${DIR:-x} is x when DIR is empty.
+  [/\$\{\w+:\?[^}]*\}/g, 'x'],
+  [/\$\{\w+:?[-=]([^}]+)\}/g, '$1'],
 ]
+// Any other variable or substitution: it can be empty ("$DIR/" is then /) or a name ("/home/$USER").
+const UNKNOWN_PART = /\$\{[^}]*\}|\$env:\w+|\$\w+|%\w+%|\0/gi
 
-// Why deleting `target` recursively is not allowed, if it is not.
-const placeRefusal = (target: string): string | undefined => {
+const placeOf = (path: string, isVariable: boolean) => {
+  let place = path.trim().replace(/[\\/]+/g, '/')
+  // Git Bash's /c, WSL's /mnt/c and Cygwin's /cygdrive/c are drive C:. A one-letter folder after a variable that may be empty is not.
+  place = place.replace(isVariable ? /^\/(?:mnt|cygdrive)\/([a-z])(?=\/|$)/i : /^\/(?:(?:mnt|cygdrive)\/)?([a-z])(?=\/|$)/i, '$1:')
+  // A trailing /, /*, /.* or /. deletes what the folder holds.
+  place = folded(place.replace(/(\/(\.?\*|\.)?)+$/, '') || (place.startsWith('/') ? '/' : ''))
+
+  if (place === '/' || /^[a-z]:$/i.test(place)) {
+    return 'the root of a drive'
+  }
+
+  if (/^~[^/]*$/.test(place) || /^(\/(home|users)|[a-z]:\/users)\/[^/]+$/i.test(place)) {
+    return 'a home folder'
+  }
+
+  if (/(^|\/)\.\.$/.test(place)) {
+    return 'a parent folder'
+  }
+
+  // A top-level folder written out (/usr, C:\Windows); after a variable that may be empty, "$DIR/build" is left alone.
+  return !isVariable && /^(\/[^/]+|[a-z]:\/[^/]+)$/i.test(place) ? 'a top-level system folder' : undefined
+}
+
+// Why deleting `target` recursively is not allowed, if it is not. `isAfterSubstitution`: the word stood right after an unquoted
+// substitution ($(pwd)/build), so it is a path's end, not a path from the root.
+const placeRefusal = (target: string, isAfterSubstitution: boolean): string | undefined => {
   if (target === DYNAMIC) {
     return undefined
   }
 
-  const isVariable = isFilled(target)
-  // A variable that may be empty: "$DIR/" can be /.
-  const shown = `\`${target.replaceAll('\0', '$(...)')}\` ${isVariable ? 'can be' : 'is'}`
-  let path = PLACES.reduce((text, [find, place]) => text.replace(find, place), target.trim()).replace(/[\\/]+/g, '/')
-  const isAbsolute = path.startsWith('/')
-  path = path.replace(/(\/\*?|\/\.)+$/, '')
-  path = path === '' && isAbsolute ? '/' : path
+  const known = KNOWN_PLACES.reduce((text, [find, place]) => text.replace(find, place), target)
+  const isVariable = isAfterSubstitution || new RegExp(UNKNOWN_PART.source, 'i').test(known)
+  // Read with each unknown part empty, then as a name.
+  const what = placeOf(known.replace(UNKNOWN_PART, ''), isVariable) ?? placeOf(known.replace(UNKNOWN_PART, 'x'), isVariable)
 
-  if (path === '/' || /^[a-z]:$/i.test(path) || /^\/mnt\/[a-z]$/i.test(path)) {
-    return `${shown} the root of a drive`
-  }
-
-  if (/^~[^/]*$/.test(path) || /^(\/(home|users)|[a-z]:\/users)\/[^/]+$/i.test(path)) {
-    return `${shown} a home folder`
-  }
-
-  if (/(^|\/)\.\.$/.test(path)) {
-    return `${shown} a parent folder`
-  }
-
-  // A top-level folder written out (/usr, C:\Windows); after a variable that may be empty, "$DIR/build" is left alone.
-  if (!isVariable && /^(\/[^/]+|[a-z]:\/[^/]+)$/i.test(path)) {
-    return `\`${target}\` is a top-level system folder`
-  }
-
-  return undefined
+  return what === undefined ? undefined : `\`${target.replaceAll('\0', '$(...)')}\` ${isVariable ? 'can be' : 'is'} ${what}`
 }
 
 const deleteRefusal = (args: Args, isCmd: boolean, command: string): string | undefined => {
   const endAt = args.indexOf('--')
   const options = endAt < 0 ? args : args.slice(0, endAt)
 
-  if (!options.some(word => isRecursive(word) || (isCmd && /^\/s$/i.test(word)))) {
+  if (!options.some(word => isRecursive(word) || (isCmd && isCmdRecursive(word)))) {
     return undefined
   }
 
-  const targets = [...options.filter(word => !isFlag(word) && !(isCmd && /^\/\w$/.test(word))), ...(endAt < 0 ? [] : args.slice(endAt + 1))]
+  for (const [i, word] of args.entries()) {
+    const isOption = endAt < 0 || i < endAt
+    // PowerShell's -Path:C:\ and -LiteralPath:x name a target in the flag's own word.
+    const value = isOption ? /^-(path|literalpath|pspath|lp):(.+)$/i.exec(word)?.[2] : undefined
 
-  for (const target of targets) {
-    const why = placeRefusal(target)
+    if (i === endAt || (value === undefined && isOption && (isFlag(word) || (isCmd && /^(\/\w)+$/.test(word))))) {
+      continue
+    }
 
-    if (why !== undefined) {
-      return `${why}: a recursive delete there cannot be undone. Delete the folder you mean by its own path (\`rm -rf ./build\`); for a variable, stop on an empty value with \`"\${DIR:?}/build"\`, ${USER}`
+    // PowerShell takes a comma list of paths: build,C:\.
+    for (const target of (value ?? word).split(',')) {
+      const why = placeRefusal(target, args[i - 1] === DYNAMIC && /^[\\/]/.test(target))
+
+      if (why !== undefined) {
+        return `${why}: a recursive delete there cannot be undone. Delete the folder you mean by its own path (\`rm -rf ./build\`); for a variable, stop on an empty value with \`"\${DIR:?}/build"\`, ${USER}`
+      }
     }
   }
 
   // cmd's %VAR% reaches the parser as a filled-in word: read it in the command as written.
-  if (targets.includes(DYNAMIC) && /%(USERPROFILE|HOME|HOMEPATH|HOMEDRIVE|SystemDrive|SystemRoot|windir)%|%\w+%[\\/]*\*?(?=["'\s]|$)/i.test(command)) {
+  if (args.includes(DYNAMIC) && /%(USERPROFILE|HOME|HOMEPATH|HOMEDRIVE|SystemDrive|SystemRoot|windir)%|%\w+%[\\/]*\*?(?=["'\s]|$)/i.test(command)) {
     return `a recursive delete of a home or drive folder, or of a %VAR% that may be empty, cannot be undone. Name the folder outright, ${USER}`
   }
 
@@ -280,6 +365,9 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string): string | un
 }
 
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
+// A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
+const isWorldWritable = (mode: string) =>
+  /^[0-7]?[0-7]{2}[2367]$/.test(mode) || mode.split(',').some(clause => /^[ugoa]*[oa][ugoa]*[+=][rwxXst]*w/.test(clause))
 const MKFS = /^(.*[\\/])?(mkfs(\.\w+)?|mke2fs)(\.exe)?$/i
 const DD = /^(.*[\\/])?dd(\.exe)?$/i
 const FORMAT = /^(.*[\\/])?format(\.com|\.exe)?$/i
@@ -287,9 +375,19 @@ const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-d
 
 // ---- SQL ----
 
-const SQL_CLIENT = /^(.*[\\/])?(psql|mysql|mariadb|sqlite3|sqlcmd)(\.exe)?$/i
+const SQL_CLIENT = /^(.*[\\/])?(psql|mysql|mariadb|sqlite3|sqlcmd|invoke-sqlcmd)(\.exe)?$/i
+// Programs that drop a database themselves: dropdb x, mysqladmin drop x.
+const DROPDB = /^(.*[\\/])?dropdb(\.exe)?$/i
+const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
 // A client run in a container: docker exec db psql -c '...'.
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc)(\.exe)?$/i
+// A client that reads SQL on stdin, from a pipe (echo ... | psql) or a heredoc or here-string on its line (psql <<EOF): the SQL is
+// then only in the command as written. Without either, the rest of the command (a commit message, a grep) is not read as SQL.
+const READS_STDIN = /\|[^|;&]*\b(psql|mysql|mariadb|sqlite3|sqlcmd)\b|\b(psql|mysql|mariadb|sqlite3|sqlcmd)\b[^\n|;&]*<</i
+// Comments can stand where a space does (DROP/**/TABLE, MySQL's /*! ... */); a WHERE inside one, or inside a string, is no WHERE.
+const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, ' ')
+// Only for an argument the shell has already unquoted: the raw command's quotes are the shell's.
+const withoutCommentsAndStrings = (text: string) => withoutComments(text).replace(/(^|\s)--(?![\w-])[^\n]*/g, ' ').replace(/'(?:[^']|'')*'/g, "''")
 const statementRefusal = (statement: string): string | undefined => {
   if (/\bDROP\s+(DATABASE|TABLE|SCHEMA)\b/i.test(statement)) {
     return 'DROP DATABASE, TABLE or SCHEMA'
@@ -299,7 +397,8 @@ const statementRefusal = (statement: string): string | undefined => {
     return 'TRUNCATE'
   }
 
-  if (/\bDELETE\s+(\S+\s+)?FROM\b/i.test(statement) && !/\bWHERE\b/i.test(statement)) {
+  // DELETE FROM x, DELETE x FROM y, and T-SQL's DELETE x and DELETE TOP (n) FROM x.
+  if (/\bDELETE\s+(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.test(statement) && !/\bWHERE\b/i.test(statement)) {
     return 'DELETE with no WHERE'
   }
 
@@ -318,13 +417,16 @@ const sqlRefusal = (text: string) =>
 // ---- Claude Code itself ----
 
 const CLAUDE = /^(.*[\\/])?claude(\.exe|\.cmd|\.ps1)?$/i
-const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun)(\.exe|\.cmd)?$/i
+// npx @anthropic-ai/claude-code, node .../@anthropic-ai/claude-code/cli.js.
+const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node)(\.exe|\.cmd)?$/i
+// bypassPermissions anywhere: as the mode, or as defaultMode in --settings JSON.
 const claudeRefusal = (args: Args) =>
   args.some(
     (word, i) =>
       /^--(allow-)?dangerously-skip-permissions$/i.test(word) ||
-      /^--permission-mode=bypassPermissions$/i.test(word) ||
-      (word === '--permission-mode' && (/^bypassPermissions$/i.test(args[i + 1] ?? '') || isFilled(args[i + 1] ?? ''))),
+      /bypassPermissions/i.test(word) ||
+      (/^--permission-mode=/.test(word) && isFilled(word.slice(18))) ||
+      (word === '--permission-mode' && isFilled(args[i + 1] ?? '')),
   )
     ? `Claude Code with its permission checks off runs every later command unchecked. Run it with its normal permission mode, ${USER}`
     : undefined
@@ -345,7 +447,7 @@ const refusal = (command: string): string | undefined => {
   const named = (program: RegExp) => (program.test(command) ? shellNamed : [])
 
   for (const args of [...calls(GIT), ...named(/git/i)]) {
-    const why = gitRefusal(args)
+    const why = gitRefusal(args, command)
 
     if (why !== undefined) {
       return why
@@ -356,7 +458,8 @@ const refusal = (command: string): string | undefined => {
     return `\`git filter-repo\` rewrites every commit in the repository. ${ASK}`
   }
 
-  for (const args of [...invocations(command, DELETER, true), ...invocations(command, DELETER), ...named(/\b(rm|ri|del|erase|rd|rmdir)\b|remove-item/i)]) {
+  // Read only where each substitution stood: "$(pwd)/build" is then a path after one, not /build.
+  for (const args of [...invocations(command, DELETER, true), ...named(/\b(rm|ri|del|erase|rd|rmdir)\b|remove-item/i)]) {
     const why = deleteRefusal(args, false, command)
 
     if (why !== undefined) {
@@ -364,7 +467,7 @@ const refusal = (command: string): string | undefined => {
     }
   }
 
-  for (const args of [...invocations(command, CMD_STYLE, true), ...invocations(command, CMD_STYLE)]) {
+  for (const args of invocations(command, CMD_STYLE, true)) {
     const why = deleteRefusal(args, true, command)
 
     if (why !== undefined) {
@@ -372,8 +475,8 @@ const refusal = (command: string): string | undefined => {
     }
   }
 
-  if (calls(CHMOD).some(args => args.some(word => /^-[a-zA-Z]*R|^--rec/.test(word)) && args.some(word => /^0*[0-7]?777$|^(a|ugo)[+=]rwx$/i.test(word)))) {
-    return `\`chmod -R 777\` opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`
+  if (calls(CHMOD).some(args => args.some(word => /^-[a-zA-Z]*R|^--rec/.test(word)) && args.some(isWorldWritable))) {
+    return `\`chmod -R 777\` (or any mode that lets everyone write) opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`
   }
 
   if (calls(MKFS).length > 0 || calls(DISK).length > 0 || calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word)))) {
@@ -393,9 +496,18 @@ const refusal = (command: string): string | undefined => {
     }),
   ]
 
+  if (calls(DROPDB).length > 0 || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
+    return `dropping a database destroys it for good. ${ASK}`
+  }
+
   if (sqlCalls.length > 0) {
     // What the client reads on stdin (a heredoc, a pipe) is in the command as written, not in its arguments.
-    const what = [command, ...sqlCalls.flatMap(args => [...args, args.join(' ')])].map(sqlRefusal).find(why => why !== undefined)
+    const what = [
+      ...(READS_STDIN.test(command) ? [withoutComments(command)] : []),
+      ...sqlCalls.flatMap(args => [...args, args.join(' ')]).map(withoutCommentsAndStrings),
+    ]
+      .map(sqlRefusal)
+      .find(why => why !== undefined)
 
     if (what !== undefined) {
       return `${what} sent to a database client destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`

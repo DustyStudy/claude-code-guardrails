@@ -441,14 +441,19 @@ when it would be worth lifting.
 - **destructive-guard** cannot see the working tree, so `git reset --hard`
   is denied even when nothing is uncommitted: stash or commit first, then
   `git reset --keep`. It does not know the current branch, so a force push
-  must name its branch. A git alias from config (not `-c alias.x=` on the
-  command line, which is denied), a SQL file run with `psql -f`, and a
-  substitution whose output is a flag, a `+main` refspec or a path
-  (`rm -rf $(cat list)`) are not read. A program named by a variable is read
-  as git, a delete or claude only when the command names one of them
-  somewhere. SQL is matched as text: any command that calls a database client
-  and holds `DROP TABLE`, `TRUNCATE x` or a `DELETE FROM` with no `WHERE`
-  in the same `;`/`&&`-separated piece is denied, even in an echo beside it.
+  (`git push --force-with-lease` after a rebase too) must name its branch.
+  A recursive delete of any top-level folder written out (`/tmp`, `/app`,
+  `C:\build`) is denied. Not read: a git alias saved in config (one set for
+  the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), local-only
+  branch moves (`git branch -f main x`, `git update-ref -d`), a substitution
+  whose output is a flag, a `+main` refspec or a path (`rm -rf $(cat list)`),
+  deletes outside `rm`/`Remove-Item`/`rd`/`del` (`find / -delete`, .NET
+  calls), a SQL file (`psql -f`, `psql < file`), SQL in a variable, and other
+  database clients (pgcli, mysqlsh, duckdb). A program named by a variable is
+  read as git, a delete or claude only when the command names one of them
+  somewhere. SQL is matched as text: in a client's arguments, and in the whole
+  command when a client reads a pipe or a heredoc, so `echo "DROP TABLE x"`
+  beside `| psql` is denied.
 - **tf-lint** reads the text being written and, after an Edit, the whole
   file when it can be read (findings never quote file values). A rule built
   from variables or modules is missed; run Checkov in CI for that. Each
