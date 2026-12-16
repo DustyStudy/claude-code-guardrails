@@ -15,3 +15,5 @@
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:153
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:186
 9d571735695239f0f2f978126e037717d4826a66:mods/tf-lint/hooks/audit-dec11.test.ts:gitlab-runner-authentication-token:405
+# AWS's documentation sample secret keys in commit-secret-guard's first secrets.ts (PR 114); written in d44748f so no scanner matches.
+88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
