@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "config-guard",
+      "source": "./mods/config-guard"
+    },
+    {
       "name": "secret-allow-guard",
       "source": "./mods/secret-allow-guard"
     },
