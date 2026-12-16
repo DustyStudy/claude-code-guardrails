@@ -406,7 +406,8 @@ when it would be worth lifting.
   read from a file), changes it unseen; so does a link made outside Claude
   and then written through a shell command with more than 32 path words,
   or through a relative path after a `cd` (links are looked up from the
-  session's folder).
+  session's folder). A command with more than 16 `cd`s or 64 variable
+  assignments is denied unread, as too costly to follow.
   Only `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR`, `SECRET_READ_ALLOW`
   `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` and `GUARDRAILS_LOG_VERBOSE` count as guard settings; a command that only
   mentions one of them (`npm test -- --filter CLAUDE_CODE_PLUGIN_DIRS`) is

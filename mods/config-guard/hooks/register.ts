@@ -235,14 +235,15 @@ const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|r
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
 const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni')
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
-const removesAbove = (command: string, cwd: string, home: string, guarded: Guarded) =>
-  invocations(command, REMOVER).some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
-  invocations(command, PLACER).some(args => paths(args.join(' '), cwd, home).some(path => isAbove(path, guarded)))
+// The calls are read once per command line and their paths placed from each folder a cd reaches.
+const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
+  removers.some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
+  placers.some(args => paths(args.join(' '), cwd, home).some(path => isAbove(path, guarded)))
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
-const gitDirs = (command: string, cwd: string, home: string) =>
-  invocations(command, GIT)
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) =>
+  gits
     .filter(args => !isGitRead(args))
     .flatMap(args => {
       // -C dir, and -Cdir as git also takes it.
@@ -433,6 +434,9 @@ const landsGuarded = async (lookup: Lookup, written: string, path: string, guard
 
 // At most this many words of one command are looked up on disk.
 const MOST_LOOKUPS = 32
+const MOST_BASES = 16
+const CD_WORD = /(^|[\s;&|(){}\\/"'`])(cd|pushd|chdir|Set-Location|sl|Push-Location)(\.exe)?(?=[\s;&|)"'`]|$)/gi
+const MOST_ASSIGNMENTS = 64
 
 // The environment a session runs with, as each handler reads it: $.env.get takes a literal name.
 type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string; logDir?: string }
@@ -499,16 +503,35 @@ export const register: Register = on => {
     )
     const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
     // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
-    const views = [command, expandVariables(command), expanded, unescaped].filter(view => unreadable(view) === undefined)
-    const changes = views.some(view =>
-      basesOf(view, cwd, home).some(
-        base => (mentions(view, base, home, guarded, preloads) && !isReadOnly(view, base, home, guarded, preloads)) || removesAbove(view, base, home, guarded),
-      ),
+    // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
+    // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
+    if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
+      return { deny: `${$.plugin.name}: this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const views = [...new Set([command, expandVariables(command), expanded, unescaped])].filter(view => unreadable(view) === undefined)
+
+    // Counted in the text, as the parser reads a repeated call once.
+    if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
+      return { deny: `${$.plugin.name}: this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const read = views.map(view => ({
+      view,
+      bases: [...new Set(basesOf(view, cwd, home))],
+      isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
+      removers: invocations(view, REMOVER),
+      placers: invocations(view, PLACER),
+      gits: invocations(view, GIT),
+    }))
+
+    const changes = read.some(({ view, bases, isReadOnly, removers, placers }) =>
+      bases.some(base => (!isReadOnly && mentions(view, base, home, guarded, preloads)) || removesAbove(removers, placers, base, home, guarded)),
     )
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
     const exists = (path: string) => $.fs.exists(path)
-    const gits = [...new Set(views.flatMap(view => basesOf(view, cwd, home).flatMap(base => gitDirs(view, base, home))))]
+    const gits = [...new Set(read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home))))]
     const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin)))
     const isLiveGit = async (dir: string) =>
       guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir).then(repo => repo ?? '\0'))
@@ -518,7 +541,7 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
     }
 
-    if (isReadOnly(command, cwd, home, guarded, preloads)) {
+    if (read[0]?.isReadOnly) {
       return next(e)
     }
 

@@ -119,6 +119,10 @@ const DENIED = [
   'Set-ItemProperty HKCU:\\Environment -Name ("SECRET_READ"+"_ALLOW") -Value "*"',
   'claude --model config --append-system-prompt list plugin uninstall config-guard',
   'claude -p "/plugin uninstall config-guard"',
+  // A line with more folder changes or assignments than the guard follows is denied unread.
+  `${'cd ~; '.repeat(17)}cd ~/.claude && rm settings.json`,
+  `${'cd a; '.repeat(17)}echo x > notes.txt`,
+  `${Array.from({ length: 65 }, (_, i) => `v${i}=x; `).join('')}echo ok`,
   // Found in the Codex confirm pass.
   'git -CC:/repos/guards-live/docs pull',
   'n=CLAU; m=DE_CODE_PLUG; setx "${n}${m}IN_DIRS" C:/tmp/empty',
@@ -523,6 +527,24 @@ for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace
     expect(ran).toEqual(['git status', 'undefined'])
     expect(denied).toContain('config-guard: ')
     expect(denied).not.toContain('guard failed')
+  })
+}
+
+// A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
+for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ']) {
+  test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
+    world(on)
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const command = unit.repeat(Math.floor(60_000 / unit.length))
+    let fastest = Infinity
+
+    for (let i = 0; i < 3 && fastest >= 1000; i++) {
+      const started = Date.now()
+      await $.tool.call({ tool: 'Bash', command })
+      fastest = Math.min(fastest, Date.now() - started)
+    }
+
+    expect(fastest).toBeLessThan(1000)
   })
 }
 
