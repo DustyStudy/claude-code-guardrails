@@ -105,5 +105,5 @@ if (failed.length > 0) {
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts copies match.`)
+  console.log(`All ${mods.length} mods passed; the shell.ts and secrets.ts copies match.`)
 }
