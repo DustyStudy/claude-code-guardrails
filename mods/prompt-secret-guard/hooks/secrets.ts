@@ -4,8 +4,9 @@
 // Passes, so docs and test fixtures can show a key's shape:
 // - AWS's documented sample keys: an access key id ending EXAMPLE, and the two sample secret keys exactly (tf-lint's rule).
 // - A token holding EXAMPLE that is no longer one once each EXAMPLE is cut to one letter (tf-lint's rule; not the AWS formats).
-// - An obviously fake value: fewer than 5 different characters in its last 16 (a key id of AKIA and 16 X, ghp_ and x's, sk-ant-
-//   and 0's). A random 16 characters of a real key has about 13. A private key's header always counts: its last 16 are its own.
+// - An obviously fake value: one character fills half or more of the match after its first 4 (a key id of AKIA and 16 X, ghp_
+//   and x's, sk-ant- and 0's). A random key has no such character, and padding glued to a real one (Codex review: a token
+//   ending in 16 A) does not reach half. A private key's header always counts.
 // A [ ] in a pattern stands for a space, so this file's own text is no key to a scanner.
 
 // Built in parts, so no secret scanner takes them for real ones.
@@ -45,7 +46,13 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Supabase key', /\bsbp_[a-f0-9]{40}\b|\bsb_secret_[A-Za-z0-9_-]{20,}/g, true],
 ]
 
-const isFake = (found: string) => new Set(found.slice(-16)).size < 5
+const isFake = (found: string) => {
+  const body = [...found.slice(4)]
+  const counts = new Map<string, number>()
+  body.forEach(one => counts.set(one, (counts.get(one) ?? 0) + 1))
+
+  return Math.max(0, ...counts.values()) * 2 >= body.length
+}
 
 // Each secret the text holds: its format's name and where it starts, in order of place. Never the value.
 export const secretsAt = (text: string): { name: string; index: number }[] =>

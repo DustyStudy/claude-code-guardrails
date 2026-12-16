@@ -30,6 +30,7 @@ const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   ['an npm token', `//registry.npmjs.org/:_authToken=${NPM}`, /npm token/],
   ['a private key', `deploy key:\n${PEM}`, /private key at line 2, column 1/],
   ['a GitHub token with EXAMPLE added', `${GITHUB}EXAMPLE`, /GitHub token/],
+  ['a GitHub token with padding glued on', `${GITHUB}${'A'.repeat(16)}`, /GitHub token/],
   ['four secrets, three named', [GITHUB, STRIPE, NPM, SLACK].join('\n'), /GitHub token.*Stripe live key.*npm token.*, and 1 more/],
   // Must pass.
   ['plain prose', 'Refactor the S3 module so the bucket policy denies insecure transport.', undefined],
