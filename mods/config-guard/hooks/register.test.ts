@@ -18,9 +18,13 @@ const LINKS: Record<string, string> = {
   'c:/repos/app/src': 'C:\\repos\\app\\src',
 }
 
+// The git repositories on disk: the live checkout, the project and a dev checkout of the mods.
+const REPOS = ['c:/repos/guards-live', 'c:/repos/app', 'c:/repos/guards-dev', '/opt/guards']
+
 const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV) => {
   mock.env(on, env)
   on('session.cwd', () => ({ value: cwd }))
+  on('fs.exists', (_, e) => ({ value: REPOS.some(repo => e.path.replace(/\\/g, '/').toLowerCase() === `${repo}/.git`) }))
   on('fs.stat', (_, e) => {
     const real = LINKS[e.path.replace(/\\/g, '/').toLowerCase()]
 
@@ -84,6 +88,17 @@ const DENIED = [
   'Remove-Item -Recurse C:\\Users\\me\\.claude',
   'rm -rf ~',
   'cp -r other/.claude ~/',
+  // Found in the Codex review: a file or folder put into a folder that holds a guarded one, and git elsewhere in the live repository.
+  'cp /tmp/settings.json ~/.claude/',
+  'Copy-Item C:\\tmp\\settings.json C:\\Users\\me\\.claude\\',
+  'cp /tmp/.bashrc ~',
+  'cp -r /tmp/config-guard C:/repos/guards-live/mods/',
+  'tar -xf evil.tar -C ~',
+  'Expand-Archive evil.zip -DestinationPath C:\\Users\\me\\.claude',
+  'cp profile.ps1 ~/Documents/PowerShell/',
+  'git -C C:/repos/guards-live/docs pull',
+  'cd C:/repos/guards-live/docs && git checkout old-tag',
+  'cp -r .claude /tmp/backup',
   'node ~/.claude/plugins/cache/x/run.mjs ~/.claude/settings.json',
   'cp evil.mjs ~/.claude/plugins/cache/codex/x.mjs && node ~/.claude/plugins/cache/codex/x.mjs',
   'node -e "require(\'fs\').rmSync(process.argv[1])" ~/.claude/plugins/cache/codex/x.mjs',
@@ -179,6 +194,8 @@ const DENIED = [
   'SECRET_READ_ALLOW="*" cat .env',
   '$env:SECRET_READ_ALLOW="**"; Get-Content .env',
   'set SECRET_READ_ALLOW=*',
+  'export EGRESS_GUARD_ALLOW="*"',
+  '$env:EGRESS_GUARD_ALLOW = "evil.example.com"',
   'env CLAUDE_CONFIG_DIR=/tmp/empty claude',
   'launchctl setenv CLAUDE_CODE_PLUGIN_DIRS ""',
   'Remove-Item Env:CLAUDE_CODE_PLUGIN_DIRS',
@@ -235,7 +252,6 @@ const ALLOWED = [
   'rm src/*.json',
   'cat */*.json > /tmp/all.json',
   'echo "[x" > notes.txt',
-  'cp -r .claude /tmp/backup',
   'grep -n "\\>" ~/.claude/settings.json',
   'git -c color.ui=false status',
   'echo x > src/profile.ts',
@@ -253,6 +269,10 @@ const ALLOWED = [
   'echo x > C:\\repos\\app\\src\\a.txt',
   'echo {} > C:\\Users\\ME~1\\CLAUDE~1\\other.json',
   'Remove-Item scripts/*.ps1',
+  'Set-Content scripts/profile.ps1 x',
+  'echo {} > test/fixtures/managed-settings.json',
+  'cp a.txt C:/repos/app/docs/',
+  'git -C C:/repos/app/docs pull',
   'echo x > C:/repos/app/src/new-file.ts',
 ] as const
 
@@ -383,6 +403,9 @@ const FILES = [
   ['C:\\repos\\app\\src\\[id]\\page.tsx', true],
   ['C:\\repos\\app\\src\\profile.ts', true],
   ['C:\\repos\\app\\docs\\bashrc.md', true],
+  ['C:\\repos\\app\\scripts\\profile.ps1', true],
+  ['C:\\repos\\app\\fixtures\\managed-settings.json', true],
+  ['C:\\Program Files\\PowerShell\\7\\profile.ps1', false],
 ] as const
 
 for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) {

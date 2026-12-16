@@ -36,11 +36,11 @@ const isAt = (path: string, root: string) => path === root || path.startsWith(`$
 const HOME_VAR =
   /^(~|\$\{?(HOME|USERPROFILE)\}?|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|\$env:HOMEDRIVE\$env:HOMEPATH|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i
 
-// Guarded by name wherever they sit: a project's settings, hooks and MCP servers, the managed files, a shell's startup files (an alias or
-// function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
+// Guarded by name wherever they sit: a project's settings, hooks and MCP servers, the managed files in their folder (under an 8.3
+// name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins)|\.claude\.json|\.mcp\.json|managed-settings\.json|managed-mcp\.json|managed-settings\.d|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -174,8 +174,19 @@ const words = (command: string, home: string) =>
     .filter(Boolean)
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
-const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
-  isGuarded(cwd, guarded) || paths(withoutDataHeredocs(command, cwd, home, guarded, preloads), cwd, home).some(path => isGuarded(path, guarded))
+// A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
+const HOLDER = /(^|\/)(\.claude(\/(hooks|plugins))?|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+
+// An assignment names no folder until its variable is used, which the view with variables filled in reads.
+const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
+  const read = withoutDataHeredocs(command, cwd, home, guarded, preloads)
+
+  return (
+    isGuarded(cwd, guarded) ||
+    paths(read, cwd, home).some(path => isGuarded(path, guarded)) ||
+    paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => HOLDER.test(path.toLowerCase()))
+  )
+}
 
 // A shell or wrapper with no arguments is no call to invocations, but it runs the text it reads: cat <<'EOF' | sh.
 const RUNNER =
@@ -210,26 +221,47 @@ const withoutDataHeredocs = (command: string, cwd: string, home: string, guarded
 
 // Deleting or moving a folder above a guarded one takes it along: rm -rf .claude, Remove-Item -Recurse ~/.claude/..
 const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|ren|Rename-Item|rni')
-// A whole .claude folder copied into home or the session's folder lands on the one there: cp -r other/.claude ~. The last word is the target.
-const COPIER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync')
+// A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
+// cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
+const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni')
+const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 const removesAbove = (command: string, cwd: string, home: string, guarded: Guarded) =>
-  invocations(command, REMOVER).some(args =>
-    paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || guarded.roots.some(root => isAt(root, path.toLowerCase()))),
-  ) ||
-  invocations(command, COPIER).some(args => {
-    const [target, ...sources] = args.map(arg => norm(resolve(arg, cwd, home))).reverse()
+  invocations(command, REMOVER).some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
+  invocations(command, PLACER).some(args => paths(args.join(' '), cwd, home).some(path => isAbove(path, guarded)))
 
-    return (target === norm(home) || target === norm(cwd)) && sources.some(path => path.endsWith('/.claude'))
-  })
+// The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
+// changes the mods unnamed.
+const gitDirs = (command: string, cwd: string, home: string) =>
+  invocations(command, GIT)
+    .filter(args => !isGitRead(args))
+    .map(args => {
+      const at = args.indexOf('-C')
 
-// git that changes the work tree, run in a folder that holds a mod folder (git pull in the live checkout), changes the mods unnamed.
-const changesCheckout = (command: string, cwd: string, home: string, guarded: Guarded) =>
-  invocations(command, GIT).some(args => {
-    const at = args.indexOf('-C')
-    const dir = norm(at >= 0 ? resolve(args[at + 1] ?? '', cwd, home) : cwd)
+      return at >= 0 ? resolve(args[at + 1] ?? '', cwd, home) : cwd
+    })
 
-    return !isGitRead(args) && guarded.plugins.some(plugin => isAt(plugin, dir))
-  })
+// The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
+// checkout is a repository of its own, so a dev worktree stays editable.
+const MOST_LEVELS = 16
+const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string) => {
+  let at = clean(dir)
+
+  for (let level = 0; level < MOST_LEVELS; level++) {
+    if (await exists(`${at}/.git`).catch(() => false)) {
+      return at.toLowerCase()
+    }
+
+    const cut = at.lastIndexOf('/')
+
+    if (cut <= 0 || /^[a-z]:$/i.test(at)) {
+      return undefined
+    }
+
+    at = at.slice(0, cut)
+  }
+
+  return undefined
+}
 
 const CD = bin('cd|pushd|chdir|Set-Location|sl|Push-Location')
 // Every folder a cd in the command reaches is a base of its relative paths: cd ~ && echo x >> .bashrc.
@@ -322,7 +354,7 @@ const isConfigChange = (args: readonly string[]) => {
 }
 
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
-const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW`
+const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(=|,)`, 'i')
@@ -402,7 +434,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script.
-    const command = String((e as { command?: unknown }).command ?? '').replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/profile.ps1')
+    const command = String((e as { command?: unknown }).command ?? '').replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
     const why = unreadable(command)
 
@@ -433,11 +465,19 @@ export const register: Register = on => {
     const views = [command, expandVariables(command), expanded, unescaped].filter(view => unreadable(view) === undefined)
     const changes = views.some(view =>
       basesOf(view, cwd, home).some(
-        base => (mentions(view, base, home, guarded, preloads) && !isReadOnly(view, base, home, guarded, preloads)) || removesAbove(view, base, home, guarded) || changesCheckout(view, base, home, guarded),
+        base => (mentions(view, base, home, guarded, preloads) && !isReadOnly(view, base, home, guarded, preloads)) || removesAbove(view, base, home, guarded),
       ),
     )
 
-    if (changes) {
+    // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
+    const exists = (path: string) => $.fs.exists(path)
+    const gits = [...new Set(views.flatMap(view => basesOf(view, cwd, home).flatMap(base => gitDirs(view, base, home))))]
+    const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin)))
+    const isLiveGit = async (dir: string) =>
+      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir).then(repo => repo ?? '\0'))
+    const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+
+    if (changes || changesLive) {
       return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
     }
 
