@@ -1,16 +1,16 @@
 import { expect, test } from 'claude-code/testing'
 
 // Fake values built at run time, so no fixture reads as a real key to a scanner.
-const KEY_ID = `${'AKIA'}${'Q7RZ'.repeat(4)}`
+const KEY_ID = `${'AKIA'}${'Q7RZ3MXK'.repeat(2)}`
 const SECRET = `${'Xk9pLm2Qr7'}${'Tz4Wv8Nb3Yc6Hd1Fg5Js0Ae'}${'Ku3Pq9R'}`
 const SAMPLE_SECRET = `wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLEKEY`
-const GITHUB = `${'ghp'}_${'a1B2'.repeat(9)}`
-const ANTHROPIC = `${['sk', 'ant', 'api03'].join('-')}-${'Qw3_'.repeat(8)}`
-const OPENAI = `${'sk'}-${'proj'}-${'Zx8v'.repeat(8)}`
+const GITHUB = `${'ghp'}_${'a1B2c3D4e'.repeat(4)}`
+const ANTHROPIC = `${['sk', 'ant', 'api03'].join('-')}-${'Qw3_rT7y'.repeat(4)}`
+const OPENAI = `${'sk'}-${'proj'}-${'Zx8vKm2p'.repeat(4)}`
 const SLACK = `${'xoxb'}-${'1234567890'}-${'abcDEF'.repeat(3)}`
-const STRIPE = `${'sk'}_${'live'}_${'aB3d'.repeat(6)}`
+const STRIPE = `${'sk'}_${'live'}_${'aB3dEf9h'.repeat(3)}`
 const GOOGLE = `${'AIza'}${'Sy'}${'B1c2D3e4F5'.repeat(3)}${'g6h'}`
-const NPM = `${'npm'}_${'n0P1'.repeat(9)}`
+const NPM = `${'npm'}_${'n0P1q2R3s'.repeat(4)}`
 const PEM = `-----BEGIN ${'RSA PRIVATE'} KEY-----\nMIIEowIBAAKCAQEA${'q'.repeat(40)}\n-----END RSA PRIVATE KEY-----`
 const SECRET_NAME = `aws_secret_access_${'key'}`
 
@@ -22,8 +22,8 @@ const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   ['a credentials CSV row', `User name,Access key ID,Secret access key\ndeploy,${KEY_ID},${SECRET}`, /AWS secret access key at line 2, column 29/],
   ['an export line', `export AWS_SECRET_ACCESS_${'KEY'}=${SECRET}`, /AWS secret access key/],
   ['a GitHub token', `why does this fail?\ngit clone https://${GITHUB}@github.com/o/r`, /GitHub token at line 2, column 19/],
-  ['an Anthropic key', `ANTHROPIC_API_KEY=${ANTHROPIC}`, /Anthropic API key at line 1, column 19/],
-  ['an OpenAI key', `use ${OPENAI} for the test`, /OpenAI API key/],
+  ['an Anthropic key', `ANTHROPIC_API_KEY=${ANTHROPIC}`, /Anthropic or OpenAI key at line 1, column 19/],
+  ['an OpenAI key', `use ${OPENAI} for the test`, /Anthropic or OpenAI key/],
   ['a Slack bot token', `token: ${SLACK}`, /Slack token/],
   ['a Stripe live key', STRIPE, /Stripe live key at line 1, column 1/],
   ['a Google API key', `key=${GOOGLE}`, /Google API key/],
@@ -44,6 +44,7 @@ const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   ['an ARN', 'arn:aws:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab', undefined],
   ['a 40-character hash with no key ID', `etag ${SECRET} changed`, undefined],
   ['an env var reference', 'run it with AWS_SECRET_ACCESS_KEY from the environment and $GITHUB_TOKEN', undefined],
+  ['an obviously fake token', `GITHUB_TOKEN=${'ghp'}_${'x'.repeat(36)}`, undefined],
   ['a CSS class', 'the sk-fade-in-slow-and-then-out class flickers', undefined],
 ]
 
