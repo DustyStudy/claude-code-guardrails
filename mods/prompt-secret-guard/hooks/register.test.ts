@@ -32,7 +32,13 @@ const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   ['a GitHub token with EXAMPLE added', `${GITHUB}EXAMPLE`, /GitHub token/],
   ['a GitHub token with padding glued on', `${GITHUB}${'A'.repeat(16)}`, /GitHub token/],
   ['four secrets, three named', [GITHUB, STRIPE, NPM, SLACK].join('\n'), /GitHub token.*Stripe live key.*npm token.*, and 1 more/],
+  ['a private key in a JSON string', `{"private_key": "${PEM.replace(/\n/g, '\\n')}"}`, /private key at line 1, column 18/],
+  ['an encrypted private key with header fields', PEM.replace('-----\n', '-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C\n\n'), /private key/],
   // Must pass.
+  ['a private key header alone', `what is the difference between ${PEM.split('\n')[0]} and an OpenSSH key?`, undefined],
+  ['a private key header with no body', `${PEM.split('\n')[0]}\n...\n-----END RSA PRIVATE KEY-----`, undefined],
+  ['a key ID beside a path of 40 characters', `${KEY_ID} wrote to logs/prod/web/Stream7aBcDeFgHiJkLmN0pQrS`, undefined],
+  ['a key ID beside a URL path segment', `${KEY_ID} GET https://example.com/v1/${SECRET}/items`, undefined],
   ['plain prose', 'Refactor the S3 module so the bucket policy denies insecure transport.', undefined],
   ['a lone access key ID from CloudTrail', `"userIdentity": {"accessKeyId": "${KEY_ID}", "arn": "arn:aws:iam::123456789012:user/deploy"}`, undefined],
   ["AWS's sample keys", `${SECRET_NAME} = ${SAMPLE_SECRET}\naws_access_key_id = AKIAIOSFODNN7EXAMPLE`, undefined],
