@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
 // awsv2 is the awscliv2 package's entry point.
@@ -1141,17 +1142,45 @@ export const register: Register = on => {
     const why = unreadable(command)
 
     if (why !== undefined) {
-      return { deny: `${$.plugin.name}: ${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.` }
+      const reason = `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`
+      await logDecision($, { tool: e.tool, rule: 'unreadable', decision: 'deny', reason, input: command })
+
+      return { deny: `${$.plugin.name}: ${reason}` }
     }
 
-    const call = aliasFile(command, await $.session.cwd()) ?? denied(command) ?? throughVariables(command) ?? wildcardLookup(command) ?? sdkCall(command) ?? cliInCode(command)
+    // Each check in turn, named by its rule id; the first that finds a call denies it.
+    const cwd = await $.session.cwd()
+    const checks: [string, () => string | undefined][] = [
+      ['alias-file', () => aliasFile(command, cwd)],
+      ['denied-call', () => denied(command)],
+      ['through-variable', () => throughVariables(command)],
+      ['wildcard-lookup', () => wildcardLookup(command)],
+      ['sdk-call', () => sdkCall(command)],
+      ['cli-in-code', () => cliInCode(command)],
+    ]
+    let rule = 'allow'
+    let call: string | undefined
 
-    return call === undefined
-      ? next(e)
-      : {
-          deny: `${$.plugin.name}: \`${call}\` needs the user's explicit confirmation. Give them the exact command to run themselves with the \`!\` prefix.`,
-        }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+    for (const [id, check] of checks) {
+      call = check()
+
+      if (call !== undefined) {
+        rule = id
+        break
+      }
+    }
+
+    const reason = call === undefined ? '' : `\`${call}\` needs the user's explicit confirmation. Give them the exact command to run themselves with the \`!\` prefix.`
+    await logDecision($, { tool: e.tool, rule, decision: call === undefined ? 'allow' : 'deny', reason, input: command })
+
+    return call === undefined ? next(e) : { deny: `${$.plugin.name}: ${reason}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 }

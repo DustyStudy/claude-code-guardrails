@@ -1,4 +1,4 @@
-// Runs every mod's tests, checks that the copies of the shared shell parser are identical,
+// Runs every mod's tests, checks that the copies of the shared shell parser and decision log are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawnSync } from 'node:child_process'
@@ -9,11 +9,16 @@ const mods = readdirSync('mods', { withFileTypes: true })
   .filter(entry => entry.isDirectory())
   .map(entry => join('mods', entry.name))
 
-const shells = mods.map(mod => join(mod, 'hooks', 'shell.ts')).filter(file => existsSync(file))
+// The shared files each mod carries a copy of: the shell parser and the decision log.
+const copiesOf = name => mods.map(mod => join(mod, 'hooks', name)).filter(file => existsSync(file))
+const shells = copiesOf('shell.ts')
+const logs = copiesOf('decisionlog.ts')
 
-if (new Set(shells.map(file => readFileSync(file, 'utf8'))).size > 1) {
-  console.error(`hooks/shell.ts differs between: ${shells.join(', ')}. Keep the copies identical.`)
-  process.exit(1)
+for (const copies of [shells, logs]) {
+  if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
+    console.error(`${basename(copies[0])} differs between: ${copies.join(', ')}. Keep the copies identical.`)
+    process.exit(1)
+  }
 }
 
 const required = ['name', 'version', 'description', 'author', 'license']
@@ -102,5 +107,5 @@ if (failed.length > 0) {
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts copies match.`)
+  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts and ${logs.length} decisionlog.ts copies match.`)
 }

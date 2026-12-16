@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -1142,48 +1143,48 @@ const denies = (check: Check, args: Args) => {
 }
 
 /** Why the command does not run, if it does not. */
-const refusal = (command: string): string | undefined => {
+const refusal = (command: string): [rule: string, why: string] | undefined => {
   // Too long, too deep or too costly for the parser: not read, so not run. Asked of the command as written; if only the second
   // reading cannot be read, invocations throws and the .catch below denies.
   const unread = unreadable(command)
 
   if (unread !== undefined) {
-    return `${unread}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['unreadable', `${unread}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   // And what export and declare set as the shell decodes it: export $'npm_config_\x70ackage_lock'=false.
   const texts = [command, joined(command), ...invocations(command, EXPORT).map(args => args.join(' '))]
 
   if (texts.some(text => NO_LOCK_ENV.test(text))) {
-    return `npm_config_package_lock or package-lock=false turns the lockfile off. Install from the lockfile (npm ci), or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['lockfile-off-env', `npm_config_package_lock or package-lock=false turns the lockfile off. Install from the lockfile (npm ci), or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (setsDynamicName(command) && invocations(command, ANY).length > 0) {
-    return `this sets a variable whose name the shell builds at run time, beside a package tool: it can be npm_config_package_lock or PIP_REQUIREMENT. Name the variable, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['dynamic-env-name', `this sets a variable whose name the shell builds at run time, beside a package tool: it can be npm_config_package_lock or PIP_REQUIREMENT. Name the variable, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (installsInCode(command)) {
-    return `code handed to an interpreter installs a package no lockfile or hash pins. Run the install as its own command, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['install-in-code', `code handed to an interpreter installs a package no lockfile or hash pins. Run the install as its own command, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (invocations(command, FETCHER).length > 0 && [command, joined(command)].some(runsDownload)) {
-    return `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['download-to-shell', `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (shellConfigWrite(command, joined(command))) {
-    return `this edits, copies onto or sets a key in npm's, pnpm's, yarn's or pip's config, which can turn the lockfile or hashes off. Give the user the exact change to make themselves.`
+    return ['config-write', `this edits, copies onto or sets a key in npm's, pnpm's, yarn's or pip's config, which can turn the lockfile or hashes off. Give the user the exact change to make themselves.`]
   }
 
   if (texts.some(text => CONFIG_ENV.test(text))) {
-    return `a userconfig, globalconfig or PIP_CONFIG_FILE the guard cannot read, or npm_config_force, can turn the lockfile or hashes off. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['config-env', `a userconfig, globalconfig or PIP_CONFIG_FILE the guard cannot read, or npm_config_force, can turn the lockfile or hashes off. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (texts.some(text => PIP_ENV.test(text))) {
-    return `PIP_REQUIREMENT, PIP_EDITABLE or pip's install.requirement adds packages to every pip install. Name them on the command line with --require-hashes, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['pip-requirement-env', `PIP_REQUIREMENT, PIP_EDITABLE or pip's install.requirement adds packages to every pip install. Name them on the command line with --require-hashes, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (texts.some(text => CARGO_ALIAS_ENV.test(text)) && invocations(command, CARGO_BIN).length > 0) {
-    return `CARGO_ALIAS_* set beside a cargo call can turn any cargo verb into cargo install. Run the cargo command itself, or give the user the exact command to run themselves with the \`!\` prefix.`
+    return ['cargo-alias-env', `CARGO_ALIAS_* set beside a cargo call can turn any cargo verb into cargo install. Run the cargo command itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   const wasIndexFromEnv = isIndexFromEnv
@@ -1198,7 +1199,7 @@ const refusal = (command: string): string | undefined => {
         const calls = [...invocations(source, binary), ...invocations(source, binary, true)]
 
         if (calls.some(args => denies(check, args.map(arg => (arg === DYNAMIC ? MARK : arg.replaceAll('\0', MARK)))))) {
-          return `\`${label}\` would install or run a package no lockfile or hash pins. Install from the lockfile (npm ci, pip install --require-hashes -r), run a tool that is already installed (npx --no-install) or one exact version (npx pkg@1.2.3), or give the user the exact command to run themselves with the \`!\` prefix.`
+          return ['unpinned-install', `\`${label}\` would install or run a package no lockfile or hash pins. Install from the lockfile (npm ci, pip install --require-hashes -r), run a tool that is already installed (npx --no-install) or one exact version (npx pkg@1.2.3), or give the user the exact command to run themselves with the \`!\` prefix.`]
         }
       }
     }
@@ -1287,20 +1288,41 @@ export const register: Register = on => {
             ? before.split(old).join(text)
             : before.replace(old, () => text)
 
-    return isWatched && (edited === undefined || [text, edited].some(written => configWrite(name, written)))
-      ? { deny: `${$.plugin.name}: this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.` }
-      : next(e)
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+    if (!(isWatched && (edited === undefined || [text, edited].some(written => configWrite(name, written))))) {
+      return next(e)
+    }
+
+    const reason = `this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.`
+    await logDecision($, { tool: e.tool, rule: 'config-file-write', decision: 'deny', reason, input: file })
+
+    return { deny: `${$.plugin.name}: ${reason}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    const { file_path: file, notebook_path: notebook } = e as { file_path?: unknown; notebook_path?: unknown }
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String(file ?? notebook ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
-  on('tool.call', { tool: SHELL_TOOLS }, ($, e, next) => {
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const reason = refusal(String((e as { command?: unknown }).command ?? ''))
+    const command = String((e as { command?: unknown }).command ?? '')
+    const [rule, reason] = refusal(command) ?? ['allow', '']
 
-    return reason === undefined ? next(e) : { deny: `${$.plugin.name}: ${reason}` }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 }

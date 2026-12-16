@@ -1,4 +1,6 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import { logDecision } from './decisionlog'
 
 const TERRAFORM = /\.(tf|tfvars|hcl|tofu)(\.json)?$/i
 // AWS's documented sample keys pass, so docs and tests can quote them: an access key id ending EXAMPLE, and these two secret
@@ -1043,11 +1045,11 @@ export const register: Register = on => {
     const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
-      return { deny: `${$.plugin.name}: could not read ${file} to check whether this edit completes a secret in it.` }
+      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.`, file)
     }
 
     if (before !== undefined && old !== '' && !before.includes(old)) {
-      return { deny: `${$.plugin.name}: could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.` }
+      return denied($, e.tool, 'old-string-missing', `could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.`, file)
     }
 
     // The Edit tool takes an exact match first and a loose one only without it, so the replacement is simulated where the tool
@@ -1057,7 +1059,7 @@ export const register: Register = on => {
     const count = base === undefined || needle === '' || isAll ? 1 : Math.max(1, base.split(needle).length - 1)
 
     if (count > MOST) {
-      return { deny: `${$.plugin.name}: old_string matches ${file} in more places than are checked for a secret it completes. Give more of the text around it.` }
+      return denied($, e.tool, 'old-string-ambiguous', `old_string matches ${file} in more places than are checked for a secret it completes. Give more of the text around it.`, file)
     }
 
     const secret =
@@ -1065,9 +1067,7 @@ export const register: Register = on => {
       (base === undefined ? undefined : Array.from({ length: count }, (_, nth) => secretAcross(base, needle, text, isAll, nth)).find(Boolean))
 
     if (secret !== undefined) {
-      return {
-        deny: `${$.plugin.name}: this would write ${secret} into ${file}. Reference a secret store or the environment.`,
-      }
+      return denied($, e.tool, 'secret-write', `this would write ${secret} into ${file}. Reference a secret store or the environment.`, file)
     }
 
     const ran = await next(e)
@@ -1084,17 +1084,22 @@ export const register: Register = on => {
     }
 
     $.ui.toast(`${$.plugin.name}: ${found.length} finding(s) in ${file}`)
+    const warning = `the text just written to ${file}${whole === undefined ? '' : ', or the file around it,'} ${found.join('; and ')}. Fix it before finishing.`
+    await logDecision($, { tool: e.tool, rule: 'lint-findings', decision: 'warn', reason: warning, input: file })
 
     return {
       ...ran,
-      context: [
-        ...(ran.context ?? []),
-        `${$.plugin.name}: the text just written to ${file}${whole === undefined ? '' : ', or the file around it,'} ${found.join('; and ')}. Fix it before finishing.`,
-      ],
+      context: [...(ran.context ?? []), `${$.plugin.name}: ${warning}`],
     }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    const { file_path: file, notebook_path: notebook } = e as { file_path?: unknown; notebook_path?: unknown }
+
+    return denied($, e.tool, 'guard-failed', 'its guard failed.', String(file ?? notebook ?? ''))
+  })
 
   // A key echoed into a file from a shell, or handed to an MCP server, leaks as surely as one written by Edit.
   on('tool.call', async ($, e, next) => {
@@ -1117,7 +1122,7 @@ export const register: Register = on => {
         : undefined
 
       if (secret !== undefined) {
-        return { deny: `${$.plugin.name}: this command would write ${secret} into a file. Reference a secret store or the environment.` }
+        return denied($, tool, 'shell-secret-write', `this command would write ${secret} into a file. Reference a secret store or the environment.`, command)
       }
 
       // Monitor may open a WebSocket instead: its url and protocols go to a remote host, so they are read as a sent text is.
@@ -1126,7 +1131,7 @@ export const register: Register = on => {
         tool === 'mcp__workspace__bash' ? sentSecret(args) : tool === 'Monitor' && args.ws !== undefined ? sentSecret(args.ws) : undefined
 
       if (sent !== undefined) {
-        return { deny: `${$.plugin.name}: this would send ${sent} to ${tool}. Reference a secret store or the environment.` }
+        return denied($, tool, 'shell-sent-secret', `this would send ${sent} to ${tool}. Reference a secret store or the environment.`, command)
       }
 
       // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a
@@ -1136,6 +1141,8 @@ export const register: Register = on => {
       const files = [...new Set(named.map(([file]) => file))].slice(0, 8)
 
       if (files.length === 0) {
+        await logDecision($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
+
         return next(e)
       }
 
@@ -1162,17 +1169,18 @@ export const register: Register = on => {
       ]
 
       if (found.length === 0) {
+        await logDecision($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
+
         return ran
       }
 
       $.ui.toast(`${$.plugin.name}: ${found.length} finding(s) in a shell write`)
+      const warning = `the command just run writes Terraform whose text ${found.join('; and ')}. Fix it before finishing.`
+      await logDecision($, { tool, rule: 'shell-lint-findings', decision: 'warn', reason: warning, input: command })
 
       return {
         ...ran,
-        context: [
-          ...(ran.context ?? []),
-          `${$.plugin.name}: the command just run writes Terraform whose text ${found.join('; and ')}. Fix it before finishing.`,
-        ],
+        context: [...(ran.context ?? []), `${$.plugin.name}: ${warning}`],
       }
     }
 
@@ -1184,10 +1192,24 @@ export const register: Register = on => {
 
     const secret = sentSecret(args)
 
+    // No input: the tool's arguments are what carries the secret.
     return secret === undefined
       ? next(e)
-      : { deny: `${$.plugin.name}: this would send ${secret} to ${tool}. Reference a secret store or the environment.` }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+      : denied($, tool, 'sent-secret', `this would send ${secret} to ${tool}. Reference a secret store or the environment.`)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    const { tool, command } = e as unknown as { tool: string; command?: unknown }
+
+    return denied($, tool, 'guard-failed', 'its guard failed.', SHELL_TOOLS.includes(tool) ? String(command ?? '') : undefined)
+  })
+}
+
+// A deny, with its line in the decision log.
+async function denied($: EngineInterface, tool: string, rule: string, reason: string, input?: string) {
+  await logDecision($, { tool, rule, decision: 'deny', reason, input })
+
+  return { deny: `${$.plugin.name}: ${reason}` }
 }
