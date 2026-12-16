@@ -206,7 +206,7 @@ test('the logged command keeps only its shape: no secret survives', () => {
     [`export AWS_ACCESS_KEY_ID=${KEY_ID}`, KEY_ID],
     [`$env:GITHUB_TOKEN = '${GH}'`, GH],
     [`$env:GITHUB_TOKEN = ${pw}`, pw],
-    ['curl -H "Authorization: Bearer abc.def.ghi" https://x', 'abc.def.ghi'],
+    [`curl -H "${'Authori'}zation: Bearer abc.def.ghi" https://x`, 'abc.def.ghi'],
     [`curl -X POST -d "{\\"password\\":\\"${pw}\\"}" https://x`, pw],
     [`curl --data-raw password=${pw} https://x`, pw],
     [`curl -u admin:${pw} https://x`, pw],

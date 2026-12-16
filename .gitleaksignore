@@ -15,3 +15,5 @@
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:153
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:186
 9d571735695239f0f2f978126e037717d4826a66:mods/tf-lint/hooks/audit-dec11.test.ts:gitlab-runner-authentication-token:405
+# A fake Bearer value in done-check's copy of the decision-log test (2ee2bb3); later built in parts so no scanner matches.
+2ee2bb33982e31c50ba83d391c3abd1f4261f28a:mods/done-check/hooks/decisionlog.test.ts:curl-auth-header:209
