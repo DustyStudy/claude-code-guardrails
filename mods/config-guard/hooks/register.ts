@@ -10,7 +10,13 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 // path through \\?\ or \\.\, drops a name's trailing dots and spaces, and reads name:stream as the file itself, so those spell the same path.
 const clean = (path: string) => {
   const parts: string[] = []
-  const plain = path.replace(/\\/g, '/').replace(/^\/\/[?.]\//, '').replace(/^\/([a-z])(\/|$)/i, '$1:/')
+  // An admin share (\\localhost\c$\x, \\?\UNC\host\c$\x) is that drive: read as it, wherever the host.
+  const plain = path
+    .replace(/\\/g, '/')
+    .replace(/^\/\/[?.]\/unc\//i, '//')
+    .replace(/^\/\/[?.]\//, '')
+    .replace(/^\/\/[^/]+\/([a-z])\$(?=\/|$)/i, '$1:')
+    .replace(/^\/([a-z])(\/|$)/i, '$1:/')
 
   for (const [i, raw] of plain.split('/').entries()) {
     const part = raw === '.' || raw === '..' ? raw : i === 0 ? raw : raw.replace(/:.*$/, '').replace(/[. ]+$/, '')
@@ -200,9 +206,10 @@ const withoutDataHeredocs = (command: string, cwd: string, home: string, guarded
   command.replace(HEREDOC, (match: string, quote: string, _tag: string, rest: string, at: number, source: string) => {
     const first = rest.split('\n')[0] ?? ''
     // A comment ends the line for the shell, so a pipe before it is still open: cat <<'EOF' | # note.
-    const opening = `${source.slice(source.lastIndexOf('\n', at) + 1, at)} ${first}`.replace(/(^|\s)#.*$/, '')
+    // A # may be a comment or sit inside ${x:+ #} and hide a pipe to sh: an opening line with one is searched whole.
+    const opening = `${source.slice(source.lastIndexOf('\n', at) + 1, at)} ${first}`
 
-    if (unreadable(opening) !== undefined || quote === '') {
+    if (unreadable(opening) !== undefined || quote === '' || opening.includes('#')) {
       return match
     }
 
@@ -234,10 +241,14 @@ const removesAbove = (command: string, cwd: string, home: string, guarded: Guard
 const gitDirs = (command: string, cwd: string, home: string) =>
   invocations(command, GIT)
     .filter(args => !isGitRead(args))
-    .map(args => {
+    .flatMap(args => {
       const at = args.indexOf('-C')
+      const trees = args.flatMap((word, i) =>
+        /^--(git-dir|work-tree)=/.test(word) ? [word.replace(/^[^=]*=/, '')] : /^--(git-dir|work-tree)$/.test(word) ? [args[i + 1] ?? ''] : [],
+      )
+      const named = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
-      return at >= 0 ? resolve(args[at + 1] ?? '', cwd, home) : cwd
+      return [at >= 0 ? (args[at + 1] ?? '') : '.', ...trees, ...named].map(dir => resolve(dir, cwd, home))
     })
 
 // The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
@@ -274,7 +285,7 @@ const basesOf = (command: string, cwd: string, home: string) => {
     cwd,
     ...invocations(command, CD).flatMap(args => {
       // A bare cd goes home.
-      const dir = args.find(word => !word.startsWith('-')) ?? '~'
+      const dir = args.map(word => word.replace(/^-\w+:(?![\\/])/, '')).find(word => word !== '' && !word.startsWith('-') && !/^\/d$/i.test(word)) ?? '~'
       at = resolve(dir, at, home)
 
       return [at, resolve(dir, cwd, home)]
@@ -333,9 +344,19 @@ const runsScript = (args: readonly string[], cwd: string, home: string, guarded:
   )
 }
 
+// A reader made to run a program: by an option (rg --pre rm, less '+!rm x'), or by an environment value set in the command
+// (GIT_CONFIG_*, GIT_EXTERNAL_DIFF, LESSOPEN, PAGER, BASH_ENV, LD_PRELOAD).
+const RUNS_PROGRAM =
+  /(^|[\s;&|(])(\$env:|export\s+|set\s+)?(GIT_\w+|LESSOPEN|LESSCLOSE|LESSKEY\w*|\w*PAGER|EDITOR|VISUAL|BASH_ENV|ENV|PERL5OPT|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|RUBYOPT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|RIPGREP_CONFIG_PATH|GREP_OPTIONS)\s*=/i
+const READER_RUNS = (command: string) =>
+  RUNS_PROGRAM.test(command) ||
+  invocations(command, bin('rg|ripgrep')).some(args => args.some(word => /^--pre(=|$)/.test(word))) ||
+  invocations(command, bin('less|more')).some(args => args.some(word => /^\+/.test(word)))
+
 // NODE_OPTIONS, in the command or the session's environment, can preload other code into a script run.
 const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
   !writesFile(command) &&
+  !READER_RUNS(command) &&
   // Every call is a reader: a wrapper (bash -c, xargs, env) counts as a call of its own and is not one.
   invocations(command, /./).length ===
     invocations(command, READER).length +
@@ -345,19 +366,25 @@ const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded
 // The claude CLI changes plugins, MCP servers and config without naming a path.
 const CLAUDE = bin('claude')
 // The area is found by name, so an option's value before it (claude --model sonnet plugin ...) is not read as one.
-const isConfigChange = (args: readonly string[]) => {
-  const at = args.findIndex(word => /^(plugins?|mcp|config)$/.test(word))
-  const [action, next] = args.slice(at + 1).filter(word => !word.startsWith('-'))
-  const verb = action === 'marketplace' ? next : action
+// Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
+const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
+const isConfigChange = (args: readonly string[]) =>
+  args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
+  args.some((word, at) => {
+    const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
 
-  return at >= 0 && !/^(list|get|show|help|test|validate)?$/.test(verb ?? '')
-}
+    return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
+  })
 
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(=|,)`, 'i')
+// A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
+// name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
+const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
+const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD/i
 
 // A Windows 8.3 short name (C:\PROGRA~1, C:\Users\ME~1\CLAUDE~1) spells a guarded path no name check knows.
 const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
@@ -452,8 +479,8 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, ${DENY}` }
     }
 
-    if (SETTING.test(command) && (SETS.test(command) || !isReadOnly(command, cwd, home, guarded, preloads))) {
-      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(command)?.[1]}, a setting that turns mods off or opens what they guard, ${DENY}` }
+    if ((SETTING.test(command) && (SETS.test(command) || !isReadOnly(command, cwd, home, guarded, preloads))) || (PERSISTS.test(command) && PIECE.test(command))) {
+      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(command)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
     }
 
     // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.

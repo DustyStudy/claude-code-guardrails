@@ -9,7 +9,7 @@
   `CLAUDE_CODE_PLUGIN_DIRS` folder), shell startup files and PowerShell
   profiles; `claude plugin`/`mcp`/`config` changes; git that changes a live
   mod checkout; and setting `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR` or
-  `SECRET_READ_ALLOW`. Paths are matched across case, `..`, home variables,
+  `SECRET_READ_ALLOW` or `EGRESS_GUARD_ALLOW`. Paths are matched across case, `..`, home variables,
   8.3 names and links. Built from self-guard (removed in #71), narrowed to
   guardrail files so memory, plans and `CLAUDE.md` stay writable; it protects
   clone installs, which managed settings do not reach.
