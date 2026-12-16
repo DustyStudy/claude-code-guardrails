@@ -9,8 +9,9 @@
 //   ending in 16 A) does not reach half. A private key's header always counts.
 // A [ ] in a pattern stands for a space, so this file's own text is no key to a scanner.
 
-// Built in parts, so no secret scanner takes them for real ones.
-const SAMPLE_BODIES = ['wJalrXUtnFEMI/K7MDENG/' + 'bPxRfiCYEXAMPLEKEY', 'je7MtGbClwBF/2Zp9Utk/' + 'h3yCo8nvbEXAMPLEKEY'].join('|')
+// Built in parts, so no secret scanner takes them for real ones: gitleaks' generic rule reads KEY', then a quoted value as an
+// assignment, so no piece ends in KEY before a comma.
+const SAMPLE_BODIES = [`wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLE${'KEY'}`, `je7MtGbClwBF/2Zp9Utk/${'h3yCo8nvb'}EXAMPLE${'KEY'}`].join('|')
 // A quote, plain or escaped for JSON, a shell or PowerShell: " \" \\\" `"
 const QUOTE = String.raw`(?:[\\\x60]{0,8}["'])?`
 
