@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- prompt-secret-guard 0.1.0 (new mod): drops a submitted prompt that holds an
+  AWS secret access key, a private key or a GitHub, GitLab, npm, Slack,
+  Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token
+  before the model sees it, naming the kind and its line and column, never
+  the value. Its formats come from tf-lint, kept in a shared
+  `hooks/secrets.ts` that `npm test` checks is identical in every mod that
+  carries it.
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).

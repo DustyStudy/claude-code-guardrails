@@ -1,4 +1,4 @@
-// Runs every mod's tests, checks that the copies of the shared shell parser are identical,
+// Runs every mod's tests, checks that the copies of the shared shell parser and secret formats are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawnSync } from 'node:child_process'
@@ -9,11 +9,14 @@ const mods = readdirSync('mods', { withFileTypes: true })
   .filter(entry => entry.isDirectory())
   .map(entry => join('mods', entry.name))
 
-const shells = mods.map(mod => join(mod, 'hooks', 'shell.ts')).filter(file => existsSync(file))
+// Each mod keeps its own copy of a shared file (the shell parser, the secret formats), since mods load folder by folder.
+for (const shared of ['shell.ts', 'secrets.ts']) {
+  const copies = mods.map(mod => join(mod, 'hooks', shared)).filter(file => existsSync(file))
 
-if (new Set(shells.map(file => readFileSync(file, 'utf8'))).size > 1) {
-  console.error(`hooks/shell.ts differs between: ${shells.join(', ')}. Keep the copies identical.`)
-  process.exit(1)
+  if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
+    console.error(`hooks/${shared} differs between: ${copies.join(', ')}. Keep the copies identical.`)
+    process.exit(1)
+  }
 }
 
 const required = ['name', 'version', 'description', 'author', 'license']

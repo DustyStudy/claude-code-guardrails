@@ -1,0 +1,84 @@
+import { expect, test } from 'claude-code/testing'
+
+// Fake values built at run time, so no fixture reads as a real key to a scanner.
+const KEY_ID = `${'AKIA'}${'Q7RZ'.repeat(4)}`
+const SECRET = `${'Xk9pLm2Qr7'}${'Tz4Wv8Nb3Yc6Hd1Fg5Js0Ae'}${'Ku3Pq9R'}`
+const SAMPLE_SECRET = `wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLEKEY`
+const GITHUB = `${'ghp'}_${'a1B2'.repeat(9)}`
+const ANTHROPIC = `${['sk', 'ant', 'api03'].join('-')}-${'Qw3_'.repeat(8)}`
+const OPENAI = `${'sk'}-${'proj'}-${'Zx8v'.repeat(8)}`
+const SLACK = `${'xoxb'}-${'1234567890'}-${'abcDEF'.repeat(3)}`
+const STRIPE = `${'sk'}_${'live'}_${'aB3d'.repeat(6)}`
+const GOOGLE = `${'AIza'}${'Sy'}${'B1c2D3e4F5'.repeat(3)}${'g6h'}`
+const NPM = `${'npm'}_${'n0P1'.repeat(9)}`
+const PEM = `-----BEGIN ${'RSA PRIVATE'} KEY-----\nMIIEowIBAAKCAQEA${'q'.repeat(40)}\n-----END RSA PRIVATE KEY-----`
+const SECRET_NAME = `aws_secret_access_${'key'}`
+
+// name, prompt, and the kind and place the block names (undefined: the prompt is sent)
+const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
+  // Must block.
+  ['an AWS secret key by name', `here is my config:\n[default]\n${SECRET_NAME} = ${SECRET}`, /AWS secret access key at line 3, column 5/],
+  ['an AWS secret key in JSON', `{"AccessKeyId": "${KEY_ID}", "SecretAccessKey": "${SECRET}"}`, /AWS secret access key at line 1/],
+  ['a credentials CSV row', `User name,Access key ID,Secret access key\ndeploy,${KEY_ID},${SECRET}`, /AWS secret access key at line 2, column 29/],
+  ['an export line', `export AWS_SECRET_ACCESS_${'KEY'}=${SECRET}`, /AWS secret access key/],
+  ['a GitHub token', `why does this fail?\ngit clone https://${GITHUB}@github.com/o/r`, /GitHub token at line 2, column 19/],
+  ['an Anthropic key', `ANTHROPIC_API_KEY=${ANTHROPIC}`, /Anthropic API key at line 1, column 19/],
+  ['an OpenAI key', `use ${OPENAI} for the test`, /OpenAI API key/],
+  ['a Slack bot token', `token: ${SLACK}`, /Slack token/],
+  ['a Stripe live key', STRIPE, /Stripe live key at line 1, column 1/],
+  ['a Google API key', `key=${GOOGLE}`, /Google API key/],
+  ['an npm token', `//registry.npmjs.org/:_authToken=${NPM}`, /npm token/],
+  ['a private key', `deploy key:\n${PEM}`, /private key at line 2, column 1/],
+  ['a GitHub token with EXAMPLE added', `${GITHUB}EXAMPLE`, /GitHub token/],
+  ['four secrets, three named', [GITHUB, STRIPE, NPM, SLACK].join('\n'), /GitHub token.*Stripe live key.*npm token.*, and 1 more/],
+  // Must pass.
+  ['plain prose', 'Refactor the S3 module so the bucket policy denies insecure transport.', undefined],
+  ['a lone access key ID from CloudTrail', `"userIdentity": {"accessKeyId": "${KEY_ID}", "arn": "arn:aws:iam::123456789012:user/deploy"}`, undefined],
+  ["AWS's sample keys", `${SECRET_NAME} = ${SAMPLE_SECRET}\naws_access_key_id = AKIAIOSFODNN7EXAMPLE`, undefined],
+  ["AWS's sample key ID beside the sample secret", `AKIAIOSFODNN7EXAMPLE,${SAMPLE_SECRET}`, undefined],
+  ['a token placeholder', 'GITHUB_TOKEN=ghp_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE', undefined],
+  ['an Anthropic key placeholder', 'ANTHROPIC_API_KEY=sk-ant-api03-EXAMPLEEXAMPLEEXAMPLE', undefined],
+  ['a git SHA-1', 'git show 9ae6f4d0b1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f6 broke the build', undefined],
+  ['a SHA-256 digest', `image@sha256:${'3f9a1c7e'.repeat(8)}`, undefined],
+  ['a lockfile integrity hash', `"integrity": "sha512-${'Zm9vYmFyQmF6'.repeat(7)}Qux+/w=="`, undefined],
+  ['an ARN', 'arn:aws:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab', undefined],
+  ['a 40-character hash with no key ID', `etag ${SECRET} changed`, undefined],
+  ['an env var reference', 'run it with AWS_SECRET_ACCESS_KEY from the environment and $GITHUB_TOKEN', undefined],
+  ['a CSS class', 'the sk-fade-in-slow-and-then-out class flickers', undefined],
+]
+
+for (const [name, text, expected] of PROMPTS) {
+  test(`prompt: ${name}`, async ($, on) => {
+    let hasEntered = false
+
+    on('prompt.submit', (_, e) => {
+      hasEntered = true
+
+      return { text: e.text }
+    })
+
+    const result = await $.prompt.submit({ text })
+
+    expect(hasEntered).toBe(expected === undefined)
+
+    if (expected !== undefined) {
+      expect(result.drop).toMatch(expected)
+      expect(result.drop).toMatch(/rotate it/)
+      expect(result.drop).toMatch(/environment variable/)
+    }
+  })
+}
+
+test('the block never repeats the secret', async ($, on) => {
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  for (const secret of [SECRET, GITHUB, ANTHROPIC, STRIPE, NPM]) {
+    const result = await $.prompt.submit({ text: `${SECRET_NAME}=${secret}` })
+
+    expect(result.drop).toBeDefined()
+    // No run of 8 of the secret's characters.
+    for (let i = 0; i + 8 <= secret.length; i++) {
+      expect(result.drop?.includes(secret.slice(i, i + 8))).toBe(false)
+    }
+  }
+})
