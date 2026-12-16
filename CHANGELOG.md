@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- destructive-guard 0.1.0 (new mod): denies irreversible commands through
+  the shared parser: force pushes and deletes of main, master and release
+  branches, `git reset --hard`, whole-tree `checkout`/`restore`, `git clean`,
+  history rewrites and reflog/object pruning; recursive deletes of a root,
+  home, parent or top-level folder (also when an empty variable leads the
+  path); `chmod -R 777`, `mkfs`, `dd of=/dev/…`, `format`, `diskpart`;
+  `DROP`, `TRUNCATE` and unbounded `DELETE`/`UPDATE` sent to a database
+  client; and Claude Code started with its permission checks off. A force
+  push to a named feature branch, `--force-with-lease` included, runs.
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).
