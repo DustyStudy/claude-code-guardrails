@@ -38,6 +38,7 @@ Terraform as it is edited.
 | [secret-read-guard](mods/secret-read-guard) | Guard | CLI and Desktop | Blocks tool calls that read, print, or transmit credential material. |
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
+| [done-check](mods/done-check) | Quality check | CLI and Desktop | Sends a turn back once when it changed code and ran no passing test, build, lint or typecheck after. |
 
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
@@ -53,6 +54,10 @@ Terraform as it is edited.
 **tf-lint** — Denies edits, file-writing shell commands (`>`, `tee`, heredoc, `Set-Content`, `New-Item`, `sed -i`, `dd of=`, `git config`, `WriteAllText`, `open().write`) and MCP tool calls (mail, artifacts) that carry an AWS access key, a private key or an API token (GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage, Supabase), including a secret value filled in beside a name already in the file, a key in a `git commit` or `gh` message, and a key `sed` writes into `~/.aws/credentials`. Terraform that a shell command writes (`sed -i`, a heredoc, `tee`) is linted like a Write. Flags Terraform that hardcodes the `arn:aws:` partition, opens SSH/RDP to `0.0.0.0/0`, creates a KMS key without rotation or a 7-30 day deletion window, sets a GovCloud provider without FIPS endpoints, creates a static `aws_iam_access_key` or an `aws_iam_user_login_profile`, creates a long-lived Google service account key or Azure application or service principal secret, trusts GitHub OIDC without a pinned repo `sub` and an `aud` condition, grants a `*` principal without a condition, grants every action (`Action "*"`) or all of `iam:*` or `sts:*`, uses the AWS-managed `alias/aws/s3` or `alias/aws/ebs` key, turns an S3 public access block setting off or sets a public canned ACL, uses a GovCloud S3 backend or `terraform_remote_state` without `use_fips_endpoint`, or leaves a secret-named variable or output unmarked `sensitive` (or gives such a variable a literal default). Flags GitHub Actions workflows that pass static AWS keys instead of `role-to-assume`, or a stored Azure or Google credential instead of workload identity federation.
 
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
+
+**done-check** — Work quality, not security. On `Stop` (and `SubagentStop`, from the subagent's own transcript) it reads the session transcript and finds the last change in this turn: an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` that succeeded, or a shell command that writes a file (a redirect, `tee`, `Set-Content`/`Add-Content`/`Out-File`, `sed -i`/`perl -i`, `cp`/`mv`/`Copy-Item`). It then looks for a check after it: `npm test`, `npm run test|build|lint|typecheck|check|verify` (and `pnpm`, `yarn`, `bun`), `npx tsc`/`eslint`/`vitest`/`jest`, `tsc`, `eslint`, `ruff`, `mypy`, `pyright`, `pytest`, `python -m pytest|unittest`, `go test|build|vet`, `cargo test|build|check|clippy`, `dotnet test|build`, `mvn` test/verify, `gradle` test/build/check, `make` (bare or `test`/`build`/`lint`/`check`), `just`, `terraform validate|plan|test`, `node --test`, `deno test|check|lint`, `claude plugin test|validate`, `pre-commit run`, and similar, found with the shared parser through `cd x &&`, `uv run`, `bash -c` and other wrappers. The **last** check after the change decides, and it must have passed: a tool result that is an error, or opens with a non-zero `Exit code`, is a failure. With no passing check it blocks the stop once, telling the model to run the project's tests or build, or to say plainly that the change is not verified (or that the check fails). Changes to prose do not count (`*.md`, `*.mdx`, `*.rst`, `*.adoc`, `*.txt`, `docs/` or `doc/`, `LICENSE`), nor files outside the project folder (memory, notes, scratch files). Config changes (`package.json`, `tsconfig.json`, YAML, `.tf`) do count: they break builds as often as code does. Only the current turn is read, so a change an earlier turn already reported unverified does not block every later reply.
+
+It blocks rather than warns because a warning reaches the person, not the model, and the model is the one claiming success. It cannot loop: a stop it already sent back (`stop_hook_active`) always goes through, so the cost is at most one extra model reply per turn. Checked live on the pinned release: the model either ran a check or answered that the change was not verified, then stopped. Set `DONE_CHECK_WARN=1` to log a line for the person instead. Unlike the guards it **fails open**: a missing or unreadable transcript, a line that is not JSON, a command the parser cannot read, or a hook error lets the turn end, since it is a nudge, not a control.
 
 </details>
 
@@ -279,6 +284,8 @@ Some mods read a setting from the same `env` block. Each is optional.
 | Variable | Mod | Value |
 |---|---|---|
 | `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
+| `DONE_CHECK_COMMANDS` | done-check | A regular expression (case-insensitive) for more commands that count as a check, matched against the whole command line, such as `scripts/smoke\.sh\|bin/verify`. An invalid one is ignored. |
+| `DONE_CHECK_WARN` | done-check | `1` logs a line for the person instead of sending the turn back. |
 
 ## Development
 
@@ -292,7 +299,7 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard and secret-read-guard each carry the same
+terraform-guard, aws-guard, supply-chain-guard, secret-read-guard and done-check each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
@@ -531,6 +538,18 @@ when it would be worth lifting.
   value or a whole `PWD` entry that starts like a path, `token_type=bearer`,
   and a `Bearer <placeholder>`; a secret of exactly one of those shapes is not
   flagged unless it has a known key format.
+- **done-check** is a nudge the model can satisfy by saying "not verified";
+  it does not prove the change works. It trusts the tool result: a check
+  started in the background (`run_in_background`) counts as passed when it
+  starts, and a command that hides its exit code (`npm test || true`,
+  `npm test | tail`) passes as the pipe does. A check counts whatever it
+  covers, so `npm run lint` after a logic change passes. Files written by a
+  script (`python -c`, `node -e`, `git apply`, a code generator) or an MCP
+  tool are not seen as a change, and a `>` inside a quoted string (a commit
+  message) is read as a write. Edits are judged inside the folder the
+  session started in, so a change in a sibling repository does not count.
+  The turn is found by the prompt's `promptId` in the transcript; a
+  transcript without it is read whole.
 
 ### Limits noted in the Dec 11 audit
 
