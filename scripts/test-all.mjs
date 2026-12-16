@@ -11,9 +11,14 @@ const mods = readdirSync('mods', { withFileTypes: true })
 
 const shells = mods.map(mod => join(mod, 'hooks', 'shell.ts')).filter(file => existsSync(file))
 
-if (new Set(shells.map(file => readFileSync(file, 'utf8'))).size > 1) {
-  console.error(`hooks/shell.ts differs between: ${shells.join(', ')}. Keep the copies identical.`)
-  process.exit(1)
+// The shared secret formats (tf-lint's, named), copied the same way.
+const secrets = mods.map(mod => join(mod, 'hooks', 'secrets.ts')).filter(file => existsSync(file))
+
+for (const [name, copies] of [['shell.ts', shells], ['secrets.ts', secrets]]) {
+  if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
+    console.error(`hooks/${name} differs between: ${copies.join(', ')}. Keep the copies identical.`)
+    process.exit(1)
+  }
 }
 
 const required = ['name', 'version', 'description', 'author', 'license']
@@ -102,5 +107,5 @@ if (failed.length > 0) {
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts copies match.`)
+  console.log(`All ${mods.length} mods passed; ${shells.length} shell.ts and ${secrets.length} secrets.ts copies match.`)
 }

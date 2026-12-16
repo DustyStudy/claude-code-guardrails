@@ -38,6 +38,7 @@ Terraform as it is edited.
 | [secret-read-guard](mods/secret-read-guard) | Guard | CLI and Desktop | Blocks tool calls that read, print, or transmit credential material. |
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
+| [commit-secret-guard](mods/commit-secret-guard) | Guard | CLI and Desktop | Blocks a `git commit` whose changes hold a secret. |
 
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
@@ -53,6 +54,8 @@ Terraform as it is edited.
 **tf-lint** — Denies edits, file-writing shell commands (`>`, `tee`, heredoc, `Set-Content`, `New-Item`, `sed -i`, `dd of=`, `git config`, `WriteAllText`, `open().write`) and MCP tool calls (mail, artifacts) that carry an AWS access key, a private key or an API token (GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage, Supabase), including a secret value filled in beside a name already in the file, a key in a `git commit` or `gh` message, and a key `sed` writes into `~/.aws/credentials`. Terraform that a shell command writes (`sed -i`, a heredoc, `tee`) is linted like a Write. Flags Terraform that hardcodes the `arn:aws:` partition, opens SSH/RDP to `0.0.0.0/0`, creates a KMS key without rotation or a 7-30 day deletion window, sets a GovCloud provider without FIPS endpoints, creates a static `aws_iam_access_key` or an `aws_iam_user_login_profile`, creates a long-lived Google service account key or Azure application or service principal secret, trusts GitHub OIDC without a pinned repo `sub` and an `aud` condition, grants a `*` principal without a condition, grants every action (`Action "*"`) or all of `iam:*` or `sts:*`, uses the AWS-managed `alias/aws/s3` or `alias/aws/ebs` key, turns an S3 public access block setting off or sets a public canned ACL, uses a GovCloud S3 backend or `terraform_remote_state` without `use_fips_endpoint`, or leaves a secret-named variable or output unmarked `sensitive` (or gives such a variable a literal default). Flags GitHub Actions workflows that pass static AWS keys instead of `role-to-assume`, or a stored Azure or Google credential instead of workload identity federation.
 
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
+
+**commit-secret-guard** — Denies a shell command that makes a git commit when the lines it adds hold an AWS access key, a private key or an API token (tf-lint's formats, shared as `hooks/secrets.ts`). It catches a secret that reached the tree past tf-lint: a generated file, your own edit, a program's output. The commit is found by the shared parser: `git commit`, `git -C dir commit`, `cd dir && git commit` (each repo a `cd` or `-C` names is checked), `bash -c`, `git.exe`, `$GIT commit`, a git alias (the repo's, `-c alias.x=commit`, a `!` shell alias), and `merge`, `cherry-pick`, `revert`, `rebase` or `am --continue`. It reads `git diff --cached`; with `-a` or paths, the tracked changes too; after a `git add` in the same command, what that add will stage (untracked files included). A merge is read against HEAD, so every line the other side brings in is read, pushed or not. The deny names the file and the format, never the value (nor a file name that looks like a secret, nor git's own error text), and says to remove the secret and unstage the file. It fails closed: git that cannot start or errors, a diff over 4 MB, more than 1,000 new files or 16 folders to check, a `cd` or `-C` folder held in a variable, and `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` set in the command all deny. What passes: AWS's documented sample keys, a token holding `EXAMPLE`, an obviously fake value (one character fills half or more of it after its first 4, such as `ghp_` and 36 `x`), and placeholders in `.env.example` (no file is exempt by its name, so a real key there is denied). Lockfiles are read like any file; their hashes have no key format, but a registry token in one is denied. Git runs with `core.fsmonitor`, external diff and textconv drivers off.
 
 </details>
 
@@ -296,7 +299,8 @@ terraform-guard, aws-guard, supply-chain-guard and secret-read-guard each carry 
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart.
+fails if the copies drift apart. commit-secret-guard carries it too, and
+`hooks/secrets.ts` (tf-lint's secret formats, named) is shared the same way.
 
 ### Latest test results (v0.12.0)
 
@@ -513,6 +517,18 @@ when it would be worth lifting.
   case passes. In a workflow only double quotes are read as strings, so a `#`
   after a space inside single quotes still cuts the line. Every other MCP tool call is checked whole, so one that
   looks up a real key by its value is denied too.
+- **commit-secret-guard** checks before the command runs, so a file the same
+  command writes before it commits (`npm run build && git add dist && git
+  commit`) is not there yet to read; a `git add` of an existing file is read.
+  The repo is found from the session's folder and the `cd` and `-C` in the
+  command, not from a `cd` in an earlier Bash call. A commit inside a script
+  the command runs (`./release.sh`), `git merge` that commits on its own, and
+  binary files are not read. It shares tf-lint's formats, so JWTs, passwords
+  and `user:pass@host` pass; gitleaks in pre-commit and CI covers those. A
+  commit message from `$(...)` (Claude's heredoc message) makes it also read
+  the tracked changes not staged, as the shell could add `-a` there. Reading
+  the working tree runs a repo's `.gitattributes` clean filter, as `git
+  status` and the commit itself would.
 - **secret-allow-guard** checks at session start, and again after a call it
   was asked about (where "don't ask again" saves a rule), an edit to a
   settings, `.mcp.json` or `~/.claude.json` file, or a settings change; it
