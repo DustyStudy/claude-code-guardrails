@@ -8,6 +8,9 @@
   turn back once to run one or say plainly that the change is not verified.
   `stop_hook_active` keeps it from looping; `DONE_CHECK_WARN=1` only logs;
   `DONE_CHECK_COMMANDS` adds checks. It fails open.
+- done-check 0.1.0: carries the shared `hooks/decisionlog.ts`; with
+  `GUARDRAILS_LOG` set, each block (`no-check`, `check-failed`) and warning
+  is logged with the changed file's masked path, never the transcript.
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).

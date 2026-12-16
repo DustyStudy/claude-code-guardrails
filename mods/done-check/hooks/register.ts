@@ -1,4 +1,5 @@
 import type { Hook, Register } from 'claude-code'
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations } from './shell'
 
 // A quality nudge, not a security guard: whatever it cannot read (no transcript, a line that is not JSON, a command the parser
@@ -106,7 +107,12 @@ const textOf = (content: unknown): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => textOf((part as Block)?.content ?? (part as { text?: unknown })?.text)).join('\n') : ''
 
 /** Why this turn should not end yet, or undefined: a change to the project and no passing check after it. */
-export const unverified = (transcript: string, cwd: string, promptId?: string, extra?: RegExp): string | undefined => {
+export const unverified = (
+  transcript: string,
+  cwd: string,
+  promptId?: string,
+  extra?: RegExp,
+): { rule: string; change: string; why: string } | undefined => {
   const entries = transcript.split('\n').flatMap(line => {
     try {
       return [JSON.parse(line) as Entry]
@@ -161,18 +167,29 @@ export const unverified = (transcript: string, cwd: string, promptId?: string, e
   const short = (command: string) => (command.length > 80 ? `${command.slice(0, 77)}...` : command).replace(/\s+/g, ' ')
 
   return check === undefined
-    ? `you changed ${change} in this turn and ran no test, build, lint or typecheck after the last change. Run the project's tests or build now and report the result. If there is nothing to run or you cannot run it, say plainly in your reply that the change is not verified.`
-    : `the last check after your change failed: ${short(check.command)}. Fix it and run it again, or say plainly in your reply that it fails.`
+    ? {
+        rule: 'no-check',
+        change,
+        why: `you changed ${change} in this turn and ran no test, build, lint or typecheck after the last change. Run the project's tests or build now and report the result. If there is nothing to run or you cannot run it, say plainly in your reply that the change is not verified.`,
+      }
+    : {
+        rule: 'check-failed',
+        change,
+        why: `the last check after your change failed: ${short(check.command)}. Fix it and run it again, or say plainly in your reply that it fails.`,
+      }
 }
 
 // The block's text, or undefined to let the turn end. A function at the top of the file, so the engine can follow $ into it.
 async function verdict(
   $: Parameters<Hook<'classic.Stop'>>[0],
+  event: 'Stop' | 'SubagentStop',
   path: string | undefined,
   e: { stop_hook_active: boolean; cwd: string; prompt_id?: string },
 ): Promise<string | undefined> {
   // Never twice in a row: a stop this hook already sent back goes through.
   if (e.stop_hook_active || !path) {
+    await logDecision($, { tool: event, rule: 'allow', decision: 'allow', reason: e.stop_hook_active ? 'sent back once already' : 'no transcript' })
+
     return undefined
   }
 
@@ -186,24 +203,33 @@ async function verdict(
   }
 
   const transcript = await $.fs.read(path).then(String, () => '')
-  const why = unverified(transcript, e.cwd, e.prompt_id, extra)
+  const found = unverified(transcript, e.cwd, e.prompt_id, extra)
 
-  if (why === undefined) {
+  if (found === undefined) {
+    await logDecision($, { tool: event, rule: 'allow', decision: 'allow', reason: 'no unchecked change' })
+
     return undefined
   }
+
+  const { rule, change, why } = found
+  // The changed file's path is the input; the transcript and the command are never logged.
+  const input = change.startsWith('a file from') ? undefined : change
 
   if (/^(?:1|true|yes|warn)$/i.test((await $.env.get('DONE_CHECK_WARN').catch(() => undefined)) ?? '')) {
     $.ui.log(`${$.plugin.name}: ${why}`)
+    await logDecision($, { tool: event, rule, decision: 'warn', reason: why, input })
 
     return undefined
   }
+
+  await logDecision($, { tool: event, rule, decision: 'deny', reason: why, input })
 
   return `${$.plugin.name}: ${why}`
 }
 
 export const register: Register = on => {
   on('classic.Stop', async ($, e, next) => {
-    const block = await verdict($, e.transcript_path, e)
+    const block = await verdict($, 'Stop', e.transcript_path, e)
     const ran = await next(e)
 
     return block === undefined || ran.block !== undefined ? ran : { ...ran, block }
@@ -211,7 +237,7 @@ export const register: Register = on => {
 
   // A subagent's own transcript: its whole run is one task.
   on('classic.SubagentStop', async ($, e, next) => {
-    const block = await verdict($, e.agent_transcript_path, { ...e, prompt_id: undefined })
+    const block = await verdict($, 'SubagentStop', e.agent_transcript_path, { ...e, prompt_id: undefined })
     const ran = await next(e)
 
     return block === undefined || ran.block !== undefined ? ran : { ...ran, block }
