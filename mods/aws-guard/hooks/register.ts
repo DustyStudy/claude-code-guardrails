@@ -1317,20 +1317,31 @@ const MOVE =
   /(?:^|[\s;&|({])(cd|chdir|pushd|popd|sl|set-location|push-location|pop-location|-C|--chdir|--directory|--cwd|-WorkingDirectory)(?=$|[\s;&|)}=])(?:(?:[ \t]+-\w+)*(?:[ \t]+|=)([^\s;&|)}]+))?/gi
 const PLAIN_DIR = /^[\w.~/\\:+-]+$/
 const aliasFile = (command: string, cwd: string): string | undefined => {
-  if (!/(^|[^\w.-])cli[\\/]+alias(?![\w.-])/i.test(command)) {
+  // Quotes and escapes are dropped first, as the shell drops them: ~/".a"ws is ~/.aws, $HOME\.a`ws is $HOME\.aws, cli/ali''as is
+  // cli/alias. A copy into the cli folder (cp x ~/.aws/cli/) writes it without naming it.
+  const bare = command.replace(/["'`^]/g, '')
+
+  if (!/(^|[^\w.-])cli[\\/]+alias(?![\w.-])|\.aws[\\/]+cli[\\/]*(?=$|[\s;&|)])/i.test(bare)) {
     return undefined
   }
 
-  // Quotes and escapes are dropped first, as the shell drops them: ~/".a"ws is ~/.aws, $HOME\.a`ws is $HOME\.aws.
-  const bare = command.replace(/["'`^]/g, '')
   // A move with no folder goes home (cd), except a pop, which goes back to one the guard has not seen.
   // sh -c is no move: only git's, make's and tar's capital -C is.
-  // A folder in one pair of quotes (a terminal's cwd: cd 'C:\repos\app') is as plain as without them.
-  const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) =>
-    name === '-c' ? false : dir === undefined ? /^pop/i.test(name) : dir.startsWith('-') || !PLAIN_DIR.test(dir.replace(/^(['"])(.*)\1$/, '$2')),
-  )
+  // A folder in one pair of quotes (a terminal's cwd: cd 'C:\repos\app') is read without them; cd '-' is still the last folder, and
+  // ~- ~+ ~1 are folders from the stack.
+  const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) => {
+    if (name === '-c') {
+      return false
+    }
 
-  return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
+    const folder = dir?.replace(/^(['"])(.*)\1$/, '$2')
+
+    return folder === undefined ? /^pop/i.test(name) : folder.startsWith('-') || /^~[-+\d]/.test(folder) || !PLAIN_DIR.test(folder)
+  })
+  // .aws by its Windows short name (AWS~1) or behind a wildcard (~/.a?s) counts too.
+  const isAws = /\.aws(?![\w-])|(^|[\\/\s])aws~\d|[*?[]/i.test(`${bare} ${command} ${cwd}`)
+
+  return isAws || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
 }
 
 // A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI. It runs only when it is plainly a read: every
