@@ -1206,9 +1206,13 @@ const cliInCode = (command: string): string | undefined => {
   // A remote shell runs AWS Tools cmdlets too (AWS-RunPowerShellScript), as a scheduled task or a carried command line can: each
   // quoted command is read as a command line.
   if (RUN_COMMAND.test(command) || carries(command)) {
-    // A Step Functions SDK task names its call: aws-sdk:iam:deleteRole is iam delete-role.
-    const sdkTask = [...command.matchAll(/aws-sdk:([\w-]+):(\w+)/g)]
-      .map(([, service = '', operation = '']) => mutation([service, operation.replace(/[A-Z]/g, one => `-${one.toLowerCase()}`)], new Set(), 'code'))
+    // A Step Functions SDK task names its call: a Task's Resource aws-sdk:iam:deleteRole is iam delete-role. JSON's \u escapes are
+    // read decoded (delete\u0052ole); a Pass state's data that names one is no call.
+    const decoded = command.replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    const sdkTask = [...decoded.matchAll(/Resource["']?\s*:\s*["']?[^"'\s,}]{0,200}?aws-sdk:([\w-]+):(\w+)/gi)]
+      .map(([, service = '', operation = '']) =>
+        mutation([service.toLowerCase(), operation.replace(/[A-Z]/g, one => `-${one.toLowerCase()}`).replace(/^-/, '')], new Set(), 'code'),
+      )
       .find(Boolean)
 
     if (sdkTask !== undefined) {
@@ -1222,9 +1226,14 @@ const cliInCode = (command: string): string | undefined => {
     ]
     // A comma list (command=aws,iam,delete-role, Args=[bash,-c,a""ws iam ...]), whole: what follows its last [ or first = as one
     // command line, its quotes kept for the shell to read. A buildspec's YAML list item (- aws iam ...) is one line too.
+    // Each [ ] list on its own too, so a later one (an empty environment list) does not hide a command list before it.
     const lists = [...strings, ...command.split(/\s+/)]
       .filter(text => text.includes(','))
-      .map(text => text.slice(text.includes('[') ? text.lastIndexOf('[') + 1 : text.indexOf('=') + 1).replace(/[\]}]/g, '').replace(/,/g, ' '))
+      .flatMap(text => [
+        text.slice(text.includes('[') ? text.lastIndexOf('[') + 1 : text.indexOf('=') + 1),
+        ...[...text.matchAll(/\[([^[\]]*)\]/g)].map(([, list = '']) => list),
+      ])
+      .map(text => text.replace(/[\]}]/g, '').replace(/,/g, ' '))
     const items = strings.flatMap(text => text.split(/\r?\n/)).flatMap(line => (/^\s*-\s+/.test(line) ? [line.replace(/^\s*-\s+/, '')] : []))
     const lines = [...strings, ...lists, ...items].flatMap(jsonStrings)
 

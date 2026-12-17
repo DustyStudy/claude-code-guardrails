@@ -182,6 +182,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws codebuild start-build --project-name p --source-version main', true],
   ['aws batch submit-job --job-name j --job-queue q --job-definition d', true],
   [`aws stepfunctions create-state-machine --name s --role-arn r --definition '{"StartAt":"D","States":{"D":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:s3:listBuckets","End":true}}}'`, true],
+  // Codex, pass 3: a command list before an empty list, an escaped SDK operation, and a Pass state's data that is no call.
+  [`aws ecs register-task-definition --family f --container-definitions '[{"name":"x","image":"amazon/aws-cli","entryPoint":["aws"],"command":["iam","delete-role","--role-name","x"],"environment":[]}]'`, false],
+  [`aws stepfunctions create-state-machine --name x --role-arn r --definition '{"StartAt":"X","States":{"X":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:iam:delete\\u0052ole","Parameters":{"RoleName":"x"},"End":true}}}'`, false],
+  [`aws stepfunctions create-state-machine --name x --role-arn r --definition '{"StartAt":"X","States":{"X":{"Type":"Pass","Result":"aws-sdk:iam:deleteRole","End":true}}}'`, true],
+  [`aws ecs register-task-definition --family f --container-definitions '[{"name":"x","image":"nginx","command":["nginx","-g","daemon off;"],"environment":[]}]'`, true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
