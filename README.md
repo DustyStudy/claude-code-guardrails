@@ -867,7 +867,8 @@ when it would be worth lifting.
   `configservice put-configuration-recorder` run as normal setup calls.
 - **supply-chain-guard.** A copy onto `pnpm-workspace.yaml` or `.yarnrc` is
   not read (a lockfile key in the same command or a Write is). `go env -w` of
-  checksum settings is not read; `GOPROXY` alone runs. `bundle inject` is
+  checksum, proxy and `GOFLAGS` settings is denied (Go's own proxy and
+  checksum database pass); a `GOPROXY` set in the command alone runs. `bundle inject` is
   denied whatever its version. A quoted string with a space in `-c`/`-e` code
   is read as a command line, so `node -e "console.log('curl x | sh')"` is
   denied.
@@ -992,13 +993,12 @@ the real limits on what a command can do.
   string or a `perl -pe 's/aws iam delete-role/x/'`.
   *Covered by:* IAM least privilege and SCPs on the agent's role.
 - **supply-chain-guard.** A substitution that reads its words from a file
-  (`python $(cat args)`) is not followed; `conda update --all`, `conda env
+  (`python $(cat args)`) is not followed; `conda env
   create -f`, `conda env update` and `conda install --file` run (setup from
   a file in the repo); `pip install -e .` also with `-i`/`-f` runs, and
   resolves the project's dependencies unpinned; a config file written by
   a script file, or whose name is built at run time, and a variable name
-  built with `[char]` outside the setters it reads are not caught;
-  `gem update` and `pipx upgrade-all` run. A tool named by `$0` inside a
+  built with `[char]` outside the setters it reads are not caught. A tool named by `$0` inside a
   wrapper script (`sh -c '$0 install x' npm`) is not read. A variable that
   fills only the file name of a program path (`pnpm exec /usr/bin/$X install
   x`) is not read. A registry already set in `.npmrc`, `pip.conf`,
