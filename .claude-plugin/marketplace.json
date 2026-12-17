@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "destructive-guard",
+      "source": "./mods/destructive-guard"
+    },
+    {
       "name": "egress-guard",
       "source": "./mods/egress-guard"
     },

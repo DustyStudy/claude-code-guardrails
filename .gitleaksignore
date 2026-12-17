@@ -15,14 +15,12 @@
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:153
 327973c0338c7be135e8f8f694be0409832c3a67:mods/secret-allow-guard/hooks/audit-dec11.test.ts:generic-api-key:186
 9d571735695239f0f2f978126e037717d4826a66:mods/tf-lint/hooks/audit-dec11.test.ts:gitlab-runner-authentication-token:405
-# The decision log helper's redaction test fixtures (a fake curl Bearer header and -u password), copied into egress-guard in 7636574;
-# the recopy in b32b01c builds them at run time.
-76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:175
-76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:176
-76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-user:175
-# The same fixture in done-check's branch, and AWS's documented sample secret keys (split in two strings) in the
-# commit-secret-guard and prompt-secret-guard branches. Gitleaks scans every branch, so each PR fails on these until listed.
-2ee2bb33982e31c50ba83d391c3abd1f4261f28a:mods/done-check/hooks/decisionlog.test.ts:curl-auth-header:209
-88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
+# AWS's documentation sample secret keys, split in two strings in prompt-secret-guard's branch commits of PR 111; the final files match only their EXAMPLEKEY ending.
 b36f6adac577ed2b9d5b6249427e29ed99cddc54:mods/prompt-secret-guard/hooks/secrets.ts:generic-api-key:6
 ef7b5c095f741c7bf6663ea251c494c234ea81e9:mods/prompt-secret-guard/hooks/register.ts:generic-api-key:10
+# Placeholder curl tokens (abc.def.ghi, plainvalue1) in decisionlog redaction tests and AWS's documentation sample keys, on the egress-guard, done-check and commit-secret-guard branches (PRs 115, 112, 114).
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-user:175
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:175
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:176
+2ee2bb33982e31c50ba83d391c3abd1f4261f28a:mods/done-check/hooks/decisionlog.test.ts:curl-auth-header:209
+88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
