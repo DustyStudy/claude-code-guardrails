@@ -419,6 +419,12 @@ const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claud
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
 const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
 const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
+// Front matter is YAML: a double-quoted value takes \u, \U and \x escapes and joins an escaped line break, so it is read decoded too.
+const unchecks = (text: string) => {
+  const decoded = text.replace(/\\+(?:u\{?([0-9a-f]{4,6})\}?|U([0-9a-f]{8})|x([0-9a-f]{2}))/gi, (_, u, U, x) => String.fromCodePoint(parseInt(u ?? U ?? x, 16)))
+
+  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view))
+}
 const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
 const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
@@ -562,7 +568,7 @@ export const register: Register = on => {
     const path = resolve(file, await $.session.cwd(), home)
     // An agent, skill or command may carry its own permission mode or hooks in its front matter: one that turns checks off is
     // a guardrail change wherever it is written.
-    const turnsOff = /\.claude\/(agents|skills|commands)\//i.test(path) && UNCHECKS.test(JSON.stringify(e))
+    const turnsOff = /\.claude\/(agents|skills|commands)\//i.test(path) && unchecks(JSON.stringify(e))
 
     return turnsOff || isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
       ? { deny: `${$.plugin.name}: this changes ${file}, ${DENY}` }
