@@ -1,0 +1,94 @@
+import { expect, test } from 'claude-code/testing'
+
+// The Dec 16 security review's bypasses (CLOUD-P1-*), each with the closest ordinary commands that must still run.
+const CASES: readonly (readonly [string, boolean])[] = [
+  // CLOUD-P1-07: cdktf deploys and destroys through terraform with its own --auto-approve.
+  ['cdktf deploy --auto-approve', false],
+  ['cdktf destroy --auto-approve', false],
+  ['cdktf apply my-stack --auto-approve', false],
+  ['npx cdktf deploy --auto-approve', false],
+  ['npx cdktf-cli destroy --auto-approve', false],
+  ['cdktf deploy $FLAGS', false],
+  ['cdktf deploy', true],
+  ['cdktf diff', true],
+  ['cdktf synth', true],
+  ['npx cdktf get', true],
+  // CLOUD-P1-08: terraform-bin and tofu-bin, the real binaries' names under setup-terraform's and setup-opentofu's wrappers.
+  ['terraform-bin apply -auto-approve', false],
+  ['/home/runner/work/_temp/terraform-bin destroy -auto-approve', false],
+  ['tofu-bin apply -auto-approve', false],
+  ['terraform-bin plan -out=tfplan', true],
+  ['terraform-docs markdown .', true],
+  // CLOUD-P1-09: state changes no plan shows.
+  ['terraform state rm aws_s3_bucket.logs', false],
+  ['terraform state push -force old.tfstate', false],
+  ['terraform state push old.tfstate', false],
+  ['terraform workspace delete -force prod', false],
+  ['terraform force-unlock -force 1234', false],
+  ['echo yes | terraform force-unlock 1234', false],
+  ['tofu state rm aws_db_instance.main', false],
+  ['terragrunt state rm aws_s3_bucket.logs', false],
+  ['terraform -chdir=infra state rm aws_s3_bucket.logs', false],
+  ['terraform state $(echo rm) aws_s3_bucket.logs', false],
+  ['terraform workspace delete $F prod', false],
+  ['terraform state rm -dry-run aws_s3_bucket.logs', true],
+  ['terraform state list', true],
+  ['terraform state show aws_s3_bucket.logs', true],
+  ['terraform state mv aws_s3_bucket.a aws_s3_bucket.b', true],
+  ['terraform workspace delete prod', true],
+  ['terraform workspace list', true],
+  ['terraform state rm -help', true],
+  ['terraform force-unlock -help', true],
+]
+
+for (const tool of ['Bash', 'PowerShell'] as const) {
+  for (const [command, isAllowed] of CASES) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      on('env.get', () => ({ value: undefined }))
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { stdout: '', stderr: '', interrupted: false } }
+      })
+
+      const ran = await $.tool.call({ tool, command })
+
+      expect(hasRun).toBe(isAllowed)
+      expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+    })
+  }
+}
+
+// CLOUD-P1-16: MCP tools ran unread: a shell server's command line, and an HCP Terraform run or workspace set to auto-apply.
+const MCP: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
+  ['mcp__desktop-commander__start_process', { command: 'terraform destroy -auto-approve' }, false],
+  ['mcp__shell__run', { cmd: 'terraform state rm aws_s3_bucket.logs' }, false],
+  ['mcp__terraform__create_run', { workspace_id: 'ws-1', auto_apply: true }, false],
+  ['mcp__terraform__update_workspace', { workspace_id: 'ws-1', settings: { autoApply: 'true' } }, false],
+  ['mcp__desktop-commander__start_process', { command: 'terraform plan -out=tfplan' }, true],
+  ['mcp__terraform__create_run', { workspace_id: 'ws-1', auto_apply: false }, true],
+  ['mcp__terraform__search_providers', { query: 'aws' }, true],
+  ['mcp__github__create_issue', { title: 'terraform destroy -auto-approve fails', auto_apply: true }, true],
+]
+
+for (const [tool, input, isAllowed] of MCP) {
+  test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(input)}`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
+    let hasRun = false
+
+    on('tool.call', { tool: [tool] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    const ran = await $.tool.call({ tool, ...input } as never)
+
+    expect(hasRun).toBe(isAllowed)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}

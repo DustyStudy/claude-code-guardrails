@@ -3,10 +3,11 @@ import type { Register } from 'claude-code'
 import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
-// A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5).
+// A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5); -bin is
+// the real binary's name under a wrapper script (setup-terraform's and setup-opentofu's).
 // A link or copy under another name is read only in the same command (COPIER). Also as Windows' 8.3 name (TERRAF~1.EXE), a package
 // or module ref (nixpkgs#opentofu, pkgx terraform@1.9, go run github.com/hashicorp/terraform@v1.9.0).
-const BINARY = /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)([-_.]?v?\d[\w.]*)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
+const BINARY = /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
 // Programs that run the one named after them and are not among the shared parser's wrappers: a shell's builtin and noglob, and the
 // package runners (npx terraform, npm exec, pnpm dlx terraform, yarn dlx tofu, uvx terragrunt, go run), and envdir and chpst.
 const LAUNCHER = /^(.*[\\/])?(builtin|noglob|npx|npm|bunx|pnpm|yarn|uvx|go|envdir|chpst)(\.(exe|cmd|bat))?$/i
@@ -274,7 +275,7 @@ const INTERPRETER =
 const JOINED = /["']\s*(?:[+.]\s*)?["']/g
 const ESCAPE = /\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{([\da-f]{1,6})\}|([0-7]{1,3}))/gi
 // The names BINARY takes, inside a line: a version (terraform_1.9.8), opentofu and the 8.3 name.
-const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)([-_.]?v?\d[\w.]*)?(?![\w-])/i
+const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*)?(?![\w-])/i
 const decoded = (raw: string) =>
   raw.replace(ESCAPE, (_, hex?: string, uni?: string, braced?: string, oct?: string) => {
     const hexed = hex ?? uni ?? braced
@@ -391,6 +392,40 @@ const runsElsewhere = (command: string) => {
   )
 }
 
+// cdktf deploys and destroys through terraform, and its --auto-approve skips the review as terraform's does; so does a word the
+// shell fills in, which can be that flag. Also as npx cdktf, and as the package's name (npx cdktf-cli).
+const CDKTF = /^(.*[\\/])?cdktf(-cli)?(\.(exe|cmd))?$/i
+const cdktfCalls = (command: string) => [
+  ...invocations(command, CDKTF, true),
+  ...invocations(command, LAUNCHER, true).flatMap(args => {
+    const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
+    const at = words.findIndex(word => CDKTF.test(word))
+
+    return at < 0 ? [] : [words.slice(at + 1)]
+  }),
+]
+const isFilledIn = (word: string) => isUnread(word) || HIDDEN.test(word)
+
+// State changes no plan shows: state rm forgets resources (the next apply makes them again), state push overwrites the stored
+// state, workspace delete -force drops a workspace's state with its resources still running, and force-unlock breaks another
+// run's lock (its prompt can be answered from a pipe). A word the shell fills in where the verb or -force stands counts as one.
+const stateSurgery = (args: readonly string[]): string | undefined => {
+  const first = positional(args)[0] ?? ''
+  const rest = args.slice(args.indexOf(first) + 1)
+  const second = rest.find(word => !word.startsWith('-') || isFilledIn(word)) ?? ''
+  const isForced = args.some(word => (/^--?force(=.*)?$/.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))
+
+  if (first === 'state' && (/^(rm|push)$/.test(second) || isFilledIn(second)) && !(second === 'rm' && args.some(word => /^--?dry-run(=(1|t|true))?$/i.test(word)))) {
+    return `state ${isFilledIn(second) ? 'with a filled-in subcommand' : second}`
+  }
+
+  if (first === 'workspace' && (second === 'delete' || isFilledIn(second)) && isForced) {
+    return 'workspace delete -force'
+  }
+
+  return first === 'force-unlock' ? 'force-unlock' : undefined
+}
+
 type Inherited = { all?: string; apply?: string; destroy?: string; tgAll?: string; tgGraph?: string }
 
 const refusal = (command: string, env: Inherited = {}): [rule: string, why: string] | undefined => {
@@ -428,15 +463,27 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
     return ['inline-code', `inline code that names terraform and apply or destroy runs it where this guard cannot read it. Run it from the shell. ${HOW}`]
   }
 
+  for (const args of cdktfCalls(command)) {
+    if (args.some(word => /^(deploy|apply|destroy)$/.test(word) || isFilledIn(word)) && args.some(word => isApproval(word, 'apply') || isFilledIn(word))) {
+      return ['cdktf-auto-approve', `cdktf with --auto-approve, or a word the shell fills in, deploys or destroys without a review. Run \`cdktf diff\`, then \`cdktf deploy\` without it.`]
+    }
+  }
+
   for (const args of calls(command)) {
     const verbAt = args.findIndex(word => VERB.test(word))
     // What is written before the first word the shell fills in: only that much is known to be where it looks.
     const unreadAt = args.findIndex(isUnread)
     const head = unreadAt < 0 ? args : args.slice(0, unreadAt)
     const stopAt = head.findIndex(word => STOP.test(word))
+    const isHelp = head.slice(0, stopAt < 0 ? undefined : stopAt).some(word => HELP.test(word))
+    const surgery = isHelp ? undefined : stateSurgery(args)
+
+    if (surgery !== undefined) {
+      return ['state-surgery', `terraform ${surgery} changes the state with no plan to review. Give the user the exact command to run themselves with the \`!\` prefix.`]
+    }
 
     // Help changes nothing; another subcommand first means apply is its argument.
-    if (head.slice(0, stopAt < 0 ? undefined : stopAt).some(word => HELP.test(word)) || OTHER_VERB.test(positional(head)[0] ?? '')) {
+    if (isHelp || OTHER_VERB.test(positional(head)[0] ?? '')) {
       continue
     }
 
@@ -522,7 +569,39 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
 // and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
-// shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+
+// MCP tools: any server's tool handed a command line (a shell server's command) is read as a shell command, and a Terraform or
+// HCP Terraform server's tool that sets auto-apply (a run or a workspace that applies without a review) is denied. Strings and
+// switches are read to a few levels of nesting.
+// shortcut: a Terraform server is known by terraform, tfe, hcp or tofu in its name; one under another name is only read for
+// command lines.
+const COMMAND_KEY = /^(cli_?)?(command|cmd)(_?line)?$/i
+const mcpRefusal = (server: string, input: unknown, env: Inherited): [rule: string, why: string] | undefined => {
+  const values: [string, unknown][] = []
+  const walk = (node: unknown, key: string, depth: number): void => {
+    if (depth < 4 && node !== null && typeof node === 'object') {
+      for (const [child, value] of Object.entries(node)) {
+        walk(value, Array.isArray(node) ? key : child, depth + 1)
+      }
+    } else {
+      values.push([key, node])
+    }
+  }
+
+  walk(input, '', 0)
+
+  for (const [key, value] of values.slice(0, MOST_STARTS * 4)) {
+    const found = COMMAND_KEY.test(key) && typeof value === 'string' ? refusal(value, env) : undefined
+
+    if (found !== undefined) {
+      return found
+    }
+  }
+
+  return /terraform|tfe|hcp|tofu/i.test(server) && values.some(([key, value]) => /^auto_?apply/i.test(key) && isTrue(String(value)))
+    ? ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
+    : undefined
+}
 
 export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
@@ -545,6 +624,39 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const { tool, ...input } = e as unknown as { tool: string; [key: string]: unknown }
+    const [, server = ''] = /^mcp__(.+?)__/.exec(tool) ?? []
+
+    if (server === '' || SHELL_TOOLS.includes(tool)) {
+      return next(e)
+    }
+
+    const [rule, why] = mcpRefusal(server, input, {
+      all: await $.env.get('TF_CLI_ARGS'),
+      apply: await $.env.get('TF_CLI_ARGS_apply'),
+      destroy: await $.env.get('TF_CLI_ARGS_destroy'),
+      tgAll: await $.env.get('TG_ALL'),
+      tgGraph: await $.env.get('TG_GRAPH'),
+    }) ?? ['allow', '']
+
+    if (!why) {
+      return next(e)
+    }
+
+    await logDecision($, { tool, rule, decision: 'deny', reason: why, input: JSON.stringify(input) })
+
+    return { deny: `${$.plugin.name}: ${why}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })

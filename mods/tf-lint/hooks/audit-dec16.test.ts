@@ -1,0 +1,107 @@
+import { expect, test } from 'claude-code/testing'
+
+// The Dec 16 security review's rule gaps (CLOUD-P1-*): Terraform that hid a finding, each with the closest text that must stay quiet.
+const SG = (cidr: string, extra = '', port = '22') => `resource "aws_security_group_rule" "ssh" {
+  type              = "ingress"
+  from_port         = ${port}
+  to_port           = ${port}
+  protocol          = "tcp"
+  cidr_blocks       = [${cidr}]
+  security_group_id = "sg-1"
+}
+${extra}`
+const V6 = (cidr: string) => SG(cidr).replace('cidr_blocks', 'ipv6_cidr_blocks')
+const DYNAMIC = (ports: string) => `resource "aws_security_group" "s" {
+  dynamic "ingress" {
+    for_each = [${ports}]
+    content {
+      from_port   = ingress.value
+      to_port     = ingress.value
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  }
+}
+`
+const KMS = (rotation: string) => `resource "aws_kms_key" "k" {\n  enable_key_rotation     = ${rotation}\n  deletion_window_in_days = 10\n}\n`
+const PAB = (value: string) =>
+  `resource "aws_s3_bucket_public_access_block" "b" {\n  bucket                  = "b"\n  block_public_acls       = ${value}\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}\n`
+const GRANT = (uri: string) => `resource "aws_s3_bucket_acl" "b" {
+  bucket = "b"
+  access_control_policy {
+    grant {
+      grantee {
+        type = "Group"
+        uri  = "${uri}"
+      }
+      permission = "READ"
+    }
+    owner {
+      id = "x"
+    }
+  }
+}
+`
+const JSON_SG = (cidr: string) =>
+  JSON.stringify({
+    resource: { aws_security_group_rule: { s: { type: 'ingress', from_port: 22, to_port: 22, protocol: 'tcp', cidr_blocks: [cidr], security_group_id: 'x' } } },
+    locals: { any: '0.0.0.0/0', office: '10.0.0.0/8' },
+  })
+
+// [name, file, content, the finding expected, or null for none]
+const CASES: readonly (readonly [string, string, string, RegExp | null])[] = [
+  // CLOUD-P1-10: a world CIDR named by a local or a variable's default.
+  ['a local world CIDR', 'main.tf', SG('local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n'), /port 22/],
+  ['a variable world CIDR', 'main.tf', SG('var.anywhere', 'variable "anywhere" {\n  type    = string\n  default = "0.0.0.0/0"\n}\n'), /port 22/],
+  ['a .tf.json local world CIDR', 'main.tf.json', JSON_SG('${local.any}'), /port 22/],
+  ['a local office CIDR', 'main.tf', SG('local.office', 'locals {\n  office = "10.0.0.0/8"\n}\n'), null],
+  ['a .tf.json local office CIDR', 'main.tf.json', JSON_SG('${local.office}'), null],
+  ['a local world CIDR on 443', 'main.tf', SG('local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n', '443'), null],
+  // CLOUD-P1-11: IPv6's /0 in other spellings, and a protocol in capitals.
+  ['::0/0', 'main.tf', V6('"::0/0"'), /port 22/],
+  ['0::/0', 'main.tf', V6('"0::/0"'), /port 22/],
+  ['the long IPv6 /0', 'main.tf', V6('"0:0:0:0:0:0:0:0/0"'), /port 22/],
+  ['protocol ALL', 'main.tf', SG('"0.0.0.0/0"', '', '0').replace('"tcp"', '"ALL"'), /port 22/],
+  ['an IPv6 /32', 'main.tf', V6('"2001:db8::/32"'), null],
+  ['an IPv6 /10', 'main.tf', V6('"fe80::/10"'), null],
+  // CLOUD-P1-12: HCL's \u escapes and a literal interpolated.
+  ['an escaped world CIDR', 'main.tf', SG('"0.0.0.0\\u002f0"'), /port 22/],
+  ['an escaped partition', 'main.tf', 'locals {\n  r = "arn:\\u0061ws:iam::123456789012:role/x"\n}\n', /partition/],
+  ['an escaped partition in .tf.json', 'main.tf.json', '{"locals":{"r":"arn:\\u0061ws:iam::123456789012:role/x"}}', /partition/],
+  ['an interpolated partition', 'main.tf', 'locals {\n  r = "arn:${"aws"}:iam::123456789012:role/x"\n}\n', /partition/],
+  ['a partition from data', 'main.tf', 'locals {\n  r = "arn:${data.aws_partition.current.partition}:iam::123456789012:role/x"\n}\n', null],
+  ['an escaped quote', 'main.tf', 'locals {\n  r = "say \\u0022hi\\u0022"\n}\n', null],
+  // CLOUD-P1-13: a dynamic block's ports from its for_each list.
+  ['dynamic ports 22 and 3389', 'main.tf', DYNAMIC('22, 3389'), /port 22 and 3389/],
+  ['dynamic port 443', 'main.tf', DYNAMIC('443'), null],
+  // CLOUD-P1-14: rotation that is not plainly true, a negated public access block, a public grant by URI.
+  ['rotation true && false', 'main.tf', KMS('true && false'), /rotation/],
+  ['rotation true', 'main.tf', KMS('true'), null],
+  ['rotation true with a comment', 'main.tf', KMS('true # yearly'), null],
+  ['block_public_acls = !true', 'main.tf', PAB('!true'), /public access block/],
+  ['block_public_acls = true', 'main.tf', PAB('true'), null],
+  ['a grant to AllUsers', 'main.tf', GRANT('http://acs.amazonaws.com/groups/global/AllUsers'), /AllUsers/],
+  ['a grant to AuthenticatedUsers', 'main.tf', GRANT('http://acs.amazonaws.com/groups/global/AuthenticatedUsers'), /AllUsers/],
+  ['a grant to the log delivery group', 'main.tf', GRANT('http://acs.amazonaws.com/groups/s3/LogDelivery'), null],
+  // CLOUD-P1-15: a path Windows writes as main.tf.
+  ['main.tf.', 'C:\\repo\\main.tf.', SG('"0.0.0.0/0"'), /port 22/],
+  ['main.tf with a trailing space', 'C:\\repo\\main.tf ', SG('"0.0.0.0/0"'), /port 22/],
+  ['main.tf::$DATA', 'C:\\repo\\main.tf::$DATA', SG('"0.0.0.0/0"'), /port 22/],
+  ['main.txt', 'C:\\repo\\main.txt', SG('"0.0.0.0/0"'), null],
+]
+
+for (const [name, file, content, expected] of CASES) {
+  test(`${expected === null ? 'no finding' : 'a finding'}: ${name}`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repo' }))
+    on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+
+    const ran = await $.tool.call({ tool: 'Write', file_path: file, content } as never)
+    const context = (ran.context ?? []).join('\n')
+
+    if (expected === null) {
+      expect(context).toBe('')
+    } else {
+      expect(context).toMatch(expected)
+    }
+  })
+}
