@@ -350,6 +350,11 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   [`git commit -m "$(cat <<'EOF'\nfix: use ${AWS}\nEOF\n)"`, clean, /commit message/],
   ['git commit -F msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /msg\.txt: an npm token/],
   ['git commit -F msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  // Pass 5: a message file whose path the shell fills in.
+  ['git commit -F "$TMPDIR/msg.txt"', clean, /path the shell fills in/],
+  ['git commit -F $env:TEMP\\msg.txt', clean, /path the shell fills in/],
+  ['git commit -m "$(cat $HOME/msg.txt)"', clean, /path the shell fills in/],
+  ['git commit -m "fix: use $HOME in paths"', clean, undefined],
   // A UTF-16 file (Windows PowerShell 5.1's > and Out-File) holds a NUL beside each character.
   ['git add . && git commit -m x', { '/repo': { untracked: { 'conf.txt': utf16(`KEY=${AWS}\r\n`) } } }, /conf\.txt: an AWS access key id/],
   ['git commit -m x', { '/repo': { staged: diff('conf.txt', utf16(`KEY=${GITHUB}`)) } }, /conf\.txt: a GitHub token/],

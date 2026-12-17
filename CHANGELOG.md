@@ -10,6 +10,17 @@
   through a reused tab is also read as in the home folder, `~/.ssh`, `~/.kube`
   and the AWS token caches (an earlier call may have moved the tab there), so
   `type README.md` with a `tab_id` is denied: pass `cwd` instead.
+- prompt-secret-guard 0.3.0, commit-secret-guard 0.6.0, secret-allow-guard
+  0.11.0: Dec 16 review, pass 5. Shared `secrets.ts` knows OpenRouter, AWS
+  Bedrock, Terraform Cloud, Pulumi, Stripe webhook, Atlassian, xAI,
+  Perplexity, Replicate, Twilio, Telegram bot, New Relic and Sentry tokens,
+  Azure SAS URLs and a base64 PEM key (kubeconfig `client-key-data`), and an
+  AWS secret key labelled with spaces (`Secret access key:`, `aws configure`'s
+  `[None]:`) or in backticks. commit-secret-guard denies a `-F` message or
+  patch file whose path the shell fills in (`-F "$TMPDIR/msg.txt"`).
+  secret-read-guard 0.14.0 also guards sops' age keys, podman's and helm's
+  registry logins, `client_secret*.json`, `*.p8` keys, Copilot, Gemini and
+  Firebase CLI tokens, and NuGet, pip, Composer, fly and Stripe CLI configs.
 - commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,

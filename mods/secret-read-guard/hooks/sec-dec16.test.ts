@@ -44,6 +44,21 @@ const NESTED: Record<string, string[]> = {
 }
 
 const SHELL_DENIED = [
+  // Pass 5: other tools' credential files.
+  'cat ~/.config/sops/age/keys.txt',
+  'Get-Content $env:APPDATA\\sops\\age\\keys.txt',
+  'cat ~/.config/containers/auth.json',
+  'cat ~/.config/helm/registry/config.json',
+  'cat AuthKey_ABC123.p8',
+  'cat client_secret_1234.apps.googleusercontent.com.json',
+  'cat ~/.config/github-copilot/apps.json',
+  'cat ~/.gemini/oauth_creds.json',
+  'cat ~/.config/configstore/firebase-tools.json',
+  'type %APPDATA%\\NuGet\\NuGet.Config',
+  'cat ~/.config/pip/pip.conf',
+  'cat ~/.composer/auth.json',
+  'cat ~/.fly/config.yml',
+  'cat ~/.config/stripe/config.toml',
   // A credential folder below one the guard knows, searched or copied whole.
   'grep -r SecretAccessKey ~/.aws/cli',
   'cp -r ~/.aws/cli /tmp/c',
@@ -158,6 +173,11 @@ for (const call of TOOLS_DENIED) {
 }
 
 const SHELL_ALLOWED = [
+  // Pass 5: project files beside the new names.
+  'cat composer.json',
+  'cat requirements.txt',
+  'cat helm/values.yaml',
+  'cat src/auth.json.ts',
   'ls ~/.aws',
   'dotenv --help',
   'dotenv run -- npm test',

@@ -96,7 +96,7 @@ const SECRET_FILE = new RegExp(
     String.raw`/\.aws/(credentials|(sso|cli|login)/cache/[^/]+)$`,
     // A private key in ~/.ssh can have any name; the files beside it that hold none are known.
     String.raw`(^|/)(\.ssh/(?!(config|known_hosts[^/]*|authorized_keys)$)[^/]+|id_(rsa|dsa|ecdsa|ed25519)[^/]*)$`,
-    String.raw`\.(pem|key|p12|pfx|ppk|jks|keystore)$`,
+    String.raw`\.(pem|key|p8|p12|pfx|ppk|jks|keystore)$`,
     String.raw`\.tfstate$`,
     String.raw`\.tfvars(\.json)?$`,
     String.raw`(^|/)(\.npmrc|\.netrc|_netrc|\.pypirc|\.pgpass|\.git-credentials|\.terraformrc|terraform\.rc|credentials\.tfrc\.json|\.vault-token)$`,
@@ -124,6 +124,11 @@ const SECRET_FILE = new RegExp(
     // Shell and REPL history, where `export TOKEN=...`, `$env:X = '...'` and AUTH lines are typed.
     String.raw`/psreadline/[^/]*_history\.txt$|(^|/)\.(bash|zsh|sh|ash|psql|mysql|python|node_repl|sqlite|rediscli|irb|pry)_history$|(^|/)\.(zhistory|histfile|history)$|/fish/fish_history$`,
     String.raw`/\.ipython/[^/]+/history\.sqlite$|/\.zsh_sessions/[^/]+$|/nushell/history\.(txt|sqlite3)$`,
+    // Dec 16 review, pass 5: sops' age keys, podman's and helm's registry logins, an OAuth client's secret, Copilot, Gemini and
+    // Firebase CLI tokens, NuGet, pip, Composer, fly and Stripe CLI configs.
+    String.raw`/sops/age/keys\.txt$|/containers/auth\.json$|/helm/registry/config\.json$|(^|/)client_secret[^/]*\.json$`,
+    String.raw`/github-copilot/(apps|hosts)\.json$|/\.gemini/oauth_creds\.json$|/configstore/firebase-tools\.json$`,
+    String.raw`/nuget/nuget\.config$|/\.?pip/pip\.(conf|ini)$|/\.?composer/auth\.json$|/\.fly/config\.yml$|/stripe/config\.toml$`,
   ].join('|'),
 )
 // Two more, read from the file's name alone so that a long path is read once: a state backup (x.tfstate.123.backup) and a
@@ -197,6 +202,26 @@ const HOME_FILES = [
   '.wrangler/config/*',
   '.config/.wrangler/config/*',
   '.config/hub',
+  '.config/sops/age/keys.txt',
+  'appdata/roaming/sops/age/keys.txt',
+  '.config/containers/auth.json',
+  '.config/helm/registry/config.json',
+  'appdata/roaming/helm/registry/config.json',
+  '.config/github-copilot/apps.json',
+  '.config/github-copilot/hosts.json',
+  'appdata/local/github-copilot/apps.json',
+  '.gemini/oauth_creds.json',
+  '.config/configstore/firebase-tools.json',
+  '.nuget/nuget/nuget.config',
+  'appdata/roaming/nuget/nuget.config',
+  '.config/pip/pip.conf',
+  '.pip/pip.conf',
+  'appdata/roaming/pip/pip.ini',
+  '.composer/auth.json',
+  '.config/composer/auth.json',
+  'appdata/roaming/composer/auth.json',
+  '.fly/config.yml',
+  '.config/stripe/config.toml',
   '.config/glab-cli/config.yml',
   'appdata/roaming/microsoft/usersecrets/*/secrets.json',
   'appdata/roaming/microsoft/windows/powershell/psreadline/consolehost_history.txt',
@@ -217,7 +242,7 @@ const ANY_NAMES =
   )
 // Under any name: tried only against a wildcard that writes a dot (prod.tfvar*, *.p*), so that README* is not read as README.env.
 // shortcut: so `cat prod*` in a folder that holds prod.tfvars runs, as `cat *` does; the guard does not read the disk.
-const ANY_ENDINGS = '*.env *.tfstate *.tfstate.backup *.tfvars *.pem *.key *.p12 *.pfx *.ppk *.jks *.keystore'.split(' ')
+const ANY_ENDINGS = '*.env *.tfstate *.tfstate.backup *.tfvars *.pem *.key *.p8 *.p12 *.pfx *.ppk *.jks *.keystore'.split(' ')
 
 // SECRET_READ_ALLOW's wildcards: * and ? only.
 const globSource = (glob: string) =>
