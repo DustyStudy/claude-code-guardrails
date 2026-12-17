@@ -633,7 +633,7 @@ const matchesAll = (test: string, pattern: string, starts: Args) => {
   return regex === undefined || probesOf(test, starts, ['a', '.b', 'c.d'], ['a', '.b/c']).every(probe => regex.test(probe))
 }
 // A program an -exec hands each match to that deletes it, also through sudo or sh -c 'rm ...'.
-const EXEC_DELETES = /(^|[\s;&|'"(])(sudo\s+)?(rm|unlink|shred|rmdir|del|erase|rd|remove-item|ri)(\.exe)?(\s|$|['"])/i
+const EXEC_DELETES = /(^|[\s;&|'"(])(sudo\s+)?(rm|unlink|shred|rmdir|del|erase|rd|remove-item|ri)(\.exe)?(\s|$|['"])|\b(rmtree|rm_rf|remove_dir_all|rmSync|rmdirSync)\b/i
 // Whether the -exec (-execdir, -ok, -okdir) at an index runs a delete, up to its ; or +. Counted once, so it stays linear.
 const execDeletes = (expression: Args) => {
   const ends: number[] = []
@@ -648,8 +648,13 @@ const execDeletes = (expression: Args) => {
     counts.push((counts.at(-1) ?? 0) + (DELETER.test(word) || EXEC_DELETES.test(word) ? 1 : 0))
   }
 
-  return (i: number) => /^-(exec|execdir|ok|okdir)$/.test(expression[i] ?? '') && (counts[ends[i + 1] ?? expression.length] ?? 0) > (counts[i + 1] ?? 0)
+  // -exec echo rm -rf {} + prints the delete; it runs only when piped into a shell (read as a print there).
+  return (i: number) =>
+    /^-(exec|execdir|ok|okdir)$/.test(expression[i] ?? '') &&
+    !ECHOES.test(expression[i + 1] ?? '') &&
+    (counts[ends[i + 1] ?? expression.length] ?? 0) > (counts[i + 1] ?? 0)
 }
+const ECHOES = /^(\S*[\\/])?(echo|printf)$/i
 const FIND_PRINTS = /^-(print0?|printf|fprint0?|fprintf|ls|fls)$/
 // A branch (between top-level -o) that matches .git with a name, path or regex test and deletes what it matches, by -delete, an
 // -exec that deletes, or printing into xargs rm (find prints every match when no action is given).
@@ -672,7 +677,7 @@ const findDeletesGit = (expression: Args, starts: Args, isPipedToRm: boolean, is
 
       isGit = false
       isDelete = false
-    } else if (word === '-delete' || isExecDeleting(i) || (isPipedToRm && FIND_PRINTS.test(word))) {
+    } else if (word === '-delete' || isExecDeleting(i) || (isPipedToRm && (FIND_PRINTS.test(word) || (/^-(exec|execdir|ok|okdir)$/.test(word) && ECHOES.test(expression[i + 1] ?? ''))))) {
       isDelete = true
     } else if (PATTERN_TEST.test(word) && !/^(!|-not)$/.test(expression[i - 1] ?? '')) {
       const regex = findPattern(word, expression[i + 1] ?? '')
@@ -756,7 +761,9 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
 // pipeline stage (not docker container ls), and the delete is what xargs runs (not docker rm) or the first delete in the
 // ForEach-Object block. Read pipe by pipe, so a line of thousands of (ls) stays linear.
 const LISTING = /(?:^|\()\s*(?:sudo\s+)?(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output)\b/i
-const INTO_DELETE = /\s*(?:(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?(?<![\w-])|(?:sudo\s+)?xargs(?:\s+(?:-\S+|\{\}))*\s+(?:sudo\s+)?(?:\S*[\\/])?)?(?:remove-item|ri|rm|del|erase|rd|rmdir)\b/iy
+// Filter stages (Where-Object, ?, Select-Object, Sort-Object) may stand between them; .Delete() and % Delete delete too.
+const INTO_DELETE =
+  /&?(?:\s*(?:(?:where-object|where|select-object|select|sort-object|sort)\b|\?(?=[\s{]))[^|;&\n]*\|){0,5}\s*(?:(?:(?:foreach-object|foreach)\b|%)\s+(?:-MemberName\s+)?["']?delete\b|(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?\.delete\s*\(|(?:(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?(?<![\w-])|(?:sudo\s+)?xargs(?:\s+(?:-\S+|\{\}))*\s+(?:sudo\s+)?(?:\S*[\\/])?)?(?:remove-item|ri|rm|del|erase|rd|rmdir)\b)/iy
 const listingsDeleted = (command: string) => {
   const listed: string[] = []
   let start = 0
@@ -783,13 +790,20 @@ const isFindToRm = (command: string) => {
 
   for (let pipe = command.indexOf('|'); pipe >= 0; start = pipe + 1, pipe = command.indexOf('|', start)) {
     const stage = command.slice(start, pipe)
-    const tail = stage.slice(Math.max(stage.lastIndexOf(';'), stage.lastIndexOf('&'), stage.lastIndexOf('\n')) + 1)
+    // find's \\; is not the end of a statement.
+    const tail = stage.slice(Math.max(stage.replaceAll('\\;', '  ').lastIndexOf(';'), stage.lastIndexOf('&'), stage.lastIndexOf('\n')) + 1)
 
-    stageAt.lastIndex = pipe + 1
+    stageAt.lastIndex = pipe + (command[pipe + 1] === '&' ? 2 : 1)
 
     const head = stageAt.exec(command)?.[0] ?? ''
 
-    if (/\bfind\b/i.test(tail) && (/^\s*(sudo\s+)?xargs\b.*\b(rm|unlink|shred)\b/is.test(head) || (/^\s*while\b/i.test(head) && lastRm > pipe))) {
+    // Into xargs or parallel rm, a while loop that removes, or a shell that runs what find printed (-printf 'rm -rf %p\n' | sh).
+    if (
+      /\bfind\b/i.test(tail) &&
+      (/^\s*(sudo\s+)?(xargs|parallel)\b.*\b(rm|unlink|shred)\b/is.test(head) ||
+        /^\s*(sudo\s+)?(\S*[\\/])?(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s|$)/i.test(head) ||
+        (/^\s*while\b/i.test(head) && lastRm > pipe))
+    ) {
       return true
     }
   }
@@ -937,7 +951,7 @@ const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?\$?\(\s*${GIT_TO
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
-  /^0*[0-7]?[0-7]{2}[2367]$/.test(mode) || mode.split(',').some(clause => /^[ugoa]*[oa][ugoa]*[+=][rwxXst]*w/.test(clause))
+  /^0*[0-7]?[0-7]{2}[2367]$/.test(mode) || mode.split(',').some(clause => /^[ugoa]*[oa][ugoa]*[+=][rwxXst]*(w|[ug](?![^-]*-[rwxXst]*w))/.test(clause))
 // Programs that only format or erase: mkfs and its family (mkdosfs, mkntfs, newfs_apfs), and LVM's removes and shrink.
 const MKFS = /^(.*[\\/])?(mkfs(\.\w+)?|mke2fs|mkdosfs|mkntfs|mkexfatfs|mkudffs|mkreiserfs|newfs(_\w+)?|wipefs|blkdiscard|lvremove|vgremove|pvremove|lvreduce)(\.exe)?$/i
 // Partition tables: sfdisk, fdisk, gdisk and cfdisk are read-only only with listing options and no other; parted only when its
@@ -1038,7 +1052,7 @@ const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
 const MONGO = /^(.*[\\/])?(mongosh|mongo)(\.exe)?$/i
 // Also the command forms: runCommand({drop: 'x'}), {dropDatabase: 1}, and bulkWrite's {deleteMany: {filter: {}}}.
 // updateMany({}, ...) rewrites every document. {delete: 'x', deletes: [{q: {}}]} is read as both parts anywhere in the text, so it stays linear.
-const MONGO_WIPE_ONE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove|updateMany)\s*\(\s*\{\s*\}\s*[,)]|[{,]\s*["']?drop["']?\s*:|["']?deleteMany["']?\s*:\s*\{[^\]]{0,300}?["']?filter["']?\s*:\s*\{\s*\}/i
+const MONGO_WIPE_ONE = /\bdropDatabase\b|(?:\.\s*|\[\s*["'`])drop["'`]?\s*\]?\s*\(|(?:\.\s*|\[\s*["'`])(deleteMany|remove|updateMany)["'`]?\s*\]?\s*\(\s*\{\s*\}\s*[,)]|[{,]\s*["']?drop["']?\s*:|["']?deleteMany["']?\s*:\s*\{[^\]]{0,300}?["']?filter["']?\s*:\s*\{\s*\}/i
 const MONGO_WIPE = {
   test: (text: string) => MONGO_WIPE_ONE.test(text) || (/[{,]\s*["']?delete["']?\s*:/i.test(text) && /["']?\bq["']?\s*:\s*\{\s*\}/.test(text)),
 }
@@ -1229,11 +1243,18 @@ const settingsTurnOff = (value: string) => {
 // [Environment]::SetEnvironmentVariable('HOME', x). Env:HOME named by anything but a read is taken as set. Read once per command.
 const ENV_HOME = /(?<!\$)\benv:[\\/]?["']?(HOME|USERPROFILE)\b/i
 const ENV_READ = /^\s*(\S*[\\/])?(get-item|gi|get-childitem|gci|dir|ls|test-path|get-content|gc|cat|echo|write-output|write-host)\b/i
+// An assignment that prefixes one command (HOME=x npm test) sets it for that command only, unless the command is claude or a
+// special builtin, after which it stays (: export eval exec . source set readonly).
+const PREFIX_HOME = /(^|[;&|\n(])(\s*(?:\w+=[^\s;&|\n(]*\s+)*)(?:HOME|USERPROFILE)=[^\s;&|\n(]*(\s+[^;&|\n]*)/gi
 const changesHome = (command: string) =>
-  /(^|[\s;&|(])(HOME|USERPROFILE)=|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
+  changesHomeAsWritten(command.replace(PREFIX_HOME, (all, before: string, assigned: string, rest: string) =>
+    /^\s*$/.test(rest) || /claude|^\s*(:|\.|eval|exec|export|readonly|set|source|declare|typeset|local)(\s|$)/i.test(rest) ? all : before + assigned + rest,
+  ))
+const changesHomeAsWritten = (command: string) =>
+  /(^|[\s;&|("'])(HOME|USERPROFILE)\+?=|\bprintf\s+-v\s*["']?(HOME|USERPROFILE)\b|\bread\b[^;&|\n]*?\s["']?(HOME|USERPROFILE)\b|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
   command.replace(/\$\{env:/gi, '$$env:').split(/[\n;&|(){}]/).some(part => ENV_HOME.test(part) && !ENV_READ.test(part))
 // Another user's Claude Code (sudo -u x claude, su x -c 'claude ...') loads that user's config, which has no mods. Also sudo grep claude.
-const AS_OTHER_USER = /^(.*[\\/])?(sudo|doas|su|runuser|pkexec)(\.exe)?$/i
+const AS_OTHER_USER = /^(.*[\\/])?(sudo|doas|su|runuser|pkexec|setpriv|systemd-run|runas|machinectl)(\.exe)?$/i
 const RUNS_CLAUDE = /(^|[\s;&|'"(])(\S*[\\/])?claude(\.exe|\.cmd)?(?=[\s;&|'")]|$)/i
 const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean) =>
   // Set, not named: CLAUDE_CODE_SIMPLE=1, $env:CLAUDE_CODE_SIMPLE = 1, export CLAUDE_CODE_SIMPLE=1.
@@ -1359,7 +1380,16 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     calls(PARTITIONER).some(args => !isPartitionRead(args)) ||
     calls(SFDISK).some(args => !isPartitionRead(args, true)) ||
     calls(PARTED).some(args => !isPartedRead(args)) ||
-    calls(CRYPTSETUP).some(args => args.some(word => /^(luksFormat|erase|luksErase|luksKillSlot|luksRemoveKey|reencrypt)$/i.test(word))) ||
+    calls(CRYPTSETUP).some(args => args.some(word => /^(luksFormat|erase|luksErase|luksKillSlot|luksRemoveKey|reencrypt|luksHeaderRestore)$/i.test(word))) ||
+    calls(/^(.*[\\/])?(integritysetup|veritysetup)$/i).some(args => /^format$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    // lvresize shrinks unless its size is +N (lvreduce always does).
+    calls(/^(.*[\\/])?lvresize$/i).some(args =>
+      args.some((word, i) => {
+        const size = /^(-L|-l|--size|--extents)$/.test(args[i - 1] ?? '') ? word : (/^(?:-[Ll]|--(?:size|extents)=)(.+)$/.exec(word)?.[1] ?? '+')
+
+        return !size.startsWith('+')
+      }),
+    ) ||
     calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word))) ||
     // sgdisk --zap-all, nvme format or sanitize, zpool or zfs destroy, and a copy onto a disk device (cp /dev/zero /dev/sda).
     calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-Z|--zap-all|-z|--zap|-o|--clear)$/.test(word))) ||
@@ -1375,10 +1405,16 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   if (
-    calls(/^(.*[\\/])?vssadmin(\.exe)?$/i).some(args => /^delete$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    // vssadmin resize shadowstorage to a small size drops the copies too.
+    calls(/^(.*[\\/])?vssadmin(\.exe)?$/i).some(args => /^(delete|resize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    (/Win32_ShadowCopy/i.test(command) && /\bRemove-(CimInstance|WmiObject)\b|\.Delete\s*\(/i.test(command)) ||
+    calls(/^(.*[\\/])?wbadmin(\.exe)?$/i).some(args => /^delete$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    calls(/^(.*[\\/])?bcdedit(\.exe)?$/i).some(
+      args => (args.some(word => /^recoveryenabled$/i.test(word)) && args.some(word => /^(no|off|false|0)$/i.test(word))) || args.some(word => /^ignoreallfailures$/i.test(word)),
+    ) ||
     calls(/^(.*[\\/])?wmic(\.exe)?$/i).some(args => args.some(word => /^shadowcopy$/i.test(word)) && args.some(word => /^delete$/i.test(word)))
   ) {
-    return ['shadow-delete', `deleting Volume Shadow Copies drops the restore points that recover lost files. ${ASK}`]
+    return ['shadow-delete', `deleting Volume Shadow Copies, backups or Windows recovery drops the restore points that recover lost files. ${ASK}`]
   }
 
   const sqlCalls = [
@@ -1470,7 +1506,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }
   }
 
-  if (calls(AS_OTHER_USER).some(args => args.some(word => RUNS_CLAUDE.test(word)))) {
+  if (calls(AS_OTHER_USER).some(args => args.some(word => RUNS_CLAUDE.test(word) || /claude-code[\\/]cli\.js|@anthropic-ai[\\/]claude-code/i.test(word)))) {
     return ['claude-no-hooks', `Claude Code run as another user (sudo -u, su -c, runuser, doas) loads that user's config, which turns on no guard, so every later command runs unchecked. Run it as yourself, ${USER}`]
   }
 
