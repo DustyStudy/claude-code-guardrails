@@ -1527,7 +1527,7 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 }
 
 export const register: Register = on => {
-  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command. A terminal's own folder (run_in_terminal's cwd) goes before it as a cd.
     const input = e as Parameters<typeof commandOf>[0]

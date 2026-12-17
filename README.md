@@ -100,9 +100,13 @@ It blocks rather than warns because a warning reaches the person, not the model,
 
 **Works in** is where each mod does its job. A mod that only hooks tool calls, prompts and turns works the same in the CLI and in Claude Code Desktop.
 
-Guards deny rather than ask: in auto mode an "ask" is settled by a
-classifier, not by a person, so a deny is the only answer that reliably
-reaches you.
+Guards deny rather than ask. A deny is final whether or not anyone is at
+the prompt. An "ask" needs a person: in auto mode a hook's ask normally
+goes to the permission prompt, not the classifier, and waits there for you;
+in a headless `claude -p` run nobody can answer it, so it is denied by
+default unless something else approves it, such as a
+`--permission-prompt-tool`, a `canUseTool` callback or a PermissionRequest
+hook. Either way the outcome depends on who or what answers, not on the guard.
 
 ## Install
 
