@@ -28,6 +28,35 @@
   Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear and
   Groq tokens.
 - prompt-secret-guard 0.2.0: Dec 16 review. Knows the same new token formats.
+- egress-guard 0.2.0: after taint also denies a copy or write to a network
+  share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
+  path), `gh api` writes that open the session's own repository to someone
+  else (made public, a collaborator, deploy key, webhook, transfer, runner),
+  `gh repo deploy-key`, `gh ssh-key`/`gpg-key add`, `gh api` with a whole URL,
+  a URL the shell fills in handed to any program (`git clone`, `pip install`,
+  `Start-Process`, `xdg-open`), `HOME`/`XDG_CONFIG_HOME`/`GH_CONFIG_DIR`/
+  `CURL_HOME`, `${env:GIT_DIR}`, `Set-Item Env:`, `SetEnvironmentVariable`,
+  `+=` and `$PSDefaultParameterValues`, writes to `~/.curlrc`, `~/.wgetrc`,
+  `~/.ssh/config` and gh's config, `curl -H@file`, `whois`, `sshfs`,
+  `Test-Connection` and `[Net.Dns]` of a built name, and inline code with a
+  URL, `eval`/`__import__`, PHP's `file_get_contents` or Ruby's `open-uri`.
+  `RemoteTrigger`, `SendToProject` and an `Agent` with `isolation: remote` are
+  denied after taint; MCP resource reads, `ReadNotifications` and
+  `FetchInboxMessage` now taint. Also denies after taint: mail clients,
+  `getent`, `websocat`, `curlie`, `gpg --send-keys`, tunnels (`ngrok`,
+  `cloudflared`, `tailscale funnel`), `gh codespace ssh`/`cp`, a GraphQL
+  query the shell fills in, `eval`/`iex` of built code, `net use` and
+  `New-PSDrive`, and every `GIT_*` variable but editor, pager, author and trace.
+- config-guard 0.2.0: also denies `claude --bare`, `--settings`,
+  `--setting-sources`, `--dangerously-skip-permissions` and
+  `--permission-mode bypassPermissions` (a nested run without the mods), the
+  desktop app's `claude_desktop_config.json`, a path spelled
+  `$CLAUDE_CONFIG_DIR` (any spelling), an MCP tool that writes a guarded
+  path (under any key, read verbs with a write word count as writes), a
+  session's permission mode set to bypass, `node .../claude-code/cli.js
+  --bare`, and setting
+  `CLAUDE_CODE_SIMPLE`, `DONE_CHECK_WARN` or `DONE_CHECK_COMMANDS`.
+
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
   (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
   a file read outside the project), it denies sending data out (HTTP sends,
