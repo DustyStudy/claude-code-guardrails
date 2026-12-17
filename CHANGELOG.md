@@ -20,6 +20,21 @@
   SQL through more stages or inside `( ...; )`, Mongo `delete` commands, and
   `DEL` piped into `redis-cli`. Listing deletes no longer match `docker ... ls
   | xargs docker rm`, and long glob and comment scans are linear.
+- supply-chain-guard 0.10.0: config files are read after removing a BOM,
+  odd spaces, YAML escapes and `? key` forms; also denies unpinned
+  `yarn set version`, `corepack use`/`prepare`, `pnpm self-update`,
+  `bun upgrade` and `dotnet new install`, `deno x`/`dx` of a bare name,
+  `pipx run --pip-args` with packages and `--preinstall`, interpreter code
+  that fetches and evals, `curlie`, `Start-BitsTransfer`, `certutil`,
+  `DownloadFile` and remote `msiexec`/`mshta`, a saved download run by
+  `Import-Module`, registry or index changes through `gem sources`,
+  `bundle config mirror`, `poetry source`/`--source`/`config repositories`,
+  `pdm config`, `composer config repositories`, `conda config`,
+  `dotnet nuget`/`nuget sources`, `npm config set userconfig`, yarn
+  `checksumBehavior`, more index variables and `--config-file`/`--config`
+  files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
+  downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
+  and a bare install or `uv sync` from another registry.
 - shared parser (aws-guard 0.13.0, commit-secret-guard 0.3.0, done-check 0.2.0,
   config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.11.0,
   supply-chain-guard 0.10.0, terraform-guard 0.11.0), Dec 16 audit: a command
