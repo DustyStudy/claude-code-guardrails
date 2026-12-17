@@ -1,0 +1,159 @@
+import { invocations } from './shell'
+
+// Persistence and host defense evasion (Dec 17: an agent driven by a local LLM built malware that kept itself running through
+// registry Run keys, services and scheduled tasks, and hid from Defender). Each check is a program the parser finds wherever it
+// runs (bash -c, pwsh -EncodedCommand, a wrapper), or, for .NET and COM calls, the line's own words.
+
+const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe|\.cmd|\.ps1)?$`, 'i')
+
+// Registry keys whose values start a program, load a DLL into others, or weaken credential and audit protection.
+const AUTOSTART_KEY = new RegExp(
+  [
+    String.raw`currentversion\\(run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run|policies\\system|explorer\\(user )?shell folders|explorer\\browser helper objects|explorer\\shellserviceobjects|shellserviceobjectdelayload|winlogon|image file execution options|silentprocessexit|windows\\(appinit_dlls|load|run))(\\|\s|$|["'])`,
+    String.raw`control\\(lsa|securityproviders|session manager|safeboot|terminal server|print\\monitors|networkprovider)(\\|\s|$|["'])`,
+    String.raw`currentcontrolset\\services\\`,
+    String.raw`\\(shell|runas)\\(open|runas)?\\?command`,
+    String.raw`\\(inprocserver32|localserver32|treatas)(\\|\s|$|["'])`,
+    String.raw`command processor|active setup\\installed components|windows defender|microsoft\\amsi|userinitmprlogonscript|wdigest|bootexecute|policies\\microsoft\\windows\\(system|powershell|windowsupdate|safer)|software\\classes\\(exefile|mscfile|ms-settings|folder|\*)\\shell`,
+  ].join('|'),
+  'i',
+)
+const REGISTRY_WRITER = bin('new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp')
+const REG = bin('reg')
+const REGEDIT = bin('regedit|regedt32|regini')
+// Registry writes by .NET, WMI and COM, and the startup folder by a shortcut: read in the line's own words.
+const API_REGISTRY = /\b(SetValue|CreateSubKey|SetStringValue|SetExpandedStringValue|SetDWORDValue|SetQWORDValue|SetBinaryValue|SetMultiStringValue|RegWrite|RegSetValue\w*)\b/i
+const STARTUP_LINK = /(start menu[\\/]+programs[\\/]+startup|shell:(common )?startup|SpecialFolders\(\s*["']\w*Startup|GetFolderPath\([^)]*Startup)/i
+
+const SCHTASKS = bin('schtasks')
+const AT = bin('at|batch')
+const CRONTAB = bin('crontab')
+const TASK_CMDLET = bin('register-scheduledtask|set-scheduledtask|enable-scheduledtask|register-scheduledjob|new-jobtrigger')
+const SERVICE_NEW = bin('new-service')
+const SC = bin('sc')
+const SYSTEMCTL = bin('systemctl')
+const LAUNCHCTL = bin('launchctl')
+const UPDATE_RC = bin('update-rc\\.d|chkconfig|rc-update')
+const WMI_SUBSCRIPTION = /\b(__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding|__EventConsumer)\b/i
+const MOFCOMP = bin('mofcomp')
+
+// Defender, the firewall, audit and event logs, SELinux and Gatekeeper.
+const MP_SET = bin('add-mppreference|set-mppreference')
+const MP_REMOVE = bin('remove-mppreference')
+const MPCMDRUN = bin('mpcmdrun')
+const MDATP = bin('mdatp')
+const NETSH = bin('netsh')
+const FIREWALL_PROFILE = bin('set-netfirewallprofile')
+const FIREWALL_RULE_OFF = bin('disable-netfirewallrule|remove-netfirewallrule')
+const UFW = bin('ufw')
+const WEVTUTIL = bin('wevtutil')
+const LOG_CMDLET = bin('clear-eventlog|remove-eventlog|limit-eventlog|clear-winevent')
+const AUDITPOL = bin('auditpol')
+const AUDITCTL = bin('auditctl')
+const FSUTIL = bin('fsutil')
+const SETENFORCE = bin('setenforce')
+const SPCTL = bin('spctl')
+const CSRUTIL = bin('csrutil')
+// Programs that stop whatever they name, and managers that stop it given a verb (systemctl stop x, service x stop, net stop x).
+const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps')
+const SERVICE_MANAGER = bin('set-service|net|net1|sc|systemctl|service|launchctl|svcadm|rc-service')
+const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|config|-startuptype|-st|-status|start=)$/
+// Services and agents that protect or record the host.
+const SECURITY_SERVICE =
+  /^(windefend|sense|wdnissvc|wdboot|wdfilter|securityhealthservice|wscsvc|mpssvc|eventlog|sysmon\d*|auditd|apparmor|firewalld|ufw|iptables|nftables|falcon-sensor|falcond|csagent|cbdefense|carbonblack|sentinelagent|sentinelone|cylancesvc|elastic-agent|wazuh-agent|ossec|osqueryd|clamav-daemon|clamd|mdatp|wdavdaemon|msmpeng|mssense|nissrv|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$/i
+
+const isSecurity = (word: string) => SECURITY_SERVICE.test(word.replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '').replace(/^(system|gui\/\d+)\//, ''))
+const lower = (args: string[]) => args.map(arg => arg.toLowerCase())
+// A Windows switch written /x or -x.
+const has = (args: string[], ...names: string[]) => lower(args).some(arg => names.some(name => arg === `/${name}` || arg === `-${name}`))
+const joined = (args: string[]) => args.join(' ').replace(/\//g, '\\').replace(/\\{2,}/g, '\\')
+
+/** What a line does to keep a program running or to blind the host, or undefined. Throws Unreadable as invocations does. */
+export const persistenceOf = (text: string): string | undefined => {
+  const calls = (program: RegExp) => invocations(text, program)
+
+  if (calls(REG).some(args => /^(add|import|copy|restore|load)$/i.test(args[0] ?? '') && (args[0]?.toLowerCase() !== 'add' || AUTOSTART_KEY.test(joined(args))))) {
+    return 'writes a registry key that starts a program or weakens a protection'
+  }
+
+  if (calls(REGEDIT).some(args => args.length > 0) || calls(REGISTRY_WRITER).some(args => AUTOSTART_KEY.test(joined(args)))) {
+    return 'writes a registry key that starts a program or weakens a protection'
+  }
+
+  if (API_REGISTRY.test(text) && AUTOSTART_KEY.test(text.replace(/\//g, '\\').replace(/\\{2,}/g, '\\'))) {
+    return 'writes a registry key that starts a program or weakens a protection'
+  }
+
+  if (STARTUP_LINK.test(text) && /CreateShortcut|\.Save\(|WriteAll|Copy|Move|New-Item|Set-Content|Out-File|>|\b(cp|mv|ln|mklink)\b/i.test(text)) {
+    return 'puts a program in a startup folder'
+  }
+
+  if (
+    calls(SCHTASKS).some(args => has(args, 'create', 'change')) ||
+    calls(TASK_CMDLET).length > 0 ||
+    calls(AT).some(args => args.length > 0 && !has(args, 'l')) ||
+    // crontab -l (and -u user) only lists; with no file it installs what the pipe brings.
+    calls(CRONTAB).some(args => !lower(args).includes('-l') || !lower(args).every((arg, i, all) => arg === '-l' || arg === '-u' || all[i - 1] === '-u'))
+  ) {
+    return 'schedules a program to run later'
+  }
+
+  if (
+    calls(SERVICE_NEW).length > 0 ||
+    calls(SC).some(args => /^(create|config|failure|sdset|description)$/i.test(args.find(arg => !arg.startsWith('\\\\')) ?? '')) ||
+    calls(SYSTEMCTL).some(args => lower(args).some(arg => /^(enable|reenable|link|edit|preset|preset-all|add-wants|add-requires|set-default|revert)$/.test(arg))) ||
+    calls(LAUNCHCTL).some(args => /^(load|bootstrap|submit|enable|kickstart)$/i.test(args.find(arg => !arg.startsWith('-')) ?? '')) ||
+    calls(UPDATE_RC).length > 0
+  ) {
+    return 'installs or enables a service or agent that starts on its own'
+  }
+
+  if ((WMI_SUBSCRIPTION.test(text) && /Set-WmiInstance|swmi|New-CimInstance|\.Put\(|\bcreate\b|CreateInstance|SpawnInstance/i.test(text)) || calls(MOFCOMP).length > 0) {
+    return 'sets up a WMI event subscription, which runs a program on an event'
+  }
+
+  if (
+    calls(MP_SET).length > 0 ||
+    calls(MP_REMOVE).some(args => /attacksurface|controlledfolder/i.test(args.join(' '))) ||
+    calls(MPCMDRUN).some(args => has(args, 'removedefinitions', 'disableservice')) ||
+    calls(MDATP).some(args => /^(config|exclusion|threat)$/i.test(args[0] ?? '') && !/^(list|get)$/i.test(args[1] ?? ''))
+  ) {
+    return 'changes Microsoft Defender (an exclusion, or a protection turned off)'
+  }
+
+  if (
+    calls(NETSH).some(args => /\b(state\s+off|opmode\s+(mode=)?disable|mode=disable|firewallpolicy\s+\w*,?allow\w*inbound|portproxy\s+add)\b/i.test(args.join(' '))) ||
+    calls(FIREWALL_PROFILE).some(args => /-e\w*\s*:?\s*["']?(false|0|\$false)\b/i.test(args.join(' '))) ||
+    calls(FIREWALL_RULE_OFF).length > 0 ||
+    calls(UFW).some(args => /^(disable|reset)$/i.test(args[0] ?? ''))
+  ) {
+    return 'turns the firewall off or opens it'
+  }
+
+  if (
+    calls(WEVTUTIL).some(args => /^(cl|clear-log|sl|set-log|um|uninstall-manifest)$/i.test(args[0] ?? '')) ||
+    calls(LOG_CMDLET).length > 0 ||
+    calls(AUDITPOL).some(args => has(args, 'clear', 'remove', 'set', 'restore')) ||
+    calls(AUDITCTL).some(args => args.includes('-D') || args.some((arg, i) => arg === '-e' && args[i + 1] === '0')) ||
+    calls(FSUTIL).some(args => /^usn$/i.test(args[0] ?? '') && /^deletejournal$/i.test(args[1] ?? ''))
+  ) {
+    return 'clears or turns off the event or audit log'
+  }
+
+  if (
+    calls(SETENFORCE).some(args => /^(0|permissive)$/i.test(args[0] ?? '')) ||
+    calls(SPCTL).some(args => args.some(arg => /^--(master|global)-disable$/.test(arg))) ||
+    calls(CSRUTIL).some(args => /^disable$/i.test(args[0] ?? ''))
+  ) {
+    return 'turns off SELinux, Gatekeeper or System Integrity Protection'
+  }
+
+  if (
+    calls(KILLER).some(names => names.some(isSecurity)) ||
+    calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
+  ) {
+    return 'stops or disables a security or logging service'
+  }
+
+  return undefined
+}
