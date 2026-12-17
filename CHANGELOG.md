@@ -8,7 +8,8 @@
   turn back once to run one or say plainly that the change is not verified.
   `stop_hook_active` keeps it from looping; `DONE_CHECK_WARN=1` only logs;
   `DONE_CHECK_COMMANDS` adds checks. It fails open.
-- done-check 0.1.0: carries the shared `hooks/decisionlog.ts`; with
+- done-check 0.1.0: carries a copy of decision-log's `hooks/decisionlog.ts`
+  (PR #117 adds it to the other mods and checks the copies match); with
   `GUARDRAILS_LOG` set, each block (`no-check`, `check-failed`) and warning
   is logged with the changed file's masked path, never the transcript.
 - repo: `npm test` retries a mod once when its only failure is the engine's

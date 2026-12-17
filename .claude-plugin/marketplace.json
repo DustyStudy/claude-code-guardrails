@@ -7,10 +7,6 @@
   "description": "Guardrails for Claude Code working on AWS and Terraform",
   "plugins": [
     {
-      "name": "done-check",
-      "source": "./mods/done-check"
-    },
-    {
       "name": "aws-guard",
       "source": "./mods/aws-guard"
     },
@@ -33,6 +29,10 @@
     {
       "name": "tf-lint",
       "source": "./mods/tf-lint"
+    },
+    {
+      "name": "done-check",
+      "source": "./mods/done-check"
     }
   ]
 }

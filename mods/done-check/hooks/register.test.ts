@@ -60,6 +60,10 @@ const FIRES: [string, (tool: string) => Step[]][] = [
   ['MultiEdit with no check', () => [{ tool: 'MultiEdit', input: { file_path: 'src/a.ts', edits: [] } }]],
   ['NotebookEdit with no check', () => [{ tool: 'NotebookEdit', input: { notebook_path: 'nb.ipynb', new_source: 'x' } }]],
   ['config-only edit', () => [edit('package.json')]],
+  ['a docs-folder code file', () => [edit('docs/guide/setup.ts')]],
+  ['requirements.txt', () => [edit('requirements-dev.txt')]],
+  ['CMakeLists.txt', () => [edit('src/CMakeLists.txt')]],
+  ['a quoted redirect target', tool => [shell(tool, 'echo x > "src/a b.py"')]],
   ['a shell redirect into a source file', tool => [shell(tool, "echo 'x = 1' > src/a.py")]],
   ['sed -i on a source file', tool => [shell(tool, "sed -i 's/a/b/' src/a.ts")]],
   ['Set-Content on a source file', tool => [shell(tool, "Set-Content -Path src/a.ps1 -Value 'x'")]],
@@ -72,7 +76,7 @@ const PASSES: [string, (tool: string) => Step[]][] = [
   ['nothing changed', tool => [shell(tool, 'ls'), { tool: 'Read', input: { file_path: 'src/a.ts' } }]],
   ['edit then npm test', tool => [edit(), shell(tool, 'npm test')]],
   ['edit then a docs edit', tool => [edit(), shell(tool, 'npm run build'), edit('README.md')]],
-  ['docs only', () => [edit('README.md'), edit('docs/guide/setup.ts'), edit(`${CWD}\\CHANGELOG.md`), edit('LICENSE')]],
+  ['docs only', () => [edit('README.md'), edit('docs/guide/setup.md'), edit('docs/notes.txt'), edit(`${CWD}\\CHANGELOG.md`), edit('LICENSE')]],
   ['outside the project', () => [edit('C:\\Users\\me\\.claude\\memory\\x.json'), edit('C:/Users/me/AppData/Local/Temp/s.py')]],
   ['an edit the tool refused', () => [{ ...edit(), isError: true }]],
   ...(
@@ -101,11 +105,17 @@ const PASSES: [string, (tool: string) => Step[]][] = [
       'node --test',
       'claude plugin test mods/x',
       'npm test 2>&1 | tail -5',
+      'pnpm -r test',
+      'npm run -s test',
+      'npm --prefix web test',
+      'pnpm --filter api run build',
+      'yarn --cwd app lint',
     ] as const
   ).map((command): [string, (tool: string) => Step[]] => [`edit then ${command}`, tool => [edit(), shell(tool, command)]]),
   ['a check that writes its log', tool => [edit(), shell(tool, 'npm test > out.log 2>&1')]],
   ['output to null is no change', tool => [shell(tool, 'ls > /dev/null'), shell(tool, 'dir > $null')]],
   ['a write to a docs file', tool => [shell(tool, 'echo hi >> notes.md')]],
+  ['a > inside quotes is text', tool => [shell(tool, "jq '.[] | select(.n > 1)' f.json"), shell(tool, "grep '<div>foo' page.html"), shell(tool, "python -c 'print(2>1)'"), shell(tool, 'git commit -m "a -> b > c"')]],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
@@ -160,6 +170,23 @@ test('fail open: no transcript', async ($, on) => {
 
 test('fail open: a transcript that is not JSON', async ($, on) => {
   expect((await stop($, on, 'not json\n{"type":')).block).toBe(undefined)
+})
+
+test('a line that is not JSON between real entries is skipped, and the rest still fires', async ($, on) => {
+  const [prompt = '', ...rest] = transcript([edit()]).split('\n')
+
+  expect((await stop($, on, [prompt, '{"type":"assistant","mess', ...rest, 'garbage'].join('\n'))).block).toMatch(/^done-check: /)
+})
+
+// A transcript whose entries carry no promptId: the turn starts at the last prompt the person typed.
+const withoutIds = (text: string) => text.replace(/"promptId":"[^"]*",/g, '')
+
+test('with no promptId, a change from an earlier turn passes', async ($, on) => {
+  expect((await stop($, on, withoutIds(transcript([shell('Bash', 'git log')], [edit()])))).block).toBe(undefined)
+})
+
+test('with no promptId, a change in the last turn fires', async ($, on) => {
+  expect((await stop($, on, withoutIds(transcript([edit()], [edit(), shell('Bash', 'npm test')])))).block).toMatch(/^done-check: /)
 })
 
 test('DONE_CHECK_WARN only warns', async ($, on) => {

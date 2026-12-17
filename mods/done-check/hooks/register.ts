@@ -6,8 +6,9 @@ import { DYNAMIC, invocations } from './shell'
 // gives up on) it lets pass, and a hook that throws lets the stop go on.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
-// Prose an edit may change without a check: Markdown and other text formats, a docs folder, a license.
-const DOC = /(?:\.(?:md|mdx|markdown|rst|adoc|txt)|(?:^|\/)(?:LICENSE|NOTICE|AUTHORS)(?:\.\w+)?)$|(?:^|\/)docs?\//i
+// Prose an edit may change without a check: Markdown and other text formats (in docs/ or anywhere), a license. A .txt that
+// configures a build (requirements*.txt, CMakeLists.txt) is not prose; other files in docs/ (conf.py, a site's code) count.
+const DOC = /(?:^|\/)(?!requirements[^/]*\.txt$|cmakelists\.txt$)[^/]*\.(?:md|mdx|markdown|rst|adoc|txt)$|(?:^|\/)(?:LICENSE|NOTICE|AUTHORS)(?:\.\w+)?$/i
 
 const bin = (names: string) => new RegExp(String.raw`^(?:.*[\\/])?(?:${names})(?:\.(?:exe|cmd|bat|ps1))?$`, 'i')
 // Tools that are a check whenever they run.
@@ -16,19 +17,28 @@ const TOOL = bin(TOOLS)
 // A package script or make target that checks: test, build, lint, typecheck, check, verify (and test:unit, build-prod, ...).
 const SCRIPT = /^(?:test|tests|build|lint|typecheck|type-check|types|tsc|check|verify)(?:[:_-]\S*)?$/i
 const words = (args: string[]) => args.filter(word => word !== DYNAMIC && !word.startsWith('-'))
+// A package manager's words without its options, an option that takes a value (--prefix web, -C dir, --filter x) dropping that
+// value too: pnpm -r test, npm --prefix web test and npm run -s test read as test.
+const VALUED = /^(?:--prefix|-C|--dir|--cwd|--filter|-F|--workspace|-w)$/
+const verbs = (args: string[]) => args.filter((word, i) => word !== DYNAMIC && !word.startsWith('-') && !VALUED.test(args[i - 1] ?? ''))
 // Each program and when a call to it is a check, read from its words that are not options.
 const CHECKS: [RegExp, (args: string[]) => boolean][] = [
   [TOOL, () => true],
   [
     bin('npm|pnpm|yarn|bun'),
-    ([verb = '', next = '']) =>
-      /^(?:t|tst|test)$/i.test(verb) ||
-      (/^(?:run|run-script|rum|urn)$/i.test(verb) && SCRIPT.test(next)) ||
-      (/^(?:exec|dlx|x)$/i.test(verb) && TOOL.test(next)) ||
-      // yarn build, pnpm lint, bun test: a script by name, or a tool from node_modules/.bin.
-      (!/^(?:ci|install|i|add)$/i.test(verb) && (SCRIPT.test(verb) || TOOL.test(verb))),
+    args => {
+      const [verb = '', next = ''] = verbs(args)
+
+      return (
+        /^(?:t|tst|test)$/i.test(verb) ||
+        (/^(?:run|run-script|rum|urn)$/i.test(verb) && SCRIPT.test(next)) ||
+        (/^(?:exec|dlx|x)$/i.test(verb) && TOOL.test(next)) ||
+        // yarn build, pnpm lint, bun test: a script by name, or a tool from node_modules/.bin.
+        (!/^(?:ci|install|i|add)$/i.test(verb) && (SCRIPT.test(verb) || TOOL.test(verb)))
+      )
+    },
   ],
-  [bin('npx|bunx|pnpx'), ([tool = '']) => TOOL.test(tool)],
+  [bin('npx|bunx|pnpx'), args => TOOL.test(verbs(args)[0] ?? '')],
   [bin('node'), args => args.includes('--test')],
   [bin('deno'), ([verb = '']) => /^(?:test|check|lint)$/i.test(verb)],
   [bin('python[\\d.]*|py'), args => args.some((word, i) => word === '-m' && TOOL.test(args[i + 1] ?? '') || /^-m(?:pytest|unittest|mypy)$/.test(word)) || (args[args.indexOf('-m') + 1] ?? '') === 'unittest'],
@@ -48,13 +58,16 @@ const CHECKS: [RegExp, (args: string[]) => boolean][] = [
 
 // The files a shell command writes: a redirect's target, tee's, Set-Content's and the like, the file sed -i or perl -i edits, and
 // cp's or mv's destination. '' is a file it writes but does not name plainly.
-// shortcut: a > inside a quoted string (a commit message) reads as a redirect, and a script that writes files (python -c,
-// node -e, git apply) is not seen; upgrade to the parser's own redirect list if either matters.
-const REDIRECT = /(?<![<>=-])(?:\b\d|&|\*)?>>?(?!&)\|?\s*(["']?)([^\s;&|()<>"'`]+)\1/g
+// A > inside a quoted string (jq '.n > 1', python -c 'print(2>1)', a commit message) is text, so quoted spans are blanked first,
+// all but a redirect's own quoted target (> "src/a.py").
+// shortcut: a script that writes files (python -c, node -e, git apply) is not seen, and a > in a heredoc body reads as a
+// redirect; upgrade to the parser's own redirect list if either matters.
+const QUOTED = /(?<!>\s*)(["'])(?:\\.|(?!\1)[^\\])*\1/g
+const REDIRECT = /(?<![<>=-])(?:\b\d|&|\*)?>>?(?!&)\|?\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|()<>"'`]+))/g
 const NOWHERE = /^(?:\/dev\/(?:null|stdout|stderr)|\$null|nul)$/i
 const VALUE_OPTION = /^-(?:path|filepath|literalpath|destination)$/i
 const shellWrites = (command: string): string[] => {
-  const targets = [...command.matchAll(REDIRECT)].map(match => match[2] ?? '').filter(target => !NOWHERE.test(target))
+  const targets = [...command.replace(QUOTED, "''").matchAll(REDIRECT)].map(match => match[1] ?? match[2] ?? match[3] ?? '').filter(target => !NOWHERE.test(target))
   const named = (binary: RegExp, pick: (args: string[]) => string[]) =>
     invocations(command, binary).flatMap(args => {
       const at = args.findIndex(word => VALUE_OPTION.test(word))
@@ -101,7 +114,7 @@ const counts = (file: string, cwd: string) => {
 }
 
 type Block = { type?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean; content?: unknown }
-type Entry = { type?: string; promptId?: string; message?: { content?: unknown } }
+type Entry = { type?: string; promptId?: string; isMeta?: boolean; message?: { content?: unknown } }
 
 const textOf = (content: unknown): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => textOf((part as Block)?.content ?? (part as { text?: unknown })?.text)).join('\n') : ''
@@ -113,19 +126,23 @@ export const unverified = (
   promptId?: string,
   extra?: RegExp,
 ): { rule: string; change: string; why: string } | undefined => {
-  const entries = transcript.split('\n').flatMap(line => {
-    try {
-      return [JSON.parse(line) as Entry]
-    } catch {
-      return []
-    }
-  })
-  // This turn only, from the first entry of its prompt on (assistant entries carry no promptId): a change an earlier turn left
-  // unchecked was named then.
-  const start = promptId === undefined ? -1 : entries.findIndex(entry => entry.promptId === promptId)
-  const turn = start < 0 ? entries : entries.slice(start)
+  // This turn only: a change an earlier turn left unchecked was named then. The turn opens at the first line that carries its
+  // promptId (the prompt; assistant entries carry none), found in the raw text so only the turn's lines are parsed.
+  const at = promptId === undefined ? -1 : transcript.indexOf(`"promptId":${JSON.stringify(promptId)}`)
+  const parse = (text: string) =>
+    text.split('\n').flatMap(line => {
+      try {
+        return [JSON.parse(line) as Entry]
+      } catch {
+        return []
+      }
+    })
+  const entries = parse(at < 0 ? transcript : transcript.slice(transcript.lastIndexOf('\n', at) + 1))
+  // With no promptId to find, the turn starts at the last prompt the person typed: a user entry whose content is text.
+  const prompt = at < 0 ? entries.findLastIndex(entry => entry.type === 'user' && typeof entry.message?.content === 'string' && !entry.isMeta) : 0
+  const turn = entries.slice(Math.max(prompt, 0))
   const blocks = (entry: Entry) => (Array.isArray(entry.message?.content) ? (entry.message.content as Block[]) : [])
-  const results = new Map(entries.flatMap(blocks).filter(block => block?.type === 'tool_result').map(block => [block.tool_use_id, block]))
+  const results = new Map(turn.flatMap(blocks).filter(block => block?.type === 'tool_result').map(block => [block.tool_use_id, block]))
   const uses = turn.filter(entry => entry.type === 'assistant').flatMap(blocks).filter(block => block?.type === 'tool_use')
   // A failed command: an error result, or one that opens with its non-zero exit code.
   const passed = (id?: string) => {
