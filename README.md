@@ -602,7 +602,10 @@ when it would be worth lifting.
   read as git, a delete or claude only when the command names one of them
   somewhere. SQL is matched as text: in a client's arguments, and in the whole
   command when a client reads a pipe or a heredoc, so `echo "DROP TABLE x"`
-  beside `| psql` is denied.
+  beside `| psql` is denied. Denied though harmless: any `claude` word in a
+  `sudo`, `su`, `doas` or `runuser` command (`sudo grep claude file`), and a
+  Mongo command text holding both a `delete:` command and an empty filter
+  `q: {}` anywhere, even in unrelated parts.
 - **tf-lint** reads the text being written and, after an Edit, the whole
   file when it can be read (findings never quote file values). A rule built
   from variables or modules is missed; run Checkov in CI for that. Each
