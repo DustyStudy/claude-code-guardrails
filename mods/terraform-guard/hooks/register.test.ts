@@ -1114,6 +1114,15 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["[Diagnostics.Process]::Start('terraform', 'destroy -auto-approve')", false],
   ['[System.Diagnostics.Process]::Start("terraform.exe","destroy -auto-approve")', false],
   ["[Diagnostics.Process]::Start('notepad.exe')", true],
+  // Pass 3 review: Arguments before FileName, a hashtable, and Arguments from a variable.
+  ["$i=New-Object Diagnostics.ProcessStartInfo; $i.Arguments='destroy -auto-approve'; $i.FileName='terraform'; [Diagnostics.Process]::Start($i)", false],
+  ["[Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{Arguments='destroy -auto-approve';FileName='terraform'})", false],
+  ["$a='destroy -auto-approve'; $i=New-Object Diagnostics.ProcessStartInfo; $i.FileName='terraform'; $i.Arguments=$a; [Diagnostics.Process]::Start($i)", false],
+  // Codex review: a long run of blanks after ProcessStartInfo stays linear.
+  [`echo ProcessStartInfo${' '.repeat(60_000)}x`, true],
+  // A script for an interpreter, written and run, is its code, not a shell script: brackets in it are no glob.
+  ["cat > /tmp/fix.cjs <<'X'\nconst a = [\"[x]\", `${' '.repeat(3)}`]\nX\nnode /tmp/fix.cjs", true],
+  ["cat > /tmp/fix.py <<'X'\nprint([x for x in '*'])\nX\npython /tmp/fix.py", true],
   ["$i = New-Object System.Diagnostics.ProcessStartInfo 'terraform','destroy -auto-approve'; [Diagnostics.Process]::Start($i)", false],
   ["$i = New-Object Diagnostics.ProcessStartInfo; $i.FileName = 'terraform'; $i.Arguments = 'destroy -auto-approve'; [Diagnostics.Process]::Start($i)", false],
 ]

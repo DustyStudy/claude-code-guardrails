@@ -124,6 +124,8 @@ const isRunAgain = (source: string, name: string) => {
 const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
+// A file an interpreter runs as its own code: its heredoc bodies are handed to that interpreter, not read as a shell script.
+const CODE_FILE = /\.(py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp)$/i
 const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 const isRun = (source: string, name: string) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
@@ -1581,18 +1583,31 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
   // .NET's Process.Start runs its first argument with the second as its command line ([Diagnostics.Process]::Start('prog', 'verb')),
   // and so does a ProcessStartInfo made from them or given FileName and Arguments.
-  const quotedProgram = (program: string) => (/\s/.test(program) ? `'${program}'` : program)
+  const quotedProgram = (program: string) => (/[\s'"]/.test(program) ? `"${program.replace(/"/g, '')}"` : program)
 
   for (const [, a, b, c, d] of source.matchAll(
-    /(?:Process\]::Start|ProcessStartInfo(?:\]::new)?)\s*\(?\s*(?:-ArgumentList\s+)?(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi,
+    /(?:Process\]::Start|ProcessStartInfo(?:\]::new)?)\s*(?:\(\s*)?(?:-ArgumentList\s+)?(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi,
   )) {
     nested(`${quotedProgram(a ?? b ?? '')} ${c ?? d ?? ''}`)
   }
 
-  if (/\bFileName\s*=/i.test(source)) {
-    const [program = '', ...args] = [...source.matchAll(/\b(?:FileName|Arguments)\s*=\s*(?:'([^']*)'|"([^"]*)")/gi)].map(([, a, b]) => a ?? b ?? '')
+  // A StartInfo's FileName and Arguments, in either order (a hashtable too): each program with every argument string. One set to
+  // anything but a plain string ($i.Arguments = $a) cannot be read, so the line is refused.
+  if (/StartInfo/i.test(source) && /\b(FileName|Arguments)\s*=/i.test(source)) {
+    const programs: string[] = []
+    const args: string[] = []
 
-    nested(`${quotedProgram(program)} ${args.join(' ')}`)
+    for (const [, key = '', a, b] of source.matchAll(/\b(FileName|Arguments)\s*=\s*(?:(?:'([^']*)'|"([^"$`]*)")(?=\s*(?:[;}\n)]|$)))?/gi)) {
+      if (a === undefined && b === undefined) {
+        throw new Unreadable(`a process's ${key} is not a plain string`)
+      }
+
+      ;(/^filename$/i.test(key) ? programs : args).push(a ?? b ?? '')
+    }
+
+    for (const program of programs) {
+      nested(`${quotedProgram(program)} ${args.join(' ')}`)
+    }
   }
 
   // A PowerShell object's command and arguments, added one string at a time ([powershell]::Create().AddCommand('prog')...).
@@ -2073,7 +2088,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.length > 0, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !CODE_FILE.test(name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
