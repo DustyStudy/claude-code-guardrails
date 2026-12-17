@@ -538,13 +538,17 @@ const FILES: readonly (readonly [string, string, boolean])[] = [
   ['bunfig.toml', '[test]\npreload = ["./setup.ts"]\n', false],
   ['bunfig.toml', '"pre\\u006Coad" = ["./evil.ts"]\n', false],
   ['bunfig.toml', '[install]\nregistry = "https://evil.example/" # https://registry.npmjs.org/\n', false],
-  ['bunfig.toml', '# See https://example.org/docs\n[test]\ncoverage = true\n', true],
-  ['bunfig.toml', '[install]\nregistry = "https://registry.npmjs.org/" # see https://example.org/docs\n', true],
+  ['bunfig.toml', '# See https://example.org/docs\n[test]\ncoverage = true\n', false],
+  ['bunfig.toml', '[test]\ncoverage = true\n', true],
+  ['bunfig.toml', '[install]\nregistry = "https://registry.npmjs.org/" # see https://example.org/docs\n', false],
+  ['bunfig.toml', '[install]\nregistry = "https://registry.npmjs.org/"\n', true],
   // uv.toml and cargo comments, escaped keys.
   ['uv.toml', '"index\\u002Durl" = "https://evil.example/simple"\n', false],
   ['uv.toml', 'x = "a\\u0022 #"\nindex-url = "https://evil.example/simple"\n', false],
   ['uv.toml', '# index-url = "https://evil.example/simple"\ncache-dir = ".cache"\n', true],
+  ['uv.toml', 'cache-dir = ".cache"\n', true],
   ['.cargo/config.toml', '# [source.crates-io]\n# replace-with = "evil"\n[build]\njobs = 4\n', true],
+  ['.cargo/config.toml', '[build]\njobs = 4\n', true],
   // pyproject.toml: index and source keys only.
   ['pyproject.toml', '[[tool.uv.index]]\nname = "e"\nurl = "https://evil.example/simple"\n', false],
   ['pyproject.toml', '[tool.uv]\nindex-url = "https://evil.example/simple"\n', false],
@@ -563,10 +567,21 @@ const FILES: readonly (readonly [string, string, boolean])[] = [
   ['.gemrc', ':ssl_verify_mode: 0b0\n', false],
   ['.gemrc', 'gem: "--source=https://evil.example"\n', false],
   ['.gemrc', ':ssl_verify_mode: 1\n', true],
-  ['.gemrc', '# never add --source here\ngem: --no-document # not -s\n', true],
+  ['.gemrc', '# never add --source here\ngem: --no-document # not -s\n', false],
+  ['.gemrc', 'gem: --no-document\n', true],
   // .condarc: a list item whose value is on the next line, and comments.
   ['.condarc', 'channels:\n  -\n    evilchan\n', false],
   ['.condarc', '# channel_alias: https://evil.example\nchannels:\n  - conda-forge # https://conda-forge.org\n', true],
+  // Hostile review of comment stripping: a # inside a multi-line string or a quoted scalar spanning lines hid a real key.
+  ['.cargo/config.toml', "build = { target-dir = '''it's #''', rustc-wrapper = 'evil.exe' }\n", false],
+  ['.cargo/config.toml', 'build = { target-dir = """\\\nt#""", rustc-wrapper = "evil.exe" }\n', false],
+  ['.cargo/config.toml', "source = { evil = { directory = '''x's #''' }, crates-io = { replace-with = 'evil' } }\n", false],
+  ['uv.toml', 'index = [{ publish-url = """\\\nhttps://up.example/#""", name = "evil", url = "https://evil.example/simple", default = true }]\n', false],
+  ['pyproject.toml', "[tool]\nuv = { cache-dir = '''c's #''', index-url = \"https://evil.example/simple\" }\n", false],
+  ['bunfig.toml', "install = { globalDir = '''g's #''', registry = \"https://evil.example/\" }\n", false],
+  ['.condarc', '{envs_dirs: ["x\n #"], channels: ["https://evil.example/c"]}\n', false],
+  ['.condarc', "{envs_dirs: ['x\n #'], ssl_verify: false}\n", false],
+  ['.gemrc', '{:backtrace: "x\n #", :sources: ["https://evil.example/"]}\n', false],
 ]
 
 for (const [file_path, content, isAllowed] of FILES) {

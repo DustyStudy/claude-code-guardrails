@@ -1705,14 +1705,8 @@ const GEMRC = /(^|[\\/])\.?gemrc(::?[^\\/:]*)?$/i
 // pyproject.toml only for its index and source keys: uv's [[tool.uv.index]] and index-url, poetry's and pdm's sources.
 const PYPROJECT = /(^|[\\/])pyproject\.toml(::?[^\\/:]*)?$/i
 const TOML_CONF = [UV_TOML, BUNFIG, CARGO_CONFIG, PYPROJECT]
-// A # outside quotes starts a comment, in TOML anywhere and in YAML after a space. Read before escapes are decoded: \u0022 in a
-// string is no quote. A quote that does not close leaves the rest of the line in, which only denies more.
-const uncommented = (file: string, text: string) =>
-  TOML_CONF.some(toml => toml.test(file))
-    ? text.replace(/^((?:[^#"'\n]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')*)#[^\n]*/gm, '$1')
-    : [CONDARC, GEMRC].some(yaml => yaml.test(file))
-      ? text.replace(/^((?:[^#"'\n]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|(?<=\S)#)*?)(?<!\S)#[^\n]*/gm, '$1')
-      : text
+// Comments are read as text: a # inside a multi-line TOML string or a YAML scalar spanning lines would otherwise hide a key
+// (hostile review), so a URL even in a comment is denied.
 const YAML_CONF = [PNPM_CONF, YARNRC_YML, CONDARC, GEMRC]
 // npm's and yarn's own registries, ending where the host does: registry.npmjs.org.evil.example and registry.npmjs.org@evil.example
 // are other hosts.
@@ -1741,7 +1735,7 @@ const folded = (text: string) => text.replace(/"(?:[^"\\]|\\[\s\S])*"/g, quoted 
 const configWrite = (file: string, text: string) => {
   const isYaml = YAML_CONF.some(yaml => yaml.test(file))
 
-  return (isYaml && /^[ \t]*\?([ \t]|$)/m.test(text)) || configKeys(file, normalized(uncommented(file, isYaml ? folded(text) : text)))
+  return (isYaml && /^[ \t]*\?([ \t]|$)/m.test(text)) || configKeys(file, normalized(isYaml ? folded(text) : text))
 }
 // The items of a YAML list under a key: key: [a, b], or key: then - a lines. A [ that does not close on its line is read as an item
 // of its own, so the list is denied rather than read.

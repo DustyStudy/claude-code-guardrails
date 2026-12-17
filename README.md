@@ -890,9 +890,8 @@ when it would be worth lifting.
   `pyproject.toml` only uv's, poetry's and pdm's index and source keys are
   read: a file that already has a private index is denied on every Edit. A
   `.cargo/config` with any `runner`, `linker` or `rustc-wrapper`, or a quoted
-  value holding the word `install`, is denied. A comment is read as one
-  outside quotes only; a quote that does not close on its line keeps the rest
-  of that line in.
+  value holding the word `install`, is denied. Comments in these config files
+  are read as text, so a URL or key in a comment is denied too.
 - **secret-read-guard.** A word handed to tar, zip or 7z, or to
   `Get-ChildItem` without `-Recurse`, is taken for a folder by its spelling
   (`.`, `..`, a trailing slash, or no dot in its last name): a folder named

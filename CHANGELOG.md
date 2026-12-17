@@ -21,7 +21,6 @@
   source in `pyproject.toml`, any dotnet `--source` off nuget.org, `composer
   config repositories` with a value, `gem update --system x.y.z` with more
   gems, and an index variable written to the registry's Environment key.
-  Comments in TOML and YAML config files are no longer read as settings.
 - destructive-guard 0.6.0: also denies `bypassPermissions` spelled with a
   JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
   last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
