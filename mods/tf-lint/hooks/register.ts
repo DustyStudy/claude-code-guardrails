@@ -761,15 +761,16 @@ const policyFindings = (text: string): string[] => {
 const S3_WORDS = /^"(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets|acl|false|public-read|public-read-write|authenticated-read|[\w-]*(?:kms[\w-]*|key_id|key_arn|encryption_key)|name)"$/
 const KEY_SETTING = /(?:kms[\w-]*|key_id|key_arn|encryption_key|(?<![\w-])name)"?\s*[=:]\s*$/
 // A public access block with a setting left out: Terraform sets it false. shortcut: HCL only; a .tf.json block is not read for this.
-const PAB_HEAD = /\bresource\s+"aws_s3_(?:bucket|account)_public_access_block"\s+"[^"\n]*"\s*\{/g
+const PAB_HEAD = /\bresource\s+"?aws_s3_(?:bucket|account)_public_access_block"?\s+"?[\w-]*"?\s*\{/g
 const unsetBlocks = (text: string) => {
   const closed = blocksIn(text)
 
   return [...text.matchAll(PAB_HEAD)].some(({ index = 0, 0: head }) => {
     const block = closed.get(index + head.length - 1)
-    const body = block === undefined ? '' : text.slice(block.open, block.close + 1)
+    // Names inside strings are not settings, and null leaves a setting unset.
+    const body = block === undefined ? '' : eachString(text.slice(block.open, block.close + 1), () => '""')
 
-    return block !== undefined && ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets'].some(name => !new RegExp(String.raw`\b${name}\s*=`).test(body))
+    return block !== undefined && ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets'].some(name => !new RegExp(String.raw`\b${name}\s*=\s*(?!null\b)\S`).test(body))
   })
 }
 const storageFindings = (text: string): string[] => {
@@ -1016,10 +1017,29 @@ const worldNamed = (source: string) => {
 // A name given a plain value in the same file (a local, a variable's default: ssh = 22, part = "aws", on = false) is that value where
 // local.name, var.name or ${local.name} stands, so a rule reads arn:${local.part}:, from_port = var.p and region = var.region.
 // A name given two different values is left alone. shortcut: one set in another file is not followed, as for the world above.
-const SCALAR = String.raw`("[^"\\$\n]{0,128}"|-?\d{1,10}|true|false)(?=[ \t]*(?:[,}\]\r\n]|$))`
+const SCALAR = String.raw`("[^"\\$\n]{0,128}"|-?\d{1,10}(?:\.0+)?|true|false)(?=[ \t]*(?:[,}\]\r\n]|$))`
 const NAMED_SCALAR = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?[ \t]*[=:][ \t]*${SCALAR}`, 'g')
-const DEFAULT_SCALAR = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault[ \t]*=[ \t]*${SCALAR}`, 'g')
-const valuesOf = (matches: Iterable<RegExpMatchArray>) => {
+const DEFAULT_SCALAR = new RegExp(String.raw`(?<![\w.-])default[ \t]*=[ \t]*${SCALAR}`)
+const VARIABLE_HEAD = /\bvariable\s+"?([\w-]{1,64})"?\s*\{/g
+// Each locals block's and each variable's own text, its nested blocks and maps cut out: a map's key is no local, and a validation
+// block may stand before the default.
+const ownScalars = (live: string) => {
+  const closed = blocksIn(live)
+  const bodyAt = (index: number, head: string) => {
+    const block = closed.get(index + head.length - 1)
+
+    return block === undefined ? '' : ownText(live, block, ' ')
+  }
+  const locals = [...live.matchAll(/\blocals\s*\{/g)].map(({ index = 0, 0: head }) => bodyAt(index, head)).join('\n')
+  const variables = [...live.matchAll(VARIABLE_HEAD)].flatMap(({ index = 0, 0: head, 1: name = '' }) => {
+    const [, value] = DEFAULT_SCALAR.exec(bodyAt(index, head)) ?? []
+
+    return value === undefined ? [] : [[name, name, value]]
+  })
+
+  return { locals, variables }
+}
+const valuesOf = (matches: Iterable<readonly (string | undefined)[]>) => {
   const values = new Map<string, string | undefined>()
 
   for (const [, name = '', value = ''] of matches) {
@@ -1030,7 +1050,10 @@ const valuesOf = (matches: Iterable<RegExpMatchArray>) => {
 }
 const scalarNamed = (source: string) => {
   const live = uncomment(source, HCL_COMMENT)
-  const values = { local: valuesOf(localsText(live).matchAll(NAMED_SCALAR)), var: valuesOf(live.matchAll(DEFAULT_SCALAR)) }
+  const own = ownScalars(live)
+  // A .tf.json file's locals are JSON, read whole: its maps are objects the HCL reading does not cut.
+  const isJson = /^\s*\{/.test(live) && localsText(live).startsWith('[')
+  const values = { local: valuesOf((isJson ? localsText(live) : own.locals).matchAll(NAMED_SCALAR)), var: valuesOf(own.variables) }
   const valueOf = (kind: string, name: string) => (kind === 'local' ? values.local : values.var).get(name)
 
   return values.local.size === 0 && values.var.size === 0

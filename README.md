@@ -778,7 +778,10 @@ when it would be worth lifting.
   access block, versioning) with no Delete, Disable, Remove or like verb in its name
   runs, and so does an `executeScript` step whose names are built at run
   time. A `cli_pager` set in the AWS config file is not read, nor is a curl
-  config file (`-K`, `.curlrc`) that adds `--aws-sigv4`. Turning off
+  `.curlrc` that adds `--aws-sigv4` (a `-K` file on a call to
+  amazonaws.com is denied). A signed request runs only as a plain GET or
+  HEAD of a read, so a read sent as a POST (a JSON API's `Scan`) is denied
+  too. Turning off
   deletion protection (`--no-deletion-protection`) runs: the delete it
   allows is denied. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
@@ -788,7 +791,10 @@ when it would be worth lifting.
   changes only the state to match what exists. `state mv` and `import` run.
   `workspace delete "$WS"` is denied, as the workspace name could be
   `-force`. A plan applied in a later command is not checked for review in
-  between: the guard reads one command at a time.
+  between: the guard reads one command at a time. Within one command, a
+  terraform plan (or a `make`, `just` or `task` plan target) before an apply
+  denies it, even a plan of another file (`terraform plan -out=new &&
+  terraform apply reviewed`): run them apart.
   An HCP Terraform server is known by `terraform`, `tfe`, `hcp` or `tofu` in
   its name.
 - **tf-lint.** A world CIDR named in another file (a `locals.tf`, a module's

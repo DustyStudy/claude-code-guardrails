@@ -1260,32 +1260,51 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
   return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
 }
 
-// A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI: denied unless it is plainly a read, a GET or
-// HEAD that sends nothing, or one whose every named operation (Action=ListRoles, X-Amz-Target: DynamoDB_20120810.Scan) is a read
-// and whose body is written out.
-// shortcut: a curl config file (-K, .curlrc) that adds --aws-sigv4 is not read; read it if that comes into use.
+// A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI. It runs only when it is plainly a read: every
+// method given (-X, --request, -sXDELETE; curl takes the last) a GET or HEAD, no body (-d, -dAction=..., -T, -F, --json, --url-query),
+// no file (@), no config file (-K), no JSON API target (X-Amz-Target, whose calls are POSTs), no word the shell fills in but the
+// user:secret pair, and every Action= in the URL, percent-decoded, a read (Action=ListRoles).
+// A config file (-K) is not read: one on a call that names amazonaws.com counts as signed. shortcut: .curlrc, read with no -K, is
+// not read; read it if that comes into use.
 const CURL = /^(.*[\\/])?curl(\.exe)?$/i
 const AWSCURL = /^(.*[\\/])?awscurl(\.exe)?$/i
 const READ_OPERATION = /^(Get|List|Describe|Head|Search|Query|Scan|Lookup|BatchGet|Select|Simulate|Estimate|Preview)([A-Z]|$)/
-const SENDS = /^(-[a-zA-Z]*[dFT]|--(data[\w-]*|json|form[\w-]*|upload-file))$|^--(data[\w-]*|json|form[\w-]*)=/
+const SENDS = /^-(?!-)[a-zA-Z]*[dFT]|^--(expand-)?(data[\w-]*|json|form[\w-]*|upload-file|url-query)(=|$)/
+const CONFIG = /^(-(?!-)[a-zA-Z]*K|--config)/
 const isSignedRead = (args: readonly string[]) => {
-  const at = args.findIndex(word => /^(-[a-zA-Z]*X|--request)$/.test(word))
-  const method = at >= 0 ? (args[at + 1] ?? '') : (args.find(word => /^-X\w+$|^--request=/.test(word))?.replace(/^-X|^--request=/, '') ?? 'GET')
-  const operations = args.flatMap(word =>
-    [...word.matchAll(/(?:^|[?&\s])Action=(\w+)|X-Amz-Target:\s*[\w.]*\.(\w+)/gi)].map(([, action, target]) => action ?? target ?? ''),
-  )
-  // A body from a file (-d @body.json) or the shell is not read; a user:secret pair from variables is no body.
-  const isUnwritten = args.some(word => word.startsWith('@') || word === DYNAMIC || (isShellFilled(word) && !/^[^=&\s]*:[^=&\s]*$/.test(word)))
+  const methods = args.flatMap((word, i) => {
+    const [, short] = /^-(?!-)[a-zA-Z]*?X(.*)$/.exec(word) ?? []
+    const [isLong, long] = /^--request(?:=(.*))?$/.exec(word) ?? []
 
-  return operations.length > 0
-    ? operations.every(operation => READ_OPERATION.test(operation)) && !isUnwritten && /^(GET|HEAD|POST)$/i.test(method)
-    : !args.some(word => SENDS.test(word)) && !args.includes(DYNAMIC) && /^(GET|HEAD)$/i.test(method)
+    return short !== undefined ? [short || (args[i + 1] ?? '')] : isLong !== undefined ? [long ?? args[i + 1] ?? ''] : []
+  })
+  const actions = args.flatMap(word =>
+    [...word.matchAll(/Action=([^&\s"']*)/gi)].map(([, action = '']) => action.replace(/%([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))),
+  )
+
+  return (
+    !args.includes(DYNAMIC) &&
+    methods.every(method => /^(GET|HEAD)$/i.test(method)) &&
+    actions.every(action => READ_OPERATION.test(action)) &&
+    !args.some(
+      word =>
+        SENDS.test(word) ||
+        CONFIG.test(word) ||
+        word.includes('@') ||
+        /X-Amz-Target/i.test(word) ||
+        (isShellFilled(word) && !/^[^=&\s/@]*:[^=&\s/@]*$/.test(word)),
+    )
+  )
 }
 const signedRequest = (command: string): string | undefined => {
   const signed = [
     ...invocations(command, AWSCURL).map(args => ['awscurl', ...args]),
     ...invocations(command, CURL)
-      .filter(args => args.some(word => word.startsWith('--aws-sigv4')) || (args.includes(DYNAMIC) && /aws-sigv4/i.test(command)))
+      .filter(
+        args =>
+          args.some(word => word.startsWith('--aws-sigv4')) ||
+          ((args.includes(DYNAMIC) || args.some(word => CONFIG.test(word))) && /aws-sigv4|amazonaws\.com/i.test(command)),
+      )
       .map(args => ['curl', ...args]),
   ]
 

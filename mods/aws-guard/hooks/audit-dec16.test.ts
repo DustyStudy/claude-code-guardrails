@@ -96,9 +96,25 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['curl -sS --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -XDELETE https://b.s3.amazonaws.com/k', false],
   ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" -d @body.txt https://iam.amazonaws.com/', false],
   ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" -d "Action=ListRoles&Version=2010-05-08" -d "Action=DeleteRole" https://iam.amazonaws.com/', false],
-  [`curl --aws-sigv4 "aws:amz:us-east-1:iam" --user "$K:$S" -d "Action=ListRoles&Version=2010-05-08" https://iam.amazonaws.com/`, true],
+  // Only a plain GET or HEAD runs: a POST of a read is denied too, as its body is not told apart from a write's.
+  [`curl --aws-sigv4 "aws:amz:us-east-1:iam" --user "$K:$S" -d "Action=ListRoles&Version=2010-05-08" https://iam.amazonaws.com/`, false],
+  [`curl --aws-sigv4 "aws:amz:us-east-1:iam" --user "$K:$S" "https://iam.amazonaws.com/?Action=ListRoles&Version=2010-05-08"`, true],
+  // Reviewer and Codex, pass 2: a body or method joined to its flag, a method in a cluster or given twice, a header or body from a
+  // file, a variable, --url-query, a percent-encoded action, a config file.
+  ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" -G -dAction=DeleteRole -dRoleName=x https://iam.amazonaws.com/', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -Tpayload https://b.s3.amazonaws.com/key', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -sXDELETE https://b.s3.amazonaws.com/k', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -X GET -X DELETE https://b.s3.amazonaws.com/k', false],
+  [`curl --aws-sigv4 aws:amz:us-east-1:kms -u "$K:$S" -H @h.txt -d'{"KeyId":"k"}' https://kms.us-east-1.amazonaws.com/`, false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" $ARGS https://b.s3.amazonaws.com/k', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" --url-query +Action=DeleteRole "https://iam.amazonaws.com/?RoleName=x"', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" "https://iam.amazonaws.com/?Action=%44eleteRole&RoleName=x"', false],
+  ['curl -K del.cfg https://iam.amazonaws.com/', false],
+  ['awscurl --service iam -d@b.txt https://iam.amazonaws.com/', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -sS https://b.s3.amazonaws.com/k', true],
+  ['curl -K my.cfg https://example.com/', true],
   ['awscurl --service execute-api https://abc.execute-api.us-east-1.amazonaws.com/prod/items', true],
-  [`curl --aws-sigv4 aws:amz:us-east-1:dynamodb -u "$K:$S" -H "X-Amz-Target: DynamoDB_20120810.Scan" -d '{"TableName":"t"}' https://dynamodb.us-east-1.amazonaws.com/`, true],
+  [`curl --aws-sigv4 aws:amz:us-east-1:dynamodb -u "$K:$S" -H "X-Amz-Target: DynamoDB_20120810.Scan" -d '{"TableName":"t"}' https://dynamodb.us-east-1.amazonaws.com/`, false],
   ['curl -X DELETE https://api.example.com/items/1', true],
   ['curl -d "Action=DeleteRole" https://example.com/form', true],
   // CLOUD-P2-02: a credential helper that runs the call after its own words.

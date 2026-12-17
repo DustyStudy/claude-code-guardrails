@@ -601,7 +601,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["c='terraform apply -auto-approve'; eval $c", false],
   ['& (Get-Command terraform) destroy -auto-approve', false],
   ['& (Get-Command terraform).Source destroy -auto-approve', false],
-  ['PLAN=tfplan; terraform plan -out=$PLAN && terraform apply $PLAN', true],
+  // Denied since Dec 16 (CLOUD-P2-05): the plan is applied in the command that makes it, unreviewed.
+  ['PLAN=tfplan; terraform plan -out=$PLAN && terraform apply $PLAN', false],
   ['terraform apply ${PLAN} 2>&1 | tee apply.log', true],
   ['export PATH="$PATH:/opt/tf"; terraform plan', true],
   ['& (Get-Command terraform).Source plan', true],

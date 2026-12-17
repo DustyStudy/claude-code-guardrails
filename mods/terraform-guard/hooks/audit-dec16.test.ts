@@ -59,6 +59,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform apply p', true],
   ['terraform apply -destroy p', true],
   ['terraform state replace-provider hashicorp/aws registry.acme.corp/acme/aws', true],
+  // Reviewer, pass 2: a plan the guard did not read as a terraform plan, and an apply before a plan.
+  ['terragrunt --source-update plan -out=p && terragrunt apply p', false],
+  ['terragrunt plan-all -out=p && terragrunt apply p', false],
+  ['make plan && terraform apply tfplan', false],
+  ['terraform apply reviewed.tfplan && terraform plan -detailed-exitcode', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
@@ -100,6 +105,10 @@ const MCP: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
   ['mcp__terraform__action_run', { run_id: 'run-1', action: 'apply' }, false],
   ['mcp__terraform__action_run', { run_id: 'run-1', action: 'discard' }, true],
   ['mcp__github__create_issue', { action: 'apply' }, true],
+  ['mcp__terraform__create_run', { workspace_id: 'ws-1', auto_apply: 'true ' }, false],
+  ['mcp__terraform__apply_run', { run_id: 'run-1' }, false],
+  ['mcp__terraform__create_run', { a: { b: { c: { d: { e: { f: { g: { h: { auto_apply: true } } } } } } } } }, false],
+  ['mcp__terraform__list_runs', { filter: { action: 'apply' } }, true],
 ]
 
 for (const [tool, input, isAllowed] of MCP) {
