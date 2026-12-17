@@ -106,6 +106,30 @@ const SHELL_DENIED = [
   `python -c "import configparser; p = configparser.ConfigParser(); p.read('/c/Users/me/.aws/credentials'); print(dict(p['default']))"`,
   `python -c "import boto3; print(boto3.Session().get_credentials().secret_key)"`,
   `python -c "import boto3; c = boto3.Session().get_credentials().get_frozen_credentials(); print(c)"`,
+  // Pass 2: other stores' and platforms' CLIs that print a stored secret.
+  'chamber read prod db_password',
+  'chamber -r 3 export prod',
+  'teller export env',
+  // Codex review.
+  'teller sh',
+  'lpass export',
+  'railway vars list --kv',
+  'railway var',
+  'gopass show web/github',
+  'gopass web/github',
+  'passage show email',
+  'lpass show --password github',
+  'keyring get github me',
+  'secret-tool lookup service github',
+  'netlify env:get API_KEY',
+  'ntl env:list --plain',
+  'railway variables',
+  'railway variables --kv',
+  'npm config get //registry.npmjs.org/:_authToken',
+  'pnpm config get _auth',
+  'glab auth status -t',
+  'glab config get token',
+  'firebase functions:config:get',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
@@ -156,6 +180,25 @@ const SHELL_ALLOWED = [
   // Bypass review: code that mentions .read( or .load( is no read of a word that merely looks like a credential name.
   "cat > test.ts <<'EOF'\nmock.env(on, {})\nconst x = json.load(f)\nEOF",
   'echo "x = data.load(f)" && ls mock.env.d',
+  // Pass 2: the same CLIs' commands that print no secret.
+  'chamber list prod',
+  'chamber write prod key -',
+  'teller scan',
+  'teller show',
+  'lpass show -c --password github',
+  'gopass ls',
+  'gopass sync',
+  'gopass show -c web/github',
+  'lpass ls',
+  'keyring set github me',
+  'secret-tool store --label x service github',
+  'netlify env:set API_KEY x',
+  'netlify deploy',
+  'railway up',
+  'railway variables --set KEY=x',
+  'npm config get registry',
+  'glab auth status',
+  'firebase deploy',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

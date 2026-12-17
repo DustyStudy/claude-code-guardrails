@@ -22,6 +22,72 @@
 - done-check 0.3.1: a `--version`, `--help`, `--collect-only` call or a lookup
   (`command -v pytest`, `which eslint`) no longer counts as a check.
 
+- destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
+  quotes, a git alias set in the same command (`git config alias.p push &&
+  git p --force`), `git push -f -o x`, `git read-tree -u --reset`,
+  `git checkout-index -f`, commands run by `git submodule foreach`,
+  `git rebase --exec` and `git bisect run`, globs that reach `.git` (`.g*`),
+  wildcard-only globs of a home or root folder (`~/?*`), `${HOME%/}`,
+  `FileSystem::C:\` and `\\host\C$\` paths, whole-folder deletes after a `cd`
+  the guard cannot read or after the delete, `$PWD`, a WHERE that is only in
+  a WITH, MySQL `/*! ... */` comments, Mongo `runCommand({drop})` and
+  `bulkWrite` wipes, `xargs redis-cli del`, `gh alias set` of a guarded
+  command, listings piped through `ForEach-Object` or `xargs` into a delete,
+  more code deletes (`(gi ~).Delete`, `DirectoryInfo`, Ruby `rm_rf`, Python
+  raw strings), `sgdisk --zap-all`, `nvme format`, `zpool destroy`, a copy
+  onto a disk device, `CLAUDE_CONFIG_DIR` or `HOME` set for a nested Claude
+  Code, aliases of aliases, `git rebase --exe`/`-ix`, `\\?\UNC\` paths, piped
+  SQL through more stages or inside `( ...; )`, Mongo `delete` commands, and
+  `DEL` piped into `redis-cli`. Listing deletes no longer match `docker ... ls
+  | xargs docker rm`, and long glob and comment scans are linear. A
+  whole-folder delete through the desktop terminal is read against its `cwd`,
+  and denied in a reused tab whose folder is unknown.
+- supply-chain-guard 0.10.0: config files are read after removing a BOM,
+  odd spaces, YAML escapes and `? key` forms; also denies unpinned
+  `yarn set version`, `corepack use`/`prepare`, `pnpm self-update`,
+  `bun upgrade` and `dotnet new install`, `deno x`/`dx` of a bare name,
+  `pipx run --pip-args` with packages and `--preinstall`, interpreter code
+  that fetches and evals, `curlie`, `Start-BitsTransfer`, `certutil`,
+  `DownloadFile` and remote `msiexec`/`mshta`, a saved download run by
+  `Import-Module`, registry or index changes through `gem sources`,
+  `bundle config mirror`, `poetry source`/`--source`/`config repositories`,
+  `pdm config`, `composer config repositories`, `conda config`,
+  `dotnet nuget`/`nuget sources`, `npm config set userconfig`, yarn
+  `checksumBehavior`, more index variables and `--config-file`/`--config`
+  files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
+  downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
+  and a bare install or `uv sync` from another registry.
+- aws-guard 0.16.0: reads the command line a job runs with its service's role
+  (a Batch job's command, an EMR step's arguments, a SageMaker entrypoint, an
+  ECS task definition's or override's command, a CodeBuild project's
+  buildspec), including comma lists (`command=aws,iam,delete-role`), `sh -c`
+  inside one and a list run by an image whose entrypoint is `aws`, and their
+  AWS Tools cmdlets; reads a Step Functions state machine's SDK tasks
+  (`aws-sdk:iam:deleteRole`), an EventBridge Scheduler universal target, an
+  EventBridge target's input and EC2 user-data; and denies any CodeBuild
+  `--buildspec-override`, a job's overrides or steps read from a file, and
+  user-data read from a file for an instance given a role.
+- tf-lint 0.16.0: finds the 14 token formats commit-secret-guard added
+  (Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear,
+  Groq).
+- commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
+  commit run from a shell (GitHub contents, git data and GraphQL, GitLab
+  repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
+  httpie or `Invoke-RestMethod`): its words with JSON escapes undone and
+  base64 decoded, and each body file it names. A body from stdin, a pipe, a
+  variable, a substitution, a splat or a curl config file is denied.
+- secret-allow-guard 0.10.0: Dec 16 review, pass 2. Warns of the other
+  vendor tokens in the shared `hooks/secrets.ts` (Hugging Face, SendGrid,
+  PyPI, Docker Hub, DigitalOcean and more), a Stripe test key, `curl -u key:`
+  and `-u :key`, `--auth <key>`, `?auth=` and `?sig=` in a URL, an env or
+  header named for a PAT, credentials, auth or a cookie, and a helper command
+  that only echoes a literal key.
+- secret-read-guard 0.13.0: Dec 16 review, pass 2. Denies more CLIs that
+  print a stored secret: `chamber read`, `teller sh`, `gopass show`,
+  `passage`, `lpass show` and `export`, `keyring get`, `secret-tool lookup`,
+  `netlify env:get`, `railway variables` (`vars`), `npm config get` of a token,
+  `glab auth status -t` and `firebase functions:config:get`.
 - shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:
