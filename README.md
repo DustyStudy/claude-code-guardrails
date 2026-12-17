@@ -40,6 +40,7 @@ Terraform as it is edited.
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
 | [prompt-secret-guard](mods/prompt-secret-guard) | Guard | CLI and Desktop | Stops a prompt that holds a live credential before the model sees it. |
+| [done-check](mods/done-check) | Quality check | CLI and Desktop | Sends a turn back once when it changed code and ran no passing test, build, lint or typecheck after. |
 
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
@@ -59,6 +60,10 @@ Terraform as it is edited.
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
 
 **prompt-secret-guard** — On every submitted prompt (typed, pasted, from a peer session or a plugin), drops one that holds an AWS secret access key (by name, or unnamed beside an access key ID, as in a credentials CSV), a private key, or a GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token. The message names each kind and its line and column, never the value, tells you to rotate the key if it was real, and to resend with the secret removed or named by its environment variable. Checked on Claude Code 2.1.335 with a `claude -p` run: the dropped prompt reaches no model call and is not written to the session transcript or `~/.claude/history.jsonl`. It uses tf-lint's formats, kept in `hooks/secrets.ts`. Passes: an access key ID alone (CloudTrail and IAM output are full of them), AWS's documented sample keys, `EXAMPLE` placeholders, obviously fake values (`ghp_` and 36 x's), git SHAs, SHA-256 digests, lockfile `integrity` hashes, ARNs, environment variable names, a private key header with no key text after it, and a 40-character run in a path's shape (more than two `/`, or a `/` at an end or doubled) beside a key ID. It does not look for 64-hex runs, high-entropy strings or BIP39 seed phrases: a 64-hex run is far more often a SHA-256 or a Docker digest than a key, an entropy check fires on every hash and base64 blob in a pasted log, and seed phrases are outside this repo's AWS and Terraform scope while the word list would weigh more than the guard. There is no allow switch: the fix for a false positive is to edit the prompt, and a switch the session could set would turn the guard off for a real key too. To turn it off, disable the mod.
+
+**done-check** — Work quality, not security. On `Stop` (and `SubagentStop`, from the subagent's own transcript) it reads the session transcript and finds the last change in this turn: an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` that succeeded, or a shell command that writes a file (a redirect, `tee`, `Set-Content`/`Add-Content`/`Out-File`, `sed -i`/`perl -i`, `cp`/`mv`/`Copy-Item`). It then looks for a check after it: `npm test`, `npm run test|build|lint|typecheck|check|verify` (and `pnpm`, `yarn`, `bun`), `npx tsc`/`eslint`/`vitest`/`jest`, `tsc`, `eslint`, `ruff`, `mypy`, `pyright`, `pytest`, `python -m pytest|unittest`, `go test|build|vet`, `cargo test|build|check|clippy`, `dotnet test|build`, `mvn` test/verify, `gradle` test/build/check, `make` (bare or `test`/`build`/`lint`/`check`), `just`, `terraform validate|plan|test`, `node --test`, `deno test|check|lint`, `claude plugin test|validate`, `pre-commit run`, and similar, found with the shared parser through `cd x &&`, `uv run`, `bash -c` and other wrappers. The **last** check after the change decides, and it must have passed: a tool result that is an error, or opens with a non-zero `Exit code`, is a failure. With no passing check it blocks the stop once, telling the model to run the project's tests or build, or to say plainly that the change is not verified (or that the check fails). Changes to prose do not count (`*.md`, `*.mdx`, `*.rst`, `*.adoc`, `*.txt`, `LICENSE`), nor files outside the project folder (memory, notes, scratch files). Config changes (`package.json`, `tsconfig.json`, YAML, `.tf`, `requirements*.txt`, `CMakeLists.txt`) do count: they break builds as often as code does. So does code under `docs/` (a docs site's `conf.py` or components). A `>` inside a quoted string (`jq '.n > 1'`, `python -c 'print(2>1)'`) is not a redirect, and options before the verb are skipped (`pnpm -r test`, `npm --prefix web test`, `npm run -s test`). Only the current turn is read, so a change an earlier turn already reported unverified does not block every later reply.
+
+It blocks rather than warns because a warning reaches the person, not the model, and the model is the one claiming success. It cannot loop: a stop it already sent back (`stop_hook_active`) always goes through, so the cost is at most one extra model reply per turn. Checked live on the pinned release: the model either ran a check or answered that the change was not verified, then stopped. Set `DONE_CHECK_WARN=1` to log a line for the person instead. Unlike the guards it **fails open**: a missing or unreadable transcript, a line that is not JSON, a command the parser cannot read, or a hook error lets the turn end, since it is a nudge, not a control.
 
 </details>
 
@@ -287,6 +292,8 @@ Some mods read a setting from the same `env` block. Each is optional.
 | `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
 | `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or a folder under `~/.claude/`. |
 | `GUARDRAILS_LOG_VERBOSE` | all | `1` also logs every call a guard let through. |
+| `DONE_CHECK_COMMANDS` | done-check | A regular expression (case-insensitive) for more commands that count as a check, matched against the whole command line, such as `scripts/smoke\.sh\|bin/verify`. An invalid one is ignored. |
+| `DONE_CHECK_WARN` | done-check | `1` logs a line for the person instead of sending the turn back. |
 
 ### Decision log
 
@@ -347,7 +354,7 @@ drop each other's line. A write that has not finished in 2 s is left to
 finish alone, so the decision does not wait on a stuck disk. Lines are
 written by the mods through Claude Code's file API, not by a tool, so a guard
 that protects the folder from the agent does not stop them. Pruning removes
-only files named like the log's own (`<id>.<mod>.jsonl`).
+only the mod's own files (`<id>.<mod>.jsonl`).
 
 ## Development
 
@@ -361,7 +368,7 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard, secret-read-guard and destructive-guard each carry the same
+terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-guard and done-check each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
@@ -632,6 +639,19 @@ when it would be worth lifting.
   value or a whole `PWD` entry that starts like a path, `token_type=bearer`,
   and a `Bearer <placeholder>`; a secret of exactly one of those shapes is not
   flagged unless it has a known key format.
+- **done-check** is a nudge the model can satisfy by saying "not verified";
+  it does not prove the change works. It trusts the tool result: a check
+  started in the background (`run_in_background`) counts as passed when it
+  starts, and a command that hides its exit code (`npm test || true`,
+  `npm test | tail`) passes as the pipe does. A check counts whatever it
+  covers, so `npm run lint` after a logic change passes. Files written by a
+  script (`python -c`, `node -e`, `git apply`, a code generator) or an MCP
+  tool are not seen as a change, and a `>` in a heredoc body is read as a
+  write (one in a quoted string is not). Edits are judged inside the folder
+  the session started in, so a change in a sibling repository does not
+  count. The turn is found by the prompt's `promptId` in the transcript; a
+  transcript without it is read from the last prompt the person typed, so a
+  reminder the session injects as a user message can cut the turn short.
 
 ### Limits noted in the Dec 11 audit
 
