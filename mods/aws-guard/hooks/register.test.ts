@@ -1077,3 +1077,38 @@ for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal']) {
     expect(denied).not.toContain('guard failed')
   })
 }
+
+// A preview_start runs its launch.json configuration's command line, checked like a shell's (Dec 16 pass 5).
+test('preview_start is judged by the command its launch.json runs', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+
+  const launch = JSON.stringify({
+    configurations: [
+      { name: 'bad', runtimeExecutable: 'aws', runtimeArgs: ['iam', 'delete-role', '--role-name', 'x'] },
+      { name: 'web', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'], port: 3000 },
+      { name: 'site', url: 'http://localhost:3000' },
+    ],
+  })
+
+  on('fs.read', (_, e) => (/launch\.json$/.test(String(e.path)) ? { value: launch } : { deny: 'ENOENT' }))
+
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, (_, e) => {
+    const input = e as { name?: unknown; url?: unknown }
+    ran.push(String(input.name ?? input.url))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const tool = 'mcp__Claude_Browser__preview_start'
+
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'bad' } as never))).toContain('deny')
+  // A name launch.json does not have cannot be read: denied.
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'missing' } as never))).toContain('deny')
+  await $.tool.call({ tool, name: 'web' } as never)
+  await $.tool.call({ tool, name: 'site' } as never)
+  await $.tool.call({ tool, url: 'https://example.com' } as never)
+
+  expect(ran).toEqual(['web', 'site', 'https://example.com'])
+})

@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-- aws-guard 0.17.0: reads a terminal command in its own folder
+- aws-guard 0.18.0, terraform-guard 0.15.0: check the command a
+  `preview_start` runs from `.claude/launch.json` like a shell's, and deny one
+  whose configuration cannot be read.
+- tf-lint 0.17.0: finds the token formats the secrets lane added in pass 5
+  (OpenRouter, Bedrock, Terraform Cloud, Pulumi, Stripe webhook, Atlassian,
+  xAI, Perplexity, Replicate, Twilio, Telegram, New Relic, Sentry), an Azure
+  SAS URL's signature and a base64 private key (`client-key-data`).
+- aws-guard 0.18.0: reads a terminal command in its own folder
   (`run_in_terminal`'s `cwd`), and treats a reused terminal tab as a folder it
   has not seen, so a change to the AWS CLI alias file from inside `~/.aws` is
   denied there too.

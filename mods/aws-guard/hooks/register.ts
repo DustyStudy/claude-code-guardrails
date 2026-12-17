@@ -1,7 +1,9 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, commandOf, inUnknownFolder, invocations, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+
+const PREVIEW = 'mcp__Claude_Browser__preview_start'
 
 // awsv2 is the awscliv2 package's entry point, aws2 the v2 preview's.
 const BINARY = /^(.*[\\/])?aws(v?2)?(\.exe|\.cmd)?$/i
@@ -1542,6 +1544,31 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  // A Claude_Browser preview_start runs .claude/launch.json's named configuration: that command line is checked like a shell's. A url
+  // alone runs nothing; a launch.json that cannot be read denies (launchCommandOf throws).
+  on('tool.call', { tool: [PREVIEW] }, async ($, e, next) => {
+    const cwd = await $.session.cwd()
+    const command = launchCommandOf(e as { name?: unknown; url?: unknown }, await $.fs.read(`${cwd}/.claude/launch.json`).then(String, () => undefined))
+
+    if (command === '') {
+      return next(e)
+    }
+
+    const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
+
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
