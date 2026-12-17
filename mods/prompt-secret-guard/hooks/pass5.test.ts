@@ -19,7 +19,7 @@ const CANDIDATES: readonly (readonly [string, string])[] = [
   ['Replicate', 'r8' + '_' + vary(37)],
   ['New Relic', 'NRAK' + '-' + vary(27, 'Q7MZ2PL9XR4TB8VK1NW6CY3JH5GF0DS')],
   ['Sentry', 'sntrys' + '_' + vary(80)],
-  ['kubeconfig client-key-data', 'client-key-data: ' + 'LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQo' + vary(200, B64)],
+  ['kubeconfig client-key-data', 'client-key-data: ' + btoa(['-----BEGIN RSA ', 'PRIVATE KEY-----\n'].join('')).replace(/=+$/, '') + vary(200, B64)],
   ['GCP json private_key', '{"type": "service_account", "private_key": "-----BEGIN ' + 'PRIVATE' + ' KEY-----\\nMIIEv' + vary(60, B64) + '\\n"}'],
   ['Azure SAS', 'https://acct.blob.core.windows.net/c?sv=2022-11-02&ss=b&sp=rwdlac&se=2027-01-01T00:00:00Z&spr=https&' + 'sig' + '=' + vary(43, B64) + '%3D'],
 ]
