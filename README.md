@@ -609,7 +609,14 @@ when it would be worth lifting.
   beside `| psql` is denied. Denied though harmless: any `claude` word in a
   `sudo`, `su`, `doas` or `runuser` command (`sudo grep claude file`), and a
   Mongo command text holding both a `delete:` command and an empty filter
-  `q: {}` anywhere, even in unrelated parts.
+  `q: {}` anywhere, even in unrelated parts. Also denied though harmless:
+  any `claude` word under `setpriv`, `systemd-run`, `runas` or `machinectl`;
+  a recursive listing piped through a filter (`Where-Object`, `Sort-Object`)
+  into `Remove-Item` (put the filter on the listing, `-Filter`/`-Include`, or
+  name the paths); `lvresize` with a size that grows but has no `+`;
+  `git config core.hooksPath` beside any other command; and a git `ext::`
+  URL even where `protocol.ext.allow` is off. A git config command run by
+  an unknown program path (`-c sendemail.smtpServer=/tmp/x`) is not read.
 - **tf-lint** reads the text being written and, after an Edit, the whole
   file when it can be read (findings never quote file values). A rule built
   from variables or modules is missed; run Checkov in CI for that. Each

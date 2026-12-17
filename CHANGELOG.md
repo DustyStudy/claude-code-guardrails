@@ -38,7 +38,28 @@
   `ALTER PUBLICATION ... DROP TABLE`; find piped into rm, listings piped into a
   delete, SQL and Mongo heredocs, Mongo delete commands and a repeated find
   starting point are read in linear time. A browser-pane `preview_start` is
-  read as the command its .claude/launch.json configuration runs.
+  read as the command its .claude/launch.json configuration runs. Pass 3
+  follow-up: also denies `$(git -C . rev-parse --show-toplevel)`,
+  `--show-cdup` and PowerShell's `(git rev-parse ...)` as a delete target;
+  sqlite3 `.sys`/`.she` and a `'|cmd'` file argument (`.output`, `.read`,
+  `.import`, `.once`), also echoed into a pipe; a bundled SQL option
+  (`mysql -veDROP ...`, `psql -Xc"..."`); `fdisk -n`; `parted /dev/sda` reading
+  commands from stdin; a joined home or working folder climbed out of with
+  `.parent` or `dirname`; git `ext::` remotes, `protocol.ext.allow`,
+  `core.hooksPath` set with another command, `core.alternateRefsCommand`,
+  `gpg.ssh.defaultKeyCommand` and `sendemail.sendmailCmd`/`smtpServer`; find
+  output run by a shell, `|&` and `parallel` into rm, and `-exec` perl or
+  python rmtree; PowerShell filter stages before `Remove-Item`, `% Delete` and
+  `.Delete()`; `vssadmin resize shadowstorage`, removing `Win32_ShadowCopy`
+  through CIM or WMI, `wbadmin delete` and `bcdedit` turning recovery off;
+  `cryptsetup luksHeaderRestore`, `integritysetup format` and `lvresize`
+  without a `+` size; claude run through `setpriv`, `systemd-run`, `runas` or
+  `machinectl`, or as a `claude-code/cli.js` path; HOME set by `+=`,
+  `printf -v`, `read` or a quoted `set "HOME=..."` before claude; Mongo
+  bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
+  allows `fdisk -lu`, `parted disk.img print`, `find ... -exec echo rm {} +`,
+  a joined folder name with a trailing slash, and `HOME=x` prefixing another
+  command before a later claude.
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
