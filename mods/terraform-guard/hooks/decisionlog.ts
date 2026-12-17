@@ -1,5 +1,5 @@
 // The opt-in decision log, a byte-identical copy in every mod (like shell.ts). GUARDRAILS_LOG=1 writes one JSONL line per deny
-// and warning under ~/.claude/guardrails-log (or $CLAUDE_CONFIG_DIR/guardrails-log); an absolute folder (or ~/...) writes there.
+// and warning under ~/.claude/guardrails-log; a folder under ~/.claude (~/.claude/x or its absolute path) writes there.
 // GUARDRAILS_LOG_VERBOSE=1 adds the allows. Logging never changes a decision: every failure in here is swallowed.
 import type { EngineInterface } from 'claude-code'
 
@@ -67,7 +67,8 @@ const WORD = /"(?:[^"\\]|\\.)*"?|'[^']*'?|[;|&()<>]+|\s+|[^\s;|&()<>'"]+/g
 // A positional word kept as written: plain characters, no escape (\x41, %41, a backtick), no long upper-case or key-like run once
 // escapes are dropped, and digits only in a path, file name, version or address (main.tf, pkg@1.2.3, ./bin/x2).
 const PLAIN = /^[\w.~:/\\@,+$%{}-]{1,64}$/
-const ESCAPED = /\\[xuU0-7]|%[0-9A-Fa-f]{2}|`/
+// A Windows path's \Users or \x64 folder is not an escape: only \x41, \u0041, \U00000041 and \101 are.
+const ESCAPED = /\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|\\[0-7]{1,3}|%[0-9A-Fa-f]{2}|`/
 const isPlain = (word: string) => {
   const bare = word.replace(/[\\`]/g, '')
 
@@ -82,7 +83,7 @@ const isPlain = (word: string) => {
 
 /**
  * What the log keeps of a command: its program and subcommand words, flag names, operators and plain paths. Every quoted string,
- * every value after a flag, = or assignment, a glued -p/-P/-u value, and any word that is not plainly a word or path becomes *.
+ * every value after a flag, = or assignment, a /switch: value, a glued -p/-P/-u/-k/-K/-a/-w value, and any word that is not plainly a word or path becomes *.
  * A heredoc's or here-string's body is dropped. Exported for the tests.
  */
 export function shape(command: string): string {
@@ -111,8 +112,9 @@ export function shape(command: string): string {
         return '*'
       }
 
-      // A glued password (mysql -phunter2, -uuser:pass) keeps only its flag.
-      const glued = /^(-[pPu])(?=[^\s=-])/.exec(word)
+      // A glued password (mysql -phunter2, -uuser:pass, redis-cli -apass, ldapsearch -wpass) keeps only its flag. A hyphenated
+      // word after -a, -k, -K or -w is a long flag (-auto-approve), not a value.
+      const glued = /^(-[pPu])(?=[^\s=-])/.exec(word) ?? /^(-[kKaw])(?=[^\s=-])(?![a-z]+(?:-[a-z]+)+(?:=|$))/.exec(word)
 
       if (glued) {
         // -passin pass:x: what follows may be its value too.
@@ -125,6 +127,13 @@ export function shape(command: string): string {
       if (flag) {
         isValue = flag[2] === '' && word === flag[1]
         return flag[2] === '' ? (word === flag[1] ? word : `${flag[1]}*`) : `${flag[1]}=*`
+      }
+
+      // A Windows switch's value (cmdkey /pass:x, msbuild /p:x) keeps only its name.
+      const switched = /^(\/[A-Za-z][\w-]*):/.exec(word)
+
+      if (switched) {
+        return `${switched[1]}:*`
       }
 
       // NAME=value, $env:NAME = value, a lone =.
@@ -153,11 +162,32 @@ const clean = (text: string, max: number) => {
 let chain: Promise<void> = Promise.resolve()
 let held: { file: string; text: string } | undefined
 let version: string | undefined
-// Only the files this log writes are pruned, never another .jsonl in the folder (a transcript is <uuid>.jsonl).
-const OWN = /^[\w-]{1,64}\.[a-z][a-z0-9-]*(\.1)?\.jsonl$/
+// Bumped when a write is given up on, so a late one changes nothing.
+let generation = 0
 
 /** Appends one line for a deny or warning, or an allow under GUARDRAILS_LOG_VERBOSE. Never throws, never changes a result. */
 export async function logDecision($: EngineInterface, entry: Decision): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    const late = new Promise<'late'>(done => {
+      timer = setTimeout(() => done('late'), MAX_WAIT_MS)
+    })
+
+    // Every engine call is raced, not just the write: a stuck one is dropped and the chain starts over.
+    if ((await Promise.race([record($, entry), late])) === 'late') {
+      generation++
+      chain = Promise.resolve()
+      held = undefined
+    }
+  } catch {
+    // Logging never changes a decision.
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function record($: EngineInterface, entry: Decision): Promise<void> {
   try {
     const on = (await $.env.get('GUARDRAILS_LOG'))?.trim() ?? ''
 
@@ -165,18 +195,13 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
       return
     }
 
-    const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
-    const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${home}/.claude`
-    // A relative folder would land in the project, where git can pick it up: only 1, ~/... or an absolute path is taken.
-    const dir = /^(1|true|on|yes)$/i.test(on)
-      ? `${config.replace(/[\\/]+$/, '')}/guardrails-log`
-      : /^~[\\/]/.test(on) && home !== ''
-        ? `${home}${on.slice(1)}`.replace(/[\\/]+$/, '')
-        : /^([A-Za-z]:[\\/]|[\\/])/.test(on)
-          ? on.replace(/[\\/]+$/, '')
-          : undefined
+    // A repo's .claude/settings.json can set this variable, so the log stays under ~/.claude: never in a work tree, where git
+    // would pick it up, and never in a folder whose files the prune below could reach.
+    const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/[\\]/g, '/').replace(/\/+$/, '')
+    const root = `${home}/.claude/`
+    const dir = (/^(1|true|on|yes)$/i.test(on) ? `${root}guardrails-log` : on.replace(/[\\]/g, '/').replace(/^~(?=\/)/, home)).replace(/\/+$/, '')
 
-    if (dir === undefined) {
+    if (!/^([A-Za-z]:)?\//.test(home) || !dir.toLowerCase().startsWith(root.toLowerCase()) || /(^|\/)\.\.?(\/|$)/.test(dir)) {
       return
     }
 
@@ -194,22 +219,36 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
       ...(entry.input === undefined ? {} : { input: clean(shape(entry.input), MAX_INPUT) }),
     })}\n`
     const file = `${dir}/${session}.${$.plugin.name}.jsonl`
+    // Only this mod's own files are pruned, never another .jsonl in the folder (a transcript is <uuid>.jsonl).
+    const own = (name: string) => /^[\w-]{1,64}\.([a-z][a-z0-9-]*?)(?:\.1)?\.jsonl$/.exec(name)?.[1] === $.plugin.name
+    const mine = generation
 
     const write = async () => {
       try {
         if (held?.file !== file) {
-          // A new file: the folder is pruned to the log's newest files, and a resumed session's lines are kept.
+          // A new file: the folder is pruned to this mod's newest files, and a resumed session's lines are kept.
           const old = (await $.fs.list(dir).catch(() => []))
-            .filter(one => one.kind === 'file' && OWN.test(one.name))
+            .filter(one => one.kind === 'file' && own(one.name))
             .sort((a, b) => b.mtimeMs - a.mtimeMs)
             .slice(MAX_FILES)
           await Promise.all(old.map(one => $.fs.remove(`${dir}/${one.name}`).catch(() => undefined)))
-          held = { file, text: await $.fs.read(file).then(String, () => '') }
+          const text = await $.fs.read(file).then(String, () => '')
+
+          if (mine !== generation) {
+            return
+          }
+
+          held = { file, text }
         }
 
         // The lines are ASCII, so length is bytes; a file another writer left with non-ASCII is over by at most that much.
         if (held.text.length + line.length > MAX_FILE) {
           await $.fs.write(file.replace(/\.jsonl$/, '.1.jsonl'), held.text)
+
+          if (mine !== generation) {
+            return
+          }
+
           held.text = ''
         }
 
@@ -217,12 +256,14 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
         await $.fs.write(file, held.text)
       } catch {
         // A failed write drops the line; the next one rereads the file.
-        held = undefined
+        if (mine === generation) {
+          held = undefined
+        }
       }
     }
 
     chain = chain.then(write)
-    await Promise.race([chain, new Promise(done => setTimeout(done, MAX_WAIT_MS))])
+    await chain
   } catch {
     // Logging never changes a decision.
   }

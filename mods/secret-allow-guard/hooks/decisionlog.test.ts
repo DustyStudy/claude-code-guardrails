@@ -61,7 +61,7 @@ test('with GUARDRAILS_LOG unset nothing is written', async ($, on) => {
 })
 
 test('each warning writes a line with its rule, and never the secret', async ($, on) => {
-  const disk = await start($, on, { GUARDRAILS_LOG: '/logs' }, 0)
+  const disk = await start($, on, { GUARDRAILS_LOG: '1' }, 0)
   const text = [...disk.files].filter(([path]) => path.endsWith('.jsonl')).map(([, one]) => one).join('\n')
 
   expect(lines(disk).map(line => [line.mod, line.version, line.tool, line.decision, line.rule])).toEqual([
@@ -83,7 +83,7 @@ test('the toast with logging off', async ($, on) => {
 })
 
 test('the toast is the same with logging on', async ($, on) => {
-  const logged = await start($, on, { GUARDRAILS_LOG: '/logs' }, 1)
+  const logged = await start($, on, { GUARDRAILS_LOG: '1' }, 1)
 
   expect(logged.toasts.length).toBe(1)
   expect(logged.toasts[0]).toMatch(TOAST)
@@ -91,7 +91,7 @@ test('the toast is the same with logging on', async ($, on) => {
 })
 
 test('the toast is the same when the log cannot be written', async ($, on) => {
-  const failed = await start($, on, { GUARDRAILS_LOG: '/logs', GUARDRAILS_LOG_VERBOSE: '1' }, 1, true)
+  const failed = await start($, on, { GUARDRAILS_LOG: '1', GUARDRAILS_LOG_VERBOSE: '1' }, 1, true)
 
   expect(failed.toasts.length).toBe(1)
   expect(failed.toasts[0]).toMatch(TOAST)

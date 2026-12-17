@@ -279,7 +279,7 @@ Some mods read a setting from the same `env` block. Each is optional.
 | Variable | Mod | Value |
 |---|---|---|
 | `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
-| `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or an absolute folder (`~/...` too). |
+| `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or a folder under `~/.claude/`. |
 | `GUARDRAILS_LOG_VERBOSE` | all | `1` also logs every call a guard let through. |
 
 ### Decision log
@@ -292,13 +292,14 @@ false deny can be read back instead of reproduced:
 {"ts":"2026-12-16T18:04:11.512Z","session_id":"5f0c...","mod":"terraform-guard","version":"0.9.0","rule":"auto-approve","tool":"Bash","decision":"deny","reason":"-auto-approve is not allowed on destroy. Run `terraform plan -out=tfplan`, review it, then `terraform apply tfplan`.","input":"terraform -chdir=* destroy -auto-approve"}
 ```
 
-- **Where:** `GUARDRAILS_LOG=1` writes under `~/.claude/guardrails-log/`
-  (`$CLAUDE_CONFIG_DIR/guardrails-log/` when that is set). An absolute
-  folder, or one under `~/`, writes there; a relative value writes nothing,
-  so the log never lands in a repo. `0`, `false` or `off` turn it off.
+- **Where:** `GUARDRAILS_LOG=1` writes under `~/.claude/guardrails-log/`.
+  A folder under `~/.claude/` (`~/.claude/audit`, or its absolute path)
+  writes there; any other value writes nothing. A repo's own
+  `.claude/settings.json` can set the variable, so the log never lands in a
+  work tree. `0`, `false` or `off` turn it off.
 - **Files:** one per session and mod, `<session_id>.<mod>.jsonl`. At 256 KB
-  a file moves to `.1.jsonl` (replacing the last one); the folder keeps its
-  200 newest `.jsonl` files. A line holds about 2 KB at most.
+  a file moves to `.1.jsonl` (replacing the last one); each mod keeps its
+  200 newest files and never removes another file in the folder. A line holds about 2 KB at most.
 - **Fields:** `rule` is a stable id for the deny path, unique within the mod
   (`guard-failed` when a guard threw); `decision` is `deny`, `warn` or
   `allow` (allows only with `GUARDRAILS_LOG_VERBOSE=1`); `reason` is the text
@@ -307,8 +308,8 @@ false deny can be read back instead of reproduced:
   secret are never logged.
 - **Redaction:** `input` keeps only a command's shape: program and
   subcommand words, flag names, operators and plain paths. Every quoted
-  string, every value after a flag, `=` or assignment, a glued `-p`/`-P`/`-u`
-  value, a private key block, a heredoc's or here-string's body, and any word
+  string, every value after a flag, `=`, assignment or Windows switch
+  (`/pass:*`), a glued `-p`/`-P`/`-u`/`-k`/`-K`/`-a`/`-w` value, a private key block, a heredoc's or here-string's body, and any word
   that is not plainly a word or path (digits outside a path or version, an
   escape such as `\x41` or `%41`, a long upper-case or key-like run, a known
   token shape) becomes `*`. So `docker login -u bob -p hunter2 reg.io` logs
@@ -316,8 +317,9 @@ false deny can be read back instead of reproduced:
   token shapes and long random runs in it are masked. Only the first 4096
   characters are read, then `input` is cut to 300 and `reason` to 500.
 - **Never changes a decision:** a failed write, read or missing session id is
-  swallowed and the call is judged the same as with the log off; the tests
-  check both.
+  swallowed and the call is judged the same as with the log off; a log call
+  that has not finished in 2 s is dropped, and the next one does not wait on
+  it. The tests check each.
 - **Reading it:**
 
   ```sh
