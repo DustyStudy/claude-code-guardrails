@@ -17,3 +17,11 @@
 9d571735695239f0f2f978126e037717d4826a66:mods/tf-lint/hooks/audit-dec11.test.ts:gitlab-runner-authentication-token:405
 # A fake Bearer value in done-check's copy of the decision-log test (2ee2bb3); later built in parts so no scanner matches.
 2ee2bb33982e31c50ba83d391c3abd1f4261f28a:mods/done-check/hooks/decisionlog.test.ts:curl-auth-header:209
+# Sibling PRs' fixtures, seen here because the scan fetches every branch: AWS's documentation sample keys split in two strings
+# (prompt-secret-guard, commit-secret-guard) and decision-log test placeholders (egress-guard).
+b36f6adac577ed2b9d5b6249427e29ed99cddc54:mods/prompt-secret-guard/hooks/secrets.ts:generic-api-key:6
+ef7b5c095f741c7bf6663ea251c494c234ea81e9:mods/prompt-secret-guard/hooks/register.ts:generic-api-key:10
+88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:175
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:176
+76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-user:175
