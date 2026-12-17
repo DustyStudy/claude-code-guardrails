@@ -65,6 +65,11 @@
   bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
   allows `fdisk -lu`, `parted disk.img print` and a joined folder name with a
   trailing slash.
+- secret-read-guard 0.17.0, commit-secret-guard 0.9.0: read the built-in
+  browser's `preview_start` (and the cloud-linked `mcp__remote-devices__` one), which runs the command its `.claude/launch.json`
+  configuration names (through the shared parser's `launchCommandOf`): a
+  launch that reads a credential file or commits a secret is denied, a
+  configuration that cannot be read is denied, a url alone runs.
 - egress-guard 0.8.0, config-guard 0.8.0, done-check 0.6.0: the browser
   pane's `preview_start` is read as the shell line its `.claude/launch.json`
   configuration runs (`launchCommandOf`): egress-guard taints on a download

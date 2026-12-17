@@ -597,3 +597,31 @@ test('secretsIn names formats, and passes fakes', () => {
   expect(secretsIn(`AKIA${'X'.repeat(16)} ghp_${'a1'.repeat(18)}`)).toEqual([])
   expect(secretsIn(PEM)).toEqual(['a private key'])
 })
+
+// The built-in browser's preview_start runs the command its .claude/launch.json configuration names.
+const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
+const launching = (repo: Record<string, Repo>, configuration: Record<string, unknown>): Record<string, Repo> => ({
+  '/repo': { ...repo['/repo'], ignored: { '.claude/launch.json': JSON.stringify({ version: '0.0.1', configurations: [{ name: 'dev', ...configuration }] }) } },
+})
+const PREVIEW_CASES: readonly (readonly [Record<string, unknown>, Record<string, Repo>, RegExp | undefined])[] = [
+  [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'git', runtimeArgs: ['commit', '-m', 'x'] }), /an AWS access key id/],
+  [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'sh', runtimeArgs: ['-c', 'git commit -m x'] }), /an AWS access key id/],
+  [{ name: 'missing' }, launching(clean, { runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }), /./],
+  [{ name: 'dev' }, launching(clean, { runtimeExecutable: 'git', runtimeArgs: ['commit', '-m', 'x'], env: { GIT_INDEX_FILE: '/tmp/other-index' } }), /GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE/],
+  [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }), undefined],
+  [{ url: 'http://localhost:3000' }, staged(AWS), undefined],
+]
+
+for (const PREVIEW of PREVIEWS) for (const [extra, repos, denial] of PREVIEW_CASES) {
+  test(`${PREVIEW} ${denial === undefined ? 'runs' : 'is denied'}: ${JSON.stringify(extra)}`, async ($, on) => {
+    const { deny, hasRun } = await run($, on, PREVIEW, '', { repos, calls: [] }, extra)
+
+    if (denial === undefined) {
+      expect(deny).toBeUndefined()
+      expect(hasRun).toBe(true)
+    } else {
+      expect(deny ?? '').toMatch(denial)
+      expect(hasRun).toBe(false)
+    }
+  })
+}

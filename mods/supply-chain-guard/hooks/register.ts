@@ -1378,7 +1378,7 @@ const CD = /^(cd|pushd|chdir|set-location|sl)$/i
 const globTest = (glob: string) =>
   /[[\\]/.test(glob) || (glob.match(/[*?]/g) ?? []).length > 1
     ? /^/
-    : new RegExp(`^${glob.toLowerCase().replace(/[.+^${}()|\]]/g, '\\$&').replace(/[*?]/, '.*')}$`)
+    : new RegExp(`^${glob.toLowerCase().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/[*?]/g, '.*')}$`)
 const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
