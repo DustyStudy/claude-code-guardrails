@@ -1,6 +1,6 @@
 {
   "name": "destructive-guard",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Denies irreversible commands: force pushes to main, git reset --hard, rm -rf of a root, home or parent folder, disk formatting, DROP and unbounded DELETE in a database client, and Claude Code with permissions off",
   "author": {
     "name": "Dustin Arrington",
