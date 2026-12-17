@@ -109,8 +109,12 @@ const SHELL_DENIED = [
   // Pass 2: other stores' and platforms' CLIs that print a stored secret.
   'chamber read prod db_password',
   'chamber -r 3 export prod',
-  'teller show',
   'teller export env',
+  // Codex review.
+  'teller sh',
+  'lpass export',
+  'railway vars list --kv',
+  'railway var',
   'gopass show web/github',
   'gopass web/github',
   'passage show email',
@@ -180,6 +184,8 @@ const SHELL_ALLOWED = [
   'chamber list prod',
   'chamber write prod key -',
   'teller scan',
+  'teller show',
+  'lpass show -c --password github',
   'gopass ls',
   'gopass sync',
   'gopass show -c web/github',

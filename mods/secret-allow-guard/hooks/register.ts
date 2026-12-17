@@ -89,11 +89,11 @@ const SECRET = [
   // shortcut: a prefix-less key after a short flag (flyctl -t, args ["-k", key]) or in a URL path is not read; add per-tool flags if one is seen in use.
   // --auth <key> (netlify, and others), PowerShell's -Auth, httpie's --auth user:key: a value with a digit, so --auth basic or
   // --auth oauth2-device is a mode.
-  /(?<![\w-])--?auth(?:[=:]|\s+)["']?(?![$*(-])(?:[^\s"':]{1,100}:)?(?!(?:oauth|sigv)\d?(?:-[a-z\d]+)*(?:[\s"')]|$))(?=[^\s"')]{0,200}\d)[^\s"'):]{12,}/i,
+  /(?<![\w-])--?auth(?:[=:]|\s+)["']?(?![$*(-])(?:[^\s"':]{1,100}:(?![$*])[^\s"'):]{8,}|(?!(?:oauth|sigv)\d?(?:-[a-z\d]+)*(?:[\s"')]|$))(?=[^\s"')]{0,200}\d)[^\s"'):]{12,})/i,
   // A helper that prints a literal (apiKeyHelper: echo <key>) holds the key in settings.
   // A format (printf %s), echo's flags, -InputObject and a closing exit 0 may come with it; a URL, a path or hyphened words
   // (build-finished-v2) are text.
-  /^\s*(?:echo|printf|write-output|write-host)\s+(?:-[neE]{1,3}\s+|-InputObject\s+|["']?%s(?:\\n)?["']?\s+)?["']?(?![$%-])(?![^\s"']{0,400}[:/])(?![a-z]+(?:-[a-z\d]+)+["']?\s*(?:$|;|&))(?=[^\s"']{0,200}\d)[^\s"']{12,}["']?\s*(?:(?:;|&&)\s*exit\s+0\s*)?$/i,
+  /^\s*(?:echo|printf|write-output|write-host)\s+(?:-[neE]{1,3}\s+|-InputObject\s+|["']?%s(?:\\n)?["']?\s+)?["']?(?![$%-])(?![^\s"']{0,400}[:/])(?![a-z]+(?:-[a-z\d]+)+["']?\s*(?:$|;|&))(?=[^\s"']{0,200}\d)[^\s"']{12,}["']?\s*(?:(?:;|&&)\s*exit\s+0\s*|\|[^\n]{0,200})?$/i,
   /--password[= ]["']?(?!\$(?!['"]))[^\s"'):-]/i,
   // --token x, --api-key=x, the value after a space, = or (PowerShell) :; --with-token and --token-file name no value. One
   // dash is PowerShell's -Password x; the dash must start a word (not get-token), and an unquoted all-letter value is prose

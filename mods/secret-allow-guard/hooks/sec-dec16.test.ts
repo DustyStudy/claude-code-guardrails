@@ -121,6 +121,9 @@ const CASES: readonly (readonly [string, string])[] = [
   ['curl --proxy-user', `Bash(curl --proxy-user me:${KEY} https://x)`],
   ['pwsh -Auth', `PowerShell(Connect-X -Auth ${KEY})`],
   ['httpie --auth user:key', `Bash(http --auth me:${KEY} https://x)`],
+  // Codex review.
+  ['httpie --auth letters only', `Bash(http --auth me:${R('AbCd', 4)} https://x)`],
+  ['helper echo | cat', JSON.stringify({ apiKeyHelper: `echo ${KEY} | cat` })],
 ]
 const ALLOW: readonly (readonly [string, string])[] = [
   ['gac path', ENV('GOOGLE_APPLICATION_CREDENTIALS', '/home/me/sa-key2.json')],

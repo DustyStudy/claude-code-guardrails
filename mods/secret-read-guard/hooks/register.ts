@@ -1468,12 +1468,13 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   // Python's keyring and libsecret's secret-tool, Netlify's and Railway's variables, a registry token from npm's config,
   // glab's token and Firebase's functions config.
   [bin('chamber'), args => says(args, / (read|export) /)],
-  [bin('teller'), args => says(args, / (show|export|env|yaml|json) /)],
-  [bin('lpass'), args => says(args, / show /)],
+  // teller show masks each value; sh prints them as shell assignments. lpass show -c copies to the clipboard.
+  [bin('teller'), args => says(args, / (sh|export|env|yaml|json) /)],
+  [bin('lpass'), args => says(args, / export /) || (says(args, / show /) && !args.some(arg => /^(-c|--clip)$/.test(arg)))],
   [bin('keyring'), args => says(args, / get /)],
   [bin('secret-tool'), args => says(args, / lookup /)],
   [bin('netlify|ntl'), args => says(args, / env:(get|list) /)],
-  [bin('railway'), args => says(args, / variables? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
+  [bin('railway'), args => says(args, / var(iable)?s? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
   [bin('npm|pnpm|yarn'), args => says(args, / config get /) && args.some(arg => /_auth|token|password/i.test(arg))],
   [bin('glab'), args => (says(args, / auth status /) && args.some(arg => /^(-t|--show-token)$/.test(arg))) || says(args, / config get token /)],
   [bin('firebase'), args => says(args, / functions:config:get /)],

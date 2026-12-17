@@ -9,9 +9,9 @@
   header named for a PAT, credentials, auth or a cookie, and a helper command
   that only echoes a literal key.
 - secret-read-guard 0.11.0: Dec 16 review, pass 2. Denies more CLIs that
-  print a stored secret: `chamber read`, `teller show`, `gopass show`,
-  `passage`, `lpass show`, `keyring get`, `secret-tool lookup`,
-  `netlify env:get`, `railway variables`, `npm config get` of a token,
+  print a stored secret: `chamber read`, `teller sh`, `gopass show`,
+  `passage`, `lpass show` and `export`, `keyring get`, `secret-tool lookup`,
+  `netlify env:get`, `railway variables` (`vars`), `npm config get` of a token,
   `glab auth status -t` and `firebase functions:config:get`.
 - secret-read-guard 0.10.0: Dec 16 review. Denies a recursive search or
   copy of a folder under the home folder that holds a credential file at any
