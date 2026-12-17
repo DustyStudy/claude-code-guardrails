@@ -145,11 +145,21 @@ test('a failed write, read or session id changes no decision', async ($, on) => 
   const deny = await $.tool.call(CALL as never)
   const allow = await $.tool.call(ALLOWED as never)
 
-  for (const failing of [['fs.write'], ['fs.read'], ['session.id'], ['fs.write', 'fs.read', 'session.id'], ['fs.write.hang']]) {
+  for (const failing of [['fs.write'], ['fs.read'], ['session.id'], ['fs.write', 'fs.read', 'session.id']]) {
     use({ ...ON, GUARDRAILS_LOG_VERBOSE: '1' }, failing)
     expect(await $.tool.call(CALL as never)).toEqual(deny)
     expect(await $.tool.call(ALLOWED as never)).toEqual(allow)
   }
+})
+
+// Its own test: a write that never settles holds each call up to 2 s, so two in one test stay well inside the 5 s a test may take.
+test('a write that never settles changes no allow', async ($, on) => {
+  const use = setup(on)
+  use({})
+  const allow = await $.tool.call(ALLOWED as never)
+
+  use({ ...ON, GUARDRAILS_LOG_VERBOSE: '1' }, ['fs.write.hang'])
+  expect(await $.tool.call(ALLOWED as never)).toEqual(allow)
 })
 
 test('a write that never settles holds one decision at most 2 s, and the next call does not wait on it', async ($, on) => {

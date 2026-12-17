@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- supply-chain-guard 0.13.0: also denies `go env -w` of proxy, checksum and
+- supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];
   downloads run after `gh release download`, `aria2c`, `bitsadmin`, a git
@@ -21,7 +21,7 @@
   source in `pyproject.toml`, any dotnet `--source` off nuget.org, `composer
   config repositories` with a value, `gem update --system x.y.z` with more
   gems, and an index variable written to the registry's Environment key.
-- destructive-guard 0.6.0: also denies `bypassPermissions` spelled with a
+- destructive-guard 0.7.0: also denies `bypassPermissions` spelled with a
   JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
   last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
   or `*` push refspec, `git remote add --mirror`), git config keys that run a
@@ -65,6 +65,15 @@
   bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
   allows `fdisk -lu`, `parted disk.img print` and a joined folder name with a
   trailing slash.
+- shared parser (aws-guard 0.18.0, commit-secret-guard 0.8.0, config-guard 0.7.0,
+  destructive-guard 0.6.0, egress-guard 0.7.0, done-check 0.5.0, secret-read-guard
+  0.16.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a
+  cmd `for` loop's body is read once per item of a plain list, and its variable
+  pasted into the program word is read as filled in (`cmd /c "for %i in (x) do
+  %iy ..."`, `%~i`, `%%i`, any character as the variable, `for /f`, carets and
+  `,;=` as separators); `Start-Process` reads its program and (`-FilePath:x` too)
+  `-ArgumentList` items, by name or by place, as one command line
+  (`Start-Process pwsh -ArgumentList '-c','...'`).
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
