@@ -2,8 +2,15 @@
 
 ## Unreleased
 
-- aws-guard 0.11.0, destructive-guard 0.1.0, secret-allow-guard 0.9.0,
-  secret-read-guard 0.9.0, supply-chain-guard 0.8.0, terraform-guard 0.9.0,
+- prompt-secret-guard 0.1.0 (new mod): drops a submitted prompt that holds an
+  AWS secret access key, a private key or a GitHub, GitLab, npm, Slack,
+  Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token
+  before the model sees it, naming the kind and its line and column, never
+  the value. Its formats come from tf-lint, kept in a shared
+  `hooks/secrets.ts` that `npm test` checks is identical in every mod that
+  carries it.
+- aws-guard 0.11.0, destructive-guard 0.1.0, prompt-secret-guard 0.1.0,
+  secret-allow-guard 0.9.0, secret-read-guard 0.9.0, supply-chain-guard 0.8.0, terraform-guard 0.9.0,
   tf-lint 0.13.0: an opt-in
   decision log. `GUARDRAILS_LOG=1` (or a folder under `~/.claude`) appends one JSONL
   line per deny and warning, with the session, mod, version, a stable rule
