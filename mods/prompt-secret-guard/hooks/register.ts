@@ -18,10 +18,13 @@ const BARE_SECRET =
 const PATH_LIKE = /^\/|\/$|\/\/|(?:\/[^/]*){3}/
 // A PEM, OpenSSH or SSH2 header counts only with key text after it: header fields (Proc-Type, Comment) and line breaks, real
 // or escaped in a JSON string, may come between. A header alone is a question about the format, not a key.
-const KEY_BODY = /^-{4,5} ?BEGIN[^\n]*?-{4,5}(?:\s|\\[nr])*(?:[A-Za-z-]+: [^\n\\]*(?:\s|\\[nr])+)*[A-Za-z0-9+/]{20,}/
+// Each field ends at a line break, so a field's value and the space after it cannot overlap (no exponential backtracking),
+// and only the 4 KB after the header is read.
+const KEY_BODY = /^-{4,5} ?BEGIN[^\n]*?-{4,5}(?:\s|\\[nr])*(?:[A-Za-z-]+: [^\n\\]*(?:\n|\\[nr])(?:\s|\\[nr])*)*[A-Za-z0-9+/]{20}/
+const hasKeyBody = (text: string, index: number) => KEY_BODY.test(text.slice(index, index + 4096))
 
 const findSecrets = (text: string) => {
-  const found = secretsAt(text).filter(one => one.name !== 'a private key' || text[one.index] !== '-' || KEY_BODY.test(text.slice(one.index)))
+  const found = secretsAt(text).filter(one => one.name !== 'a private key' || text[one.index] !== '-' || hasKeyBody(text, one.index))
 
   if (!found.some(one => one.name === KEY_ID) || found.some(one => one.name === SECRET_KEY)) {
     return found
