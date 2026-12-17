@@ -35,6 +35,51 @@
   files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
   downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
   and a bare install or `uv sync` from another registry.
+- shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
+  done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
+  0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:
+  a group, subshell or compound piped or written to a shell (`{ echo ...; } 2>&1 |
+  bash`, `for ...; done | sh`, `( ... ) > >(bash)`), a here-string or pipe
+  handed to `make -f -` (any spelling, recipe prefixes and `$(shell ...)` too)
+  and `hash -p PATH NAME` are read; new exports
+  `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
+  `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
+  path by the folder it runs in.
+- aws-guard 0.14.0: denies a request signed by hand (`curl --aws-sigv4`,
+  `awscurl`) unless it is plainly a read; reads the call after
+  `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line
+  set in the same command; and denies deleting EKS clusters, ECR
+  repositories and images, Glacier vaults, Lightsail instances, disks and
+  buckets, S3 Tables and S3 Vectors buckets, Cognito user pools and SSM
+  parameters, and removing a WAF web ACL, a Network Firewall or Shield
+  protection.
+- terraform-guard 0.12.0: denies an apply in the same command as the plan it
+  applies (`terraform plan -out=p && terraform apply p`), `state
+  replace-provider -auto-approve`, and an MCP tool confirming a run's apply
+  (`action_run` with `action: apply`).
+- tf-lint 0.15.0: reads a port, partition, region or setting named by a local
+  or a variable's default in the same file (`from_port = local.ssh`,
+  `arn:${local.part}:`, `region = var.region`), and finds a public access
+  block with a setting left out.
+- egress-guard 0.3.0: after taint also denies a `gh issue`/`pr` write aimed
+  at another repository by its URL (`gh issue comment
+  https://github.com/x/y/issues/1`), `gh project` writes, a push that
+  recurses into submodules and `git config push.*`/`submodule.*`, and the
+  desktop app's `clear_session`, and a push with an abbreviated
+  `--recurse`/`--receive`/`--exec`; a `--body` or `--title` URL is no longer
+  read as where a gh write goes; `git remote update`, `npm view`/`info`/
+  `search` (an option before the verb too) and a `Read`, `Grep` or shell read
+  of another session's transcript (`~/.claude/projects`) now taint.
+- config-guard 0.3.0: also denies a drive mapped above a guarded folder
+  (`subst`, `net use`, `New-PSDrive`, `mount`), a write to the `.git` of
+  the checkout a mod folder sits in (and, for a mod folder in a worktree, the
+  repository it shares), git in another worktree of that repository that
+  changes what they share (config, remotes, `update-ref`, `worktree
+  remove`) while commits and branches there still run, a `.git` file that
+  names the live `.git`, an agent, skill or command that turns permission
+  checks off or carries its own `hooks:` (YAML escapes decoded), a shell
+  command that writes into `.claude/agents`, `skills` or `commands`, and
+  `claude --safe-mode`.
 - shared parser (aws-guard 0.13.0, commit-secret-guard 0.3.0, done-check 0.2.0,
   config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.11.0,
   supply-chain-guard 0.10.0, terraform-guard 0.11.0), Dec 16 audit: a command
