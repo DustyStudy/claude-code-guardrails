@@ -1,6 +1,8 @@
 import type { EngineInterface, On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
+import { redact } from './decisionlog'
+
 // Built at run time, so no fixture reads as a real key to a scanner.
 const GITHUB = `${'ghp'}_${'a1'.repeat(18)}`
 const LOCAL = '/repo/.claude/settings.local.json'
@@ -96,4 +98,13 @@ test('the toast is the same when the log cannot be written', async ($, on) => {
   expect(failed.toasts.length).toBe(1)
   expect(failed.toasts[0]).toMatch(TOAST)
   expect(lines(failed)).toEqual([])
+})
+
+test('a reason that quotes a denied endpoint or flag keeps no query value and no secret-named setting', () => {
+  // A reason that quotes a denied endpoint or flag keeps no query value and no secret-named setting.
+  expect(redact(`gh api --method POST https://other.example/upload?${'tok'}en=hunter2&n=1 denied`)).toBe(
+    'gh api --method POST https://other.example/upload?token=[redacted]&n=[redacted] denied',
+  )
+  expect(redact(`mysql --pass${'word'}=hunter2 -h db`)).toBe('mysql --password=[redacted] -h db')
+  expect(redact('-auto-approve is not allowed on destroy, see main.tf')).toBe('-auto-approve is not allowed on destroy, see main.tf')
 })

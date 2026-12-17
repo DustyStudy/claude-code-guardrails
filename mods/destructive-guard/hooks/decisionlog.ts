@@ -56,10 +56,12 @@ const RANDOM =
 // A heredoc's or here-string's body, to the end of the text: only the line that opens it stays.
 const BODY = /((?:<<-?~?[ \t]*['"]?[\w.-]+['"]?|@['"])[^\n]*)\n[\s\S]*$/
 const R = '[redacted]'
+// A URL query's values and any value set by a secret-sounding name: a reason may quote the endpoint or flag a guard denied.
+const PAIR = /([?&][^\s=&#?]{1,64}=|\b[\w.-]{0,64}?(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|auth|sig(?:nature)?|credential)[\w.-]{0,64}=)[^\s&#'"`]+/gi
 
 /** Text the guard wrote (a reason) with every secret-shaped value masked. Exported for the tests. */
 export function redact(text: string): string {
-  return text.slice(0, MAX_READ).replace(TOKENS, R).replace(RANDOM, R)
+  return text.slice(0, MAX_READ).replace(TOKENS, R).replace(PAIR, `$1${R}`).replace(RANDOM, R)
 }
 
 // The words of a command: a quoted string whole, a run of operators, blanks, or a plain word.

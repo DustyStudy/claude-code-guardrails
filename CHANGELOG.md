@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.13.0 (2026-12-17)
+
+Six new mods (destructive-guard, prompt-secret-guard, done-check,
+commit-secret-guard, egress-guard, config-guard), an opt-in decision log in
+every mod (`GUARDRAILS_LOG`), and the Dec 16 security review: five lanes, up
+to five passes each, every fix with a must-deny test. Versions at this
+release: aws-guard 0.20.1, commit-secret-guard 0.10.1, config-guard 0.12.0,
+destructive-guard 0.9.1, done-check 0.10.1, egress-guard 0.11.1,
+prompt-secret-guard 0.3.1, secret-allow-guard 0.11.1, secret-read-guard
+0.18.1, supply-chain-guard 0.16.1, terraform-guard 0.17.1, tf-lint 0.17.1.
+Entries are newest first; a mod's version in an entry is the one that change
+shipped in.
+
+- decision log (aws-guard 0.20.1, commit-secret-guard 0.10.1,
+  destructive-guard 0.9.1, done-check 0.10.1, egress-guard 0.11.1,
+  prompt-secret-guard 0.3.1, secret-allow-guard 0.11.1, secret-read-guard
+  0.18.1, supply-chain-guard 0.16.1, terraform-guard 0.17.1, tf-lint 0.17.1),
+  release review: a logged `reason` also masks every URL query value and any
+  value set by a secret-sounding name (`token=`, `--password=`, `api_key=`),
+  so a reason quoting a denied endpoint (`gh api ... ?token=...`) no longer
+  writes it to the log.
+- repo: RELEASE_CHECKLIST.md, README and this changelog updated for v0.13.0.
 - supply-chain-guard 0.16.0, Dec 16 audit pass 5: also denies fetch-and-eval through node's
   http/https, undici and node-fetch, Python's `__import__`, `import_module` and
   `http.client`, and `perl -M` fetch modules; PowerShell `-EncodedCommand`,
