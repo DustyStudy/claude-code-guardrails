@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.18.0, commit-secret-guard 0.8.0, config-guard 0.7.0,
+  destructive-guard 0.6.0, egress-guard 0.7.0, done-check 0.5.0, secret-read-guard
+  0.16.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a
+  cmd `for` loop's body is read once per item of a plain list, and its variable
+  pasted into the program word is read as filled in (`cmd /c "for %i in (x) do
+  %iy ..."`, `%~i`, `%%i`, any character as the variable, `for /f`, carets and
+  `,;=` as separators); `Start-Process` reads its program and (`-FilePath:x` too)
+  `-ArgumentList` items, by name or by place, as one command line
+  (`Start-Process pwsh -ArgumentList '-c','...'`).
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
