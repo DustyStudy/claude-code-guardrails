@@ -274,6 +274,7 @@ const PREVIEW_DENIED: readonly (readonly [Record<string, unknown>, string | unde
   [{ name: 'dev' }, launch({ runtimeExecutable: 'cat', runtimeArgs: ['credentials'], cwd: '~/.aws' })],
   [{ name: 'dev' }, undefined],
   [{ name: 'dev' }, 'not json'],
+  [{ name: 'other' }, launch({ runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] })],
 ]
 for (const [input, text] of PREVIEW_DENIED) {
   test(`denies preview_start ${JSON.stringify(input)} with ${text ?? 'no launch.json'}`, async ($, on) => {

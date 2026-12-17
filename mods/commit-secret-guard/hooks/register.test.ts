@@ -607,6 +607,7 @@ const PREVIEW_CASES: readonly (readonly [Record<string, unknown>, Record<string,
   [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'git', runtimeArgs: ['commit', '-m', 'x'] }), /an AWS access key id/],
   [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'sh', runtimeArgs: ['-c', 'git commit -m x'] }), /an AWS access key id/],
   [{ name: 'missing' }, launching(clean, { runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }), /./],
+  [{ name: 'dev' }, launching(clean, { runtimeExecutable: 'git', runtimeArgs: ['commit', '-m', 'x'], env: { GIT_INDEX_FILE: '/tmp/other-index' } }), /GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE/],
   [{ name: 'dev' }, launching(staged(AWS), { runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }), undefined],
   [{ url: 'http://localhost:3000' }, staged(AWS), undefined],
 ]
