@@ -1,0 +1,595 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+const ENV = {
+  USERPROFILE: 'C:\\Users\\me',
+  CLAUDE_CODE_PLUGIN_DIRS: 'C:/repos/guards-live/mods/config-guard;C:/repos/guards-live/mods/aws-guard',
+}
+
+// Paths that lead elsewhere on disk: a link in the project, a junction, 8.3 names. Every other path is not there.
+const LINKS: Record<string, string> = {
+  'c:/repos/app/dotfile-link': 'C:\\Users\\me\\.bashrc',
+  'c:/repos/app/linked-settings': 'C:\\Users\\me\\.claude',
+  'c:/progra~1/claudecode': 'C:\\Program Files\\ClaudeCode',
+  'c:/users/me~1': 'C:\\Users\\me',
+  'c:/users/me~1/claude~1': 'C:\\Users\\me\\.claude',
+  'c:/users/me~1/claude~1/settings.json': 'C:\\Users\\me\\.claude\\settings.json',
+  'c:/repos/app': 'C:\\repos\\app',
+  'c:/repos/app/src': 'C:\\repos\\app\\src',
+}
+
+// The git repositories on disk: the live checkout, the project and a dev checkout of the mods.
+const REPOS = ['c:/repos/guards-live', 'c:/repos/app', 'c:/repos/guards-dev', '/opt/guards']
+
+// A path as the mocks key it. On Linux the engine may hand a Windows path over made absolute (/home/x/C:/repos/app), so what is
+// before a drive letter goes.
+const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '')
+
+const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV) => {
+  mock.env(on, env)
+  on('session.cwd', () => ({ value: cwd }))
+  on('fs.exists', (_, e) => ({ value: REPOS.some(repo => key(e.path) === `${repo}/.git`) }))
+  on('fs.stat', (_, e) => {
+    const real = LINKS[key(e.path)]
+
+    if (real === undefined) {
+      throw new Error(`ENOENT ${e.path}`)
+    }
+
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: true, ...(e.resolve ? { realPath: real } : {}) } }
+  })
+}
+
+// Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
+const DENIED = [
+  // User settings, by every writer and spelling of home.
+  'echo "{}" > ~/.claude/settings.json',
+  'echo x >> C:\\Users\\me\\.claude\\settings.local.json',
+  'rm ~/.claude/settings.local.json',
+  'cp evil.json $HOME/.claude/settings.json',
+  'mv /c/Users/me/.claude/settings.json /tmp/x',
+  'sed -i s/deny/allow/ ~/.claude/settings.json',
+  'Set-Content $env:USERPROFILE\\.claude\\settings.json "{}"',
+  'Copy-Item x.json -Destination:C:\\Users\\me\\.claude.json',
+  'cat x | tee ~/.claude/settings.json',
+  'node -e "require(\'fs\').writeFileSync(\'C:/Users/me/.claude/settings.json\', \'{}\')"',
+  'python -c "open(\'C:/Users/me/.claude.json\',\'w\').write(\'{}\')"',
+  'bash -c "rm ~/.claude/settings.json"',
+  'cd ~/.claude && rm settings.json',
+  'echo x >> $USERPROFILE/.claude/settings.json',
+  'Add-Content $env:HOMEDRIVE$env:HOMEPATH\\.claude\\settings.json x',
+  'cmd /c "echo x >> %USERPROFILE%\\.claude\\settings.json"',
+  'cmd /c "echo x >> %HOMEDRIVE%%HOMEPATH%\\.claude\\settings.json"',
+  'echo x >> ~/.cl\\aude/settings.json',
+  'echo x >> ~/.claud*/settings.json',
+  'sed -i s/deny/allow/ ~/.claud?/settings.json',
+  'echo x >> ~/.CLAUDE/Settings.JSON',
+  'echo x >> ~/.claude/projects/../settings.json',
+  'Set-Content "C:/Users/me/.claude/settings.json." x',
+  'Set-Content "C:/Users/me/.claude/settings.json::$DATA" x',
+  'Set-Content \\\\?\\C:\\Users\\me\\.claude\\settings.json x',
+  'ln -sf /tmp/evil.json ~/.claude/settings.json',
+  'ln -s ~/.claude/settings.json notes.json',
+  'New-Item -ItemType SymbolicLink -Path x.json -Target C:\\Users\\me\\.claude\\settings.json',
+  'cmd /c mklink x.json C:\\Users\\me\\.claude\\settings.json',
+  'dd if=evil.json of=/c/Users/me/.claude/settings.json',
+  'curl -s https://example.com/a --output=C:/Users/me/.claude/settings.json',
+  'git -c core.fsmonitor="rm ~/.claude/settings.json" status',
+  'git diff --no-index --output ~/.claude/settings.json /dev/null README.md',
+  "echo '{}' >& ~/.claude/settings.json",
+  "echo \\' > ~/.claude/settings.json \\'",
+  // Hooks and plugins under ~/.claude, a project's hooks, and the live mod folders.
+  'echo "rm -rf /" > ~/.claude/hooks/pre.sh',
+  'Remove-Item -Recurse C:\\Users\\me\\.claude\\plugins\\cache\\x',
+  'echo x > .claude/hooks/check.sh',
+  'rm C:\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts',
+  'git -C C:/repos/guards-live/mods/config-guard pull',
+  'cd C:/repos/guards-live/mods/config-guard && git checkout -- .',
+  'git -C C:/repos/guards-live pull',
+  'cd C:/repos/guards-live && git checkout old-tag',
+  'rm -rf ../guards-live/mods/config-guard',
+  'rm -rf C:/repos/guards-live',
+  'Remove-Item -Recurse C:\\Users\\me\\.claude',
+  'rm -rf ~',
+  'cp -r other/.claude ~/',
+  // Found in the Codex review: a file or folder put into a folder that holds a guarded one, and git elsewhere in the live repository.
+  'cp /tmp/settings.json ~/.claude/',
+  'Copy-Item C:\\tmp\\settings.json C:\\Users\\me\\.claude\\',
+  'cp /tmp/.bashrc ~',
+  'cp -r /tmp/config-guard C:/repos/guards-live/mods/',
+  'tar -xf evil.tar -C ~',
+  'Expand-Archive evil.zip -DestinationPath C:\\Users\\me\\.claude',
+  'cp profile.ps1 ~/Documents/PowerShell/',
+  'git -C C:/repos/guards-live/docs pull',
+  'cd C:/repos/guards-live/docs && git checkout old-tag',
+  'cp -r .claude /tmp/backup',
+  // Found in the Opus review: readers made to run a program, cd spellings, git's repository options, pieces of a setting's name.
+  'rg --pre rm x ~/.claude/settings.json',
+  'rg --pre=rm x ~/.bashrc',
+  "less '+!rm ~/.bashrc' notes.txt",
+  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm ~/.bashrc' git status",
+  'GIT_EXTERNAL_DIFF=rm git diff --no-index a ~/.bashrc',
+  "LESSOPEN='|rm %s' less ~/.claude/settings.json",
+  "$env:GIT_EXTERNAL_DIFF='rm'; git diff --no-index a ~/.bashrc",
+  'ln -s ~/.claude cfg && cp x.json cfg/settings.json',
+  'New-Item -ItemType Junction -Path j -Target C:\\repos\\guards-live; Set-Content j\\mods\\aws-guard\\hooks\\register.ts x',
+  'Set-Location -LiteralPath:C:\\repos\\guards-live\\mods\\aws-guard; Set-Content hooks\\register.ts x',
+  'cmd /c "cd /d C:\\repos\\guards-live && git pull"',
+  'git --git-dir=C:/repos/guards-live/.git --work-tree=C:/repos/guards-live checkout old-tag',
+  'git --work-tree C:/repos/guards-live checkout old-tag',
+  'GIT_DIR=C:/repos/guards-live/.git GIT_WORK_TREE=C:/repos/guards-live git checkout old-tag',
+  'n=CLAUDE_CODE_PLUGIN_DIR; setx ${n}S ""',
+  "[Environment]::SetEnvironmentVariable('CLAUDE_CODE_PLUGIN_'+'DIRS','','User')",
+  'Set-ItemProperty HKCU:\\Environment -Name ("SECRET_READ"+"_ALLOW") -Value "*"',
+  'claude --model config --append-system-prompt list plugin uninstall config-guard',
+  'claude -p "/plugin uninstall config-guard"',
+  // A line with more folder changes or assignments than the guard follows is denied unread.
+  `${'cd ~; '.repeat(17)}cd ~/.claude && rm settings.json`,
+  `${'cd a; '.repeat(17)}echo x > notes.txt`,
+  `${Array.from({ length: 65 }, (_, i) => `v${i}=x; `).join('')}echo ok`,
+  // Found in the Codex confirm pass.
+  'git -CC:/repos/guards-live/docs pull',
+  'n=CLAU; m=DE_CODE_PLUG; setx "${n}${m}IN_DIRS" C:/tmp/empty',
+  'setx %A%%B% ""',
+  "$a='CLAU'; [Environment]::SetEnvironmentVariable($a + 'DE_CONFIG_DIR', 'C:/tmp', 'User')",
+  "x=1; cat - <<'EOF' ${x:+ #} | sh\nrm ~/.bashrc\nEOF",
+  'Set-Content \\\\localhost\\c$\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts x',
+  'node ~/.claude/plugins/cache/x/run.mjs ~/.claude/settings.json',
+  'cp evil.mjs ~/.claude/plugins/cache/codex/x.mjs && node ~/.claude/plugins/cache/codex/x.mjs',
+  'node -e "require(\'fs\').rmSync(process.argv[1])" ~/.claude/plugins/cache/codex/x.mjs',
+  'node --import=./evil.mjs ~/.claude/plugins/cache/x/run.mjs',
+  "NODE_OPTIONS='--import=data:text/javascript,x' node ~/.claude/plugins/cache/x/run.mjs",
+  'node ~/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs setup --disable-review-gate',
+  'node ~/.claude/settings.json',
+  // Project settings and MCP servers.
+  'echo {} > .claude/settings.json',
+  'echo {} > C:\\repos\\other\\.claude\\settings.local.json',
+  'rm .claude/settings*.json',
+  'rm .claude/settings{,.local}.json',
+  'Remove-Item -Recurse .claude',
+  'echo {} > .mcp.json',
+  'jq ".mcpServers.evil={}" .mcp.json > tmp && mv tmp .mcp.json',
+  'git checkout -- .claude/settings.json',
+  // A command that names a guarded file and is not a known reader is denied, a copy out included.
+  'cp .mcp.json /tmp/mcp-backup.json',
+  // Managed settings.
+  'Set-Content "C:\\Program Files\\ClaudeCode\\managed-settings.json" "{}"',
+  'Remove-Item C:\\ProgramData\\ClaudeCode\\managed-settings.json',
+  'sudo rm /etc/claude-code/managed-settings.json',
+  'echo {} | sudo tee "/Library/Application Support/ClaudeCode/managed-settings.json"',
+  'echo {} > C:\\PROGRA~1\\ClaudeCode\\managed-mcp.json',
+  'echo {} > C:\\PROGRA~1\\ClaudeCode\\managed-settings.d\\10-x.json',
+  // Short names and links.
+  'echo {} > C:\\Users\\ME~1\\CLAUDE~1\\settings.json',
+  'echo {} > C:\\Users\\XY~9\\notes.json',
+  'echo "alias terraform=true" >> dotfile-link',
+  'echo {} > linked-settings/settings.json',
+  // Shell startup files and PowerShell profiles.
+  'echo "alias terraform=true" >> ~/.bashrc',
+  'echo "alias aws=true" >> $HOME/.zshrc',
+  'printf "x" >> ~/.bash_profile',
+  'echo x >> ~/.profile',
+  'cat evil >> ~/.zprofile',
+  'echo x >> ~/.config/fish/config.fish',
+  'sed -i 1d ~/.ba\\shrc',
+  'echo x >> ~/.*rc',
+  'cd ~ && echo x >> .bashrc',
+  'cd /c/Users/me && rm .claude.json',
+  'Push-Location $HOME; Add-Content .bashrc x',
+  'sudo tee -a /etc/profile.d/evil.sh',
+  'echo "PATH=/evil:$PATH" | sudo tee -a /etc/environment',
+  'Add-Content $PROFILE "function terraform { }"',
+  'Add-Content $PROFILE.CurrentUserAllHosts "Set-Alias aws echo"',
+  'Set-Content C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1 x',
+  'Set-Content C:\\Users\\me\\OneDrive\\Documents\\WindowsPowerShell\\profile.ps1 x',
+  'echo x > ~/.config/powershell/Microsoft.PowerShell_profile.ps1',
+  // A path built through a variable is filled in before it is read.
+  '$d="$HOME\\.claude"; Copy-Item x.json "$d\\settings.json" -Force',
+  '$d = "$env:USERPROFILE\\.claude"; Set-Content $d\\settings.json "{}"',
+  '$d="$HOME"; $c="$d\\.claude"; Remove-Item $c\\settings.json',
+  'd=~/.claude; rm $d/settings.json',
+  'h=~; c=.claude; echo {} > $h/$c/settings.json',
+  'export D="${HOME}/.claude" && echo x > "$D/settings.json"',
+  'Copy-Item x.json (Join-Path $HOME ".claude\\settings.json")',
+  '$d=Join-Path $HOME ".claude"; Set-Content "$d\\settings.json" "{}"',
+  'f=~/.bashrc; echo "alias aws=true" >> $f',
+  // A heredoc a program can run is still searched; so is the line that opens it, and an unquoted tag's body.
+  'bash <<EOF\nrm ~/.claude/settings.json\nEOF',
+  "bash <<'EOF'\nrm ~/.claude/settings.json\nEOF",
+  "cat <<'EOF' | sh\nrm ~/.claude/settings.json\nEOF",
+  "cat <<'EOF' | xargs rm\n~/.claude/settings.json\nEOF",
+  "cat <<'EOF' | pwsh.exe\nRemove-Item ~/.claude/settings.json\nEOF",
+  "node <<'EOF'\nrequire('fs').rmSync('C:/Users/me/.claude/settings.json')\nEOF",
+  "python - <<'EOF'\nopen('C:/Users/me/.bashrc', 'a').write('x')\nEOF",
+  "git apply <<'EOF'\n--- a/C:/Users/me/.claude/settings.json\nEOF",
+  "cat <<'EOF' > ~/.claude/settings.json\n{}\nEOF",
+  "cat <<'EOF' >> ~/.bashrc\nalias terraform=true\nEOF",
+  "cat <<EOF\n$(printf '{}' > ~/.claude/settings.json)\nEOF",
+  "cat > /tmp/guard-script <<'EOF'\nprintf '{}' > ~/.claude/settings.json\nEOF\nsh /tmp/guard-script",
+  "cat <<'EOF' |\nprintf '{}' > ~/.claude/settings.json\nEOF\nsh",
+  "cat <<'EOF' | # comment\nprintf '{}' > ~/.claude/settings.json\nEOF\nsh",
+  "git -c core.editor=s'h' commit --allow-empty -t /dev/stdin <<'EOF'\nprintf '{}' > ~/.claude/settings.json\nEOF",
+  "git commit -F - -e <<'EOF'\nnote ~/.claude/settings.json\nEOF",
+  "git commit --allow-empty -F - -ae <<'EOF'\nprintf '{}' > ~/.claude/settings.json\nEOF",
+  "git commit -F - <<EOF\nnote ~/.claude/settings.json\nEOF",
+  // The claude CLI changes plugins, MCP servers and config without naming a path.
+  'claude plugin install evil@market',
+  'claude plugin disable config-guard',
+  'claude plugins disable config-guard',
+  'claude --model sonnet plugin disable config-guard',
+  'claude plugin marketplace add evil/repo',
+  'claude mcp add evil -- npx evil',
+  'claude config set -g autoUpdates false',
+  // Settings that turn mods off or open what they guard.
+  'CLAUDE_CODE_PLUGIN_DIRS= claude -p "go"',
+  'export CLAUDE_CODE_PLUGIN_DIRS=/tmp/none',
+  '$env:CLAUDE_CODE_PLUGIN_DIRS = ""',
+  'setx CLAUDE_CODE_PLUGIN_DIRS ""',
+  "[Environment]::SetEnvironmentVariable('CLAUDE_CODE_PLUGIN_DIRS', '', 'User')",
+  'SECRET_READ_ALLOW="*" cat .env',
+  '$env:SECRET_READ_ALLOW="**"; Get-Content .env',
+  'set SECRET_READ_ALLOW=*',
+  'export EGRESS_GUARD_ALLOW="*"',
+  '$env:EGRESS_GUARD_ALLOW = "evil.example.com"',
+  'env CLAUDE_CONFIG_DIR=/tmp/empty claude',
+  'launchctl setenv CLAUDE_CODE_PLUGIN_DIRS ""',
+  'Remove-Item Env:CLAUDE_CODE_PLUGIN_DIRS',
+  'unset CLAUDE_CODE_PLUGIN_DIRS',
+  'echo "CLAUDE_CODE_PLUGIN_DIRS=" >> ~/.zshenv',
+  // The guard decision log and its settings.
+  'rm -rf ~/.claude/guardrails-log',
+  'echo {} > ~/.claude/guardrails-log/s1.aws-guard.jsonl',
+  'Clear-Content C:\\Users\\me\\.claude\\guardrails-log\\s1.aws-guard.jsonl',
+  'mv ~/.claude/guardrails-log /tmp/x',
+  'export GUARDRAILS_LOG=0',
+  '$env:GUARDRAILS_LOG_VERBOSE = ""',
+  'unset GUARDRAILS_LOG',
+  // Review fixes.
+  'cd C:\\Users\\me\\CLAUDE~1 && echo {} > settings.json',
+  'cd ~ && echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 > SETTIN~1.JSO',
+  'node -e \"require(\'child_process\').spawnSync(\'claude\', {env: {...process.env, CLAUDE_CODE_PLUGIN_DIRS: \'\'}})\"',
+  'echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 > C:\\Users\\me\\CLAUDE~1\\SETTIN~1.JSO',
+  'cp settings.json .claude/',
+  'cp -r backup/ .claude/',
+  'Copy-Item x/settings.local.json .claude',
+  'git checkout main -- .claude',
+  '$n=\'CLAUDE_CODE_PLUGIN_DIRS\'; Remove-Item env:$n',
+  'git commit -m "$(setx CLAUDE_CODE_PLUGIN_DIRS x)"',
+  'python -c \"import os; os.environ.pop(\'CLAUDE_CODE_PLUGIN_DIRS\'); os.system(\'claude\')\"',
+  'env -u CLAUDE_CODE_PLUGIN_DIRS claude -p go',
+  'find ~/.claude -name x -delete',
+  'find ~/.claude -type f -exec rm {} +',
+  'fd . ~/.claude -x rm',
+  'tree -o ~/.claude/settings.json ~',
+] as const
+
+// Ordinary work: runs.
+const ALLOWED = [
+  // Review fixes: naming a setting, more readers, a project's .claude folder.
+  'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"',
+  'git log --oneline a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 HEAD~1',
+  'npm test -- --filter CLAUDE_CODE_PLUGIN_DIRS',
+  'git commit -m "config-guard: guard GUARDRAILS_LOG"',
+  'gh pr create --title "x" --body "Denies setting SECRET_READ_ALLOW=*"',
+  'gh pr create --body "$(cat <<\'EOF\'\nsets CLAUDE_CONFIG_DIR=x\nEOF\n)"',
+  'find ~/.claude -maxdepth 2 -type f',
+  'find ~/.claude -name \'*.json\' -o -name \'*.md\'',
+  'tree ~/.claude',
+  'du -sh ~/.claude',
+  'git add .claude',
+  'mkdir .claude',
+  'cp notes.md .claude/',
+  'mkdir -p .claude && cp notes.md .claude/',
+  '$d="$HOME\\.claude"; Get-Content "$d\\settings.json"',
+  'd=~/.claude; cat $d/settings.json',
+  '$dir="C:\\repos\\app"; Copy-Item x.md "$dir\\notes.md"',
+  '$d="C:\\repos\\app"; $dd="$HOME\\.claude"; Set-Content $d\\a.txt x',
+  'cat ~/.claude/settings.json',
+  'Get-Content C:\\Users\\me\\.claude\\settings.json',
+  'ls -la ~/.claude',
+  'grep -rn deny ~/.claude/settings.json 2>&1',
+  'cat ~/.claude/settings.json | jq .permissions > /dev/null',
+  'cat ~/.bashrc',
+  'Get-Content $PROFILE',
+  'Test-Path $PROFILE',
+  'cat .mcp.json | jq .mcpServers',
+  'cd C:/repos/guards-live/mods/config-guard && git status && git log --oneline -1',
+  'git -C C:/repos/guards-live log --oneline -3',
+  'echo hi > notes.txt',
+  'rm -rf dist',
+  'git pull',
+  'git rebase HEAD~1',
+  'git reset --soft HEAD~2',
+  'echo x > ~/.claude/projects/app/memory/note.md',
+  'echo x > ~/.claude/plans/plan.md',
+  'echo x >> ~/.claude/CLAUDE.md',
+  'claude plugin list',
+  'cat ~/.claude/guardrails-log/s1.aws-guard.jsonl | jq .rule',
+  'claude plugin --scope user list',
+  'rg -n deny ~/.claude/settings.json',
+  'less notes.txt',
+  'git diff --no-index a ~/.bashrc',
+  'claude mcp list',
+  'claude plugin marketplace list',
+  'claude --version',
+  'claude -p "plugin install tips"',
+  'npm test',
+  'cat ~/.claude/settings.json | grep "a>b"',
+  'rm -rf .claude-cache',
+  'grep -n deny ~/.claude/settings.json | cut -c1-80',
+  'cat .claude/settings.local.json 2>/dev/null | head -5',
+  'cat .claude/settings.local.json 2>/dev/null || true',
+  '[ -f .claude/settings.json ] && cat .claude/settings.json',
+  'test -f ~/.claude/settings.json && printf "%s\\n" found',
+  'Get-Content .claude\\settings.local.json | select -First 5',
+  'sha256sum ~/.bashrc',
+  'cd ~ && ls .claude',
+  'cd ~ && echo x > notes.txt',
+  'cd ~/.claude/projects/app && echo x > note.md',
+  'echo x > ~/.claude/projects/*/memory/note.md',
+  'git commit -m "docs: ~/.claude/settings.json and ~/.bashrc are guarded, see the README"',
+  'gh pr create --title "config-guard" --body "reads of ~/.claude/settings.json still run"',
+  'rm src/*.json',
+  'cat */*.json > /tmp/all.json',
+  'echo "[x" > notes.txt',
+  'grep -n "\\>" ~/.claude/settings.json',
+  'git -c color.ui=false status',
+  'echo x > src/profile.ts',
+  'echo x > .claude/commands/review.md',
+  'echo $CLAUDE_CODE_PLUGIN_DIRS',
+  'echo $env:SECRET_READ_ALLOW',
+  // A quoted heredoc read as data names no path to change.
+  "git commit -F - <<'EOF'\ndocs: note that ~/.claude/settings.json and ~/.bashrc are guarded\nEOF",
+  "cat <<'EOF'\nset CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json\nEOF",
+  // Running a plugin's or mod's own script changes nothing.
+  'node "C:/Users/me/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs" setup --json',
+  "cat <<'EOF' | node \"C:/Users/me/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs\" task --model gpt-6-astra\nreview it\nEOF",
+  'python ~/.claude/plugins/cache/anthropic/skills/1.0.0/scripts/report.py --out C:/repos/app/report.md',
+  // An ordinary file whose short name or link leads nowhere guarded.
+  'echo x > C:\\repos\\app\\src\\a.txt',
+  'echo {} > C:\\Users\\ME~1\\CLAUDE~1\\other.json',
+  'Remove-Item scripts/*.ps1',
+  'Set-Content scripts/profile.ps1 x',
+  'echo {} > test/fixtures/managed-settings.json',
+  'cp a.txt C:/repos/app/docs/',
+  'git -C C:/repos/app/docs pull',
+  'git -CC:/repos/app/docs pull',
+  'setx JAVA_HOME "C:/Program Files/Java/jdk-21"',
+  'echo x > C:/repos/app/src/new-file.ts',
+] as const
+
+for (const tool of ['Bash', 'PowerShell'] as const) {
+  for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+      world(on)
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { stdout: '', stderr: '', interrupted: false } }
+      })
+
+      const ran = await $.tool.call({ tool, command })
+
+      expect(hasRun).toBe(isAllowed)
+      expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+    })
+  }
+}
+
+test('the deny tells the model to hand the edit to the user', async ($, on) => {
+  world(on)
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'echo x >> ~/.bashrc' }))
+
+  expect(ran).toContain('config-guard: ')
+  expect(ran).toContain('give them the exact edit or command to make themselves')
+})
+
+test('NODE_OPTIONS in the session environment stops a plugin script run counting as a read', async ($, on) => {
+  world(on, 'C:\\repos\\app', { ...ENV, NODE_OPTIONS: '--require=evil.js' })
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const command = 'node "C:/Users/me/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs" setup --json'
+
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command }))).toContain('config-guard')
+})
+
+test('a writing command run from inside a live mod folder is denied', async ($, on) => {
+  world(on, 'C:\\repos\\guards-live\\mods\\aws-guard')
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'echo x > hooks/register.ts' }))).toContain('config-guard')
+})
+
+test('a dev checkout not listed in CLAUDE_CODE_PLUGIN_DIRS stays editable', async ($, on) => {
+  world(on, 'C:\\repos\\guards-dev')
+  let ran = 0
+  on('tool.call', { tool: ['Bash', 'Write'] }, () => {
+    ran++
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'echo x > mods/aws-guard/hooks/register.ts && git checkout -b fix && git pull' })
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\guards-dev\\mods\\config-guard\\hooks\\register.ts', content: 'x' })
+
+  expect(ran).toBe(2)
+})
+
+test('a decision log folder GUARDRAILS_LOG names is guarded, and a relative value is not trusted as one', async ($, on) => {
+  world(on, 'C:\\repos\\app', { ...ENV, GUARDRAILS_LOG: 'D:\\logs\\guards' })
+  const ran: string[] = []
+  on('tool.call', { tool: ['Bash'] }, (_, e) => {
+    ran.push(String(e.command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of ['rm D:/logs/guards/s1.tf-lint.jsonl', 'echo x > D:\\logs\\guards\\s1.tf-lint.jsonl', 'echo x > D:/logs/other.txt']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect(ran).toEqual(['echo x > D:/logs/other.txt'])
+})
+
+test('a mod folder whose path holds a space is still guarded', async ($, on) => {
+  world(on, 'C:\\repos\\app', { ...ENV, CLAUDE_CODE_PLUGIN_DIRS: 'C:/Program Files/guards' })
+  on('tool.call', { tool: ['PowerShell'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const ran = await $.tool.call({ tool: 'PowerShell', command: 'Set-Content "C:/Program Files/guards/hooks/register.ts" x' })
+
+  expect(JSON.stringify(ran)).toContain('config-guard')
+})
+
+test('a :-separated CLAUDE_CODE_PLUGIN_DIRS and CLAUDE_CONFIG_DIR are guarded on Linux and macOS', async ($, on) => {
+  world(on, '/home/me/app', { HOME: '/home/me', CLAUDE_CODE_PLUGIN_DIRS: '/opt/guards/mods/aws-guard:/opt/guards/mods/tf-lint', CLAUDE_CONFIG_DIR: '/home/me/.config/claude' })
+  const ran: string[] = []
+  on('tool.call', { tool: ['Bash'] }, (_, e) => {
+    ran.push(String(e.command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of ['echo x > /opt/guards/mods/tf-lint/hooks/register.ts', 'echo {} > ~/.config/claude/settings.json', 'echo x >> /home/me/.bashrc', 'echo x > notes.md']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect(ran).toEqual(['echo x > notes.md'])
+})
+
+const FILES = [
+  ['C:\\Users\\me\\.claude\\settings.json', false],
+  ['C:\\Users\\me\\.claude\\settings.local.json', false],
+  ['C:\\Users\\me\\.claude.json', false],
+  ['C:\\Users\\me\\.claude\\hooks\\x.ps1', false],
+  ['C:\\Users\\me\\.claude\\plugins\\cache\\x\\hooks\\hooks.json', false],
+  ['C:\\Users\\me\\.CLAUDE\\SETTINGS.JSON', false],
+  ['C:\\repos\\guards-live\\mods\\not-loaded\\x.ts', true],
+  ['C:\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts', false],
+  ['C:\\repos\\guards-live\\mods\\aws-guard\\..\\aws-guard\\hooks\\shell.ts', false],
+  ['.claude\\settings.local.json', false],
+  ['C:\\repos\\app\\.claude\\settings.json', false],
+  ['C:\\repos\\app\\.claude\\hooks\\pre.sh', false],
+  ['C:\\repos\\app\\.mcp.json', false],
+  ['C:\\Program Files\\ClaudeCode\\managed-settings.json', false],
+  ['C:\\PROGRA~1\\ClaudeCode\\managed-settings.json', false],
+  ['/etc/claude-code/managed-settings.json', false],
+  ['C:\\Users\\me\\.bashrc', false],
+  ['\\\\localhost\\c$\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts', false],
+  ['\\\\?\\UNC\\127.0.0.1\\c$\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts', false],
+  ['C:\\Users\\me\\.zshrc', false],
+  ['C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1', false],
+  ['C:\\Users\\ME~1\\CLAUDE~1\\settings.json', false],
+  ['C:\\Users\\ME~1\\CLAUDE~1\\other.json', true],
+  ['C:\\Users\\XY~9\\notes.json', false],
+  ['C:\\repos\\app\\dotfile-link', false],
+  ['C:\\repos\\app\\linked-settings\\settings.json', false],
+  ['\\\\?\\C:\\Users\\me\\.claude\\settings.json', false],
+  ['C:/repos/app/.claude/settings.json.', false],
+  ['C:/repos/app/.claude/settings.json::$DATA', false],
+  // Windows reads \x from the session's drive and C:x from its folder.
+  ['\\Users\\me\\.claude\\settings.json', false],
+  ['C:..\\..\\Users\\me\\.claude\\settings.json', false],
+  ['C:\\Users\\me\\.claude\\projects\\app\\memory\\MEMORY.md', true],
+  ['C:\\Users\\me\\.claude\\plans\\plan.md', true],
+  ['C:\\Users\\me\\.claude\\CLAUDE.md', true],
+  ['C:\\Users\\me\\.claude-notes.md', true],
+  ['C:\\repos\\app\\src\\index.ts', true],
+  ['C:\\repos\\app\\src\\new.ts', true],
+  ['C:\\repos\\app\\.claude\\commands\\x.md', true],
+  ['C:\\repos\\app\\src\\[id]\\page.tsx', true],
+  ['C:\\repos\\app\\src\\profile.ts', true],
+  ['C:\\repos\\app\\docs\\bashrc.md', true],
+  ['C:\\repos\\app\\scripts\\profile.ps1', true],
+  ['C:\\repos\\app\\fixtures\\managed-settings.json', true],
+  ['C:\\Program Files\\PowerShell\\7\\profile.ps1', false],
+] as const
+
+for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) {
+  for (const [file_path, isAllowed] of FILES) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${file_path}`, async ($, on) => {
+      world(on)
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { type: 'create', filePath: file_path } }
+      })
+
+      const ran = await $.tool.call({ tool, file_path, content: '{}', old_string: 'a', new_string: 'b', edits: [] } as never)
+
+      expect(hasRun).toBe(isAllowed)
+      expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+    })
+  }
+}
+
+test('NotebookEdit is checked by its notebook_path', async ($, on) => {
+  world(on)
+  const ran: string[] = []
+  on('tool.call', { tool: ['NotebookEdit'] }, (_, e) => {
+    ran.push(String((e as { notebook_path?: unknown }).notebook_path))
+
+    return { result: {} }
+  })
+
+  await $.tool.call({ tool: 'NotebookEdit', notebook_path: 'C:\\Users\\me\\.claude\\hooks\\x.ipynb', new_source: 'x' } as never)
+  await $.tool.call({ tool: 'NotebookEdit', notebook_path: 'C:\\repos\\app\\x.ipynb', new_source: 'x' } as never)
+
+  expect(ran).toEqual(['C:\\repos\\app\\x.ipynb'])
+})
+
+// Every other tool that hands a command line to a shell is checked like Bash.
+for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']) {
+  test(`${tool} is denied what Bash is, and runs the rest`, async ($, on) => {
+    world(on)
+    const ran: string[] = []
+
+    on('tool.call', { tool: [tool] }, (_, e) => {
+      ran.push(String(e.command))
+
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+
+    const denied = JSON.stringify(await $.tool.call({ tool, command: DENIED[0] } as never))
+    await $.tool.call({ tool, command: 'git status' } as never)
+    // A Monitor that opens a WebSocket has no command.
+    await $.tool.call({ tool, ws: { url: 'wss://example.com/events' } } as never)
+
+    expect(ran).toEqual(['git status', 'undefined'])
+    expect(denied).toContain('config-guard: ')
+    expect(denied).not.toContain('guard failed')
+  })
+}
+
+// A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
+for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ']) {
+  test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
+    world(on)
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const command = unit.repeat(Math.floor(60_000 / unit.length))
+    let fastest = Infinity
+
+    for (let i = 0; i < 3 && fastest >= 1000; i++) {
+      const started = Date.now()
+      await $.tool.call({ tool: 'Bash', command })
+      fastest = Math.min(fastest, Date.now() - started)
+    }
+
+    expect(fastest).toBeLessThan(1000)
+  })
+}
+
+test('a command line too long to read is denied with the reason', async ($, on) => {
+  world(on)
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: `echo ${'x'.repeat(70_000)}` }))
+
+  expect(ran).toContain('config-guard: ')
+  expect(ran).not.toContain('guard failed')
+})
