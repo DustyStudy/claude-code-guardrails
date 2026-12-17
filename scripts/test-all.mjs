@@ -1,8 +1,9 @@
 // Runs every mod's tests, checks that the copies of the shared shell parser, secret formats and decision log are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 
 const mods = readdirSync('mods', { withFileTypes: true })
@@ -74,19 +75,21 @@ if (!existsSync(claude)) {
   process.exit(1)
 }
 
-const run = mod => {
-  const result = spawnSync(claude, ['plugin', 'test', mod], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
-  process.stdout.write(result.stdout ?? '')
-  process.stderr.write(result.stderr ?? '')
-
-  return result
-}
+const run = mod =>
+  new Promise(resolve => {
+    const child = spawn(claude, ['plugin', 'test', mod])
+    const result = { stdout: '', stderr: '', status: null }
+    child.stdout.setEncoding('utf8').on('data', text => (result.stdout += text))
+    child.stderr.setEncoding('utf8').on('data', text => (result.stderr += text))
+    child.on('error', error => resolve({ ...result, stderr: `${result.stderr}${error.message}\n`, status: 1 }))
+    child.on('close', status => resolve({ ...result, status }))
+  })
 
 // The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
 // three times, once with the mod's other test files passing). That one message is retried once; every assertion
 // failure and any other error stays fatal, and the retry must pass in full.
-const failed = mods.filter(mod => {
-  let result = run(mod)
+const test = async mod => {
+  let result = await run(mod)
   const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
   // Retry only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
   const fails = lines.filter(line => line.startsWith('(fail)'))
@@ -94,11 +97,30 @@ const failed = mods.filter(mod => {
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
   if (result.status !== 0 && loadOnly) {
     console.error(`retrying ${mod}: the engine did not load its test file`)
-    result = run(mod)
+    result = await run(mod)
   }
 
-  return result.status !== 0
+  return result
+}
+
+// The mods run a few at a time (the suite outgrew a 15-minute CI job run one by one); each one's report is printed whole, in
+// folder order.
+const results = new Array(mods.length)
+let next = 0
+const workers = Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
+  while (next < mods.length) {
+    const at = next++
+    results[at] = await test(mods[at])
+  }
 })
+await Promise.all(workers)
+
+for (const result of results) {
+  process.stdout.write(result.stdout)
+  process.stderr.write(result.stderr)
+}
+
+const failed = mods.filter((_, at) => results[at].status !== 0)
 
 if (failed.length > 0) {
   console.error(`Tests failed in: ${failed.join(', ')}`)
