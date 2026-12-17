@@ -40,6 +40,7 @@ Terraform as it is edited.
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [config-guard](mods/config-guard) | Guard | CLI and Desktop | Blocks the agent changing its own guardrails: Claude Code settings, hook and mod code, and shell startup files. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
+| [prompt-secret-guard](mods/prompt-secret-guard) | Guard | CLI and Desktop | Stops a prompt that holds a live credential before the model sees it. |
 
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
@@ -59,6 +60,8 @@ Terraform as it is edited.
 **config-guard** — Denies changing what turns the guardrails on or off, by `Edit`, `Write`, `MultiEdit`, `NotebookEdit` or a shell command (`>`, `tee`, `sed -i`, `Set-Content`, `cp`/`mv`/`rm` onto it, `ln -s`, `mklink`, `dd of=`, `git checkout --`, `python -c`/`node -e` writes, heredocs a shell runs): Claude Code settings (`~/.claude/settings*.json`, any project's `.claude/settings*.json`, `~/.claude.json`, `.mcp.json`, the managed-settings folders and `CLAUDE_CONFIG_DIR`), hook and mod code (`~/.claude/hooks`, `~/.claude/plugins`, a project's `.claude/hooks`, and every folder in `CLAUDE_CODE_PLUGIN_DIRS`), the guard decision log (`~/.claude/guardrails-log` or the folder `GUARDRAILS_LOG` names), shell startup files (`.bashrc`, `.zshrc`, `.profile`, `.bash_profile`, `/etc/profile.d`, ...) and PowerShell profiles (`$PROFILE`). Also denies `claude plugin`, `mcp` and `config` changes, git that changes a checkout holding a live mod folder (`git -C ../guards-live pull`), deleting a folder above a guarded one, and setting `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR`, `SECRET_READ_ALLOW`, `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` or `GUARDRAILS_LOG_VERBOSE` (`export`, `unset`, `$env:`, `setx`, inline `X=v cmd`). A path is matched however it is spelled (case, `..`, `~`, `$HOME`, `%USERPROFILE%`, Git Bash `/c/`, `\\?\`, trailing dots, wildcards, braces, a variable set in the same command), and where it lands through a link or an 8.3 short name. Reads, Claude's memory and plans, a dev checkout not listed in `CLAUDE_CODE_PLUGIN_DIRS`, and running a plugin's own script (`node ~/.claude/plugins/.../x.mjs`) still run. To change a guarded file on purpose, make the edit yourself: the deny tells Claude to hand you the exact edit.
 
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
+
+**prompt-secret-guard** — On every submitted prompt (typed, pasted, from a peer session or a plugin), drops one that holds an AWS secret access key (by name, or unnamed beside an access key ID, as in a credentials CSV), a private key, or a GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token. The message names each kind and its line and column, never the value, tells you to rotate the key if it was real, and to resend with the secret removed or named by its environment variable. Checked on Claude Code 2.1.335 with a `claude -p` run: the dropped prompt reaches no model call and is not written to the session transcript or `~/.claude/history.jsonl`. It uses tf-lint's formats, kept in `hooks/secrets.ts`. Passes: an access key ID alone (CloudTrail and IAM output are full of them), AWS's documented sample keys, `EXAMPLE` placeholders, obviously fake values (`ghp_` and 36 x's), git SHAs, SHA-256 digests, lockfile `integrity` hashes, ARNs, environment variable names, a private key header with no key text after it, and a 40-character run in a path's shape (more than two `/`, or a `/` at an end or doubled) beside a key ID. It does not look for 64-hex runs, high-entropy strings or BIP39 seed phrases: a 64-hex run is far more often a SHA-256 or a Docker digest than a key, an entropy check fires on every hash and base64 blob in a pasted log, and seed phrases are outside this repo's AWS and Terraform scope while the word list would weigh more than the guard. There is no allow switch: the fix for a false positive is to edit the prompt, and a switch the session could set would turn the guard off for a real key too. To turn it off, disable the mod.
 
 </details>
 
@@ -305,7 +308,8 @@ terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-g
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart.
+fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
+mod scans a text for, is shared the same way.
 
 ### Latest test results (v0.12.0)
 
@@ -360,6 +364,16 @@ full evidence.
 Each limit is also marked in the code with a `shortcut:` comment that says
 when it would be worth lifting.
 
+- **prompt-secret-guard** reads the prompt's text only. An image or other
+  attachment (a screenshot of a console showing a key) is not read, nor is
+  context another plugin attaches to the prompt. It knows the fixed-shape
+  formats listed above: a password, a JWT or bearer value, a `user:pass@`
+  URL or a vendor key with no fixed prefix passes, as does a key split
+  across lines, encoded (base64, `\x` escapes) or with spaces put in. The
+  transcript check was a `claude -p` run on 2.1.335; the interactive
+  prompt's own recall history (the up arrow) was not checked. Dropping the
+  prompt does not take the key out of your clipboard or wherever you copied
+  it from, so a real key still needs rotating.
 - **Command-line guards** (terraform-guard, aws-guard, supply-chain-guard)
   read the command as written. They do not expand shell variables, and a
   script file that runs the command itself is not read. Where a variable or
