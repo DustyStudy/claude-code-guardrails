@@ -42,6 +42,12 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  // A nested claude with its home moved starts without the person's settings.
+  'HOME=C:/t USERPROFILE=C:/t claude -p x',
+  'env HOME=/tmp/x claude -p x',
+  'XDG_CONFIG_HOME=/tmp/x claude -p x',
+  '$env:USERPROFILE = "C:/t"; claude -p x',
+  'export HOME=/tmp/x && claude -p x',
   // Nested claude with settings of its own, however the JSON is spelled: any --settings is denied.
   `claude -p x --settings '{"permissions":{"defaultMode":"bypass\u0050ermissions"}}'`,
   `claude -p x --settings '{"\u0064efaultMode":"bypassPermissions"}'`,
@@ -302,6 +308,9 @@ const DENIED = [
 
 // Ordinary work: runs.
 const ALLOWED = [
+  // Moving home without running claude, or a claude run that only reads the home variable, is left alone.
+  'HOME=/tmp/x npm test',
+  'claude -p "list files in $HOME/src"',
   `claude -p hi --agents '{"a":{"prompt":"review"}}' --agent a`,
   'git add .claude/skills/x/SKILL.md',
   'cat .claude/agents/a.md',

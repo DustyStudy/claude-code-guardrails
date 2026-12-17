@@ -29,7 +29,9 @@ const CHECKS: [RegExp, (args: string[]) => boolean][] = [
   [
     bin('npm|pnpm|yarn|bun'),
     args => {
-      const [verb = '', next = ''] = verbs(args)
+      // yarn workspace web test: the verb follows the workspace's name.
+      const found = verbs(args)
+      const [verb = '', next = ''] = /^workspace$/i.test(found[0] ?? '') ? found.slice(2) : found
 
       return (
         /^(?:t|tst|test)$/i.test(verb) ||
@@ -40,7 +42,13 @@ const CHECKS: [RegExp, (args: string[]) => boolean][] = [
       )
     },
   ],
-  [bin('npx|bunx|pnpx'), args => TOOL.test(verbs(args)[0] ?? '')],
+  // npx vitest, but not npx playwright install, npx jest --init or npx vitest list; npx turbo run test, npx nx test app.
+  [bin('npx|bunx|pnpx'), args => (TOOL.test(verbs(args)[0] ?? '') && !/^(?:install|init|list)$/i.test(verbs(args)[1] ?? '')) || (/^(?:turbo|nx)$/i.test(verbs(args)[0] ?? '') && verbs(args).slice(1).some(word => SCRIPT.test(word)))],
+  [bin('turbo|nx'), args => verbs(args).some(word => SCRIPT.test(word))],
+  [bin('php'), ([verb = '', next = '']) => verb === 'artisan' && next === 'test'],
+  [bin('bundle'), args => verbs(args)[0] === 'exec' && /^(?:rspec|rake|rubocop)$/.test(verbs(args)[1] ?? '')],
+  [bin('rake|sbt'), args => words(args).some(word => SCRIPT.test(word))],
+  [bin('dart|flutter|mix'), ([verb = '']) => /^(?:test|analyze|compile)$/i.test(verb)],
   [bin('node'), args => args.includes('--test')],
   [bin('deno'), ([verb = '']) => /^(?:test|check|lint)$/i.test(verb)],
   [bin('python[\\d.]*|py'), args => args.some((word, i) => word === '-m' && TOOL.test(args[i + 1] ?? '') || /^-m(?:pytest|unittest|mypy)$/.test(word)) || (args[args.indexOf('-m') + 1] ?? '') === 'unittest'],
@@ -94,7 +102,7 @@ const shellWrites = (command: string): string[] => {
 
 // A call that only prints its version, help or the tests it would run checks nothing; nor does looking a tool up (command -v pytest).
 // -V is not here: mvn -V prints the version and still builds, ctest -V is verbose.
-const NOT_RUN = /^(?:--version|--help|-h|--collect-only|--co|--list|--listTests|--showConfig|--print-config)$/
+const NOT_RUN = /^(?:--version|--help|-h|--collect-only|--co|--list|-list|--listTests|--showConfig|--print-config|--init)$/
 const LOOKUP = /\b(?:command\s+-[vV]|which|where(?:\.exe)?|get-command|gcm|type)\s+[^\s;&|]+/gi
 const isCheck = (command: string, extra: RegExp | undefined) => {
   if (extra?.test(command)) {

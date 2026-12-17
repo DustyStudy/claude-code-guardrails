@@ -469,6 +469,9 @@ const isConfigChange = (args: readonly string[]) =>
     return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
   })
 
+// A claude run whose home folder is moved (HOME=/t claude -p ...) reads no ~/.claude/settings.json: the person's rules and hooks are gone.
+const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH`
+const MOVES_HOME = new RegExp(String.raw`(?<![\w])(${HOMES})["'\]]?\s*(:?=|,)|\b(Set-Item|si|New-Item|ni|Remove-Item|ri|export|unset|env\s+-u)\b[^;|&\n]{0,40}?(?<![\w])(${HOMES})(?![\w])`, 'i')
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
@@ -693,6 +696,10 @@ export const register: Register = on => {
 
     if (invocations(command, CLAUDE).some(isConfigChange) || (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange))) {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
+    }
+
+    if ((invocations(command, CLAUDE).length > 0 || CLAUDE_SCRIPT.test(command)) && MOVES_HOME.test(withoutMessages(command))) {
+      return { deny: `${$.plugin.name}: this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}` }
     }
 
     const unmessaged = withoutMessages(command)

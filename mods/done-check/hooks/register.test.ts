@@ -72,6 +72,7 @@ const FIRES: [string, (tool: string) => Step[]][] = [
   ['tee into a source file', tool => [shell(tool, 'echo x | tee src/a.go')]],
   ['a lint that is not a check (npm install)', tool => [edit(), shell(tool, 'npm install')]],
   ['git status is no check', tool => [edit(), shell(tool, 'git status && git diff')]],
+  ['an install, an init or a test list is no check', tool => [edit(), shell(tool, 'npx playwright install'), shell(tool, 'npx tsc --init'), shell(tool, 'npx jest --init'), shell(tool, 'go test -list .'), shell(tool, 'npx vitest list')]],
 ]
 // Passes: nothing changed, only docs, a check passed after the last change, or the change lies outside the project.
 const PASSES: [string, (tool: string) => Step[]][] = [
@@ -113,6 +114,16 @@ const PASSES: [string, (tool: string) => Step[]][] = [
       'pnpm --filter api run build',
       'yarn --cwd app lint',
       'mvn -V test',
+      'yarn workspace web test',
+      'npx turbo run test',
+      'npx nx test app',
+      'turbo run build',
+      'php artisan test',
+      'bundle exec rspec',
+      'dart test',
+      'flutter test',
+      'mix test',
+      'sbt test',
     ] as const
   ).map((command): [string, (tool: string) => Step[]] => [`edit then ${command}`, tool => [edit(), shell(tool, command)]]),
   ['a check that writes its log', tool => [edit(), shell(tool, 'npm test > out.log 2>&1')]],
