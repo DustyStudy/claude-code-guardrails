@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- aws-guard 0.13.0: denies a request signed by hand (`curl --aws-sigv4`,
+- aws-guard 0.14.0: denies a request signed by hand (`curl --aws-sigv4`,
   `awscurl`) unless it is plainly a read; reads the call after
   `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line
   set in the same command; and denies deleting EKS clusters, ECR
@@ -10,7 +10,7 @@
   buckets, S3 Tables and S3 Vectors buckets, Cognito user pools and SSM
   parameters, and removing a WAF web ACL, a Network Firewall or Shield
   protection.
-- terraform-guard 0.11.0: denies an apply in the same command as the plan it
+- terraform-guard 0.12.0: denies an apply in the same command as the plan it
   applies (`terraform plan -out=p && terraform apply p`), `state
   replace-provider -auto-approve`, and an MCP tool confirming a run's apply
   (`action_run` with `action: apply`).
@@ -18,6 +18,21 @@
   or a variable's default in the same file (`from_port = local.ssh`,
   `arn:${local.part}:`, `region = var.region`), and finds a public access
   block with a setting left out.
+- shared parser (aws-guard 0.13.0, commit-secret-guard 0.3.0, done-check 0.2.0,
+  config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.11.0,
+  supply-chain-guard 0.10.0, terraform-guard 0.11.0), Dec 16 audit: a command
+  that writes a file and names it again to run it (`cat > x.sh <<EOF ... EOF; bash x.sh`,
+  `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
+  a Makefile then `make`) now reads what it writes as a script, and hands its
+  heredoc bodies to an interpreter as code; text printf or echo pipes or
+  writes to a script is read with its escapes decoded and printf's `%s`
+  filled in (`printf 'terr\x61form ...' | bash`); and more programs that run
+  the one after them are followed (`setarch`, `arch`, `perf`, `cgexec`,
+  `srun`, `sbatch`, `mpirun`, `wine`, `qemu-*`, `apptainer`, `singularity`,
+  `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
+  printf's `%c` prints one character, and a printf that loops its format over
+  many values is denied past 64 KB of work, and a long chain of `iex` words is
+  read in linear time.
 - secret-read-guard 0.10.0: Dec 16 review. Denies a recursive search or
   copy of a folder under the home folder that holds a credential file at any
   depth (`grep -r x ~/.aws/cli`, `cp -r ~/.gnupg /tmp`, gcloud's
