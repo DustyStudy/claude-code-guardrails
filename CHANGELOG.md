@@ -10,7 +10,9 @@
   and `bunx` run what follows them; a `sed` script, read command by command as GNU
   sed reads it, with an `e` command or an `s///e` flag is refused (what it runs is
   not on the line); `launchCommandOf` also gives `cmd /c` and the words joined as
-  they are, with the config's env in `%NAME%`, so an argument holding `&` is read.
+  they are, with the config's env in `%NAME%`, so an argument holding `&` is read,
+  and matches a configuration's name without case (two that differ only in case
+  are refused).
 - secret-read-guard 0.17.0, commit-secret-guard 0.9.0: read the built-in
   browser's `preview_start` (and the cloud-linked `mcp__remote-devices__` one), which runs the command its `.claude/launch.json`
   configuration names (through the shared parser's `launchCommandOf`): a

@@ -2462,7 +2462,14 @@ export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launch
   }
 
   const configurations = (parsed as { configurations?: unknown })?.configurations
-  const matches = Array.isArray(configurations) ? configurations.filter(item => (item as { name?: unknown })?.name === input.name) : []
+  // Matched without case, as the app may match it (Dev, dev): two configurations that differ only in case are refused.
+  const wanted = input.name.toLowerCase()
+  const matches = Array.isArray(configurations)
+    ? configurations.filter(item => {
+        const name = (item as { name?: unknown })?.name
+        return typeof name === 'string' && name.toLowerCase() === wanted
+      })
+    : []
 
   if (matches.length !== 1 || typeof matches[0] !== 'object' || matches[0] === null) {
     throw new Unreadable(`launch.json has no one configuration named ${input.name}`)

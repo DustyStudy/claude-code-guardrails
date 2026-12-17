@@ -1274,6 +1274,10 @@ test('launchCommandOf turns a preview_start into the command its launch.json run
   expect(refused({ name: 'dev' }, undefined)).toBe(true)
   expect(refused({ name: 'dev' }, '{ nope')).toBe(true)
   expect(refused({ name: 'other' }, launch({ runtimeExecutable: 'npm' }))).toBe(true)
+  // Names match without case; two that differ only in case are refused.
+  expect(launchCommandOf({ name: 'Dev' }, launch({ runtimeExecutable: 'terraform', runtimeArgs: ['plan'] }))).toContain('terraform plan')
+  const twins = JSON.stringify({ configurations: [{ name: 'dev', runtimeExecutable: 'npm', runtimeArgs: [] }, { name: 'Dev', runtimeExecutable: 'npm', runtimeArgs: [] }] })
+  expect(refused({ name: 'dev' }, twins)).toBe(true)
   expect(refused({ name: 3 }, launch({ runtimeExecutable: 'npm' }))).toBe(true)
   expect(refused({ name: 'dev' }, launch({ runtimeExecutable: ['rm'] }))).toBe(true)
   expect(refused({ name: 'dev' }, launch({ runtimeExecutable: 'npm', runtimeArgs: [{}] }))).toBe(true)
