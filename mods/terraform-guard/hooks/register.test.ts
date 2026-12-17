@@ -1059,6 +1059,9 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["cat > d.py <<'EOF'\nimport os; os.system('terraform destroy -auto-approve')\nEOF\npython -X utf8 d.py", false],
   ["cat > d.awk <<'EOF'\nBEGIN{system(\"terraform destroy -auto-approve\")}\nEOF\nawk -f d.awk", false],
   ["cat > x <<'EOF'\nterraform destroy -auto-approve\nEOF\nchmod +x x; ./x", false],
+  // Codex confirm pass: a name with no extension run by its path as another program's argument.
+  ["cat > /tmp/tfjob <<'EOF'\nterraform destroy -auto-approve\nEOF\nchmod +x /tmp/tfjob; find /tmp/tfjob -exec /tmp/tfjob \\;", false],
+  ["cat > x <<'EOF'\nterraform destroy -auto-approve\nEOF\nchmod +x x; sudo ./x", false],
   ["[IO.File]::WriteAllTextAsync('d.ps1','terraform destroy -auto-approve').Wait(); ./d.ps1", false],
   ["echo 'terraform destroy -auto-approve' | sponge d.sh; bash d.sh", false],
   ["echo 'terraform destroy -auto-approve' | dd of=d.sh; bash d.sh", false],

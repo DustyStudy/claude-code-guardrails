@@ -124,9 +124,16 @@ const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 const isRun = (source: string, name: string) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
   (isRunAgain(source, name) && (SCRIPTISH.test(name) || SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
-// Whether a name stands as a command's program (cat > x <<EOF ... EOF; chmod +x x; ./x), its folder or none before it.
-const isProgram = (source: string, name: string) =>
-  new RegExp(`(^|[;&|(\\n]|(^|\\s)(then|do|else|exec|\\{)[ \\t])[ \\t]*([^\\s;&|()<>]*[\\\\/])?${name.replace(/[^\w]/g, '\\$&')}(?=[\\s;&|)]|$)`).test(source)
+// Whether a name stands as a command's program (cat > x <<EOF ... EOF; chmod +x x; ./x), its folder or none before it, or with
+// its folder after a word that is no flag or after find's -exec (sudo ./x, find . -exec /tmp/x \;): so --body-file /tmp/x is not.
+const isProgram = (source: string, name: string) => {
+  const escaped = `${name.replace(/[^\w]/g, '\\$&')}(?=[\\s;&|)]|$)`
+
+  return (
+    new RegExp(`(^|[;&|(\\n]|(^|\\s)(then|do|else|exec|\\{|-exec|-execdir|-ok|-okdir)[ \\t])[ \\t]*([^\\s;&|()<>]*[\\\\/])?${escaped}`).test(source) ||
+    new RegExp(`(^|\\s)[^\\s;&|()<>-][^\\s;&|()<>]*[ \\t]+[^\\s;&|()<>]*[\\\\/]${escaped}`).test(source)
+  )
+}
 // What echo or printf prints: escapes decoded as bash's $'...' decodes them, and printf's %-directives filled with its arguments in
 // turn (a precision cuts %s and %b, %b decodes its argument's escapes, \0nnn too), its format again while any are left
 // (printf '%s %s' prog verb, printf 'pr\x6fg'). For text piped or written to a script.
