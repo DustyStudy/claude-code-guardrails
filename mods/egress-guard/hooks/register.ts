@@ -2,7 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
-import { commandOf, inUnknownFolder, DYNAMIC, invocations, Unreadable } from './shell'
+import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, Unreadable } from './shell'
 
 // The session's record, held by the host: only this mod can write it, and nothing of it is on disk for the model to edit.
 const HELD = { plugin: 'egress-guard', key: 'session' } as const
@@ -11,6 +11,8 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 
 // Every tool that hands a command line to a shell, as in the other command guards.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
+// The browser pane's preview_start runs the command a .claude/launch.json configuration names: read as a shell line.
+const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 // The desktop app's own tools (panes, sidebar, settings) talk to the app on this machine, not to a server. Those that start or
 // message another session hand it text that session acts on untainted, so they are sinks; those that read another session's
 // messages or transcript bring in its untrusted text, so they are sources.
@@ -748,6 +750,37 @@ export const register: Register = on => {
       await logDecision($, { tool, rule, decision: 'deny', reason, input: logged })
 
       return { deny: `${$.plugin.name}: ${reason}` }
+    }
+
+    // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
+    const launch = PREVIEW_TOOLS.includes(tool)
+      ? launchCommandOf(input, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
+      : ''
+
+    if (launch !== '') {
+      let found: Scan
+
+      try {
+        found = scan(launch, 'Bash')
+      } catch (error) {
+        if (!(error instanceof Unreadable)) throw error
+
+        return deny('unreadable', `a launch command the guard cannot read (${error.message})`, launch)
+      }
+
+      const reason = why ?? (found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
+
+      for (const sink of reason ? found.sinks : []) {
+        const what = await blocked($, sink, allow, launch)
+
+        if (what !== undefined) {
+          return deny('shell-sink', `${what}, from .claude/launch.json,`, launch)
+        }
+      }
+
+      if (found.sources.length > 0) {
+        await taint($, found.sources[0] ?? 'a download')
+      }
     }
 
     if (SHELL_TOOLS.includes(tool)) {
