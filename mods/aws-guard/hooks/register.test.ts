@@ -1047,6 +1047,7 @@ test('run_in_terminal is judged in its own folder', async ($, on) => {
   expect(JSON.stringify(await $.tool.call({ tool, command, cwd: '~/.aws' } as never))).toContain('deny')
   expect(JSON.stringify(await $.tool.call({ tool, command, cwd: 'C:\\Users\\me\\.aws' } as never))).toContain('deny')
   expect(JSON.stringify(await $.tool.call({ tool, command, tab_id: '3' } as never))).toContain('deny')
+  expect(JSON.stringify(await $.tool.call({ tool, command: 'cp /tmp/source alias', cwd: '~/.aws/cli' } as never))).toContain('deny')
   await $.tool.call({ tool, command, cwd: 'C:\\repos\\app' } as never)
   await $.tool.call({ tool, command } as never)
 

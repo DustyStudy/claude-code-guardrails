@@ -229,6 +229,10 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['cp /tmp/alias ~/.aws/cli/', false],
   ["cd 'src' && git log -- cli/alias", true],
   ['git log -- cli/alias', true],
+  // Codex, pass 5: a bare alias written from inside the cli folder.
+  ['Set-Location ~/.aws/cli; Out-File -FilePath alias -InputObject x', false],
+  ['cd ~/.aws/cli && cp /tmp/source alias', false],
+  ['rm -rf ~/.aws/cli/cache', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

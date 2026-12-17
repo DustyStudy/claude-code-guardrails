@@ -1321,7 +1321,10 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
   // cli/alias. A copy into the cli folder (cp x ~/.aws/cli/) writes it without naming it.
   const bare = command.replace(/["'`^]/g, '')
 
-  if (!/(^|[^\w.-])cli[\\/]+alias(?![\w.-])|\.aws[\\/]+cli[\\/]*(?=$|[\s;&|)])/i.test(bare)) {
+  // So does a bare alias written from inside the cli folder (Set-Location ~/.aws/cli; ... alias, or a terminal whose cwd is it).
+  const inCliFolder = /\.aws[\\/]+cli(?![\w.-])/i.test(`${bare} ${cwd}`) && /(^|[\s=>\\/])alias(?![\w.-])/i.test(bare)
+
+  if (!inCliFolder && !/(^|[^\w.-])cli[\\/]+alias(?![\w.-])|\.aws[\\/]+cli[\\/]*(?=$|[\s;&|)])/i.test(bare)) {
     return undefined
   }
 
