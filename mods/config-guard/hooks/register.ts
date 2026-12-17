@@ -471,7 +471,20 @@ const isConfigChange = (args: readonly string[]) =>
 
 // A claude run whose home folder is moved (HOME=/t claude -p ...) reads no ~/.claude/settings.json: the person's rules and hooks are gone.
 const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH`
-const MOVES_HOME = new RegExp(String.raw`(?<![\w])(${HOMES})["'\]]?\s*(:?=|,)|\b(Set-Item|si|New-Item|ni|Remove-Item|ri|export|unset|env\s+-u)\b[^;|&\n]{0,40}?(?<![\w])(${HOMES})(?![\w])`, 'i')
+// A read spells the name $HOME, ${HOME}, $env:HOME or %HOME% and is dropped; any other mention is taken as a write: HOME=,
+// HOME+=, read HOME, printf -v HOME, for HOME in, Set-Item Env:HOME, $env:HOME = x, ['HOME']=. A bare HOME in a prompt is denied too.
+const HOME_READ = new RegExp(String.raw`\$\{?(?:env:)?(?:${HOMES})\}?(?![\w}]|\s*[-+]?=(?!=))|%(?:${HOMES})%`, 'gi')
+const HOME_NAMED = new RegExp(String.raw`(?<![\w/\\.-])(?:${HOMES})(?![\w])`)
+const HOME_NAMED_PS = new RegExp(String.raw`env:(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]`, 'i')
+// sudo -H, sudo -i, sudo --login, su -: the run takes another user's home.
+const OTHER_HOME = /\bsudo\b[^;&|\n]*\s(?:-[A-Za-z]*[Hi][A-Za-z]*|--set-home|--login)(?=\s)|\bsu\s+(?:-|-l|--login)(?=\s|$)/
+// claude named anywhere as a word (a ProcessStartInfo, npx @anthropic-ai/claude-code): with a home move beside it, denied.
+const CLAUDE_NAMED = /@anthropic-ai\/claude-code\b|(?<![\w./\\-])claude(?:\.exe|\.cmd)?(?![\w./\\-])/i
+const movesHome = (text: string) => {
+  const rest = text.replace(HOME_READ, '')
+
+  return HOME_NAMED.test(rest) || HOME_NAMED_PS.test(rest) || OTHER_HOME.test(text)
+}
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
@@ -698,7 +711,7 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
     }
 
-    if ((invocations(command, CLAUDE).length > 0 || CLAUDE_SCRIPT.test(command)) && MOVES_HOME.test(withoutMessages(command))) {
+    if ((invocations(command, CLAUDE).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && movesHome(withoutMessages(command))) {
       return { deny: `${$.plugin.name}: this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}` }
     }
 

@@ -541,7 +541,9 @@ when it would be worth lifting.
   from the session's folder and as the file stands when the call is checked; one that cannot be read is denied. A
   background loop that swaps the file after the check is not seen. Computer use is checked one call at a time, so a
   guarded path typed in pieces that each hold no slash (`%USERPROFILE%`, then `.claude`, then `settings.json` into a
-  file dialog) is not seen. A nested `claude` run with its home folder moved (`HOME=`, `USERPROFILE=`) is denied. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  file dialog) is not seen. A line that runs `claude` and moves its home folder (`HOME=`, `USERPROFILE=`, `read HOME`, `$env:HOME =`,
+  `Set-Item Env:HOME`, `sudo -H`, `su -`) is denied; a read (`$HOME`, `%USERPROFILE%`) is not, but any other mention of
+  the name on that line is, so `echo "HOME=$HOME"; claude` and a prompt that names `HOME` are denied too. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).

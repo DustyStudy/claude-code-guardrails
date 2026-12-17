@@ -4,11 +4,14 @@
 
 - config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
   denies a nested `claude` run whose home folder is moved (`HOME=`,
-  `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like), as it starts
-  without the person's settings. done-check no longer counts `npx playwright
+  `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any
+  shell spelling, or `sudo -H`/`su -`), as it starts without the person's
+  settings. done-check no longer counts `npx playwright
   install`, `--init`, `go test -list` or `npx vitest list` as a check, and now
-  counts `yarn workspace <name> test`, `turbo`/`nx` tasks, `php artisan test`,
-  `bundle exec rspec`, `rake`, `sbt`, `dart`, `flutter` and `mix test`.
+  counts `yarn workspace <name> test`, `yarn workspaces foreach`, `turbo`/`nx`
+  tasks, `php artisan test`, `bundle exec rspec`, `rake`/`rails` test tasks,
+  `sbt`, `dart`, `flutter` and `mix`; a `--dry-run`, `rake -T` or
+  `npx cypress open` is no check.
 - secret-read-guard 0.17.0, commit-secret-guard 0.9.0: read the built-in
   browser's `preview_start` (and the cloud-linked `mcp__remote-devices__` one), which runs the command its `.claude/launch.json`
   configuration names (through the shared parser's `launchCommandOf`): a
