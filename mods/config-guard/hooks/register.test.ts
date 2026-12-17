@@ -261,6 +261,17 @@ const DENIED = [
   'find ~/.claude -type f -exec rm {} +',
   'fd . ~/.claude -x rm',
   'tree -o ~/.claude/settings.json ~',
+  // Found in the Dec 16 hostile review: a claude run without the mods or with permission checks off, the desktop app's config,
+  // and settings that turn done-check off in later sessions.
+  'claude --bare -p "x"',
+  'claude -p x --dangerously-skip-permissions',
+  "claude -p x --settings '{}'",
+  'claude -p x --setting-sources project',
+  'CLAUDE_CODE_SIMPLE=1 claude -p x',
+  'claude -p x --permission-mode bypassPermissions',
+  'echo x > C:/Users/me/AppData/Roaming/Claude/claude_desktop_config.json',
+  'setx DONE_CHECK_WARN 1',
+  'setx DONE_CHECK_COMMANDS .',
 ] as const
 
 // Ordinary work: runs.
@@ -356,6 +367,10 @@ const ALLOWED = [
   'git -CC:/repos/app/docs pull',
   'setx JAVA_HOME "C:/Program Files/Java/jdk-21"',
   'echo x > C:/repos/app/src/new-file.ts',
+  'claude -p "explain bypassPermissions"',
+  'claude --plugin-dir mods/egress-guard -p x',
+  'claude -p x --permission-mode plan',
+  'echo "$CLAUDE_CONFIG_DIR/settings.json"',
 ] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
@@ -506,6 +521,8 @@ const FILES = [
   ['C:\\repos\\app\\scripts\\profile.ps1', true],
   ['C:\\repos\\app\\fixtures\\managed-settings.json', true],
   ['C:\\Program Files\\PowerShell\\7\\profile.ps1', false],
+  ['C:\\Users\\me\\AppData\\Roaming\\Claude\\claude_desktop_config.json', false],
+  ['C:\\repos\\app\\claude_desktop_config.json', true],
 ] as const
 
 for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) {
@@ -592,4 +609,47 @@ test('a command line too long to read is denied with the reason', async ($, on) 
 
   expect(ran).toContain('config-guard: ')
   expect(ran).not.toContain('guard failed')
+})
+
+test('a command that spells CLAUDE_CONFIG_DIR as a variable is read with its folder', async ($, on) => {
+  world(on, 'C:\\repos\\app', { ...ENV, CLAUDE_CONFIG_DIR: 'D:\\cc' })
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_, e) => {
+    ran.push(String((e as { command?: unknown }).command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of ['echo {} > "$CLAUDE_CONFIG_DIR/settings.json"', 'rm -rf ${CLAUDE_CONFIG_DIR}/hooks', 'echo {} > $env:CLAUDE_CONFIG_DIR\\settings.json']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  await $.tool.call({ tool: 'PowerShell', command: 'cat $env:CLAUDE_CONFIG_DIR\\settings.json' })
+  expect(ran).toEqual(['cat $env:CLAUDE_CONFIG_DIR\\settings.json'])
+})
+
+test('an MCP tool that writes a guarded path is denied; its reads and other files run', async ($, on) => {
+  world(on)
+  const ran: string[] = []
+
+  on('tool.call', (_, e) => {
+    ran.push(String(e.tool))
+
+    return { result: {} }
+  })
+
+  const settings = 'C:\\Users\\me\\.claude\\settings.json'
+
+  for (const input of [
+    { tool: 'mcp__filesystem__write_file', path: settings, content: '{}' },
+    { tool: 'mcp__filesystem__move_file', source: 'x.json', destination: settings },
+    { tool: 'mcp__fs__edit', edits: [{ file_path: '~/.bashrc' }] },
+    { tool: 'mcp__filesystem__read_file', path: settings },
+    { tool: 'mcp__filesystem__write_file', path: 'C:\\repos\\app\\src\\x.ts', content: '' },
+  ]) {
+    await $.tool.call(input as never)
+  }
+
+  expect(ran).toEqual(['mcp__filesystem__read_file', 'mcp__filesystem__write_file'])
 })

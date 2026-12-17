@@ -46,7 +46,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell|claude\/claude_desktop_config\.json)(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -407,7 +407,10 @@ const CLAUDE = bin('claude')
 // The area is found by name, so an option's value before it (claude --model sonnet plugin ...) is not read as one.
 // Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
 const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
+// A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
+const UNGUARDED = /^(--bare|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^bypassPermissions$/i
 const isConfigChange = (args: readonly string[]) =>
+  args.some(word => UNGUARDED.test(word)) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
   args.some((word, at) => {
     const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
@@ -416,7 +419,7 @@ const isConfigChange = (args: readonly string[]) =>
   })
 
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
-const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE`
+const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 // {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
@@ -438,7 +441,7 @@ const withoutMessages = (command: string) =>
 // A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
 // name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
 const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
-const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD|GUARDRAILS_LOG/i
+const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD|GUARDRAILS_LOG|DONE_CHECK/i
 // A persistent setter whose name is built by the shell ($n, %n%, 'A'+'B', a ( ) group) could name any setting.
 const BUILT_NAME = /\b(setx|SetEnvironmentVariable)\b[\s(]*["']?[^\s,"']*[$%+(`]/i
 const setsPersistently = (command: string) =>
@@ -453,6 +456,14 @@ const DENY = 'which changes the guardrails Claude Code loads in every later sess
 // shell, and Cowork's mcp__workspace__bash is its Bash.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat|info|tree|directory)([_-]|$)/i
+// The string values an MCP tool is handed under a path-like key (path, file_path, destination, files[].path), a few levels deep.
+const pathValues = (value: unknown, depth: number): string[] =>
+  depth > 3 || value === null || typeof value !== 'object'
+    ? []
+    : Object.entries(value as Record<string, unknown>).flatMap(([key, item]) =>
+        typeof item === 'string' ? (/path|file|dest|target|dir|source|^(to|from)$/i.test(key) && item !== '' ? [item] : []) : pathValues(item, depth + 1),
+      )
 
 // Where $.fs.stat with resolve says a path lands; it rejects for a path that is not there.
 type Lookup = (path: string) => Promise<{ realPath?: string }>
@@ -521,9 +532,30 @@ export const register: Register = on => {
       : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
+  // An MCP tool that writes files (a filesystem server's write_file or move_file) is checked by every path it is handed; one whose
+  // name starts with a read verb only reads.
+  on('tool.call', async ($, e, next) => {
+    const tool = String(e.tool)
+
+    if (!tool.startsWith('mcp__') || SHELL_TOOLS.includes(tool) || MCP_READ.test(tool.split('__').slice(2).join('_'))) {
+      return next(e)
+    }
+
+    const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
+    const { home, guarded } = await setup(await envOf($), lookup)
+    const cwd = await $.session.cwd()
+    const files = pathValues(e, 0).slice(0, MOST_LOOKUPS)
+    const hits = await Promise.all(files.map(file => isGuarded(resolve(file, cwd, home), guarded) || landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded)))
+
+    return hits.some(Boolean) ? { deny: `${$.plugin.name}: ${tool} changes ${files[hits.indexOf(true)]}, ${DENY}` } : next(e)
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
-    // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script.
-    const command = String((e as { command?: unknown }).command ?? '').replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
+    const env = await envOf($)
+    // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
+    const command = String((e as { command?: unknown }).command ?? '')
+      .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
+      .replace(/\$\{?(env:)?CLAUDE_CONFIG_DIR\}?(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
     const why = unreadable(command)
 
@@ -532,13 +564,13 @@ export const register: Register = on => {
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup)
+    const { home, guarded } = await setup(env, lookup)
     const cwd = await $.session.cwd()
     // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
     const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
 
     if (invocations(command, CLAUDE).some(isConfigChange)) {
-      return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, ${DENY}` }
+      return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
     }
 
     const unmessaged = withoutMessages(command)
