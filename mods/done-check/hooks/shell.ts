@@ -437,8 +437,9 @@ const NAMED: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b'
 type Shell = 'bash' | 'powershell' | 'cmd'
 const ESCAPE: Record<Shell, string> = { bash: '\\', powershell: '`', cmd: '^' }
 // cmd's %V% and !V!, with a substring or substitution after a colon too (%OS:~0,0%, %OS:x=%).
-// Whether a line may hold a cmd for loop's variable (%i, %~i, %%i): two scans, each linear.
-const hasForVariable = (text: string) => /\bfor\b/i.test(text) && /%%?~?[a-z]/i.test(text)
+// Whether a line may hold a cmd for loop's variable (%i, %~i, %%i, any character: %#, %1): carets dropped (f^or), two linear scans.
+const uncareted = (text: string) => text.replace(/\^([\s\S])/g, '$1')
+const hasForVariable = (text: string) => /\bfor\b/i.test(uncareted(text)) && /%[^\s"]/.test(text)
 const CMD_VAR = /%\w+(?::[^%\s]*)?%|!\w+(?::[^!\s]*)?!/
 
 // isAnsi: whether this reading takes $'...' as bash does. A shell without it (an older dash) reads a $ and plain quotes, and a \'
@@ -1002,7 +1003,7 @@ const expand = (word: string, state: State, out: string[] = []): string[] => {
 // PowerShell script block.
 const lex = (source: string, shell: Shell, state: State): Command[] => {
   // A cmd for loop's body is a command of its own: for %i in (x) do prog reads as for %i in (x) & prog.
-  const text = shell === 'cmd' ? source.replace(/(\)\s*)do(?=\s)/gi, '$1&') : source
+  const text = shell === 'cmd' ? source.replace(/(\)[\s,;=]*)\^?d\^?o(?=[\s,;=^]|$)/gi, '$1&') : source
   const forVariables = hasForVariable(text)
   const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [] })
   let command = blank()
@@ -1049,7 +1050,7 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
       (shell === 'cmd' && CMD_VAR.test(cooked)) ||
       // A cmd for loop's variable is filled in inside the program word too (for %i in (terr) do %iaform ...): %i, %~i, %%i.
       // In an argument it is left as written, as before: the guards judge what it could be.
-      (shell === 'cmd' && forVariables && command.words.length === 0 && /%%?~?[a-z]/i.test(cooked))
+      (shell === 'cmd' && forVariables && command.words.length === 0 && /%[^\s%"]|%%./.test(cooked))
     ) {
       command.dynamic.push(command.words.length)
       return
@@ -1603,12 +1604,12 @@ const read = (source: string, depth: number, state: State): string[][] => {
   // %~i, %%i in a .bat): the body is read once per item of a plain list, or with a %VAR% the guards cannot read where the items
   // come from a command, a file or a wildcard (for /f, for /r, *).
   if (hasForVariable(source)) {
-    for (const [, flags = '', variable = '', list = '', body = ''] of source.matchAll(
-      /\bfor\s+((?:\/[a-z]+\s+|"[^"]{0,200}"\s+){0,3})%%?([a-z])\s+in\s*\(([^)]{0,2000})\)\s*do\s+([^\n]*)/gi,
+    for (const [, flags = '', variable = '', list = '', body = ''] of uncareted(source).matchAll(
+      /\bfor[\s,;=]+((?:\/[a-z]+[\s,;=]+|"[^"]{0,200}"[\s,;=]+){0,3})%%?([^\s%"])[\s,;=]+in[\s,;=]*\(([^)]{0,2000})\)[\s,;=]*do[\s,;=]+([^\n]*)/gi,
     )) {
       const items = list.split(/[\s,;=]+/).filter(Boolean)
       const isPlain = !/\/[fr]/i.test(flags) && items.length <= 20 && items.every(item => /^[^*?%!'"`]+$/.test(item))
-      const filled = (value: string) => body.replace(new RegExp(`%%?(~[a-z]*)?${variable}`, 'g'), () => value)
+      const filled = (value: string) => body.replace(new RegExp(`%%?(~[a-zA-Z]*)?${variable.replace(/[^\w]/g, '\\$&')}`, 'g'), () => value)
 
       for (const value of isPlain ? items : ['%FORVAR%']) {
         nested(filled(value))
@@ -1621,7 +1622,12 @@ const read = (source: string, depth: number, state: State): string[][] => {
   for (const [, statement = ''] of source.matchAll(/(?:^|[\s;&|({])(?:Start-Process|saps)(\s[^;&|\n]*)/gi)) {
     const tokens = [...statement.matchAll(/'((?:[^']|'')*)'|"([^"]*)"|(,)|([^\s,'"()@]+)/g)].map(([, a, b, comma, bare]) =>
       comma ? ',' : (a?.replaceAll("''", "'") ?? b ?? bare ?? ''),
-    )
+    ).flatMap(token => {
+      // -FilePath:prog and -ArgumentList:x bind a value with a colon.
+      const [, name, value] = /^(-\w+):([\s\S]*)$/.exec(token) ?? []
+
+      return name === undefined ? [token] : value === '' ? [name] : [name, value]
+    })
     let program = ''
     const args: string[] = []
     let positional = 0
