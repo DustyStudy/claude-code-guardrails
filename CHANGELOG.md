@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- aws-guard 0.11.0, secret-allow-guard 0.9.0, secret-read-guard 0.9.0,
-  supply-chain-guard 0.8.0, terraform-guard 0.9.0, tf-lint 0.13.0: an opt-in
+- aws-guard 0.11.0, destructive-guard 0.1.0, secret-allow-guard 0.9.0,
+  secret-read-guard 0.9.0, supply-chain-guard 0.8.0, terraform-guard 0.9.0,
+  tf-lint 0.13.0: an opt-in
   decision log. `GUARDRAILS_LOG=1` (or a folder under `~/.claude`) appends one JSONL
   line per deny and warning, with the session, mod, version, a stable rule
   id, tool, decision, the reason shown and the command or path judged,
@@ -11,7 +12,21 @@
   rule id. One file per session and mod, rotated at 256 KB, 200 files kept.
   A logging failure never changes a decision. The helper is
   `hooks/decisionlog.ts`, a copy in every mod that `npm test` checks match.
-
+- destructive-guard 0.1.0 (new mod): denies irreversible commands through
+  the shared parser: force pushes and deletes of main, master and release
+  branches, `git reset --hard`, whole-tree `checkout`/`restore`, `git clean`,
+  history rewrites and reflog/object pruning; recursive deletes of a root,
+  home, parent or top-level folder (also when an empty variable leads the
+  path); `chmod -R 777`, `mkfs`, `dd of=/dev/…`, `format`, `diskpart`;
+  `DROP`, `TRUNCATE` and unbounded `DELETE`/`UPDATE` sent to a database
+  client; and Claude Code started with its permission checks off. A force
+  push to a named feature branch, `--force-with-lease` included, runs.
+  Also `git stash clear`/`drop`, `git worktree remove --force`, `git rm -f .`,
+  `wipefs`, writes onto a disk device and `diskutil eraseDisk`, a whole-folder
+  delete after a `cd` home or to a root (or with no `cd` at all), and a
+  listing piped into `Remove-Item`.
+- repo: `.gitleaksignore` lists the test tokens on other open PR branches,
+  as the shared secret scan reads every branch.
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).

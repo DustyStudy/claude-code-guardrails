@@ -36,6 +36,7 @@ Terraform as it is edited.
 | [aws-guard](mods/aws-guard) | Guard | CLI and Desktop | Blocks AWS commands that weaken controls, change access, or destroy resources. |
 | [supply-chain-guard](mods/supply-chain-guard) | Guard | CLI and Desktop | Checks package installs for a lockfile or hash pins. |
 | [secret-read-guard](mods/secret-read-guard) | Guard | CLI and Desktop | Blocks tool calls that read, print, or transmit credential material. |
+| [destructive-guard](mods/destructive-guard) | Guard | CLI and Desktop | Blocks irreversible git, file, disk and SQL commands. |
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
 
@@ -47,6 +48,8 @@ Terraform as it is edited.
 **aws-guard** — Denies AWS CLI and AWS Tools for PowerShell calls that turn off logging or detection (CloudTrail, GuardDuty, Config, Security Hub, log groups, flow logs), open S3 to the public, change IAM access or identities (including SSH public keys, signing certificates, IAM Identity Center permission sets, assignments and directory users and groups, and IAM Roles Anywhere trust anchors and profiles), write static access keys to disk (`aws configure set aws_secret_access_key`, `aws configure import`, `Set-AWSCredential -StoreAs` with keys), change Organizations, weaken or destroy KMS keys, or destroy data (buckets, databases including DocumentDB and Neptune, tables, instances, backups, hosted zones), and hands the command to the user to run. Also denies public S3 object ACLs, sharing an EBS snapshot, AMI or database snapshot with `all`, deleting log subscription and metric filters, archiving GuardDuty findings, suppressing Security Hub findings or adding a suppressing automation rule, the bare `aws configure` wizard, and AWS calls started from inline code, .NET `Process`, or an SSM Run Command, Session Manager or ECS Exec command.
 
 **supply-chain-guard** — Blocks package installs that bypass lockfiles or hash pins. Examples include `pip install` without `--require-hashes` (also `python -m pip` and `uv pip`), and `npm`/`pnpm`/`yarn`/`bun` install or add of a named package, and `uv add`, also through a runner (`npx`, `pnpm exec`, `yarn run`, `uv run`, `python -m`, corepack) or with the verb or tool filled in by the shell, plus `composer require` without an exact version and `go run pkg@latest`. Also denies a download piped into a shell (`curl x | sh`, `irm x | iex`, `bash <(curl x)`), `cargo install` without `--locked` and an exact version, a remote registry or index on a runner or installer, and unpinned installs by pipenv, pdm, rye, pixi, deno, bundler, volta, `dnx`, `dotnet add package`, `nuget install` and PowerShell's `Install-Module`. `npm ci`, a bare `npm install`, `pip install -e` and `uv sync` run.
+
+**destructive-guard** — Denies commands whose damage cannot be undone. git: a force push (`--force`, `-f`, `--force-with-lease`, a `+refspec`) to main, master or a release branch, or with no branch named, `HEAD`, or one the shell fills in; `push --mirror`; deleting a protected branch (`push --delete`, `push origin :main`, `branch -D`); `reset --hard`; `checkout` or `restore` of the whole tree (`.`, `:/`, `*`); `clean` without `-n`; `filter-branch`, `filter-repo`, `reflog expire`/`delete`, `gc --prune=now`, `git prune`, `stash clear`/`drop`, `worktree remove --force` and `git rm -f .`. Files and disks: a recursive `rm`, `Remove-Item`, `rd /s` or `del /s` of `/`, a drive root, a top-level folder, a home folder (`~`, `$HOME`, `$env:USERPROFILE`, `%USERPROFILE%`), a parent folder (`..`), or a path that becomes one when its variable is empty (`"$DIR/"`); of the working folder's whole contents (`rm -rf *`, `.`) unless the command first `cd`s somewhere else, and after a `cd` to one of those places (`cd ~ && rm -rf *`); and `Get-ChildItem C:\ | Remove-Item`. Also `chmod -R 777`, `mkfs`, `wipefs`, `dd of=/dev/…`, `> /dev/sda`, `format C:`, `diskpart`, `Format-Volume`, `Clear-Disk` and `diskutil eraseDisk`. SQL sent to `psql`, `mysql`, `mariadb`, `sqlite3` or `sqlcmd` (an argument, a heredoc or a pipe, in a container too): `DROP DATABASE`/`TABLE`/`SCHEMA`, `TRUNCATE`, and `DELETE` or `UPDATE` with no `WHERE`. And `claude --dangerously-skip-permissions` or `--permission-mode bypassPermissions`. A force push, `--force-with-lease` included, to a feature branch named outright runs; so do `rm -rf node_modules`, `rm -rf "${DIR:?}/build"`, `git reset --soft`/`--keep`, `git restore --staged .`, `git clean -n`, `DELETE … WHERE`, and SQL written to a file or in a commit message.
 
 **secret-read-guard** — Denies reading a credential file into the conversation, by `Read`, `Grep` or a shell command that prints or copies it out (`cp`, `robocopy`, `mklink`, `New-Item -ItemType SymbolicLink`, `Compress-Archive`, `tar -c`): `.env` files, AWS (`aws login`/SSO/CLI caches too), SSH, cloud CLI and Az PowerShell, npm, Docker, any file under `~/.kube`, GitHub CLI, git, Codex and Claude credentials (`~/.claude.json` too), service-account JSON keys, private keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`), Terraform state and `*.tfvars`. Denies sending one out (`gh gist create .env`, `curl -F f=@.env`, `aws s3 cp .env s3://…`, `Invoke-WebRequest -InFile`, `git add .env`, `zip`, `rclone`, `azcopy` or `az storage` of one) and a recursive search from above the home folder (`rg x C:\Users`, `grep -r x /`). Also denies dumping the whole environment (`env`, `printenv`, `Get-ChildItem Env:`, through `aws-vault exec`, `op run` or `doppler run` too), printing one variable named for a credential (`echo $GITHUB_TOKEN`, `$env:AWS_SECRET_ACCESS_KEY`), and commands that print a stored credential (`aws configure get aws_secret_access_key`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws ecr get-login-password`, `Get-SECSecretValue`, `gh auth token`, `git credential fill`, `terraform state pull`, `terraform output -json`, `op read`, `vault kv get`, `sops -d`, `kubectl get secret -o yaml`, `az keyvault secret show`, `gcloud secrets versions access`, `bw get`, `pass show`, `Get-Secret -AsPlainText`), a credential variable printed by `curl -v`, `wget -d` or `set -x`, and shell and REPL history files. `.env.example`, `*.pub`, a project's `.mcp.json`, existence checks, programs that use a file or variable without printing it (`terraform -var-file`, `ssh -i`, `curl -H "Authorization: Bearer $GITHUB_TOKEN"`, `echo $GITHUB_TOKEN | gh auth login --with-token`) and `aws ecr get-login-password | docker login --password-stdin` still run.
 
@@ -354,7 +357,7 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard and secret-read-guard each carry the same
+terraform-guard, aws-guard, supply-chain-guard, secret-read-guard and destructive-guard each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
@@ -500,6 +503,24 @@ when it would be worth lifting.
   `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`,
   `composer update` and `uv sync --upgrade` run: they stay inside the
   declared ranges, and the change shows in the lockfile diff.
+- **destructive-guard** cannot see the working tree, so `git reset --hard`
+  is denied even when nothing is uncommitted: stash or commit first, then
+  `git reset --keep`. It does not know the current branch, so a force push
+  (`git push --force-with-lease` after a rebase too) must name its branch.
+  A recursive delete of any top-level folder written out (`/tmp`, `/app`,
+  `C:\build`) is denied, and so is `rm -rf *` with no `cd` before it in
+  the same command, as the hook cannot see the working folder. A `cd` is
+  read wherever it stands in the command, not only before the delete. Not read: a git alias saved in config (one set for
+  the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), local-only
+  branch moves (`git branch -f main x`, `git update-ref -d`), a substitution
+  whose output is a flag, a `+main` refspec or a path (`rm -rf $(cat list)`),
+  deletes outside `rm`/`Remove-Item`/`rd`/`del` (`find / -delete`, .NET
+  calls), a SQL file (`psql -f`, `psql < file`), SQL in a variable, and other
+  database clients (pgcli, mysqlsh, duckdb). A program named by a variable is
+  read as git, a delete or claude only when the command names one of them
+  somewhere. SQL is matched as text: in a client's arguments, and in the whole
+  command when a client reads a pipe or a heredoc, so `echo "DROP TABLE x"`
+  beside `| psql` is denied.
 - **tf-lint** reads the text being written and, after an Edit, the whole
   file when it can be read (findings never quote file values). A rule built
   from variables or modules is missed; run Checkov in CI for that. Each
