@@ -1165,7 +1165,7 @@ const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
 // Only an assignment counts: X=, $env:X =, SetEnvironmentVariable('X', Set-Item Env:X value; echo $X reads it.
 const CONFIG_ENV =
-  /(?<![\w-])(p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_shell|node_options|onload_script|init_module))(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
+  /(?<![\w-])(p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_shell|node_options|onload_script|init_module|git|shell|pnpmfile|global_pnpmfile))(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')

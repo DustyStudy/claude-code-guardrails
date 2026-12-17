@@ -468,6 +468,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['BUNDLE_APP_CONFIG=/tmp/x bundle install', false],
   ["$env:CONDARC = 'x'", false],
   ['npm_config_script_shell=/tmp/x npm test', false],
+  ['npm_config_git=/tmp/alternate-git npm ci', false],
+  ['NPM_CONFIG_SHELL=/tmp/x npm test', false],
+  ['npm_config_git_tag_version=false npm version patch', true],
   ['echo $CONDARC', true],
   ['conda install x==1.2.3', true],
   // Pass 4: uv self update without a version; a host taken over plain HTTP or an unchecked certificate.

@@ -634,7 +634,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['Move-Item .git $env:TEMP\\x', false],
   ['mv -t /tmp .git', false],
   ['mv .git/hooks/pre-commit.sample .git/hooks/pre-commit', true],
-  ['mv old.git new.git', true],
+  ['mv old.git new.git', false],
+  ['mv repo.git /tmp/repo.git', false],
+  ['mv repo.git/hooks/pre-commit.sample repo.git/hooks/pre-commit', true],
   ['git mv a b', true],
   // Medium 7: overwriting or emptying history files.
   ['shred -u .git/objects/pack/*.pack', false],

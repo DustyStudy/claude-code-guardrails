@@ -1400,7 +1400,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   const moved = calls(/^(.*[\\/])?(mv|move|move-item|mi|ren|rename|rename-item|rni)(\.exe)?$/i).flatMap(args => {
     const words = args.filter(word => !isFlag(word))
 
-    return (args.some(word => /^(-t|--target-directory)$/.test(word)) ? words : words.slice(0, -1)).filter(word => /(^|[\\/])\.git[\\/]*$/i.test(word) || isGitHistory(word))
+    return (args.some(word => /^(-t|--target-directory)$/.test(word)) ? words : words.slice(0, -1)).filter(word => isGitFolder(word) || isGitHistory(word))
   })[0]
   const overwritten =
     calls(OVERWRITER).flatMap(args => args.filter(isGitHistory))[0] ??
