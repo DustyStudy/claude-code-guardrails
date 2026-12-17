@@ -544,7 +544,8 @@ when it would be worth lifting.
   file dialog) is not seen. A line that runs `claude` and moves its home folder, or runs as another user (`sudo`, `su`, `runas`,
   `-Credential`; `sudo npm install -g @anthropic-ai/claude-code` and a prompt with the word `su` are denied too), (`HOME=`, `USERPROFILE=`, `read HOME`, `$env:HOME =`,
   `Set-Item Env:HOME`, `sudo -H`, `su -`) is denied; a read (`$HOME`, `%USERPROFILE%`) is not, but any other mention of
-  the name on that line is, so `echo "HOME=$HOME"; claude` and a prompt that names `HOME` are denied too. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  the name on that line is, so `echo "HOME=$HOME"; claude`, `python -c 'home = 1' && claude` (a home name in any case before `=`) and a prompt
+  that names `HOME` are denied too. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).
