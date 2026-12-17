@@ -2,8 +2,8 @@
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { availableParallelism } from 'node:os'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { availableParallelism, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 const mods = readdirSync('mods', { withFileTypes: true })
@@ -75,6 +75,33 @@ if (!existsSync(claude)) {
   process.exit(1)
 }
 
+// A test with a time limit measures this machine, so it runs only in the second pass, one mod at a time: two mods at once
+// on CI pushed a 1 s and a 2 s limit over (Dec 2026). Those tests live in *.speed.test.ts files, every mod has one, and
+// a clock read anywhere else is refused, so a time limit cannot slip back into the parallel pass.
+const isTest = name => /\.test\.tsx?$/.test(name)
+const isSpeed = name => /\.speed\.test\.tsx?$/.test(name)
+const CLOCK = /\b(Date\.now|performance\.now|process\.hrtime|Bun\.nanoseconds)\b/
+const testFiles = mods.map(mod => readdirSync(mod, { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile() && isTest(entry.name))
+  .map(entry => join(entry.parentPath, entry.name)))
+const misplaced = [
+  ...mods.filter((_, at) => !testFiles[at].some(file => isSpeed(file))).map(mod => `${mod}: no *.speed.test.ts file`),
+  ...testFiles.flat().filter(file => !isSpeed(file) && CLOCK.test(readFileSync(file, 'utf8')))
+    .map(file => `${file}: reads the clock; a time limit belongs in a *.speed.test.ts file`),
+]
+if (misplaced.length > 0) {
+  console.error(misplaced.join('\n'))
+  process.exit(1)
+}
+
+// Each pass tests a copy of the mod, under its own folder name, that leaves out one kind of test file and nothing else.
+const scratch = mkdtempSync(join(tmpdir(), 'ccg-test-'))
+const copyOf = (mod, pass, keep) => {
+  const to = join(scratch, pass, basename(mod))
+  cpSync(mod, to, { recursive: true, filter: from => !isTest(from) || keep(from) })
+  return to
+}
+
 const run = mod =>
   new Promise(resolve => {
     const child = spawn(claude, ['plugin', 'test', mod])
@@ -97,31 +124,45 @@ const isLoadOnly = result => {
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
 }
 
-// The mods run two at a time (the suite outgrew a 15-minute CI job run one by one; four at a time on a 4-core runner made
-// the engine's load error common); each one's report is printed whole, in folder order.
-const results = new Array(mods.length)
-let next = 0
-const workers = Array.from({ length: Math.min(2, availableParallelism()) }, async () => {
-  while (next < mods.length) {
-    const at = next++
-    results[at] = await run(mods[at])
-  }
-})
-await Promise.all(workers)
+// Pass 1: the mods without their speed files, two at a time (the suite outgrew a 15-minute CI job run one by one; four at
+// a time on a 4-core runner made the engine's load error common). Pass 2: only the speed files, one mod at a time.
+// Each report is printed whole, in folder order.
+const runPass = async (pass, keep, width) => {
+  const folders = mods.map(mod => copyOf(mod, pass, keep))
+  const results = new Array(mods.length)
+  let next = 0
+  const workers = Array.from({ length: width }, async () => {
+    while (next < mods.length) {
+      const at = next++
+      results[at] = await run(folders[at])
+    }
+  })
+  await Promise.all(workers)
 
-for (const [at, mod] of mods.entries()) {
-  if (isLoadOnly(results[at])) {
-    console.error(`retrying ${mod}: the engine did not load its test file`)
-    results[at] = await run(mod)
+  for (const [at, mod] of mods.entries()) {
+    if (isLoadOnly(results[at])) {
+      console.error(`retrying ${mod} (${pass}): the engine did not load its test file`)
+      results[at] = await run(folders[at])
+    }
   }
+
+  for (const result of results) {
+    process.stdout.write(result.stdout)
+    process.stderr.write(result.stderr)
+  }
+
+  return mods.filter((_, at) => results[at].status !== 0).map(mod => `${mod} (${pass})`)
 }
 
-for (const result of results) {
-  process.stdout.write(result.stdout)
-  process.stderr.write(result.stderr)
+let failed
+try {
+  failed = [
+    ...await runPass('parallel', file => !isSpeed(file), Math.min(2, availableParallelism())),
+    ...await runPass('speed', isSpeed, 1),
+  ]
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
 }
-
-const failed = mods.filter((_, at) => results[at].status !== 0)
 
 if (failed.length > 0) {
   console.error(`Tests failed in: ${failed.join(', ')}`)

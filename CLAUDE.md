@@ -16,6 +16,7 @@ Claude Code mods (plugins) that deny risky commands on AWS and Terraform work. E
 - Guards deny; they never ask. In auto mode an ask is settled by the classifier, not the person. A guard that throws must also deny (the `.catch` at the end of each `on(...)`): copy the pattern from an existing mod.
 - A command guard checks every tool that runs a shell: `Bash`, `PowerShell`, `Monitor`, `mcp__terminal__run_in_terminal` and `mcp__workspace__bash`. A guard that lists fewer is a gap.
 - Tests are lists of commands run through both Bash and PowerShell. A new deny gets a must-deny entry; a command the guard must leave alone gets a must-allow entry.
+- A test with a time limit (any clock read) goes in a `*.speed.test.ts` file, which `npm test` runs one mod at a time. A clock read in any other test file fails `npm test`.
 - Do not relax a guard to remove a false positive without a hostile review. Three attempts to loosen secret-read-guard each let a real secret read through (a search-line skip, a heredoc inside `$(...)`, a `-e` flag whose value looked like a flag). What survived was narrow: a quoted heredoc handed to `cat`, `tee` or `git commit`. Any change that allows a command the old code denied needs a must-deny test for each bypass found.
 
 ## Working here
