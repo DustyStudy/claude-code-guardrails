@@ -612,7 +612,22 @@ when it would be worth lifting.
   `find .git -name '*.lock' -delete` is denied too: delete the lock by name);
   to `mv` out; and to `shred`, `truncate`, `Clear-Content`, `dd of=` and a
   `>` redirect, also onto `.git/config` (a `>` inside quotes counts too).
-  A `*.lock` file there runs. `kubectl delete` and `docker volume`/`system
+  Also denied: `Set-Content`, `Out-File`, `tee`, `New-Item`, `cp`,
+  `Copy-Item`, `install` and `ln` onto a history file (to repair `HEAD`, run
+  `git symbolic-ref HEAD refs/heads/main`; `>>`, `tee -a` and `Add-Content`
+  run), `mv` or `Move-Item` with `.git` or a history file as any word (the
+  destination too), `robocopy .git … /MOVE`, a pipeline that names a history
+  file and ends in a delete (`Get-Item .git\HEAD | Remove-Item`), a recursive
+  delete of any folder named `*.git`, `$(git rev-parse --git-dir)` or
+  `--git-path objects` read as `.git`, `$(realpath ..)` as `..`, and after a
+  `cd` into `.git` a bare `objects`, `refs`, `packed-refs`, `HEAD`, `.` or
+  `*` read as inside it (a later `cd ..` is not followed, so
+  `cd .git && cd .. && rm -rf refs` is denied too). Code that deletes,
+  writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
+  `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
+  also names a history file or `.git` is denied, even in another statement
+  (`node -e "fs.writeFileSync('out.txt','')" && cat .git/HEAD` is denied; a
+  script file's code is not read). A `*.lock` file there runs. `kubectl delete` and `docker volume`/`system
   prune` are not read. Not read: a git alias saved in config (one set for
   the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), local-only
   branch moves (`git branch -f main x`, `git update-ref -d`), a substitution

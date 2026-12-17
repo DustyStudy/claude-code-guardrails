@@ -589,21 +589,39 @@ const globMatchesGit = (target: string) =>
     }
   })
 const gitDirRefusal = (target: string) =>
-  (/(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(target) || (globMatchesGit(target) && !isWholeFolder(target)))
+  (/(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(tidy(target)) || isGitFolder(target) || (globMatchesGit(target) && !isWholeFolder(target)))
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
     : undefined
 
 // A file of a repository's history in .git, a bare repo.git or $GIT_DIR: its objects, refs, packed-refs or HEAD. A *.lock is git's own leftover.
-const GIT_DIR = String.raw`((^|[\\/])[^\\/]*\.git|^["']?\$(\{GIT_DIR\}|GIT_DIR\b|env:GIT_DIR\b))`
+const GIT_DIR = String.raw`((^|[\\/])[^\\/]*\.git|^["']?\$(\{GIT_(COMMON_)?DIR\}|GIT_(COMMON_)?DIR\b|env:GIT_(COMMON_)?DIR\b))`
 const GIT_HISTORY = new RegExp(String.raw`${GIT_DIR}[\\/]+((objects|refs)([\\/]|$)|(packed-refs|HEAD)$)`, 'i')
-const isGitHistory = (path: string) => GIT_HISTORY.test(path) && !/\.lock$/i.test(path)
+// .git/./objects and .git//refs are .git/objects and .git/refs.
+const tidy = (path: string) => path.replace(/[\\/]\.(?=[\\/])/g, '').replace(/([\\/])[\\/]+/g, '$1')
+const isGitHistory = (path: string) => GIT_HISTORY.test(tidy(path)) && !/\.lock$/i.test(path)
 // The .git folder itself (or a bare repo.git).
-const isGitFolder = (path: string) => new RegExp(String.raw`${GIT_DIR}[\\/]*$`, 'i').test(path)
+const isGitFolder = (path: string) => new RegExp(String.raw`${GIT_DIR}[\\/]*$`, 'i').test(tidy(path))
 // A file deleted through code: [IO.File]::Delete, os.remove/unlink, fs.unlinkSync/rmSync/rm, File.delete, Path.unlink.
+// Writing, moving or copying a file from code: fs.writeFileSync/renameSync, os.rename, shutil.move, open(..., 'w'), [IO.File]::Move, perl unlink.
+const CODE_FILE_WRITE = /\bunlink\s*["'($]|\b(writeFileSync|writeFile|renameSync|rename|copyFileSync|copyFile|truncateSync)\s*\(|\bshutil\.(move|copy\w*)\s*\(|\bos\.(rename|replace)\s*\(|\bopen\s*\([^()]*,\s*["'][wx]|\[(System\.)?IO\.(File|Directory)\]::(Move|Copy|Replace|Write\w*)\s*\(/i
+// '.git', 'HEAD' joined in code: os.path.join('.git','HEAD'), Path('.git') / 'refs'.
+const JOINED_HISTORY = /["']\.git["']\s*\)?\s*[,/]\s*["'](HEAD|objects|refs|packed-refs)\b/i
 const CODE_FILE_DELETE = /\[(System\.)?IO\.File\]::Delete\s*\(|\bos\.(remove|unlink)\s*\(|\b(unlinkSync|unlink|rmSync|rm|delete|remove)\s*\(/i
 const historyRefusal = (path: string, what: string) =>
   `\`${path}\` is part of a repository's history: ${what} it loses commits, branches and stashes not pushed. Leave .git to git, ${USER}`
 // Programs that overwrite or empty the files they name.
+// -Path:x, --target-directory=x and -Destination:x name x.
+const valueOf = (word: string) => word.replace(/^--?[\w-]+[:=]/, '')
+const WRITER = /^(.*[\\/])?(set-content|sc|out-file|tee|tee-object|new-item|ni)(\.exe)?$/i
+const COPIER = /^(.*[\\/])?(cp|copy|copy-item|cpi|install|ln)(\.exe)?$/i
+// A copy's destination: -t x (-t/x, --target-directory=x), -Destination x (-Destination:x), else the last word.
+const copyDestination = (args: Args) => {
+  const at = args.findIndex(word => /^(-t|--target-directory)$/.test(word) || (/^-de/i.test(word) && 'destination'.startsWith(word.slice(1).toLowerCase())))
+  const attached = args.find(word => /^(-t.|--target-directory=|-de\w*:)/i.test(word))
+
+  return at >= 0 ? args[at + 1] : attached !== undefined ? valueOf(attached).replace(/^-t/, '') : args.filter(word => !isFlag(word)).at(-1)
+}
+const PIPED_DELETE = /\|\s*(?:\S*[\\/])?(?:remove-item|ri|rm|del|erase|unlink|shred)\b|\|\s*xargs\b[^|;&]*?\b(?:rm|unlink|shred)\b|\|\s*(?:%|foreach-object)\s*\{[^}|]*?\b(?:remove-item|ri|rm|del)\b/i
 const OVERWRITER = /^(.*[\\/])?(shred|truncate|clear-content|clc)(\.exe)?$/i
 
 // What a delete that walks folders reaches, read as rm -r of each: find's starting points (. when none) under -delete, an -exec
@@ -978,9 +996,36 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
   return undefined
 }
 
+// $(git rev-parse --git-dir) is .git and --git-path objects is .git/objects; $(cd .. && pwd) and $(realpath ..) are ..; after a cd into
+// .git (or a bare repo.git, or a history folder) a bare objects, refs, packed-refs, HEAD, . or * is that folder's.
+const GIT_SUB = /\$\(\s*git\b[^()]*?\srev-parse\b([^()]*)\)|\x60\s*git\b[^\x60]*?\srev-parse\b([^\x60]*)\x60/gi
+const PARENT_SUB = /\$\(\s*(?:cd\s+\.\.\s*(?:&&|;)\s*pwd(?:\s+-[PL])?|realpath\s+\.\.|readlink\s+-f\s+\.\.)\s*\)/gi
+const CD = /(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl)\s+(?:-(?:literal)?path\s+)?["']?([^\s"';&|)]+)/gi
+const standIns = (command: string) => {
+  let read = command.replace(GIT_SUB, (whole: string, plain?: string, ticked?: string) => {
+    const options = plain ?? ticked ?? ''
+    const part = /--git-path[\s=]+["']?(objects|refs|packed-refs|HEAD)\b/i.exec(options)?.[1]
+
+    return /--(absolute-)?git-(common-)?dir\b/i.test(options) ? '.git' : part !== undefined ? `.git/${part}` : whole
+  }).replace(PARENT_SUB, '..')
+  const into = [...read.matchAll(CD)].map(match => match[1] ?? '').find(path => isGitFolder(path) || isGitHistory(path))
+
+  if (into !== undefined) {
+    const folder = into.replace(/[\\/]+$/, '')
+
+    read = read.replace(/(?<=\s)(["']?)(?:\.[\\/]?\*?|\*)\1(?=[\s;&|)]|$)/g, `$1${folder}$1`)
+
+    if (isGitFolder(folder)) {
+      read = read.replace(/(?<=[\s(])(["']?)(objects|refs|packed-refs|HEAD)(?=[\\/\s"';&|)]|$)/g, `$1${folder}/$2`)
+    }
+  }
+
+  return read
+}
+
 // $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
-const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+){0,10}?\s+--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)`
-const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
+const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+(?:=[^\s)]+)?){0,10}?\s+--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)`
+const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}(?:\s+\d?>>?&?[^\s)]+)*\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
@@ -1315,6 +1360,17 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['unreadable', `${unread}, so it does not run. Split it up, ${USER}`]
   }
 
+  // Read once more with what a word stands for; this only adds denies.
+  const standIn = standIns(command)
+
+  if (standIn !== command) {
+    const why = refusal(standIn)
+
+    if (why !== undefined) {
+      return why
+    }
+  }
+
   // Each call read twice: with a substitution's word at the end, and where it stood.
   const calls = (binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
   // A program the shell names ($GIT push -f, $(which rm) -rf /) is read as git, a delete or claude when the command names one
@@ -1395,21 +1451,30 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['code-delete', inCode]
   }
 
+  const parts = command.split(/["'`(),=;|&<>\s]+/)
   // Moving .git or its history out (mv .git /tmp/x), and overwriting or emptying a history file: shred, truncate, dd of=, a > redirect.
   // shortcut: a > inside quotes is read as a redirect too; that only denies more.
-  const moved = calls(/^(.*[\\/])?(mv|move|move-item|mi|ren|rename|rename-item|rni)(\.exe)?$/i).flatMap(args => {
-    const words = args.filter(word => !isFlag(word))
-
-    return (args.some(word => /^(-t|--target-directory)$/.test(word)) ? words : words.slice(0, -1)).filter(word => isGitFolder(word) || isGitHistory(word))
-  })[0]
+  // Every word of a move counts, the destination too (-Destination, -t/tmp, --target-directory=); moving onto HEAD overwrites it.
+  const isHistoryOrFolder = (word: string) => isGitFolder(word) || isGitHistory(word)
+  const moved =
+    calls(/^(.*[\\/])?(mv|move|move-item|mi|ren|rename|rename-item|rni)(\.exe)?$/i).flatMap(args => args.map(valueOf).filter(word => !isFlag(word) && isHistoryOrFolder(word)))[0] ??
+    calls(/^(.*[\\/])?robocopy(\.exe)?$/i).flatMap(args => (args.some(word => /^\/mov(e)?$/i.test(word)) ? args.filter(isHistoryOrFolder) : []))[0]
   const overwritten =
     calls(OVERWRITER).flatMap(args => args.filter(isGitHistory))[0] ??
+    // Set-Content, Out-File, tee and New-Item onto a history file (an append runs, as >> does); cp, Copy-Item, install and ln onto one.
+    calls(WRITER).flatMap(args => (args.some(word => /^-(a|-append|ap\w*)$/i.test(word)) ? [] : args.map(valueOf).filter(isGitHistory)))[0] ??
+    calls(COPIER).map(copyDestination).find(word => word !== undefined && isHistoryOrFolder(word)) ??
+    // A pipeline that names a history file and ends in a delete: Get-Item .git\HEAD | Remove-Item, echo .git/HEAD | xargs rm.
+    (PIPED_DELETE.test(command) ? parts.find(isGitHistory) : undefined) ??
     calls(DD).flatMap(args => args.filter(word => /^of=/i.test(word) && isGitHistory(word.slice(3))))[0] ??
     [...command.matchAll(/(?<!>)>\|?\s*["']?([^\s"';&|<>]+)/g)].map(match => match[1] ?? '').find(path => isGitHistory(path) || /(^|[\\/])[^\\/]*\.git[\\/]+config$/i.test(path))
 
-  // Deleting a history file from code: [IO.File]::Delete('.git/packed-refs'), os.remove('.git/refs/heads/main').
-  const codeDeleted = command.split(/[;\n]/).filter(statement => CODE_FILE_DELETE.test(statement))
-    .flatMap(statement => statement.split(/["'`(),\s]+/)).find(isGitHistory)
+  // Deleting, writing or moving a history file (or .git) from code anywhere in the command: os.remove('.git/HEAD'), fs.renameSync('.git', x).
+  // shortcut: the call and the path need not be in one statement; that only denies more.
+  const codeDeleted =
+    CODE_FILE_DELETE.test(command) || CODE_FILE_WRITE.test(command)
+      ? (parts.find(word => isGitHistory(word) || (isGitFolder(word) && !/:\/\/|^[\w.-]+@/.test(word))) ?? JOINED_HISTORY.exec(command)?.[0])
+      : undefined
 
   if (codeDeleted !== undefined) {
     return ['git-history', historyRefusal(codeDeleted, 'deleting')]
