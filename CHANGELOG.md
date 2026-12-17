@@ -13,7 +13,8 @@
   `SetEnvironmentVariable` of index variables; .yarnrc `--registry`,
   `yarnPath` and strict TLS off; YAML escaped line breaks in quoted keys; and
   writes to uv.toml, bunfig.toml, .cargo/config, .condarc and .gemrc. Default
-  registry checks now end at the host.
+  registry checks now end at the host. A browser-pane `preview_start` is read
+  as the command its .claude/launch.json configuration runs.
 - destructive-guard 0.4.0: also denies `bypassPermissions` spelled with a
   JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
   last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
@@ -36,7 +37,8 @@
   `CREATE POLICY ... FOR DELETE`, trigger events (`BEFORE DELETE OR UPDATE`) and
   `ALTER PUBLICATION ... DROP TABLE`; find piped into rm, listings piped into a
   delete, SQL and Mongo heredocs, Mongo delete commands and a repeated find
-  starting point are read in linear time.
+  starting point are read in linear time. A browser-pane `preview_start` is
+  read as the command its .claude/launch.json configuration runs.
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:

@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
 
@@ -1491,6 +1491,36 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+  // The browser pane's preview_start runs the named .claude/launch.json configuration as a command: it is read as one. A url
+  // alone runs nothing; a configuration that cannot be read is denied (launchCommandOf throws).
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, async ($, e, next) => {
+    const input = e as { name?: unknown; url?: unknown }
+    const launchJson =
+      input.name === undefined || input.name === null ? undefined : await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined)
+    let command = ''
+    let why: [rule: string, why: string] | undefined
+
+    try {
+      command = launchCommandOf(input, launchJson)
+      why = command === '' ? undefined : refusal(command)
+    } catch (error) {
+      why = ['unreadable-launch', `${(error as Error).message}, so what preview_start would run cannot be checked. Fix .claude/launch.json, ${'or give the user the exact command to run themselves with the `!` prefix.'}`]
+    }
+
+    const [rule, reason] = why ?? ['allow', '']
+
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { name?: unknown }).name ?? '') })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
