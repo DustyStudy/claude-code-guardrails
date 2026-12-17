@@ -6,7 +6,7 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/DustyStudy/claude-code-guardrails/badge)](https://scorecard.dev/viewer/?uri=github.com/DustyStudy/claude-code-guardrails)
 
 Guardrails for [Claude Code](https://code.claude.com/docs/en/overview)
-when it works on AWS and Terraform. Eight mods that stop risky commands
+when it works on AWS and Terraform. Nine mods that stop risky commands
 before they run, catch secrets before they are written, and flag insecure
 Terraform as it is edited.
 
@@ -18,7 +18,7 @@ Terraform as it is edited.
 - **Approach:** hooks that sit on the agent's tool calls. Guards deny the
   call and tell the model what to do instead, before anything runs. Linters
   add a note the model reads right after the edit.
-- **Result:** tests across the eight mods, run in CI
+- **Result:** tests across the nine mods, run in CI
   against a pinned Claude Code release. Each guard's tests pin both what it denies and the
   ordinary commands it must leave alone.
 
