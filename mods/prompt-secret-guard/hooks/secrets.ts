@@ -1,0 +1,74 @@
+// Secret formats, copied from tf-lint's register.ts (its KEY_ID, SECRET and TOKENS), named one by one. The same file sits in
+// commit-secret-guard and prompt-secret-guard: keep the copies identical (npm test checks). A format added to tf-lint belongs here too.
+// What a guard gets: secretsIn(text), the name of each format the text holds, never the value.
+// Passes, so docs and test fixtures can show a key's shape:
+// - AWS's documented sample keys: an access key id ending EXAMPLE, and the two sample secret keys exactly (tf-lint's rule).
+// - A token holding EXAMPLE that is no longer one once each EXAMPLE is cut to one letter (tf-lint's rule; not the AWS formats).
+// - An obviously fake value: one character fills half or more of the match after its first 4 (a key id of AKIA and 16 X, ghp_
+//   and x's, sk-ant- and 0's). A random key has no such character, and padding glued to a real one (Codex review: a token
+//   ending in 16 A) does not reach half. A private key's header always counts.
+// A [ ] in a pattern stands for a space, so this file's own text is no key to a scanner.
+
+// Built in parts, so no secret scanner takes them for real ones: gitleaks' generic rule reads KEY', then a quoted value as an
+// assignment, so no piece ends in KEY before a comma.
+const SAMPLE_BODIES = [`wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLE${'KEY'}`, `je7MtGbClwBF/2Zp9Utk/${'h3yCo8nvb'}EXAMPLE${'KEY'}`].join('|')
+// A quote, plain or escaped for JSON, a shell or PowerShell: " \" \\\" `"
+const QUOTE = String.raw`(?:[\\\x60]{0,8}["'])?`
+
+// name, pattern, and whether the EXAMPLE rule applies
+const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
+  // The key id with no letter or digit on either side, in upper case only: a lower-case word of its length is a word.
+  ['an AWS access key id', /(?<![A-Za-z0-9])(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}(?![A-Za-z0-9])/g, false],
+  // The secret key by each of its names (secret_key, aws_secret_access_key, SecretAccessKey, aws-secret-access-key,
+  // aws.secret.key), then ] = : > , or a space, maybe a block scalar or heredoc, then 40 characters.
+  [
+    'an AWS secret access key',
+    new RegExp(
+      String.raw`secret[_.-]?(?:access[_.-]?)?key${QUOTE}\]?(?:\s*[=:>,]+|\s)\s*(?:[|>][-+\d]*\s*|<<[-~]?${QUOTE}\w+${QUOTE}\s*)?${QUOTE}(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9/+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])`,
+      'gi',
+    ),
+    false,
+  ],
+  // PEM, RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
+  ['a private key', /-----BEGIN (?:[A-Z]+ )*PRIVATE[ ]KEY(?: BLOCK)?-----|----[ ]BEGIN SSH2 ENCRYPTED PRIVATE[ ]KEY[ ]----|\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}|\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/g, true],
+  ['a Google OAuth client secret', /\bGOCSPX-[A-Za-z0-9_-]{24,}/g, true],
+  ['a GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{60,}/g, true],
+  // GitLab's personal, runner, deploy, trigger, CI build, OAuth, feed, incoming mail and agent tokens.
+  ['a GitLab token', /\bglpat-[A-Za-z0-9_-]{20,}|\bgl(?:rt|dt|ptt|cbt|oas|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g, true],
+  ['an npm token', /\bnpm_[A-Za-z0-9]{36}\b/g, true],
+  // A bot, user or legacy token leads with a digit, so a placeholder made of words passes; a workspace or refresh token may not.
+  ['a Slack token', /\bxox[bps]-\d[A-Za-z0-9-]{9,}|\bxox[ar]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bxoxe-\d-[A-Za-z0-9-]{10,}/g, true],
+  ['a Slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g, true],
+  // sk-ant-..., sk-proj-..., and the older bare sk- with one long run (a CSS class sk-fade-in-... has none).
+  ['an Anthropic or OpenAI key', /\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}/g, true],
+  ['a Stripe live key', /\b[sr]k_live_[A-Za-z0-9]{20,}/g, true],
+  ['a Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, true],
+  ['an Azure storage account key', /AccountKey=[A-Za-z0-9+/]{86}==/g, true],
+  ['a Supabase key', /\bsbp_[a-f0-9]{40}\b|\bsb_secret_[A-Za-z0-9_-]{20,}/g, true],
+]
+
+const isFake = (found: string) => {
+  const body = [...found.slice(4)]
+  const counts = new Map<string, number>()
+  body.forEach(one => counts.set(one, (counts.get(one) ?? 0) + 1))
+
+  return Math.max(0, ...counts.values()) * 2 >= body.length
+}
+
+// Each secret the text holds: its format's name and where it starts, in order of place. Never the value.
+export const secretsAt = (text: string): { name: string; index: number }[] =>
+  FORMATS.flatMap(([name, pattern, cutsExample]) =>
+    [...text.matchAll(pattern)]
+      .filter(
+        ([found]) =>
+          !isFake(found) && (!cutsExample || new RegExp(pattern.source, pattern.flags.replace('g', '')).test(found.replace(/EXAMPLE/g, 'X'))),
+      )
+      .map(match => ({ name, index: match.index ?? 0 })),
+  ).sort((a, b) => a.index - b.index)
+
+// The name of each format the text holds, in FORMATS order.
+export const secretsIn = (text: string): string[] => {
+  const found = new Set(secretsAt(text).map(one => one.name))
+
+  return FORMATS.map(([name]) => name).filter(name => found.has(name))
+}
