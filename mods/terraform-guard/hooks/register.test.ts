@@ -1026,6 +1026,12 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["printf '%s\\n' 'terraform plan' | bash", true],
   ['arch', true],
   ['perf stat terraform plan', true],
+  // Codex review of the above: a write by &>, a run after if or !, and lines built to make the new patterns slow (64 KB).
+  ["echo 'terraform destroy -auto-approve' &> x.sh; bash x.sh", false],
+  ["cat > x.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\nif bash x.sh; then echo ok; fi", false],
+  ["cat > x.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\n! ./x.sh", false],
+  [`echo ${'1'.repeat(63_000)}; terraform plan`, true],
+  [`echo ${'dd '.repeat(21_000)}; terraform plan`, true],
 ]
 
 test('namedByShell gives the arguments of a program the shell names', () => {

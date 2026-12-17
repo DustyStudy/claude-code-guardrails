@@ -59,13 +59,14 @@ const definesReader = (source: string) =>
 // ... EOF; python x.py) may run what it wrote: it is read like one that defines a reader, and what each of its commands writes to
 // a file is read as a script, and handed to an interpreter as its code. A guess toward reading: the file written is not matched to
 // the one run, and any shell, source, make, interpreter, script path or ./ counts as running one.
+// Each branch starts at a fixed character and reads ahead a bounded way, so a 64 KB line (a run of digits, of dd) stays linear.
 const WRITES =
-  /(^|[^<>=&|-])\d*>>?\|?(?!\s*(&|\/dev\/null\b|\$null\b|nul\b))|(^|[\s;&|(])(tee|set-content|add-content|out-file|sc|ac|ni|new-item)(\.exe)?(?=[\s;&|)]|$)|(write|append)all(text|lines|bytes)|\bdd\s[^;&|\n]*\bof=/i
+  /(?<![<>=|-])&?>>?\|?(?!\s*(&|\/dev\/null\b|\$null\b|nul\b))|(^|[\s;&|(])(tee|set-content|add-content|out-file|sc|ac|ni|new-item)(\.exe)?(?=[\s;&|)]|$)|(write|append)all(text|lines|bytes)|(^|\s)of=/i
 const WRITER = /^(.*[\\/])?(tee|set-content|add-content|out-file|sc|ac|ni|new-item|dd)(\.exe)?$|(write|append)all(text|lines|bytes)/i
 // Read only where a command starts (after ; & | ( { or a line end, a keyword or a common wrapper, PowerShell's & call too), so a
 // file named on its way in (cat > x.sh, cat > source) or a word in a comment (# bash script) does not count.
 const RUNS_FILE =
-  /(?:^|[;&|({\n]|\b(?:then|do|else|exec|sudo|command|time|nohup|env|builtin)\s)\s*(?:&\s*)?["']?(?:(?:bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|yash|posh|nu|pwsh|powershell|cmd|source|\.|g?make|i?python[\d.]*|py|node(?:js)?|deno|bun|perl|ruby|php|lua|tclsh|osascript)(?:\.exe)?(?=[\s;&|)"']|$)|\.{0,2}[\w.~$-]*[\\/])/i
+  /(?:^|[;&|({\n!]|\b(?:if|while|until|elif|then|do|else|exec|sudo|command|time|nohup|env|builtin)\s)\s*(?:&\s*)?["']?(?:(?:bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|yash|posh|nu|pwsh|powershell|cmd|source|\.|g?make|i?python[\d.]*|py|node(?:js)?|deno|bun|perl|ruby|php|lua|tclsh|osascript)(?:\.exe)?(?=[\s;&|)"']|$)|\.{0,2}[\w.~$-]*[\\/])/i
 const runsWritten = (source: string) => [source, source.replace(/\$?["']|\\/g, '')].some(one => WRITES.test(one) && RUNS_FILE.test(one))
 // What echo or printf prints: escapes decoded as bash's $'...' decodes them, and printf's %-directives filled with its arguments in
 // turn, its format again while any are left (printf '%s %s' prog verb, printf 'pr\x6fg'). For text piped or written to a script.
