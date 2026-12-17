@@ -9,7 +9,11 @@
   `gh api` writes, `git push` to a URL that was not a remote at session
   start, `git remote add`, network code in interpreter one-liners, MCP tools
   not named for reading) except to the session's own git remotes and
-  `EGRESS_GUARD_ALLOW`, until the user types `/egress-release`.
+  `EGRESS_GUARD_ALLOW`, until the user types `/egress-release`. Network
+  calls that read a reply and every `git pull`/`fetch` taint too; the
+  allowlist (push URLs and `EGRESS_GUARD_ALLOW`) is fixed at session start.
+  Known limits: data in a GET's URL, a script written then run, and
+  `gh issue`/`pr comment` on the session's own repository are not denied.
 
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
