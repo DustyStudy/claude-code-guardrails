@@ -1110,5 +1110,17 @@ test('preview_start is judged by the command its launch.json runs', async ($, on
   await $.tool.call({ tool, name: 'site' } as never)
   await $.tool.call({ tool, url: 'https://example.com' } as never)
 
+  // The cloud session's name for it is guarded too.
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-devices__Claude_Browser__preview_start', name: 'bad' } as never))).toContain('deny')
+
   expect(ran).toEqual(['web', 'site', 'https://example.com'])
+})
+
+test('preview_start with a launch.json that cannot be read is denied', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'web' } as never))).toContain('deny')
 })

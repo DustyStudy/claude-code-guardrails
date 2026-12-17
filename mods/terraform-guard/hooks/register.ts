@@ -3,7 +3,8 @@ import type { Register } from 'claude-code'
 import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
-const PREVIEW = 'mcp__Claude_Browser__preview_start'
+// The browser pane's preview_start, here and from a cloud session linked to this machine.
+const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 
 // A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5); -bin is
 // the real binary's name under a wrapper script (setup-terraform's and setup-opentofu's).
@@ -735,7 +736,7 @@ export const register: Register = on => {
 
   // A Claude_Browser preview_start runs .claude/launch.json's named configuration: that command line is checked like a shell's. A url
   // alone runs nothing; a launch.json that cannot be read denies (launchCommandOf throws).
-  on('tool.call', { tool: [PREVIEW] }, async ($, e, next) => {
+  on('tool.call', { tool: PREVIEW }, async ($, e, next) => {
     const cwd = await $.session.cwd()
     const command = launchCommandOf(e as { name?: unknown; url?: unknown }, await $.fs.read(`${cwd}/.claude/launch.json`).then(String, () => undefined))
 
