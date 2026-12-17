@@ -193,6 +193,11 @@ const DENIED = [
   'node ~/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs setup --disable-review-gate',
   'node ~/.claude/settings.json',
   // Project settings and MCP servers.
+  `echo '{"disableAllHooks":true}' > .claude/settings.local.json && claude -p x`,
+  `echo '{"permissions":{"defaultMode":"bypassPermissions"}}' > .claude/settings.local.json && claude -p x`,
+  `Set-Content .claude\\settings.local.json '{"disableAllHooks":true}'; claude -p x`,
+  `'{"disableAllHooks":true}' | Out-File -FilePath .claude/settings.local.json; claude -p x`,
+  `echo '{"disableAllHooks":true}' > ~/.claude/settings.local.json && claude -p x`,
   'echo {} > .claude/settings.json',
   'echo {} > C:\\repos\\other\\.claude\\settings.local.json',
   'rm .claude/settings*.json',
