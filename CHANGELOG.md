@@ -21,6 +21,57 @@
   checks off or carries its own `hooks:` (YAML escapes decoded), a shell
   command that writes into `.claude/agents`, `skills` or `commands`, and
   `claude --safe-mode`.
+- destructive-guard 0.2.0: also denies a nested Claude Code that loads no
+  guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
+  `--setting-sources`, `--settings` that turn hooks or a mod off or name a
+  file) or fetches a plugin (`--plugin-url`); `find -delete` or `-exec rm`
+  of a root, home, parent or the working folder with no narrowing test;
+  deleting a `.git` folder; `robocopy /MIR`/`/PURGE` and `rsync --delete`
+  into such a folder; `[IO.Directory]::Delete`, `shutil.rmtree` and
+  `fs.rmSync` of one; `ALTER TABLE ... DROP COLUMN`, `DROP OWNED`, a WHERE
+  that matches every row (`WHERE 1=1`), a WHERE hidden in a comment (`--`,
+  `#`) or string; duckdb, pgcli, mycli, litecli, usql, mysqlsh,
+  clickhouse-client and sqlplus; Redis `FLUSHALL`/`FLUSHDB` and MongoDB
+  `dropDatabase()`/`drop()`; `gh repo delete`, `gh repo sync --force` and
+  `gh api` deleting a repository or deleting or force-moving a protected
+  branch; `Remove-Partition`, `blkdiscard`, `mkswap` and `shred` of a `/dev/` device; and
+  `git reset --h`.
+- supply-chain-guard 0.9.0: also denies a download piped through other
+  stages into a shell (`curl x | tee f | sh`, `irm x | Out-String | iex`),
+  a download saved and run in the same command (`curl -o i.sh x && sh
+  i.sh`, `iwr x -OutFile i.ps1; ./i.ps1`), `iex` of a decoded download,
+  `gh extension install` without `--pin` to a full commit and `gh extension
+  upgrade`, a registry or index set by `npm`/`pnpm`/`yarn config set` or
+  `pip config set` or written to `.npmrc`, `pip.conf`/`pip.ini` or
+  `.yarnrc.yml`, `Register-PSRepository` and the like at a URL, pnpm's
+  `--dangerously-allow-all-builds` (flag, config, environment or
+  `pnpm-workspace.yaml`), `bun pm trust --all`, and `MultiEdit` of a
+  watched config file.
+- aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
+  create/update/delete-resource`, which reach every guarded resource type),
+  turning off Inspector, Macie, Access Analyzer and Detective or archiving
+  their findings, `configservice put-configuration-recorder`, a database
+  backup retention of 0 and DynamoDB point-in-time recovery turned off, SSM
+  runbooks named for deleting or terminating (run as Automation, by an
+  association or by a maintenance window), and SSM documents whose content
+  holds a denied call or comes from a file; reads `aws2`, an SDK script
+  written and run in the same command, and
+  MCP tools: a `cli_command` or `command` line any server is handed, and an
+  AWS server's tool named for a denied operation (`delete_user`,
+  `delete_resource`) or given a service and operation.
+- terraform-guard 0.10.0: denies `cdktf deploy`/`destroy`/`watch` with
+  `--auto-approve`, `terraform-bin`/`tofu-bin` (the real binaries under
+  setup-terraform's wrapper), state changes no plan shows (`state rm`
+  without `-dry-run`, `state push`, `state mv -state-out`, `workspace delete
+  -force`, `force-unlock`, also through terragrunt `run`), and MCP tools handed a terraform command line or set to
+  auto-apply on an HCP Terraform server.
+- tf-lint 0.14.0: open SSH/RDP is found through a world CIDR named by a local
+  or a variable's default in the same file, IPv6's `/0` in any spelling, a
+  `\u` escape, a dynamic block's `for_each` ports and a protocol in capitals;
+  a partition hardcoded through `${"aws"}` or an escape; rotation that is not
+  plainly `true`; a negated public access block; an S3 grant to AllUsers or
+  AuthenticatedUsers; and a file written as `main.tf.`, `main.tf ` or
+  `main.tf::$DATA`.
 - egress-guard 0.2.0: after taint also denies a copy or write to a network
   share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
   path), `gh api` writes that open the session's own repository to someone

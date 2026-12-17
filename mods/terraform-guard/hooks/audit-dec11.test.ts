@@ -124,7 +124,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform destroy -force', false],
   ['terraform destroy --force', false],
   ['terraform destroy -force=true', false],
-  ['terraform force-unlock -force 1234', true],
+  // Denied since Dec 16 as state surgery (CLOUD-P1-09), not for -force.
+  ['terraform force-unlock -force 1234', false],
   ['terraform destroy -force=false', true],
 
   // Round 2. TG-R2-01: an empty plan-file argument is no plan (Terraform loads one only when the path is not "").
