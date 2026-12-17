@@ -96,6 +96,8 @@ const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], conf
     ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
     ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
     ...pluginDirs.map(norm),
+    // The .git of the checkout a mod folder sits in: a hook or config written there runs on the person's next git pull.
+    ...pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean).map(parent => `${parent}/.git`)),
     ...SYSTEM,
   ],
   plugins: pluginDirs.map(norm),
@@ -258,7 +260,7 @@ const withoutDataHeredocs = (command: string, cwd: string, home: string, guarded
 const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|ren|Rename-Item|rni')
 // A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
-const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni')
+const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni|subst|net|New-PSDrive|ndr|mount')
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
@@ -285,12 +287,17 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
 // The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
 // checkout is a repository of its own, so a dev worktree stays editable.
 const MOST_LEVELS = 16
-const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string) => {
+// A worktree's .git file names the repository it shares config, hooks and refs with (gitdir: X/.git/worktrees/name): git there that
+// changes those changes the live checkout too, so the worktree counts as that repository.
+const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string, read?: (path: string) => Promise<string>) => {
   let at = clean(dir)
 
   for (let level = 0; level < MOST_LEVELS; level++) {
     if (await exists(`${at}/.git`).catch(() => false)) {
-      return at.toLowerCase()
+      const link = read === undefined ? '' : await read(`${at}/.git`).catch(() => '')
+      const shared = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/im.exec(link)?.[1]
+
+      return clean(shared ?? at).toLowerCase()
     }
 
     const cut = at.lastIndexOf('/')
@@ -408,7 +415,8 @@ const CLAUDE = bin('claude')
 // Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
 const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
-const UNGUARDED = /^(--bare|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
+const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
+const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
 const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
@@ -544,8 +552,11 @@ export const register: Register = on => {
     const { home, guarded } = await setup(await envOf($), lookup)
     const file = String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
     const path = resolve(file, await $.session.cwd(), home)
+    // An agent, skill or command may carry its own permission mode or hooks in its front matter: one that turns checks off is
+    // a guardrail change wherever it is written.
+    const turnsOff = /\.claude\/(agents|skills|commands)\//i.test(path) && UNCHECKS.test(JSON.stringify(e))
 
-    return isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
+    return turnsOff || isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
       ? { deny: `${$.plugin.name}: this changes ${file}, ${DENY}` }
       : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
@@ -653,9 +664,10 @@ export const register: Register = on => {
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
     const exists = (path: string) => $.fs.exists(path)
     const gits = [...new Set(read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home))))]
+    const readFile = (path: string) => $.fs.read(path).then(String)
     const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin)))
     const isLiveGit = async (dir: string) =>
-      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir).then(repo => repo ?? '\0'))
+      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir, readFile).then(repo => repo ?? '\0'))
     const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
 
     if (changes || changesLive) {

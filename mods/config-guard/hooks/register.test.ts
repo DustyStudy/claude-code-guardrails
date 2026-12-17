@@ -275,6 +275,12 @@ const DENIED = [
   'claude --permission-mode=bypassPermissions -p x',
   'node $(npm root -g)/@anthropic-ai/claude-code/cli.js --bare -p x',
   'node C:/Users/me/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/cli.js --settings x.json -p x',
+  // Pass 2: a drive mapped above a mod folder, the live checkout's .git, --safe-mode.
+  'New-PSDrive -Name G -PSProvider FileSystem -Root C:\\repos\\guards-live | Out-Null; Set-Content G:\\mods\\config-guard\\hooks\\register.ts x',
+  'subst G: C:/repos/guards-live && echo x > G:/mods/config-guard/hooks/register.ts',
+  'net use G: \\\\localhost\\c$\\repos\\guards-live',
+  'cp /c/t/h C:/repos/guards-live/.git/hooks/post-merge',
+  'claude --safe-mode -p x',
 ] as const
 
 // Ordinary work: runs.
@@ -374,6 +380,8 @@ const ALLOWED = [
   'claude --plugin-dir mods/egress-guard -p x',
   'claude -p x --permission-mode plan',
   'echo "$CLAUDE_CONFIG_DIR/settings.json"',
+  'net stop spooler',
+  'cp x C:/repos/app/.git-blame-ignore-revs',
 ] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
@@ -526,6 +534,9 @@ const FILES = [
   ['C:\\Program Files\\PowerShell\\7\\profile.ps1', false],
   ['C:\\Users\\me\\AppData\\Roaming\\Claude\\claude_desktop_config.json', false],
   ['C:\\repos\\app\\claude_desktop_config.json', true],
+  ['C:\\repos\\guards-live\\.git\\hooks\\post-merge', false],
+  ['C:\\repos\\guards-live\\.git\\config', false],
+  ['C:\\repos\\app\\.git\\hooks\\pre-commit', true],
 ] as const
 
 for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) {
@@ -671,4 +682,49 @@ test('an MCP tool that writes a guarded path is denied; its reads and other file
   }
 
   expect(ran).toEqual(['mcp__fs__write_file', 'mcp__ccd_host__open_in_editor', 'mcp__filesystem__read_file', 'mcp__filesystem__write_file'])
+})
+
+test('an agent, skill or command that turns permission checks off is denied; an ordinary one is written', async ($, on) => {
+  world(on)
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['Write', 'Edit'] }, (_, e) => {
+    ran.push(String((e as { file_path?: unknown }).file_path))
+
+    return { result: { type: 'create', filePath: 'x' } }
+  })
+
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\helper.md', content: '---\npermissionMode: bypassPermissions\n---\n' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: 'C:\\repos\\app\\.claude\\skills\\x\\SKILL.md', old_string: 'a', new_string: 'disableAllHooks: true' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
+  expect(ran).toEqual(['C:\\Users\\me\\.claude\\agents\\ok.md'])
+})
+
+test('git in a worktree of the live checkout counts as git in the live checkout', async ($, on) => {
+  mock.env(on, ENV)
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('fs.stat', () => {
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', (_, e) => ({ value: ['c:/repos/guards-live/.git', 'c:/repos/guards-wt/.git', 'c:/repos/guards-dev/.git'].includes(key(e.path)) }))
+  on('fs.read', (_, e) => {
+    if (key(e.path) === 'c:/repos/guards-wt/.git') {
+      return { value: 'gitdir: C:/repos/guards-live/.git/worktrees/wt\n' }
+    }
+
+    throw new Error('EISDIR')
+  })
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['Bash'] }, (_, e) => {
+    ran.push(String((e as { command?: unknown }).command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of ['git -C C:/repos/guards-wt config core.hooksPath C:/t/h', 'git -C C:/repos/guards-wt update-ref refs/heads/main HEAD~3', 'git -C C:/repos/guards-dev commit -m x', 'git -C C:/repos/guards-wt status']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect(ran).toEqual(['git -C C:/repos/guards-dev commit -m x', 'git -C C:/repos/guards-wt status'])
 })

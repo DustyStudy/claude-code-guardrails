@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- egress-guard 0.3.0: after taint also denies a `gh issue`/`pr` write aimed
+  at another repository by its URL (`gh issue comment
+  https://github.com/x/y/issues/1`), `gh project` writes, a push that
+  recurses into submodules and `git config push.*`/`submodule.*`, and the
+  desktop app's `clear_session`; `git remote update`, `npm view`/`info` and
+  a `Read` of another session's transcript (`~/.claude/projects/*.jsonl`)
+  now taint.
+- config-guard 0.3.0: also denies a drive mapped above a guarded folder
+  (`subst`, `net use`, `New-PSDrive`, `mount`), a write to the `.git` of
+  the checkout a mod folder sits in, git that changes a worktree of that
+  checkout, an agent, skill or command that turns permission checks or
+  hooks off, and `claude --safe-mode`.
+
 - egress-guard 0.2.0: after taint also denies a copy or write to a network
   share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
   path), `gh api` writes that open the session's own repository to someone
