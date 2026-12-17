@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- aws-guard 0.17.0: reads a terminal command in its own folder
+  (`run_in_terminal`'s `cwd`), and treats a reused terminal tab as a folder it
+  has not seen, so a change to the AWS CLI alias file from inside `~/.aws` is
+  denied there too.
 - aws-guard 0.16.0: reads the command line a job runs with its service's role
   (a Batch job's command, an EMR step's arguments, a SageMaker entrypoint, an
   ECS task definition's or override's command, a CodeBuild project's

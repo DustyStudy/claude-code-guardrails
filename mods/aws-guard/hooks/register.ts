@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, inUnknownFolder, invocations, namedByShell, unreadable } from './shell'
 
 // awsv2 is the awscliv2 package's entry point, aws2 the v2 preview's.
 const BINARY = /^(.*[\\/])?aws(v?2)?(\.exe|\.cmd)?$/i
@@ -1325,8 +1325,9 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
   const bare = command.replace(/["'`^]/g, '')
   // A move with no folder goes home (cd), except a pop, which goes back to one the guard has not seen.
   // sh -c is no move: only git's, make's and tar's capital -C is.
+  // A folder in one pair of quotes (a terminal's cwd: cd 'C:\repos\app') is as plain as without them.
   const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) =>
-    name === '-c' ? false : dir === undefined ? /^pop/i.test(name) : dir.startsWith('-') || !PLAIN_DIR.test(dir),
+    name === '-c' ? false : dir === undefined ? /^pop/i.test(name) : dir.startsWith('-') || !PLAIN_DIR.test(dir.replace(/^(['"])(.*)\1$/, '$2')),
   )
 
   return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
@@ -1511,9 +1512,12 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
-    // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, reason] = refusal(command, await $.session.cwd()) ?? ['allow', '']
+    // A Monitor that opens a WebSocket has no command. A terminal's own folder (run_in_terminal's cwd) goes before it as a cd.
+    const input = e as Parameters<typeof commandOf>[0]
+    const command = input.command === undefined || input.command === null ? '' : commandOf(input)
+    // A reused terminal tab (tab_id) is in a folder the guard has not seen: it counts as one that may be ~/.aws.
+    const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
+    const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
 
     await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
