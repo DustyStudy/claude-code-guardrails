@@ -437,6 +437,9 @@ const NAMED: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b'
 type Shell = 'bash' | 'powershell' | 'cmd'
 const ESCAPE: Record<Shell, string> = { bash: '\\', powershell: '`', cmd: '^' }
 // cmd's %V% and !V!, with a substring or substitution after a colon too (%OS:~0,0%, %OS:x=%).
+// Whether a line may hold a cmd for loop's variable (%i, %~i, %%i, any character: %#, %1): carets dropped (f^or), two linear scans.
+const uncareted = (text: string) => text.replace(/\^([\s\S])/g, '$1')
+const hasForVariable = (text: string) => /\bfor\b/i.test(uncareted(text)) && /%[^\s"]/.test(text)
 const CMD_VAR = /%\w+(?::[^%\s]*)?%|!\w+(?::[^!\s]*)?!/
 
 // isAnsi: whether this reading takes $'...' as bash does. A shell without it (an older dash) reads a $ and plain quotes, and a \'
@@ -998,7 +1001,10 @@ const expand = (word: string, state: State, out: string[] = []): string[] => {
 // The commands of a line, each as its words: raw as written (to tell a quoted `>` from a redirection) and as the shell hands them
 // on, quotes and escapes gone. ; | & and a newline end a command, and so do ( ) ` and a brace that is no list: a group, or a
 // PowerShell script block.
-const lex = (text: string, shell: Shell, state: State): Command[] => {
+const lex = (source: string, shell: Shell, state: State): Command[] => {
+  // A cmd for loop's body is a command of its own: for %i in (x) do prog reads as for %i in (x) & prog.
+  const text = shell === 'cmd' ? source.replace(/(\)[\s,;=]*)\^?d\^?o(?=[\s,;=^]|$)/gi, '$1&') : source
+  const forVariables = hasForVariable(text)
   const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [] })
   let command = blank()
   const commands = [command]
@@ -1041,7 +1047,10 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
     if (
       (shell === 'powershell' && (isSplat || /^[@$]args$/i.test(cooked))) ||
       /^%\w+(?::[^%\s]*)?%$/.test(cooked) ||
-      (shell === 'cmd' && CMD_VAR.test(cooked))
+      (shell === 'cmd' && CMD_VAR.test(cooked)) ||
+      // A cmd for loop's variable is filled in inside the program word too (for %i in (terr) do %iaform ...): %i, %~i, %%i.
+      // In an argument it is left as written, as before: the guards judge what it could be.
+      (shell === 'cmd' && forVariables && command.words.length === 0 && /%[^\s%"]|%%./.test(cooked))
     ) {
       command.dynamic.push(command.words.length)
       return
@@ -1591,6 +1600,67 @@ const read = (source: string, depth: number, state: State): string[][] => {
     nested(concatenated)
   }
 
+  // A cmd for loop runs its body once per item, the variable filled in anywhere in a word (for %i in (delete-role) do aws iam %i,
+  // %~i, %%i in a .bat): the body is read once per item of a plain list, or with a %VAR% the guards cannot read where the items
+  // come from a command, a file or a wildcard (for /f, for /r, *).
+  if (hasForVariable(source)) {
+    for (const [, flags = '', variable = '', list = '', body = ''] of uncareted(source).matchAll(
+      /\bfor[\s,;=]+((?:\/[a-z]+[\s,;=]+|"[^"]{0,200}"[\s,;=]+){0,3})%%?([^\s%"])[\s,;=]+in[\s,;=]*\(([^)]{0,2000})\)[\s,;=]*do[\s,;=]+([^\n]*)/gi,
+    )) {
+      const items = list.split(/[\s,;=]+/).filter(Boolean)
+      const isPlain = !/\/[fr]/i.test(flags) && items.length <= 20 && items.every(item => /^[^*?%!'"`]+$/.test(item))
+      const filled = (value: string) => body.replace(new RegExp(`%%?(~[a-zA-Z]*)?${variable.replace(/[^\w]/g, '\\$&')}`, 'g'), () => value)
+
+      for (const value of isPlain ? items : ['%FORVAR%']) {
+        nested(filled(value))
+      }
+    }
+  }
+
+  // Start-Process runs its program with the -ArgumentList items joined by spaces (Start-Process pwsh -ArgumentList '-c','prog x'):
+  // the program and items, by name or by place, are read as one command line.
+  for (const [, statement = ''] of source.matchAll(/(?:^|[\s;&|({])(?:Start-Process|saps)(\s[^;&|\n]*)/gi)) {
+    const tokens = [...statement.matchAll(/'((?:[^']|'')*)'|"([^"]*)"|(,)|([^\s,'"()@]+)/g)].map(([, a, b, comma, bare]) =>
+      comma ? ',' : (a?.replaceAll("''", "'") ?? b ?? bare ?? ''),
+    ).flatMap(token => {
+      // -FilePath:prog and -ArgumentList:x bind a value with a colon.
+      const [, name, value] = /^(-\w+):([\s\S]*)$/.exec(token) ?? []
+
+      return name === undefined ? [token] : value === '' ? [name] : [name, value]
+    })
+    let program = ''
+    const args: string[] = []
+    let positional = 0
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i] ?? ''
+      const takeList = () => {
+        do {
+          args.push(tokens[++i] ?? '')
+        } while (tokens[i + 1] === ',' && ++i)
+      }
+
+      if (/^-(f|fi|fil|file|filep|filepa|filepat|filepath|path|pspath|lp)$/i.test(token)) {
+        program = tokens[++i] ?? ''
+      } else if (/^-(a|ar|arg|args|argu|argum|argume|argumen|argument|argumentl|argumentli|argumentlis|argumentlist)$/i.test(token)) {
+        takeList()
+      } else if (/^-(wait|nonewwindow|passthru|usenewenvironment|loaduserprofile|nonew\w*|w|pa|u|lo)$/i.test(token)) {
+        // a switch
+      } else if (/^-\w+$/.test(token) && i + 1 < tokens.length) {
+        i++
+      } else if (token !== ',' && positional++ === 0 && program === '') {
+        program = token
+      } else if (token !== ',') {
+        i--
+        takeList()
+      }
+    }
+
+    if (program !== '') {
+      nested(`${/[\s'"]/.test(program) ? `"${program.replace(/"/g, '')}"` : program} ${args.join(' ')}`)
+    }
+  }
+
   // .NET's Process.Start runs its first argument with the second as its command line ([Diagnostics.Process]::Start('prog', 'verb')),
   // and so does a ProcessStartInfo made from them or given FileName and Arguments.
   const quotedProgram = (program: string) => (/[\s'"]/.test(program) ? `"${program.replace(/"/g, '')}"` : program)
@@ -1652,7 +1722,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     shells.push('powershell')
   }
 
-  if (/\^|\bcmd\b|%\w+:[^%\s]*%|%\w+%|!\w+!/i.test(source)) {
+  if (/\^|\bcmd\b|%\w+:[^%\s]*%|%\w+%|!\w+!/i.test(source) || hasForVariable(source)) {
     shells.push('cmd')
   }
 
