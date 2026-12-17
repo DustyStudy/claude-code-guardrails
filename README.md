@@ -591,8 +591,9 @@ when it would be worth lifting.
   `C:\build`) is denied, and so is `rm -rf *` with no `cd` before it in
   the same command, as the hook cannot see the working folder. A `cd` is
   read wherever it stands in the command, not only before the delete. Inside
-  `.git` (or a bare `repo.git`), the history files (`objects`, `refs`,
-  `packed-refs`, `HEAD`) are denied to any delete, recursive or not; to
+  `.git` (or a bare `repo.git`, or `$GIT_DIR`), the history files (`objects`, `refs`,
+  `packed-refs`, `HEAD`) are denied to any delete, recursive or not (`unlink` and
+  a delete from code such as `[IO.File]::Delete` or `os.remove` too); to
   `find` deleting or overwriting from there however narrowed (so
   `find .git -name '*.lock' -delete` is denied too: delete the lock by name);
   to `mv` out; and to `shred`, `truncate`, `Clear-Content`, `dd of=` and a

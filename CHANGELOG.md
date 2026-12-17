@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- destructive-guard 0.8.0: also denies a delete of history files in `.git` or a
-  bare `repo.git` (`objects`, `refs`, `packed-refs`, `HEAD`), recursive or
-  not; `find` deleting or overwriting from `.git` however narrowed; `mv` of
+- destructive-guard 0.8.0: also denies a delete of history files in `.git`, a
+  bare `repo.git` or `$GIT_DIR` (`objects`, `refs`, `packed-refs`, `HEAD`),
+  recursive or not, by `rm`, `unlink` or code (`[IO.File]::Delete`,
+  `os.remove`, `unlinkSync`, `File.delete`); `find` deleting or overwriting from `.git` however narrowed; `mv` of
   `.git` or its history out; `shred`, `truncate`, `Clear-Content`, `dd of=` and
   `>` onto history files or `.git/config`; `$(git rev-parse --git-dir)` (also
   `--absolute-git-dir`, `--git-common-dir`, in backticks); `$CLAUDE_PROJECT_DIR`

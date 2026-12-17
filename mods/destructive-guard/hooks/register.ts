@@ -426,7 +426,7 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
 
 // ---- files and disks ----
 
-const DELETER = /^(.*[\\/])?(rm|remove-item|ri|del|erase|rd|rmdir)(\.exe)?$/i
+const DELETER = /^(.*[\\/])?(rm|remove-item|ri|del|erase|rd|rmdir|unlink)(\.exe)?$/i
 // cmd's del, erase, rd and rmdir take /s; rm and PowerShell's aliases take -r, -R, --recursive, -Recurse.
 const CMD_STYLE = /^(.*[\\/])?(del|erase|rd|rmdir)(\.exe)?$/i
 // -Recurse:$true and -Recurse:1 too, not -Recurse:$false.
@@ -593,11 +593,14 @@ const gitDirRefusal = (target: string) =>
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
     : undefined
 
-// A file of a repository's history in .git or a bare repo.git: its objects, refs, packed-refs or HEAD. A *.lock is git's own leftover.
-const GIT_HISTORY = /(^|[\\/])[^\\/]*\.git[\\/]+((objects|refs)([\\/]|$)|(packed-refs|HEAD)$)/i
+// A file of a repository's history in .git, a bare repo.git or $GIT_DIR: its objects, refs, packed-refs or HEAD. A *.lock is git's own leftover.
+const GIT_DIR = String.raw`((^|[\\/])[^\\/]*\.git|^["']?\$(\{GIT_DIR\}|GIT_DIR\b|env:GIT_DIR\b))`
+const GIT_HISTORY = new RegExp(String.raw`${GIT_DIR}[\\/]+((objects|refs)([\\/]|$)|(packed-refs|HEAD)$)`, 'i')
 const isGitHistory = (path: string) => GIT_HISTORY.test(path) && !/\.lock$/i.test(path)
 // The .git folder itself (or a bare repo.git).
-const isGitFolder = (path: string) => /(^|[\\/])[^\\/]*\.git[\\/]*$/i.test(path)
+const isGitFolder = (path: string) => new RegExp(String.raw`${GIT_DIR}[\\/]*$`, 'i').test(path)
+// A file deleted through code: [IO.File]::Delete, os.remove/unlink, fs.unlinkSync/rmSync/rm, File.delete, Path.unlink.
+const CODE_FILE_DELETE = /\[(System\.)?IO\.File\]::Delete\s*\(|\bos\.(remove|unlink)\s*\(|\b(unlinkSync|unlink|rmSync|rm|delete|remove)\s*\(/i
 const historyRefusal = (path: string, what: string) =>
   `\`${path}\` is part of a repository's history: ${what} it loses commits, branches and stashes not pushed. Leave .git to git, ${USER}`
 // Programs that overwrite or empty the files they name.
@@ -1403,6 +1406,14 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     calls(OVERWRITER).flatMap(args => args.filter(isGitHistory))[0] ??
     calls(DD).flatMap(args => args.filter(word => /^of=/i.test(word) && isGitHistory(word.slice(3))))[0] ??
     [...command.matchAll(/(?<!>)>\|?\s*["']?([^\s"';&|<>]+)/g)].map(match => match[1] ?? '').find(path => isGitHistory(path) || /(^|[\\/])[^\\/]*\.git[\\/]+config$/i.test(path))
+
+  // Deleting a history file from code: [IO.File]::Delete('.git/packed-refs'), os.remove('.git/refs/heads/main').
+  const codeDeleted = command.split(/[;\n]/).filter(statement => CODE_FILE_DELETE.test(statement))
+    .flatMap(statement => statement.split(/["'`(),\s]+/)).find(isGitHistory)
+
+  if (codeDeleted !== undefined) {
+    return ['git-history', historyRefusal(codeDeleted, 'deleting')]
+  }
 
   if (moved !== undefined || overwritten !== undefined) {
     return ['git-history', historyRefusal(moved ?? overwritten ?? '', moved !== undefined ? 'moving it out and losing' : 'overwriting')]
