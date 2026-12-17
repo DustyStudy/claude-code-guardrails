@@ -1119,6 +1119,15 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["$i=New-Object Diagnostics.ProcessStartInfo; $i.Arguments='destroy -auto-approve'; $i.FileName='terraform'; [Diagnostics.Process]::Start($i)", false],
   ["[Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{Arguments='destroy -auto-approve';FileName='terraform'})", false],
   ["$a='destroy -auto-approve'; $i=New-Object Diagnostics.ProcessStartInfo; $i.FileName='terraform'; $i.Arguments=$a; [Diagnostics.Process]::Start($i)", false],
+  // Codex confirm pass 3: StartInfo setters and a Process's StartInfo; an interpreter's file a shell runs is still read.
+  ["$i=New-Object Diagnostics.ProcessStartInfo; $i.set_Arguments('destroy -auto-approve'); $i.set_FileName('terraform'); [Diagnostics.Process]::Start($i)", false],
+  ["$p=New-Object Diagnostics.Process; $p.StartInfo.Arguments='destroy -auto-approve'; $p.StartInfo.FileName='terraform'; $p.Start()", false],
+  ["cat > x.py <<'EOF'\nterraform destroy -auto-approve\nEOF\nbash x.py", false],
+  ["cat > x.js <<'EOF'\nterraform destroy -auto-approve\nEOF\nsource x.js", false],
+  ["cat > x.py <<'EOF'\n#!/bin/sh\nterraform destroy -auto-approve\nEOF\nchmod +x x.py; ./x.py", false],
+  ["cat > x.py <<'EOF'\nterraform destroy -auto-approve\nEOF\ncat x.py | sh", false],
+  ["cat > x.rb <<'EOF'\nterraform destroy -auto-approve\nEOF\nsudo bash ./x.rb", false],
+  ["$p=New-Object Diagnostics.Process; $p.StartInfo.FileName='notepad.exe'; $p.StartInfo.Arguments='a.txt'; $p.Start()", true],
   // Codex review: a long run of blanks after ProcessStartInfo stays linear.
   [`echo ProcessStartInfo${' '.repeat(60_000)}x`, true],
   // A script for an interpreter, written and run, is its code, not a shell script: brackets in it are no glob.

@@ -10,7 +10,8 @@
   (made from both, or given `FileName` and `Arguments` in either order; one
   set to anything but a plain string denies) are followed. A script written and
   run by an interpreter (`cat > x.cjs <<EOF ... EOF; node x.cjs`) is handed to it
-  as code and no longer also read as a shell script.
+  as code and no longer also read as a shell script, unless a shell, `source`
+  or a runner on the line could run it too. `set_FileName`/`set_Arguments` count.
 - shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:

@@ -124,8 +124,18 @@ const isRunAgain = (source: string, name: string) => {
 const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
-// A file an interpreter runs as its own code: its heredoc bodies are handed to that interpreter, not read as a shell script.
+// A file only an interpreter runs, as its own code (cat > x.py <<EOF ... EOF; python x.py): its heredoc bodies go to that
+// interpreter and are not also read as a shell script. Not when the line has a shell, source or ., a runner that hands it on, or
+// runs the file as a program (bash x.py, . x.py, ./x.py with a shebang).
 const CODE_FILE = /\.(py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp)$/i
+const HANDS_ON = /(^|[\s;&|(])(source|\.|g?make|just|iex|invoke-expression|start-process|saps|g?xargs|parallel|exec|env|sudo|doas|nohup|time|nice|timeout|watch|eval)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
+const INTERPRETER = '(^|[\\s;&|(])(i?python[\\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect)(\\.exe)?(\\s+-\\S+)*\\s+\\S*'
+const isCodeOnly = (source: string, name: string) =>
+  CODE_FILE.test(name) &&
+  !SHELL.test(source) &&
+  !HANDS_ON.test(source) &&
+  // node /tmp/x.cjs hands the file to node; what is left must not run it (./x.py, /tmp/x.py).
+  !isProgram(source.replace(new RegExp(`${INTERPRETER}${name.replace(/[^\w]/g, '\\$&')}(?=[\\s;&|)]|$)`, 'gi'), '$1'), name)
 const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 const isRun = (source: string, name: string) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
@@ -1593,11 +1603,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
   // A StartInfo's FileName and Arguments, in either order (a hashtable too): each program with every argument string. One set to
   // anything but a plain string ($i.Arguments = $a) cannot be read, so the line is refused.
-  if (/StartInfo/i.test(source) && /\b(FileName|Arguments)\s*=/i.test(source)) {
+  if (/StartInfo|Diagnostics\.Process|\[Process\]/i.test(source) && /\b(set_)?(FileName|Arguments)\s*[=(]/i.test(source)) {
     const programs: string[] = []
     const args: string[] = []
 
-    for (const [, key = '', a, b] of source.matchAll(/\b(FileName|Arguments)\s*=\s*(?:(?:'([^']*)'|"([^"$`]*)")(?=\s*(?:[;}\n)]|$)))?/gi)) {
+    for (const [, key = '', a, b] of source.matchAll(/\b(?:set_)?(FileName|Arguments)\s*(?:=|\()\s*(?:(?:'([^']*)'|"([^"$`]*)")(?=\s*(?:[;}\n)]|$)))?/gi)) {
       if (a === undefined && b === undefined) {
         throw new Unreadable(`a process's ${key} is not a plain string`)
       }
@@ -2088,7 +2098,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !CODE_FILE.test(name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
