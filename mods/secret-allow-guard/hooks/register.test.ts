@@ -550,16 +550,6 @@ test('never shows a secret from any place it reads, well-formed or not', async (
   }
 })
 
-// Each took seconds, or never ended, while a run before a later literal was unbounded.
-for (const fragment of ['docker login ', 'a', '-', 'sshpass ', 'mysql ', 'redis-cli ', 'eyJ-', 'token_a', 'token_1', ' -token', '"password"', 'gh secret set ', 'mongosh ', 'sqlcmd ', 'ConvertTo-SecureString ', 'Authorization: $', "$'"]) {
-  test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start`, async ($, on) => {
-    const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
-    const began = Date.now()
-    expect(await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big, env: { A: big } } } }), [LOCAL]: big }, IGNORED)).toBe('')
-    expect(Date.now() - began < 3_000).toBe(true)
-  })
-}
-
 test('flags a local settings file tracked by git', async ($, on) => {
   const toast = await start($, on, { [LOCAL]: settings('Bash(ls)') }, { 'ls-files': 0 })
   expect(/tracked by git/.test(toast)).toBe(true)

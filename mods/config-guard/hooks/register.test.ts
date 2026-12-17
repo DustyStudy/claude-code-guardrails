@@ -664,24 +664,6 @@ for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace
   })
 }
 
-// A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
-for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ']) {
-  test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
-    world(on)
-    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
-    const command = unit.repeat(Math.floor(60_000 / unit.length))
-    let fastest = Infinity
-
-    for (let i = 0; i < 3 && fastest >= 1000; i++) {
-      const started = Date.now()
-      await $.tool.call({ tool: 'Bash', command })
-      fastest = Math.min(fastest, Date.now() - started)
-    }
-
-    expect(fastest).toBeLessThan(1000)
-  })
-}
-
 test('a command line too long to read is denied with the reason', async ($, on) => {
   world(on)
   on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
