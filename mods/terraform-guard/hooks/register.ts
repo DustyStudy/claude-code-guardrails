@@ -1,7 +1,10 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
+import { DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+
+// The browser pane's preview_start, here and from a cloud session linked to this machine.
+const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 
 // A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5); -bin is
 // the real binary's name under a wrapper script (setup-terraform's and setup-opentofu's).
@@ -703,17 +706,20 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): 
     : undefined
 }
 
+// The environment variables that add flags to terraform's and terragrunt's commands.
+const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }) => ({
+  all: await $.env.get('TF_CLI_ARGS'),
+  apply: await $.env.get('TF_CLI_ARGS_apply'),
+  destroy: await $.env.get('TF_CLI_ARGS_destroy'),
+  tgAll: await $.env.get('TG_ALL'),
+  tgGraph: await $.env.get('TG_GRAPH'),
+})
+
 export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, why] = refusal(command, {
-      all: await $.env.get('TF_CLI_ARGS'),
-      apply: await $.env.get('TF_CLI_ARGS_apply'),
-      destroy: await $.env.get('TF_CLI_ARGS_destroy'),
-      tgAll: await $.env.get('TG_ALL'),
-      tgGraph: await $.env.get('TG_GRAPH'),
-    }) ?? ['allow', '']
+    const [rule, why] = refusal(command, await envOf($)) ?? ['allow', '']
 
     await logDecision($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why, input: command })
 
@@ -724,6 +730,31 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  // A Claude_Browser preview_start runs .claude/launch.json's named configuration: that command line is checked like a shell's. A url
+  // alone runs nothing; a launch.json that cannot be read denies (launchCommandOf throws).
+  on('tool.call', { tool: PREVIEW }, async ($, e, next) => {
+    const cwd = await $.session.cwd()
+    const command = launchCommandOf(e as { name?: unknown; url?: unknown }, await $.fs.read(`${cwd}/.claude/launch.json`).then(String, () => undefined))
+
+    if (command === '') {
+      return next(e)
+    }
+
+    const [rule, reason] = refusal(command, await envOf($)) ?? ['allow', '']
+
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })

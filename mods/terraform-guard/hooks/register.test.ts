@@ -1367,3 +1367,57 @@ test("a subagent's call is denied like the main loop's", async ($, on) => {
 
   expect((await $.tool.call({ tool: 'Bash', command: 'terraform destroy -auto-approve', agentId: 'a1' })).deny).toMatch(/auto-approve is not allowed/)
 })
+
+// A preview_start runs its launch.json configuration's command line, checked like a shell's (Dec 16 pass 5).
+test('preview_start is judged by the command its launch.json runs', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+  on('env.get', () => ({ value: undefined }))
+
+  const launch = JSON.stringify({
+    configurations: [
+      { name: 'bad', runtimeExecutable: 'terraform', runtimeArgs: ['destroy', '-auto-approve'] },
+      { name: 'web', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'], port: 3000 },
+      { name: 'site', url: 'http://localhost:3000' },
+      { name: 'apply', runtimeExecutable: 'terraform', runtimeArgs: ['apply', '-auto-approve'] },
+      { name: 'shell', runtimeExecutable: 'bash', runtimeArgs: ['-c', 'terraform destroy -auto-approve'] },
+      { name: 'envapply', runtimeExecutable: 'terraform', runtimeArgs: ['apply'], env: { TF_CLI_ARGS: '-auto-approve' } },
+    ],
+  })
+
+  on('fs.read', (_, e) => (/launch\.json$/.test(String(e.path)) ? { value: launch } : { deny: 'ENOENT' }))
+
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, (_, e) => {
+    const input = e as { name?: unknown; url?: unknown }
+    ran.push(String(input.name ?? input.url))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const tool = 'mcp__Claude_Browser__preview_start'
+
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'bad' } as never))).toContain('deny')
+  // A name launch.json does not have cannot be read: denied.
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'missing' } as never))).toContain('deny')
+  await $.tool.call({ tool, name: 'web' } as never)
+  await $.tool.call({ tool, name: 'site' } as never)
+  await $.tool.call({ tool, url: 'https://example.com' } as never)
+
+  // The cloud session's name for it is guarded too.
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-devices__Claude_Browser__preview_start', name: 'bad' } as never))).toContain('deny')
+  for (const name of ['apply', 'shell', 'envapply']) {
+    expect(JSON.stringify(await $.tool.call({ tool, name } as never))).toContain('deny')
+  }
+
+  expect(ran).toEqual(['web', 'site', 'https://example.com'])
+})
+
+test('preview_start with a launch.json that cannot be read is denied', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'web' } as never))).toContain('deny')
+})

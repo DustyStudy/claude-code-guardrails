@@ -1045,6 +1045,31 @@ test('inline code near 64 KB is read quickly', async ($, on) => {
   }
 })
 
+// A terminal's own folder counts: cwd ~/.aws makes cli/alias the AWS CLI's alias file, and a reused tab's folder is unknown (Dec 16 pass 5).
+test('run_in_terminal is judged in its own folder', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__terminal__run_in_terminal'] }, (_, e) => {
+    ran.push(String(e.command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const tool = 'mcp__terminal__run_in_terminal'
+  const command = "echo 'whoami = sts get-caller-identity' >> cli/alias"
+
+  expect(JSON.stringify(await $.tool.call({ tool, command, cwd: '~/.aws' } as never))).toContain('deny')
+  expect(JSON.stringify(await $.tool.call({ tool, command, cwd: 'C:\\Users\\me\\.aws' } as never))).toContain('deny')
+  expect(JSON.stringify(await $.tool.call({ tool, command, tab_id: '3' } as never))).toContain('deny')
+  expect(JSON.stringify(await $.tool.call({ tool, command: 'cp /tmp/source alias', cwd: '~/.aws/cli' } as never))).toContain('deny')
+  await $.tool.call({ tool, command, cwd: 'C:\\repos\\app' } as never)
+  await $.tool.call({ tool, command } as never)
+
+  expect(ran).toEqual([command, command])
+})
+
 // Monitor and the desktop app's terminal tool hand a command line to a shell too: they are checked like Bash.
 for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal']) {
   test(`${tool} is denied what Bash is, and runs the rest`, async ($, on) => {
@@ -1068,3 +1093,50 @@ for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal']) {
     expect(denied).not.toContain('guard failed')
   })
 }
+
+// A preview_start runs its launch.json configuration's command line, checked like a shell's (Dec 16 pass 5).
+test('preview_start is judged by the command its launch.json runs', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+
+  const launch = JSON.stringify({
+    configurations: [
+      { name: 'bad', runtimeExecutable: 'aws', runtimeArgs: ['iam', 'delete-role', '--role-name', 'x'] },
+      { name: 'web', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'], port: 3000 },
+      { name: 'site', url: 'http://localhost:3000' },
+    ],
+  })
+
+  on('fs.read', (_, e) => (/launch\.json$/.test(String(e.path)) ? { value: launch } : { deny: 'ENOENT' }))
+
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, (_, e) => {
+    const input = e as { name?: unknown; url?: unknown }
+    ran.push(String(input.name ?? input.url))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const tool = 'mcp__Claude_Browser__preview_start'
+
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'bad' } as never))).toContain('deny')
+  // A name launch.json does not have cannot be read: denied.
+  expect(JSON.stringify(await $.tool.call({ tool, name: 'missing' } as never))).toContain('deny')
+  await $.tool.call({ tool, name: 'web' } as never)
+  await $.tool.call({ tool, name: 'site' } as never)
+  await $.tool.call({ tool, url: 'https://example.com' } as never)
+
+  // The cloud session's name for it is guarded too.
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__remote-devices__Claude_Browser__preview_start', name: 'bad' } as never))).toContain('deny')
+
+  expect(ran).toEqual(['web', 'site', 'https://example.com'])
+})
+
+test('preview_start with a launch.json that cannot be read is denied', async ($, on) => {
+  on('session.cwd', () => ({ value: '/w' }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'web' } as never))).toContain('deny')
+})
