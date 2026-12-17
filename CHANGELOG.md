@@ -25,7 +25,8 @@
   `srun`, `sbatch`, `mpirun`, `wine`, `qemu-*`, `apptainer`, `singularity`,
   `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
   printf's `%c` prints one character, and a printf that loops its format over
-  many values is denied past 64 KB of work.
+  many values is denied past 64 KB of work, and a long chain of `iex` words is
+  read in linear time.
 - destructive-guard 0.2.0: also denies a nested Claude Code that loads no
   guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
   `--setting-sources`, `--settings` that turn hooks or a mod off or name a

@@ -1980,12 +1980,14 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       const isVariable = (word: string) => /\$[\w{@*!#?$-]/.test(word)
+      const lastVariable = kept.findLastIndex(isVariable)
 
       evaluates ||=
         isRunAsCode ||
         isNamed ||
         isVariable(kept[0] ?? '') ||
-        kept.some((word, k) => /^(eval|iex|invoke-expression)$/i.test(word) && kept.slice(k + 1).some(isVariable)) ||
+        // An eval or iex with a variable anywhere after it; the last variable is found once, so many iex words stay linear.
+        kept.some((word, k) => k < lastVariable && /^(eval|iex|invoke-expression)$/i.test(word)) ||
         (WRAPPER_NAME.test(kept[0] ?? '') && kept.slice(1).some(isVariable))
 
       for (const word of words) {
