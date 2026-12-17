@@ -580,9 +580,26 @@ when it would be worth lifting.
   is built at run time beside any package-tool call, `composer` with a
   remote `--repository`, and interpreter code (`-c`, `-e` or stdin) that
   installs or only mentions an install. Plain `npm update`,
-  `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`,
-  `composer update` and `uv sync --upgrade` run: they stay inside the
-  declared ranges, and the change shows in the lockfile diff.
+  `pnpm update`, `yarn upgrade` and `bun update` run: they stay inside the
+  declared ranges, and the change shows in the lockfile diff. A re-resolve
+  of the lockfile is denied: `uv lock`/`uv sync` with `--upgrade`, `-U` or
+  `-P x` (but `-P x==1.2.3`), `uv self update` without a version,
+  `cargo update` (but `-p x --precise 1.2.3`), `poetry update`,
+  `poetry lock` (but `--no-update`), `pdm update`, `bundle update` and
+  `composer update` (but `--lock`). Also denied: `npm pkg set` of a
+  dependency, override or resolution to anything but `x.y.z` or a `file:`
+  path; a conda, mamba or micromamba env or spec file (`-f`, `--file`)
+  from a URL; config that runs a program (`.npmrc` or `npm`/`pnpm`/`yarn
+  config set` of `script-shell`, `node-options`, `git`, `shell`,
+  `onload-script`, `init-module` or a pnpmfile; `.yarnrc.yml` `plugins`
+  with any entry); in `pnpm-workspace.yaml` a pnpmfile, `registry` other
+  than npm's, `registries`, `strictSsl` or `verifyStoreIntegrity` off, or
+  an `overrides` value that is not `x.y.z`, `-` or `$name`;
+  `verify-store-integrity=false` in `.npmrc`; `CONDARC`, `MAMBARC`,
+  `GEMRC` or `BUNDLE_APP_CONFIG` set in the command; and `UV_INSECURE_HOST`
+  or `--allow-insecure-host` on uv. A dependency written into
+  `package.json` by an editor (`pnpm.overrides` too) is not read; brew,
+  scoop, choco, winget, nix, jbang and VS Code extensions are not read.
 - **destructive-guard** cannot see the working tree, so `git reset --hard`
   is denied even when nothing is uncommitted: stash or commit first, then
   `git reset --keep`. It does not know the current branch, so a force push

@@ -257,13 +257,14 @@ const setsNoLock = (rest: Args) =>
   rest.some(arg => new RegExp(String.raw`npmRegistryServer["']?\s*[:=]\s*["']?(?!https:\/\/${JS_HOST})\S`, 'i').test(arg)) ||
   rest.some((arg, i) => {
     const [, key, value = rest[i + 1]] =
-      /^(package-lock|lockfile|shrinkwrap|force|dangerously-allow-all-builds|(?:@[^=\s]*:)?registry|(?:[\w.@-]*\.)?npmRegistryServer|globalconfig|userconfig|checksumBehavior|strict-ssl|enableStrictSsl|yarnPath|yarn-path)(?:=(.*))?$/.exec(arg) ?? []
+      /^(package-lock|lockfile|shrinkwrap|force|dangerously-allow-all-builds|(?:@[^=\s]*:)?registry|(?:[\w.@-]*\.)?npmRegistryServer|globalconfig|userconfig|checksumBehavior|strict-ssl|enableStrictSsl|yarnPath|yarn-path|script-shell|node-options|git|shell|onload-script|init-module|(?:global-)?pnpmfile|verify-store-integrity|plugins)(?:=(.*))?$/.exec(arg) ?? []
 
     // userconfig and globalconfig name a file the guard cannot read, yarnPath a script every yarn call runs; yarn's checksumBehavior
     // other than throw lets a changed package in; strict-ssl off takes any certificate.
     return (
       key !== undefined &&
-      (/config$|^yarn-?[pP]ath$/.test(key) ||
+      // script-shell, node-options, git, shell, onload-script, init-module, a pnpmfile and a yarn plugin name a program npm, pnpm or yarn runs.
+      (/config$|^yarn-?[pP]ath$|^(script-shell|node-options|git|shell|onload-script|init-module|(global-)?pnpmfile|plugins)$/.test(key) ||
         (key === 'checksumBehavior'
           ? value !== 'throw'
           : /registry|RegistryServer/i.test(key)
@@ -331,6 +332,19 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
         )
       }
 
+      // npm pkg set dependencies.x=<url> or overrides.x=^1 writes what the next install fetches: only x.y.z or a file: path passes.
+      if (verb === 'pkg' && words[0] === 'set') {
+        return words.slice(1).some(word => {
+          const [, key, value] = /^([^=]*)=([\s\S]*)$/.exec(word) ?? []
+
+          return (
+            key !== undefined &&
+            /^["']?((dev|optional|peer|bundle|bundled)?dependencies|overrides|resolutions)(?![\w-])/i.test(key) &&
+            !/^["']?(\d+\.\d+\.\d+([-+][\w.+-]*)?|file:(?![\\/]{2})[^\s"']*|file:\/\/(localhost)?\/[^\s"']*)["']?$/.test(value ?? '')
+          )
+        })
+      }
+
       // bun c is create, not config.
       if (/^(c|config|set)$/.test(verb) && !installs.test(verb)) {
         return (verb === 'set' || words[0] === 'set') && setsNoLock(rest)
@@ -373,13 +387,14 @@ const yarn = js('--cwd|--network-timeout|--registry|--modules-folder|--cache-fol
 const bun = js('--cwd|--registry', /^(i|install|a|add|up|update|c|create)$/, /^x$/, false, RUNNER_NO, '', /^(self-update|upgrade)$/)
 
 const UV = options(
-  '--directory|--project|--python|-p|--index-url|-i|--extra-index-url|--index|--default-index|-f|--find-links|--cache-dir|--config-file|--color|--with|-w|--with-requirements|--with-editable|--from|--group|--extra|--package',
+  '--upgrade-package|-P|--directory|--project|--python|-p|--index-url|-i|--extra-index-url|--index|--default-index|-f|--find-links|--cache-dir|--config-file|--color|--with|-w|--with-requirements|--with-editable|--from|--group|--extra|--package',
 )
 const WITH = /^(-w|--with(-requirements|-editable)?)$/
-// --config-file names a uv.toml the guard cannot read, which can set the index.
-const hasUvConfig = (args: Args) => args.some(arg => /^--config-file(=|$)/.test(arg))
+// --config-file names a uv.toml the guard cannot read, which can set the index; --allow-insecure-host takes a host's packages
+// over plain HTTP or a certificate it does not check.
+const hasUvConfig = (args: Args) => args.some(arg => /^--(config-file|allow-insecure-host|trusted-host)(=|$)/.test(arg))
 const uvx: Check = args => hasUvConfig(args) || runsUnpinned(args, UV, /^--from$/, WITH)
-// uv sync and uv run install from uv.lock. uv lock --upgrade rewrites the lockfile and installs nothing: it runs.
+// uv sync and uv run install from uv.lock. uv lock and sync --upgrade (-U, or -P x without ==x.y.z) resolve afresh past what it pins.
 const uv: Check = (args, depth = 0) =>
   hasUvConfig(args) ||
   readings(args, UV).some(([verb, rest]) => {
@@ -394,7 +409,15 @@ const uv: Check = (args, depth = 0) =>
       // uv sync from another index (--index x, UV_INDEX=x) resolves afresh what uv.lock pins elsewhere.
       case 'sync':
       case 'lock':
-        return isIndexFromEnv || remoteIndexes(parse(args, UV)).length > 0
+        return (
+          isIndexFromEnv ||
+          remoteIndexes(parse(args, UV)).length > 0 ||
+          rest.some(arg => /^(-[a-zA-Z]*U[a-zA-Z]*|--upgrade(=(?!false$).*)?)$/.test(arg)) ||
+          values.some(([option, name]) => /^(-P|--upgrade-package)$/.test(option) && !/==\d+\.\d+\.\d[\w.+-]*$/.test(name))
+        )
+      // uv self update fetches uv itself: only an x.y.z is pinned.
+      case 'self':
+        return words[0] === 'update' && !after.some(word => /^v?\d+\.\d+\.\d+$/.test(word))
       case 'tool':
         return words[0] === 'run' ? uvx([...indexesBefore(args, after, UV), ...after]) : /^(install|upgrade)$/.test(words[0] ?? '')
       case 'run':
@@ -494,6 +517,11 @@ const cargo: Check = args =>
       isIndexFromEnv ||
       values.some(([option, url]) => (/^--(index|pkg-url)$/.test(option) && !LOCAL.test(url)) || (option === '--config' && /\b(registr(y|ies)|source)\./i.test(url)))
     const paths = value(/^--path$/)
+
+    // cargo update moves every crate in Cargo.lock to its newest: only -p x --precise x.y.z is pinned.
+    if (verb === 'update') {
+      return !rest.some((arg, i) => (arg === '--precise' && CARGO_EXACT.test(rest[i + 1] ?? '')) || /^--precise=\d+\.\d+\.\d[\w.+-]*$/.test(arg))
+    }
 
     // A crate added from a path on this machine.
     if (!/^(install|binstall|quickinstall|add)$/.test(verb) || (verb === 'add' && paths.length > 0 && paths.every(path => LOCAL.test(path)))) {
@@ -615,7 +643,9 @@ const composerConfig = named(
 )
 // composer self-update (selfupdate, or any start of it from sel) moves composer itself to the newest: only x.y.z is pinned.
 const composerSelfUpdate = named(COMPOSER, /^sel(f(-(u(p(d(a(te?)?)?)?)?)?|u(p(d(a(te?)?)?)?)?)?)?$/, ({ words }) => !words.some(word => /^v?\d+\.\d+\.\d+$/.test(word)))
-const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerSelfUpdate(args)
+// composer update (u, upgrade, or a start Symfony takes) moves packages past composer.lock; --lock only rewrites its hash.
+const composerUpdate = named(COMPOSER, /^(u|up(d(a(te?)?)?)?|upg(r(a(de?)?)?)?)$/, ({ flags }) => !flags.includes('--lock'))
+const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerSelfUpdate(args) || composerUpdate(args)
 
 // poetry add takes pkg==1.2.3 or pkg@1.2.3; poetry install reads poetry.lock. poetry source add, --source x and
 // poetry config repositories.x y point installs at another index.
@@ -670,8 +700,12 @@ const condaConfig: Check = raw => {
     )
   )
 }
+// conda env create -f URL, conda install --file URL, micromamba create -f URL: a remote env or spec file names whatever it likes.
+const condaRemoteFile: Check = args =>
+  args.some((arg, i) => (/^(-f|--f(i(le?)?)?)$/.test(arg) ? REMOTE_URL.test(args[i + 1] ?? '') : /^(--f(i(le?)?)?=|-f)/.test(arg) && REMOTE_URL.test(arg.replace(/^(--f(i(le?)?)?=|-f)/, ''))))
 const conda: Check = (args, depth = 0) =>
   condaInstall(args) ||
+  condaRemoteFile(args) ||
   condaConfig(args) ||
   readings(args, CONDA).some(([verb, rest]) => {
     const { words, at } = parse(rest, CONDA, true)
@@ -955,11 +989,12 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
     String.raw`composer(\.phar)?`,
   ],
   // poetry self add x installs into poetry's own environment.
-  ['poetry', args => poetry(args.filter(arg => arg !== 'self')) || selfUpdate(POETRY)(args)],
+  // poetry update, and poetry lock without --no-update, resolve afresh past what poetry.lock pins.
+  ['poetry', args => poetry(args.filter(arg => arg !== 'self')) || selfUpdate(POETRY)(args) || named(POETRY, /^(update|lock)$/, () => !args.includes('--no-update'))(args)],
   ['conda', conda, 'conda|mamba|micromamba'],
   ['pipenv', pipenv],
   // pdm self add x installs into pdm's own environment; rye tools install is rye install.
-  ['pdm', args => pdm(args.filter(arg => arg !== 'self')) || selfUpdate(PDM, NEVER)(args)],
+  ['pdm', args => pdm(args.filter(arg => arg !== 'self')) || selfUpdate(PDM, NEVER)(args) || named(PDM, /^update$/, () => true)(args)],
   ['rye', args => rye(args.filter(arg => arg !== 'tools')) || selfUpdate(RYE)(args)],
   ['pixi', pixi],
   // bundle config [set] mirror.x y serves every later gem from y.
@@ -969,7 +1004,8 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
       const words = args.filter(arg => !arg.startsWith('-'))
 
       // BUNDLE_MIRROR__X set in the command points bundle install at another server.
-      return bundle(args) || (isIndexFromEnv && /^(install|update|i)$/.test(words[0] ?? '')) || (words[0] === 'config' && !/^(get|unset|list)$/.test(words[1] ?? '') && words.some(word => /^mirror\./i.test(word)) && words.length > 2)
+      // bundle update moves gems past what Gemfile.lock pins.
+      return bundle(args) || words[0] === 'update' || (isIndexFromEnv && /^(install|update|i)$/.test(words[0] ?? '')) || (words[0] === 'config' && !/^(get|unset|list)$/.test(words[1] ?? '') && words.some(word => /^mirror\./i.test(word)) && words.length > 2)
     },
     'bundler?',
   ],
@@ -1118,7 +1154,7 @@ const NO_LOCK_ENV =
 // A quote holds the whole value, URL and all; unquoted, the value ends at the first space.
 const GO_SUMDB_NAME = String.raw`sum\.golang\.org(\+033de0ae\+Ac4zctda0e5eza\+HJyk9SxEdh\+s3Ux18htTTAD8OuAn8)?`
 const GO_SUMDB = String.raw`(?:"${GO_SUMDB_NAME}(\s+https://sum\.golang\.org/?)?"|'${GO_SUMDB_NAME}(\s+https://sum\.golang\.org/?)?'|${GO_SUMDB_NAME})(?:$|[\s;&|)])`
-const INDEX_ENV_NAME = String.raw`(p?npm_config_(registry|@[^=\s]*:registry)|cargo_(registries_\w+_index|registry_index|source_\w+)|go(nosumdb|nosumcheck|insecure|private)|gosumdb(?=\}?["']?(\s*[=,]\s*|\s+)(?!\s*[=,]?\s*${GO_SUMDB}))|yarn_npm_registry_server|yarn_checksum_behavior|bundle_mirror__\w+|yarn_registry|corepack_npm_registry|corepack_integrity_keys|bun_config_registry|uv_(index|index_url|extra_index_url|default_index|find_links|config_file)|pip_(index|index_url|extra_index_url|find_links)|pipenv_pypi_mirror|pdm_pypi_url|conda_(channels|channel_alias|default_channels|custom_channels\w*))`
+const INDEX_ENV_NAME = String.raw`(p?npm_config_(registry|@[^=\s]*:registry)|cargo_(registries_\w+_index|registry_index|source_\w+)|go(nosumdb|nosumcheck|insecure|private)|gosumdb(?=\}?["']?(\s*[=,]\s*|\s+)(?!\s*[=,]?\s*${GO_SUMDB}))|yarn_npm_registry_server|yarn_checksum_behavior|bundle_mirror__\w+|yarn_registry|corepack_npm_registry|corepack_integrity_keys|bun_config_registry|uv_(index|index_url|extra_index_url|default_index|find_links|config_file)|uv_insecure_host|pip_(index|index_url|extra_index_url|find_links|trusted_host)|pipenv_pypi_mirror|pdm_pypi_url|conda_(channels|channel_alias|default_channels|custom_channels\w*))`
 const INDEX_ENV = new RegExp(String.raw`(?<![\w-])${INDEX_ENV_NAME}\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`, 'i')
 // setx and SetEnvironmentVariable keep one for every later command (the user's or the machine's environment).
 const PERSISTED_INDEX_ENV = new RegExp(
@@ -1143,7 +1179,7 @@ const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
 // Only an assignment counts: X=, $env:X =, SetEnvironmentVariable('X', Set-Item Env:X value; echo $X reads it.
 const CONFIG_ENV =
-  /(?<![\w-])(p?npm_config_(user|global)config|pip_config_file)(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
+  /(?<![\w-])(p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_shell|node_options|onload_script|init_module))(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
@@ -1636,7 +1672,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   if (texts.some(text => CONFIG_ENV.test(text))) {
-    return ['config-env', `a userconfig, globalconfig or PIP_CONFIG_FILE the guard cannot read, or npm_config_force, can turn the lockfile or hashes off. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`]
+    return ['config-env', `a userconfig, globalconfig, PIP_CONFIG_FILE, CONDARC, MAMBARC, GEMRC or BUNDLE_APP_CONFIG the guard cannot read, or npm_config_force, can turn the lockfile or hashes off, and npm's script-shell or node-options run a program of its choosing. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (texts.some(text => PIP_ENV.test(text))) {
@@ -1750,6 +1786,19 @@ const yamlList = (text: string, key: string) =>
       .map(item => item.replace(/^[\s[]+|[\s\]]+$/g, '').replace(/^["']|["']$/g, ''))
       .filter(item => item !== ''),
   )
+// The values of a YAML map under a key: key: {a: 1, b: 2}, or key: then lines indented deeper. A line with no `key: value` (a
+// block scalar's text, a list item) is read as a value of its own, so it is denied rather than read; a nested map's key line is skipped.
+const yamlMap = (text: string, key: string) =>
+  [...text.matchAll(new RegExp(String.raw`(^|[{,])([ \t]*)["']?${key}["']?[ \t]*:([^\n]*)((\n(\2[ \t]+[^\n]*|[ \t]*(#[^\n]*)?))*)`, 'gim'))].flatMap(([, , , inline = '', block = '']) =>
+    [...inline.replace(/#.*/, '').replace(/^[ \t]*\{|\}[ \t]*$/g, '').split(','), ...block.split('\n').map(line => line.replace(/(^|[ \t])#.*/, ''))]
+      .map(item => item.trim())
+      .filter(item => item !== '')
+      .map(item => (/^[^:]*[^:\s]:([ \t]|$)/.test(item) ? item.replace(/^[^:]*[^:\s]:[ \t]*/, '') : item))
+      .map(item => item.replace(/^["']|["']$/g, '')),
+  )
+// pnpm's overrides: x.y.z, - (drop the dependency) or $name (the project's own spec); a range, URL, git or catalog: entry is denied.
+// A nested map's key line (foo:) reads as '' and passes; its own lines are read in turn.
+const isExactOverride = (value: string) => value === '' || /^(\d+\.\d+\.\d+([-+][\w.+-]*)?|-|\$[\w@/.-]+)$/.test(value)
 // pip reads require-hashes = true for pip install only from [global] or [install]. Section names are case-sensitive.
 const pipHashed = (text: string) =>
   text
@@ -1762,6 +1811,14 @@ const configKeys = (file: string, text: string) =>
       /[{,][ \t]*["']?(lockfile["']?[ \t]*:(?![ \t]*["']?true["']?[ \t]*[,}])|force["']?[ \t]*:(?![ \t]*["']?false["']?[ \t]*[,}]))/i.test(text))) ||
   // pnpm 10's dangerouslyAllowAllBuilds runs every dependency's install scripts.
   (PNPM_CONF.test(file) && /(^|[{,])[ \t]*["']?dangerouslyAllowAllBuilds["']?[ \t]*:(?![ \t]*["']?false\b)/im.test(text)) ||
+  // A pnpmfile runs as code on every install; registries, strictSsl or verifyStoreIntegrity off, or an override that is not one
+  // exact version, let in what the lockfile does not pin.
+  (PNPM_CONF.test(file) &&
+    (/(^|[{,])[ \t]*["']?(pnpmfile|pnpmfilePath|globalPnpmfile|registries)["']?[ \t]*:|(^|[{,])[ \t]*["']?(strictSsl|verifyStoreIntegrity)["']?[ \t]*:(?![ \t]*["']?true["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
+      new RegExp(String.raw`(^|[{,])[ \t]*["']?registry["']?[ \t]*:(?![ \t]*["']?https:\/\/${JS_HOST}\/?["']?[ \t]*((#.*)?\r?$|[,}]))`, 'im').test(text) ||
+      yamlMap(text, 'overrides').some(value => !isExactOverride(value)))) ||
+  // A yarn plugin, a path or a spec, runs as code in every yarn call.
+  (YARNRC_YML.test(file) && yamlList(text, 'plugins').length > 0) ||
   // yarn classic reads --registry and --<verb>.registry as registry; yarn-path names a script every yarn call runs.
   (YARNRC.test(file) &&
     (/no-lockfile/i.test(text) ||
@@ -1773,7 +1830,7 @@ const configKeys = (file: string, text: string) =>
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?checksumBehavior["']?[ \t]*:(?![ \t]*["']?throw\b)/im.test(text)) ||
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?npmRegistryServer["']?[ \t]*:(?![ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*(#.*)?\r?$|[ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*[,}])/im.test(text)) ||
   (NPMRC.test(file) &&
-    /^[ \t]*["']?((package[-_]lock|lockfile|shrinkwrap|strict-ssl)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
+    /^[ \t]*["']?((script-shell|node-options|git|shell|onload-script|init-module|globalconfig|userconfig|(global-)?pnpmfile)["']?[ \t]*=|(package[-_]lock|lockfile|shrinkwrap|strict-ssl|verify-store-integrity)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
   // pip drops a key's leading --, and reads trusted-host as a host whose certificate it does not check.
   (PIP_CONF.test(file) &&
     (/^[ \t]*["']?(--)?(require[-_]hashes["']?[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable|trusted[-_]host)["']?[ \t]*[=:])/im.test(text) ||
@@ -1821,7 +1878,7 @@ const configKeys = (file: string, text: string) =>
 const CONFIG_FILE = String.raw`(\.?npmrc|npmrc~\d+|pip\.(conf|ini)|pip~\d+\.con|uv\.toml|\.?bunfig\.toml|\.cargo[\\/]config(\.toml)?|\.?condarc|\.?gemrc)`
 const CONFIG_NAME = new RegExp(String.raw`(?<![\w.-])${CONFIG_FILE}[. ]*(?![\w.-])`, 'i')
 const CONFIG_KEY = new RegExp(
-  String.raw`(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|shrinkwrap["']?\s*=(?!\s*["']?true\b)|(--)?(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable|trusted[-_]host)["']?\s*[=:])|(dangerously-allow-all-builds)["']?\s*=(?!\s*["']?false\b)|(@[^=\s]*:)?registry["']?\s*=(?!\s*["']?https:\/\/${JS_HOST})|(--)?(index[-_]url|extra[-_]index[-_]url|find[-_]links)["']?\s*[=:](?!\s*["']?https:\/\/pypi\.org\/simple\b))`,
+  String.raw`(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|(shrinkwrap|verify-store-integrity)["']?\s*=(?!\s*["']?true\b)|(script-shell|node-options|git|shell|onload-script|init-module|(global-)?pnpmfile)["']?\s*=|(--)?(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable|trusted[-_]host)["']?\s*[=:])|(dangerously-allow-all-builds)["']?\s*=(?!\s*["']?false\b)|(@[^=\s]*:)?registry["']?\s*=(?!\s*["']?https:\/\/${JS_HOST})|(--)?(index[-_]url|extra[-_]index[-_]url|find[-_]links)["']?\s*[=:](?!\s*["']?https:\/\/pypi\.org\/simple\b))`,
   'i',
 )
 // Every writer too, whatever the text: printf 'package-lock\075false' > .npmrc builds the key where no regex can read it.
@@ -1843,7 +1900,7 @@ const calls = (command: string, binary: RegExp) => [...invocations(command, bina
 const LOCK_CONFIG = /(?<![\w.-])(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config\.yaml|\.yarnrc(\.ya?ml)?)[. ]*(?![\w.-])/i
 // .yarnrc's registry "x" and --registry "x" too, and yarnPath, yarn-path and strict TLS turned off.
 const LOCK_CONFIG_KEY = new RegExp(
-  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
+  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|(pnpmfile|pnpmfilePath|globalPnpmfile|registries|overrides)["']?\s*:|(strictSsl|verifyStoreIntegrity)["']?\s*:(?!\s*["']?true\b)|plugins["']?\s*:(?!\s*\[\s*\])|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
   'i',
 )
 // pyproject.toml beside an index or source key: echo '[[tool.uv.index]]' >> pyproject.toml.
