@@ -824,7 +824,9 @@ when it would be worth lifting.
   a file) is not read. User-data given base64 (launch templates, the
   cmdlets) is not decoded: it is denied when stored or when the instance gets
   a role. A commit message that quotes these calls can be denied; pass it
-  with `-F` from a file. On a server
+  with `-F` from a file. Any command that names the CLI's `~/.aws/cli`
+  folder with nothing after it is denied, a read too (`ls ~/.aws/cli/`); so
+  is one naming cli/alias run in a quoted folder with a space. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
   asks); `pulumi up --yes` and other IaC tools are not read. `terraform

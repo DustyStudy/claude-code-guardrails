@@ -1,7 +1,10 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+
+// The browser pane's preview_start, here and from a cloud session linked to this machine.
+const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 
 // awsv2 is the awscliv2 package's entry point, aws2 the v2 preview's.
 const BINARY = /^(.*[\\/])?aws(v?2)?(\.exe|\.cmd)?$/i
@@ -1317,19 +1320,34 @@ const MOVE =
   /(?:^|[\s;&|({])(cd|chdir|pushd|popd|sl|set-location|push-location|pop-location|-C|--chdir|--directory|--cwd|-WorkingDirectory)(?=$|[\s;&|)}=])(?:(?:[ \t]+-\w+)*(?:[ \t]+|=)([^\s;&|)}]+))?/gi
 const PLAIN_DIR = /^[\w.~/\\:+-]+$/
 const aliasFile = (command: string, cwd: string): string | undefined => {
-  if (!/(^|[^\w.-])cli[\\/]+alias(?![\w.-])/i.test(command)) {
+  // Quotes and escapes are dropped first, as the shell drops them: ~/".a"ws is ~/.aws, $HOME\.a`ws is $HOME\.aws, cli/ali''as is
+  // cli/alias. A copy into the cli folder (cp x ~/.aws/cli/) writes it without naming it.
+  const bare = command.replace(/["'`^]/g, '')
+
+  // So does a bare alias written from inside the cli folder (Set-Location ~/.aws/cli; ... alias, or a terminal whose cwd is it).
+  const inCliFolder = /\.aws[\\/]+cli(?![\w.-])/i.test(`${bare} ${cwd}`) && /(^|[\s=>\\/])alias(?![\w.-])/i.test(bare)
+
+  if (!inCliFolder && !/(^|[^\w.-])cli[\\/]+alias(?![\w.-])|\.aws[\\/]+cli[\\/]*(?=$|[\s;&|)])/i.test(bare)) {
     return undefined
   }
 
-  // Quotes and escapes are dropped first, as the shell drops them: ~/".a"ws is ~/.aws, $HOME\.a`ws is $HOME\.aws.
-  const bare = command.replace(/["'`^]/g, '')
   // A move with no folder goes home (cd), except a pop, which goes back to one the guard has not seen.
   // sh -c is no move: only git's, make's and tar's capital -C is.
-  const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) =>
-    name === '-c' ? false : dir === undefined ? /^pop/i.test(name) : dir.startsWith('-') || !PLAIN_DIR.test(dir),
-  )
+  // A folder in one pair of quotes (a terminal's cwd: cd 'C:\repos\app') is read without them; cd '-' is still the last folder, and
+  // ~- ~+ ~1 are folders from the stack.
+  const isMoveUnknown = [...command.matchAll(MOVE)].some(([, name = '', dir]) => {
+    if (name === '-c') {
+      return false
+    }
 
-  return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
+    const folder = dir?.replace(/^(['"])(.*)\1$/, '$2')
+
+    return folder === undefined ? /^pop/i.test(name) : folder.startsWith('-') || /^~[-+\d]/.test(folder) || !PLAIN_DIR.test(folder)
+  })
+  // .aws by its Windows short name (AWS~1) or behind a wildcard (~/.a?s) counts too.
+  const isAws = /\.aws(?![\w-])|(^|[\\/\s])aws~\d|[*?[]/i.test(`${bare} ${command} ${cwd}`)
+
+  return isAws || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
 }
 
 // A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI. It runs only when it is plainly a read: every
@@ -1511,9 +1529,12 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
-    // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, reason] = refusal(command, await $.session.cwd()) ?? ['allow', '']
+    // A Monitor that opens a WebSocket has no command. A terminal's own folder (run_in_terminal's cwd) goes before it as a cd.
+    const input = e as Parameters<typeof commandOf>[0]
+    const command = input.command === undefined || input.command === null ? '' : commandOf(input)
+    // A reused terminal tab (tab_id) is in a folder the guard has not seen: it counts as one that may be ~/.aws.
+    const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
+    const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
 
     await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
@@ -1524,6 +1545,31 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  // A Claude_Browser preview_start runs .claude/launch.json's named configuration: that command line is checked like a shell's. A url
+  // alone runs nothing; a launch.json that cannot be read denies (launchCommandOf throws).
+  on('tool.call', { tool: PREVIEW }, async ($, e, next) => {
+    const cwd = await $.session.cwd()
+    const command = launchCommandOf(e as { name?: unknown; url?: unknown }, await $.fs.read(`${cwd}/.claude/launch.json`).then(String, () => undefined))
+
+    if (command === '') {
+      return next(e)
+    }
+
+    const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
+
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
