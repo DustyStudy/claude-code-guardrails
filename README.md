@@ -456,7 +456,15 @@ when it would be worth lifting.
   it from, so a real key still needs rotating.
 - **Command-line guards** (terraform-guard, aws-guard, supply-chain-guard)
   read the command as written. They do not expand shell variables, and a
-  script file that runs the command itself is not read. Where a variable or
+  script file that runs the command itself is not read, unless the same
+  command writes it (`cat > x.sh <<EOF ... EOF; bash x.sh`): then what it
+  writes is read as a script when the file's name stands again in the
+  command (a script's extension, run as a program like `./x`, or beside a
+  shell, interpreter, `make`, `xargs` or `iex`). Not followed: code that
+  writes the file (`python -c "open(...)"`, `sed -n 'w x'`), a file
+  changed after it is written (`sed -i`), a value that reaches it through a
+  PowerShell variable, and a config file a task runner reads (`package.json`
+  then `npm run`, `Taskfile.yml`, `go run`). Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.
