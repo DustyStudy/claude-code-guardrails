@@ -590,7 +590,15 @@ when it would be worth lifting.
   A recursive delete of any top-level folder written out (`/tmp`, `/app`,
   `C:\build`) is denied, and so is `rm -rf *` with no `cd` before it in
   the same command, as the hook cannot see the working folder. A `cd` is
-  read wherever it stands in the command, not only before the delete. Not read: a git alias saved in config (one set for
+  read wherever it stands in the command, not only before the delete. Inside
+  `.git` (or a bare `repo.git`), the history files (`objects`, `refs`,
+  `packed-refs`, `HEAD`) are denied to any delete, recursive or not; to
+  `find` deleting or overwriting from there however narrowed (so
+  `find .git -name '*.lock' -delete` is denied too: delete the lock by name);
+  to `mv` out; and to `shred`, `truncate`, `Clear-Content`, `dd of=` and a
+  `>` redirect, also onto `.git/config` (a `>` inside quotes counts too).
+  A `*.lock` file there runs. `kubectl delete` and `docker volume`/`system
+  prune` are not read. Not read: a git alias saved in config (one set for
   the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), local-only
   branch moves (`git branch -f main x`, `git update-ref -d`), a substitution
   whose output is a flag, a `+main` refspec or a path (`rm -rf $(cat list)`),

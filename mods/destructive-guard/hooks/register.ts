@@ -449,6 +449,8 @@ const KNOWN_PLACES: readonly (readonly [RegExp, string])[] = [
   [/\$\{?(TMPDIR|TEMP|TMP)\}?(?!\w)|\$env:(TEMP|TMP|TMPDIR|LOCALAPPDATA)(?!\w)|\$\{env:(TEMP|TMP|LOCALAPPDATA)\}|%(TEMP|TMP|LOCALAPPDATA)%/gi, 'tmp'],
   // ${DIR:?} stops on an empty DIR; ${DIR:-x} is x when DIR is empty.
   [/\$\{\w+:\?[^}]*\}/g, 'x'],
+  // ${PWD%/*} cuts the working folder's last part: its parent.
+  [/\$\{PWD%[^}]*\}/g, '..'],
   [/\$\{\w+:?[-=]([^}]+)\}/g, '$1'],
 ]
 // Any other variable or substitution: it can be empty ("$DIR/" is then /) or a name ("/home/$USER").
@@ -554,7 +556,9 @@ const cwdOf = (command: string): Cwd => {
 // A whole-folder delete (rm -rf *, Remove-Item -Recurse .) is read against the folder the command moved to; with no cd it is the
 // working folder, which the hook cannot see and is most often the project.
 const folderRefusal = (target: string, cwd: Cwd) =>
-  !isWholeFolder(target)
+  /^(\$\{?(CLAUDE_PROJECT_DIR|OLDPWD)\}?|\$\{?env:CLAUDE_PROJECT_DIR\}?)[\\/]?(\*|\.\*|\.)?$/i.test(target)
+    ? `\`${target}\` is the whole project, or the folder before the last cd: a recursive delete of it cannot be undone. Delete the folders you mean by name, ${USER}`
+    : !isWholeFolder(target)
     ? undefined
     : cwd.danger !== undefined
       ? `\`${target}\` after ${cwd.danger.replace(/^`([^`]*)` (is|can be)/, '`cd $1`, which $2')}: a recursive delete there cannot be undone. Name the folder outright, ${USER}`
@@ -588,6 +592,16 @@ const gitDirRefusal = (target: string) =>
   (/(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(target) || (globMatchesGit(target) && !isWholeFolder(target)))
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
     : undefined
+
+// A file of a repository's history in .git or a bare repo.git: its objects, refs, packed-refs or HEAD. A *.lock is git's own leftover.
+const GIT_HISTORY = /(^|[\\/])[^\\/]*\.git[\\/]+((objects|refs)([\\/]|$)|(packed-refs|HEAD)$)/i
+const isGitHistory = (path: string) => GIT_HISTORY.test(path) && !/\.lock$/i.test(path)
+// The .git folder itself (or a bare repo.git).
+const isGitFolder = (path: string) => /(^|[\\/])[^\\/]*\.git[\\/]*$/i.test(path)
+const historyRefusal = (path: string, what: string) =>
+  `\`${path}\` is part of a repository's history: ${what} it loses commits, branches and stashes not pushed. Leave .git to git, ${USER}`
+// Programs that overwrite or empty the files they name.
+const OVERWRITER = /^(.*[\\/])?(shred|truncate|clear-content|clc)(\.exe)?$/i
 
 // What a delete that walks folders reaches, read as rm -r of each: find's starting points (. when none) under -delete, an -exec
 // that deletes, or a pipe into xargs rm, when no test narrows what it matches; robocopy /MIR or /PURGE and rsync --delete empty
@@ -731,6 +745,14 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
   const starts = (first < 0 ? rest : rest.slice(0, first)).filter(word => word !== DYNAMIC)
   const expression = first < 0 ? [] : rest.slice(first)
   const isExecDeleting = execDeletes(expression)
+  const gitStart = starts.find(start => isGitFolder(start) || isGitHistory(start))
+
+  if (
+    gitStart !== undefined &&
+    (isPipedToRm || expression.includes('-delete') || expression.some((word, i) => isExecDeleting(i) || OVERWRITER.test(word) || DD.test(word)))
+  ) {
+    return historyRefusal(gitStart, 'find deleting or overwriting what it walks there, however narrowed,')
+  }
 
   if (!isPipedToRm && !expression.includes('-delete') && !expression.some((_, i) => isExecDeleting(i))) {
     return undefined
@@ -887,6 +909,11 @@ const codeDeleteRefusal = (command: string, cwd: Cwd): string | undefined => {
 const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): string | undefined => {
   const endAt = args.indexOf('--')
   const options = endAt < 0 ? args : args.slice(0, endAt)
+  const history = args.find(isGitHistory)
+
+  if (history !== undefined) {
+    return historyRefusal(history, 'deleting')
+  }
 
   if (!options.some(word => isRecursive(word) || (isCmd && isCmdRecursive(word)))) {
     return undefined
@@ -921,8 +948,12 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
   // standing as a whole word, and "$(git rev-parse --show-toplevel)" is the project wherever the command moved.
   const isWholeSubstitution = args.some(word => /^(\.[\\/])?(-?\0)[\\/]?\*?$/.test(word))
 
+  if (isWholeSubstitution && /(^|\s)["']?(\$\(|`)\s*dirname\s+["']?(\$\{?PWD\}?|\$\(\s*pwd\s*\)|\.)["']?\s*(\)|`)["']?[\\/]?\*?(?=[\s;&|)]|$)/i.test(command)) {
+    return `\`$(dirname "$PWD")\` is a parent folder: a recursive delete of it cannot be undone. Name the folder outright, ${USER}`
+  }
+
   if (isWholeSubstitution && GIT_TOPLEVEL.test(command)) {
-    return `\`$(git rev-parse --show-toplevel)\` is the whole project: a recursive delete of it cannot be undone. Delete the folders you mean by name, ${USER}`
+    return `\`$(git rev-parse --show-toplevel)\` (or --git-dir) is the whole project or its history: a recursive delete of it cannot be undone. Delete the folders you mean by name, ${USER}`
   }
 
   if (
@@ -945,8 +976,8 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
 }
 
 // $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
-const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+){0,10}?\s+--show-(?:toplevel|cdup)\s*\)`
-const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?\$?\(\s*${GIT_TOP}["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
+const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+){0,10}?\s+--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)`
+const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
@@ -1049,7 +1080,7 @@ const ghRefusal = (args: Args): string | undefined => {
 
 // ---- SQL ----
 
-const CLIENTS = 'psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|pgcli|mycli|litecli|usql|mysqlsh|clickhouse-client|sqlplus'
+const CLIENTS = 'psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|pgcli|mycli|litecli|usql|mysqlsh|clickhouse-client|clickhouse|cqlsh|snowsql|bq|sqlplus'
 const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?(${CLIENTS}|invoke-sqlcmd)(\.exe)?$`, 'i')
 // Redis's FLUSHALL and FLUSHDB, MongoDB's dropDatabase(), drop() and a delete of every document ({} as the filter).
 const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
@@ -1167,8 +1198,8 @@ const hasWhere = (statement: string) => {
 const statementRefusal = (statement: string): string | undefined => {
   // MySQL's drop /*!32312 IF EXISTS*/ database x keeps its IF EXISTS before the noun.
   // ALTER PUBLICATION or EXTENSION x DROP TABLE t takes the table out of it; the table stays.
-  if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
-    return 'DROP DATABASE, TABLE, SCHEMA or OWNED'
+  if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED|KEYSPACE)\b/i.test(statement)) {
+    return 'DROP DATABASE, TABLE, SCHEMA, KEYSPACE or OWNED'
   }
 
   // ALTER TABLE x DROP [COLUMN] y (MySQL may leave COLUMN out) and DROP PARTITION drop data; a constraint, index or default does not.
@@ -1361,6 +1392,22 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['code-delete', inCode]
   }
 
+  // Moving .git or its history out (mv .git /tmp/x), and overwriting or emptying a history file: shred, truncate, dd of=, a > redirect.
+  // shortcut: a > inside quotes is read as a redirect too; that only denies more.
+  const moved = calls(/^(.*[\\/])?(mv|move|move-item|mi|ren|rename|rename-item|rni)(\.exe)?$/i).flatMap(args => {
+    const words = args.filter(word => !isFlag(word))
+
+    return (args.some(word => /^(-t|--target-directory)$/.test(word)) ? words : words.slice(0, -1)).filter(word => /(^|[\\/])\.git[\\/]*$/i.test(word) || isGitHistory(word))
+  })[0]
+  const overwritten =
+    calls(OVERWRITER).flatMap(args => args.filter(isGitHistory))[0] ??
+    calls(DD).flatMap(args => args.filter(word => /^of=/i.test(word) && isGitHistory(word.slice(3))))[0] ??
+    [...command.matchAll(/(?<!>)>\|?\s*["']?([^\s"';&|<>]+)/g)].map(match => match[1] ?? '').find(path => isGitHistory(path) || /(^|[\\/])[^\\/]*\.git[\\/]+config$/i.test(path))
+
+  if (moved !== undefined || overwritten !== undefined) {
+    return ['git-history', historyRefusal(moved ?? overwritten ?? '', moved !== undefined ? 'moving it out and losing' : 'overwriting')]
+  }
+
   if (calls(CHMOD).some(args => args.some(word => /^-[a-zA-Z]*R|^--rec/.test(word)) && args.some(isWorldWritable))) {
     return ['chmod-777', `\`chmod -R 777\` (or any mode that lets everyone write) opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`]
   }
@@ -1425,7 +1472,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }),
   ]
 
-  if (calls(DROPDB).length > 0 || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
+  if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => /^rm$/i.test(args.find(word => !isFlag(word)) ?? '')) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
     return ['drop-database', `dropping a database destroys it for good. ${ASK}`]
   }
 

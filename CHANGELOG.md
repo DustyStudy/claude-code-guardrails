@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- destructive-guard 0.8.0: also denies a delete of history files in `.git` or a
+  bare `repo.git` (`objects`, `refs`, `packed-refs`, `HEAD`), recursive or
+  not; `find` deleting or overwriting from `.git` however narrowed; `mv` of
+  `.git` or its history out; `shred`, `truncate`, `Clear-Content`, `dd of=` and
+  `>` onto history files or `.git/config`; `$(git rev-parse --git-dir)` (also
+  `--absolute-git-dir`, `--git-common-dir`, in backticks); `$CLAUDE_PROJECT_DIR`
+  and `$OLDPWD` whole; the working folder's parent (`$(dirname "$PWD")`,
+  `${PWD%/*}`); `clickhouse client`/`local`, `cqlsh`, `snowsql` and `bq query`
+  as SQL clients, `DROP KEYSPACE`, and `bq rm`.
 - supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];
