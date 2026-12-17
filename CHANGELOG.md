@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- egress-guard 0.4.0: reads the terminal tool in the folder its `cwd`
+  names, and once tainted denies a push from a reused terminal tab whose
+  folder is not known; also denies `git send-pack`, `http-push`, `lfs push`,
+  `svn dcommit`, git config keys that run a program (`core.editor`,
+  `filter.*`, `diff.*`, `gpg.*`), PowerShell remoting (`Invoke-Command`,
+  `Enter-PSSession`), and COM HTTP objects, WebSockets and `Ping` with a
+  payload; a cloud copy, `gh release download`, `gh pr checkout`,
+  `certutil`/BITS and another session's details now taint; a screenshot,
+  zoom, the browser's tab list and an artifact guide no longer count as
+  sends.
+- config-guard 0.4.0: reads the terminal tool in the folder its `cwd`
+  names, and from a reused tab whose folder is not known denies a command
+  that would change a guarded folder if run there, and any git that writes;
+  also denies `claude --permission-prompt-tool`, `--plugin-url` and
+  `--agents` that turn checks off, an agent's `hooks` as a quoted key or in
+  a flow mapping, and computer use that types or pastes a guarded path.
+- done-check 0.2.1: a version, help, `--collect-only` call or a lookup
+  (`command -v pytest`, `which eslint`) no longer counts as a check.
+
 - egress-guard 0.3.0: after taint also denies a `gh issue`/`pr` write aimed
   at another repository by its URL (`gh issue comment
   https://github.com/x/y/issues/1`), `gh project` writes, a push that

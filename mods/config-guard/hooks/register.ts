@@ -441,20 +441,22 @@ const CLAUDE = bin('claude')
 // Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
 const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
-const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
+const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--permission-prompt-tool|--plugin-url)(=|$)|^(--permission-mode=)?bypassPermissions$/i
 const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
 // Front matter is YAML: a double-quoted value takes \u, \U and \x escapes and joins an escaped line break, so it is read decoded too.
 const unchecks = (text: string) => {
   const decoded = text.replace(/\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))/g, (_, braced, u, U, x) => String.fromCodePoint(parseInt(braced ?? u ?? U ?? x, 16)))
 
   // Its own hooks (hooks: in front matter) can answer a permission prompt for it.
-  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n)[ \t]*hooks[ \t]*:/.test(decoded)
+  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n|[{,])[ \t]*(\\?["'])?hooks(\\?["'])?[ \t]*:/.test(decoded)
 }
 const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
 const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
   args.some(word => UNGUARDED.test(word)) ||
+  // --agents '{"a":{"permissionMode":"bypassPermissions"}}' or with its own hooks.
+  args.some((word, at) => /^--agents(=|$)/.test(word) && unchecks(word.includes('=') ? word : (args[at + 1] ?? ''))) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
   args.some((word, at) => {
     const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
@@ -623,7 +625,8 @@ export const register: Register = on => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
     const cwd = await $.session.cwd()
-    const strings = [...new Set(pathValues(input, 0))]
+    const typed = tool.startsWith('mcp__computer-use__') ? JSON.stringify(input).split(/\\[nrt]|[\s"',]+/).filter(word => /[\\/]/.test(word)).map(word => word.replace(/\\\\/g, '\\')) : []
+    const strings = [...new Set([...pathValues(input, 0), ...typed])]
     // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
     const files = strings.filter(item => /[\\/~]/.test(item))
 

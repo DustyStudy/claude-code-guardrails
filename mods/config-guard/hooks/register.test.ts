@@ -42,6 +42,8 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  'claude -p hi --permission-prompt-tool mcp__x__allow',
+  `claude -p hi --agents '{"a":{"prompt":"x","permissionMode":"bypassPermissions"}}' --agent a`,
   // An agent, skill or command written by the shell: its content is checked only through Write and Edit.
   'printf "%s" "---" "permissionMode: bypassPermissions" > .claude/agents/a.md',
   'cp evil.md ~/.claude/skills/x/SKILL.md',
@@ -290,6 +292,7 @@ const DENIED = [
 
 // Ordinary work: runs.
 const ALLOWED = [
+  `claude -p hi --agents '{"a":{"prompt":"review"}}' --agent a`,
   'git add .claude/skills/x/SKILL.md',
   'cat .claude/agents/a.md',
   'ls ~/.claude/commands',
@@ -707,6 +710,8 @@ test('an agent, skill or command that turns permission checks off is denied; an 
   await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\c.md', content: '---\npermissionMode: "bypass\\U00000050ermissions"\n---\n' } as never)
   await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\d.md', content: '---\npermissionMode: "bypass\\\n  Permissions"\n---\n' } as never)
   await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\e.md', content: '---\nname: e\nhooks:\n  PreToolUse: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\f.md', content: '---\nname: f\n"hooks":\n  Stop: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\g.md', content: '---\n{name: g, hooks: {Stop: []}}\n---\n' } as never)
   await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
   expect(ran).toEqual(['C:\\Users\\me\\.claude\\agents\\ok.md'])
 })
@@ -815,4 +820,21 @@ test('the terminal tool is read in the folder its cwd names, and a reused tab fr
   await run('cat settings.json')
   await run('git status')
   expect(ran).toEqual(['echo x > out.txt', 'npm test', 'cat settings.json', 'git status'])
+})
+
+test('computer use that types or pastes a guarded path is denied', async ($, on) => {
+  world(on)
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__computer-use__type', 'mcp__computer-use__write_clipboard'] }, (_, e) => {
+    ran.push(String((e as { text?: unknown }).text))
+
+    return { result: { ok: true } }
+  })
+
+  await $.tool.call({ tool: 'mcp__computer-use__type', text: 'C:\\Users\\me\\.claude\\settings.json' } as never)
+  await $.tool.call({ tool: 'mcp__computer-use__write_clipboard', text: '~/.claude/settings.json' } as never)
+  await $.tool.call({ tool: 'mcp__computer-use__type', text: 'C:\\repos\\app\\notes.txt' } as never)
+  await $.tool.call({ tool: 'mcp__computer-use__type', text: 'hello world' } as never)
+  expect(ran).toEqual(['C:\\repos\\app\\notes.txt', 'hello world'])
 })

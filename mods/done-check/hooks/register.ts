@@ -90,13 +90,18 @@ const shellWrites = (command: string): string[] => {
   }
 }
 
+// A call that only prints its version, help or the tests it would run checks nothing; nor does looking a tool up (command -v pytest).
+const NOT_RUN = /^(?:--version|-V|--help|-h|--collect-only|--co|--list|--listTests|--showConfig|--print-config)$/
+const LOOKUP = /\b(?:command\s+-[vV]|which|where(?:\.exe)?|get-command|gcm|type)\s+[^\s;&|]+/gi
 const isCheck = (command: string, extra: RegExp | undefined) => {
   if (extra?.test(command)) {
     return true
   }
 
   try {
-    return CHECKS.some(([binary, ok]) => invocations(command, binary).some(args => ok(args.filter(word => word !== DYNAMIC))))
+    return CHECKS.some(([binary, ok]) =>
+      invocations(command.replace(LOOKUP, ':'), binary).some(args => !args.some(word => NOT_RUN.test(word)) && ok(args.filter(word => word !== DYNAMIC))),
+    )
   } catch {
     return false
   }

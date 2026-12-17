@@ -531,7 +531,11 @@ when it would be worth lifting.
   `filter-branch`, `worktree remove`/`move`, `submodule` changes) is denied. An agent, skill or command is written with
   `Write` or `Edit`, whose content is checked for `bypassPermissions`, `disableAllHooks` and its own `hooks:`; a shell
   command that writes into `.claude/agents`, `skills` or `commands` is denied, and `allowed-tools` in its front matter
-  is not checked (mods still run on a pre-approved tool). A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  is not checked (mods still run on a pre-approved tool). `claude --plugin-dir` runs (it adds a mod, as in this repo's own
+  development). The terminal tool is read in the folder its `cwd` names; from a reused tab with no `cwd`, a command that
+  would change a guarded folder if run there (a test run, any git that writes) is denied until `cwd` is given. A
+  `.claude/launch.json` written in the session and started by the browser pane's `preview_start` runs its command outside
+  every shell guard. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).
