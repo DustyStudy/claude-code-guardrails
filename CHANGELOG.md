@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- destructive-guard 0.4.0: also denies `bypassPermissions` spelled with a
+  JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
+  last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
+  or `*` push refspec, `git remote add --mirror`), git config keys that run a
+  guarded command (`-c core.sshCommand='rm -rf ~'`), find deleting what
+  matches `.git` or with a test that matches everything (`-name '?*'`,
+  `-regex '.+'`), `rm -rf ?*` and `**`, `rm -rf "$(pwd)"` and
+  `"$(git rev-parse --show-toplevel)"`, SQL in an attached option value
+  (`mysql -e"DROP ..."`), parted, sfdisk, fdisk, diskutil apfs deletes,
+  cryptsetup luksFormat, LVM removes, mkdosfs/mkntfs/newfs, dcfldd, vssadmin
+  delete shadows, `chmod -R 00777`, Perl's `$ENV{HOME}`, `find | while read`
+  into rm, `gh api -X DELETE orgs/x` and a forced ref PATCH via `--input`, and a
+  claude binary under `claude/versions`. Now allows deletes of a named folder
+  joined to the home or working folder in code and `git rm -rf --cached .`;
+  find piped into rm and listings piped into a delete are read in linear time.
 - destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
   quotes, a git alias set in the same command (`git config alias.p push &&
   git p --force`), `git push -f -o x`, `git read-tree -u --reset`,
