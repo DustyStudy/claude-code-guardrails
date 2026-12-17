@@ -25,7 +25,7 @@
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
-  /^(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0)(\.exe)?$/i
+  /^(builtin|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0)(\.exe)?$/i
 // What can stand before a command's first word: VAR=x, !, a keyword, a redirection, PowerShell's dot call and `$out =`.
 const LEAD = /^(\w+(\[[^\]]*\])?\+?=.*|!|-|\.|if|then|else|elif|do|while|until|\d*[<>].*|(\[[^\]]*\])*\$[\w:.{}[\]]*|[-+*/%]?=)$/
 // PowerShell's assignment written as one word: $out=terraform runs terraform.
@@ -124,6 +124,18 @@ const isRunAgain = (source: string, name: string) => {
 const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
+// A file only an interpreter runs, as its own code (cat > x.py <<EOF ... EOF; python x.py): its heredoc bodies go to that
+// interpreter and are not also read as a shell script. Not when the line has a shell, source or ., a runner that hands it on, or
+// runs the file as a program (bash x.py, . x.py, ./x.py with a shebang).
+const CODE_FILE = /\.(py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp)$/i
+const HANDS_ON = /(^|[\s;&|(])(source|\.|g?make|just|iex|invoke-expression|start-process|saps|g?xargs|parallel|exec|env|sudo|doas|nohup|time|nice|timeout|watch|eval)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
+const INTERPRETER = '(^|[\\s;&|(])(i?python[\\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect)(\\.exe)?(\\s+-\\S+)*\\s+\\S*'
+const isCodeOnly = (source: string, name: string) =>
+  CODE_FILE.test(name) &&
+  !SHELL.test(source) &&
+  !HANDS_ON.test(source) &&
+  // node /tmp/x.cjs hands the file to node; what is left must not run it (./x.py, /tmp/x.py).
+  !isProgram(source.replace(new RegExp(`${INTERPRETER}${name.replace(/[^\w]/g, '\\$&')}(?=[\\s;&|)]|$)`, 'gi'), '$1'), name)
 const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 const isRun = (source: string, name: string) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
@@ -1579,6 +1591,35 @@ const read = (source: string, depth: number, state: State): string[][] => {
     nested(concatenated)
   }
 
+  // .NET's Process.Start runs its first argument with the second as its command line ([Diagnostics.Process]::Start('prog', 'verb')),
+  // and so does a ProcessStartInfo made from them or given FileName and Arguments.
+  const quotedProgram = (program: string) => (/[\s'"]/.test(program) ? `"${program.replace(/"/g, '')}"` : program)
+
+  for (const [, a, b, c, d] of source.matchAll(
+    /(?:Process\]::Start|ProcessStartInfo(?:\]::new)?)\s*(?:\(\s*)?(?:-ArgumentList\s+)?(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi,
+  )) {
+    nested(`${quotedProgram(a ?? b ?? '')} ${c ?? d ?? ''}`)
+  }
+
+  // A StartInfo's FileName and Arguments, in either order (a hashtable too): each program with every argument string. One set to
+  // anything but a plain string ($i.Arguments = $a) cannot be read, so the line is refused.
+  if (/StartInfo|Diagnostics\.Process|\[Process\]/i.test(source) && /\b(set_)?(FileName|Arguments)\s*[=(]/i.test(source)) {
+    const programs: string[] = []
+    const args: string[] = []
+
+    for (const [, key = '', a, b] of source.matchAll(/\b(?:set_)?(FileName|Arguments)\s*(?:=|\()\s*(?:(?:'([^']*)'|"([^"$`]*)")(?=\s*(?:[;}\n)]|$)))?/gi)) {
+      if (a === undefined && b === undefined) {
+        throw new Unreadable(`a process's ${key} is not a plain string`)
+      }
+
+      ;(/^filename$/i.test(key) ? programs : args).push(a ?? b ?? '')
+    }
+
+    for (const program of programs) {
+      nested(`${quotedProgram(program)} ${args.join(' ')}`)
+    }
+  }
+
   // A PowerShell object's command and arguments, added one string at a time ([powershell]::Create().AddCommand('prog')...).
   if (/\.addcommand\s*\(/i.test(source)) {
     nested([...source.matchAll(/\.add(?:command|argument|parameter)\s*\(\s*(?:'([^']*)'|"([^"]*)")/gi)].map(([, single, double]) => single ?? double ?? '').join(' '))
@@ -2057,7 +2098,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.length > 0, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
@@ -2096,7 +2137,66 @@ export const commandOf = (input: ShellInput): string => {
  * decision depends on the folder (a relative path, the repository it is in) must decide as for an unknown one; it must not take
  * the tab for a move away from a guarded folder.
  */
-export const inUnknownFolder = (input: ShellInput): boolean => input.tab_id !== undefined && input.tab_id !== null && input.tab_id !== ''
+export const inUnknownFolder = (input: ShellInput): boolean =>
+  (input.tab_id !== undefined && input.tab_id !== null && input.tab_id !== '') ||
+  // A cwd that is no string (a number, a list) is a folder commandOf cannot put before the command.
+  (input.cwd !== undefined && input.cwd !== null && typeof input.cwd !== 'string')
+
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
+
+/**
+ * The command a Claude_Browser preview_start runs, as a shell line for the guards to read: the named configuration of
+ * .claude/launch.json (`launchJson`, that file's text, or undefined when it could not be read) as its cwd, env,
+ * runtimeExecutable and runtimeArgs. '' when nothing runs: a url only, or a configuration with a url and no runtimeExecutable.
+ * Throws Unreadable, so the guard denies, when a name is given and its configuration cannot be read.
+ */
+export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launchJson: string | undefined): string => {
+  if (input.name === undefined || input.name === null) {
+    return ''
+  }
+
+  if (typeof input.name !== 'string' || launchJson === undefined) {
+    throw new Unreadable('the launch configuration cannot be read')
+  }
+
+  let parsed: unknown
+
+  try {
+    parsed = JSON.parse(launchJson.replace(/^\uFEFF/, ''))
+  } catch {
+    throw new Unreadable('.claude/launch.json is not JSON')
+  }
+
+  const configurations = (parsed as { configurations?: unknown })?.configurations
+  const matches = Array.isArray(configurations) ? configurations.filter(item => (item as { name?: unknown })?.name === input.name) : []
+
+  if (matches.length !== 1 || typeof matches[0] !== 'object' || matches[0] === null) {
+    throw new Unreadable(`launch.json has no one configuration named ${input.name}`)
+  }
+
+  const { runtimeExecutable, runtimeArgs = [], cwd, env = {}, url } = matches[0] as Record<string, unknown>
+
+  if (runtimeExecutable === undefined && typeof url === 'string') {
+    return ''
+  }
+
+  if (
+    typeof runtimeExecutable !== 'string' ||
+    !Array.isArray(runtimeArgs) ||
+    !runtimeArgs.every(arg => typeof arg === 'string') ||
+    (cwd !== undefined && typeof cwd !== 'string') ||
+    typeof env !== 'object' ||
+    env === null ||
+    !Object.entries(env).every(([key, value]) => /^[A-Za-z_]\w*$/.test(key) && typeof value === 'string')
+  ) {
+    throw new Unreadable('a launch configuration that is not plain strings cannot be read')
+  }
+
+  const assignments = Object.entries(env as Record<string, string>).map(([key, value]) => `${key}=${shellWord(value)} `)
+  const line = `${assignments.join('')}${[runtimeExecutable, ...(runtimeArgs as string[])].map(shellWord).join(' ')}`
+
+  return cwd === undefined || cwd === '' ? line : `cd ${shellWord(cwd)} && ${line}`
+}
 
 /** Why `source` cannot be read (too long, nested too deeply, too complex), or undefined. A guard must deny a line that has a reason. */
 export const unreadable = (source: string): string | undefined => {
