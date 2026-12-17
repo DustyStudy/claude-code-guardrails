@@ -1451,17 +1451,32 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [bin('bw'), args => says(args, / (get (?!template )\S|list items )/)],
   // pass show x, pass x and pass grep print the password; -c copies it to the clipboard instead.
   [
-    bin('pass'),
+    // gopass and passage take pass's commands, gopass some of its own that print nothing stored.
+    bin('pass|gopass|passage'),
     args => {
       const [sub] = args.filter(arg => !arg.startsWith('-'))
 
       return (
         sub !== undefined &&
         (sub === 'grep' ||
-          (!/^(init|ls|list|find|search|insert|add|edit|rm|remove|delete|mv|rename|cp|copy|git|help|version)$/.test(sub) && !args.some(arg => /^(-c|--clip|-q|--qrcode)(=|$)/.test(arg))))
+          (!/^(init|ls|list|find|search|insert|add|edit|rm|remove|delete|mv|rename|cp|copy|git|help|version|setup|sync|mounts|recipients|templates|config|fsck|audit|clone|completion|alias|update|pwgen|unclip)$/.test(sub) &&
+            !args.some(arg => /^(-c|--clip|-q|--qrcode)(=|$)/.test(arg))))
       )
     },
   ],
+  // Other stores and platforms' CLIs that print a stored secret: chamber read and export, teller show and export, LastPass,
+  // Python's keyring and libsecret's secret-tool, Netlify's and Railway's variables, a registry token from npm's config,
+  // glab's token and Firebase's functions config.
+  [bin('chamber'), args => says(args, / (read|export) /)],
+  [bin('teller'), args => says(args, / (show|export|env|yaml|json) /)],
+  [bin('lpass'), args => says(args, / show /)],
+  [bin('keyring'), args => says(args, / get /)],
+  [bin('secret-tool'), args => says(args, / lookup /)],
+  [bin('netlify|ntl'), args => says(args, / env:(get|list) /)],
+  [bin('railway'), args => says(args, / variables? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
+  [bin('npm|pnpm|yarn'), args => says(args, / config get /) && args.some(arg => /_auth|token|password/i.test(arg))],
+  [bin('glab'), args => (says(args, / auth status /) && args.some(arg => /^(-t|--show-token)$/.test(arg))) || says(args, / config get token /)],
+  [bin('firebase'), args => says(args, / functions:config:get /)],
   // doppler secrets prints the values; --only-names and a download to a file do not.
   [
     bin('doppler'),
