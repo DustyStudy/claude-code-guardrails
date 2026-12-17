@@ -220,7 +220,8 @@ const gitRefusal = (args: Args, command: string): string | undefined => {
         ? `\`git switch --force\` or \`--discard-changes\` discards every uncommitted change for good. ${STASH_FIRST} ${USER}`
         : undefined
     case 'reset':
-      return rest.some(word => isLong(word, 'hard'))
+      // --h: no other reset option starts with h.
+      return rest.some(word => isLong(word, 'hard') || word === '--h')
         ? `\`git reset --hard\` discards uncommitted changes for good, and the hook cannot see whether there are any. ${STASH_FIRST} ${USER}`
         : undefined
     case 'checkout':
@@ -382,6 +383,158 @@ const folderRefusal = (target: string, cwd: Cwd) =>
         ? `\`${target}\` is everything in the working folder, which is most often the project: a recursive delete of it cannot be undone. Delete the folders you mean by name (\`rm -rf ./build ./dist\`), or \`cd\` into the folder first, ${USER}`
         : undefined
 
+// A repository's .git folder (or all it holds, its objects or refs) is every commit, branch and stash not pushed.
+const gitDirRefusal = (target: string) =>
+  /(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(target)
+    ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
+    : undefined
+
+// What a delete that walks folders reaches, read as rm -r of each: find's starting points (. when none) under -delete, an -exec
+// that deletes, or a pipe into xargs rm, when no test narrows what it matches; robocopy /MIR or /PURGE and rsync --delete empty
+// their target of whatever the source lacks.
+const FIND = /^(.*[\\/])?g?find(\.exe)?$/i
+// A test that narrows find's matches: a name, path or regex that is not all wildcards, -empty, one file. -size, -user or a time
+// can match everything (-size +0, -user "$USER"), so they do not count.
+const FIND_TEST = /^-(i?name|i?path|i?wholename|i?regex|i?lname|empty|inum|samefile|xtype)$/
+const ALL_WILDCARD = /^[*.]*\*[*.]*$|^\.\*$|^$/
+// A program an -exec hands each match to that deletes it, also through sudo or sh -c 'rm ...'.
+const EXEC_DELETES = /(^|[\s;&|'"(])(sudo\s+)?(rm|unlink|shred|rmdir|del|erase|rd|remove-item|ri)(\.exe)?(\s|$|['"])/i
+// Each -o branch must hold a narrowing test of its own; a test under ! or -not, or inside a negated group, narrows nothing.
+const isNarrowed = (expression: Args) => {
+  const branches: boolean[] = [false]
+  const negatedDepths: number[] = []
+  let depth = 0
+
+  for (const [i, word] of expression.entries()) {
+    const before = expression[i - 1] ?? ''
+    const isNegated = /^(!|-not)$/.test(before)
+
+    if (word === '(') {
+      depth++
+
+      if (isNegated) {
+        negatedDepths.push(depth)
+      }
+    } else if (word === ')') {
+      if (negatedDepths.at(-1) === depth) {
+        negatedDepths.pop()
+      }
+
+      depth--
+    } else if (/^(-o|-or|,)$/.test(word)) {
+      branches.push(false)
+    } else if (FIND_TEST.test(word) && !isNegated && negatedDepths.length === 0 && !ALL_WILDCARD.test(expression[i + 1] ?? '')) {
+      branches[branches.length - 1] = true
+    }
+  }
+
+  return branches.every(Boolean)
+}
+const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undefined => {
+  // find's own options come before the starting points: -H, -L, -P, -D x, -O3, --.
+  let at = 0
+
+  while (at < args.length && /^(-[HLP]|-O\d*|-D|--)$/.test(args[at] ?? '')) {
+    at += args[at] === '-D' ? 2 : 1
+  }
+
+  const rest = args.slice(at)
+  const first = rest.findIndex(word => /^[-!(]/.test(word))
+  const starts = (first < 0 ? rest : rest.slice(0, first)).filter(word => word !== DYNAMIC)
+  const expression = first < 0 ? [] : rest.slice(first)
+  let deletes = isPipedToRm || expression.includes('-delete')
+
+  for (const [i, word] of expression.entries()) {
+    if (/^-(exec|execdir|ok|okdir)$/.test(word)) {
+      const end = expression.findIndex((one, j) => j > i && /^(;|\\;|\+)$/.test(one))
+
+      deletes ||= expression.slice(i + 1, end < 0 ? undefined : end).some(one => DELETER.test(one) || EXEC_DELETES.test(one))
+    }
+  }
+
+  if (!deletes || isNarrowed(expression)) {
+    return undefined
+  }
+
+  for (const start of starts.length > 0 ? starts : ['.']) {
+    const why = placeRefusal(start, false) ?? folderRefusal(start, cwd) ?? gitDirRefusal(start)
+
+    if (why !== undefined) {
+      return why.includes('cannot be undone') || why.includes('history') ? why : `${why}: find deleting all it walks there cannot be undone. Name the folder outright, or narrow it (-name '*.pyc'), ${USER}`
+    }
+  }
+
+  return undefined
+}
+// find ... | xargs rm: what find prints is deleted.
+const FIND_TO_RM = /\bfind\b[^|;&\n]*\|\s*(sudo\s+)?xargs\b[^|;&\n]*\b(rm|unlink|shred)\b/i
+// rsync options that take the next word as their value.
+const RSYNC_VALUED = /^(-e|--rsh|--exclude|--include|--filter|-f|--exclude-from|--include-from|--files-from|--rsync-path|--log-file|--backup-dir|--temp-dir|-T|--compare-dest|--copy-dest|--link-dest|--partial-dir|--chmod|--chown|--timeout|--port|--bwlimit|--max-size|--min-size|--password-file)$/
+const mirrorRefusal = (args: Args, isRobocopy: boolean, cwd: Cwd, command: string): string | undefined => {
+  // Git Bash needs //MIR, as it rewrites /MIR into a path.
+  const isMirror = args.some(word => (isRobocopy ? /^\/\/?(mir|purge)$/i.test(word) : /^--del(ete[\w-]*)?$/.test(word)))
+
+  if (!isMirror) {
+    return undefined
+  }
+
+  const paths = isRobocopy
+    ? args.filter(word => !/^\/\/?[a-z]+(:.*)?$/i.test(word))
+    : args.filter((word, i) => (!word.startsWith('-') || word === DYNAMIC) && !RSYNC_VALUED.test(args[i - 1] ?? ''))
+  // robocopy's target is its second path; rsync's is its last.
+  const target = isRobocopy ? paths[1] : paths.at(-1)
+
+  // A target the shell fills in (cmd's %VAR%) can be anything.
+  const why =
+    target === undefined
+      ? undefined
+      : target === DYNAMIC
+        ? `the target is filled in by the shell (${/%\w+%/.exec(command)?.[0] ?? 'a substitution'})`
+        : (placeRefusal(target, false) ?? folderRefusal(target, cwd))
+
+  return why === undefined
+    ? undefined
+    : `${why.replace(/: a recursive delete[\s\S]*$/, '')}: a mirror copy deletes everything there the source lacks, and that cannot be undone. Mirror into a folder of its own, ${USER}`
+}
+
+// Deleting a folder through code: .NET's [IO.Directory]::Delete(path, $true) and (Get-Item x).Delete($true), Python's
+// shutil.rmtree, Node's fs.rm/rmSync with recursive, Ruby's rm_rf. Read per statement: a call that deletes, beside a root, home,
+// working or parent folder named any common way, or a path that is one.
+// shortcut: text-level, so a printed or searched call is read as one run; a path in a variable is not read.
+// Each test is linear: no span between two parts of a call, so a line of thousands of rm( stays fast.
+const isCodeDeleteCall = (statement: string) =>
+  (/\[(?:System\.)?IO\.Directory\]::Delete\s*\(/i.test(statement) && /,\s*(\$true|1|true)\s*\)/i.test(statement)) ||
+  /\.Delete\s*\(\s*(\$true|1)\s*\)/i.test(statement) ||
+  /\brmtree\s*\(/.test(statement) ||
+  (/\b(rmSync|rm|rmdirSync|rmdir)\s*\(/.test(statement) && /recursive\s*:\s*true/.test(statement)) ||
+  /\b(rm_rf|rm_r|remove_dir_all)\b/.test(statement)
+// The home folder as code reads it (os.homedir(), Path.home(), $HOME, environ['HOME']), the working folder, or a root, home or
+// parent folder as a string argument.
+const CODE_PLACE =
+  /\b(homedir|getcwd|cwd)\s*\(|\bPath\.home\b|\bDir\.home\b|expanduser\s*\(\s*["']~[\\/]?["']|\$env:(HOME|USERPROFILE)\b|\$\{?HOME\b|%(USERPROFILE|HOMEDRIVE|SystemDrive)%|\benv\.(HOME|USERPROFILE)\b|(environ|getenv|ENV)\s*[[(.]\s*["']?(HOME|USERPROFILE)\b|\bGet-Item\s+["']?(~|\.|\$HOME|[a-z]:\\?)["'\s)]|\(\s*["'](\/|\.|\.\/|\.\.|~|~\/|[a-z]:[\\/]{0,2})["']\s*[,)]/i
+const CODE_PATH = /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)/i
+const codeDeleteRefusal = (command: string, cwd: Cwd): string | undefined => {
+  for (const statement of command.split(/[;\n]/)) {
+    if (!isCodeDeleteCall(statement)) {
+      continue
+    }
+
+    if (CODE_PLACE.test(statement)) {
+      return `this deletes a root, home, working or parent folder from code: a recursive delete there cannot be undone. Name the folder you mean, ${USER}`
+    }
+
+    const [, ...found] = CODE_PATH.exec(statement) ?? []
+    const path = (found.find(part => part !== undefined) ?? '').trim().replace(/^["'](.*)["']$/, '$1')
+    const why = path === '' ? undefined : (placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? gitDirRefusal(path))
+
+    if (why !== undefined) {
+      return why.includes('cannot be undone') || why.includes('history') ? why : `${why}: a recursive delete there cannot be undone. Name the folder you mean, ${USER}`
+    }
+  }
+
+  return undefined
+}
+
 const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): string | undefined => {
   const endAt = args.indexOf('--')
   const options = endAt < 0 ? args : args.slice(0, endAt)
@@ -407,7 +560,7 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
         return `${why}: a recursive delete there cannot be undone. Delete the folder you mean by its own path (\`rm -rf ./build\`); for a variable, stop on an empty value with \`"\${DIR:?}/build"\`, ${USER}`
       }
 
-      const whole = folderRefusal(target, cwd)
+      const whole = folderRefusal(target, cwd) ?? gitDirRefusal(target)
 
       if (whole !== undefined) {
         return whole
@@ -427,18 +580,67 @@ const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
   /^[0-7]?[0-7]{2}[2367]$/.test(mode) || mode.split(',').some(clause => /^[ugoa]*[oa][ugoa]*[+=][rwxXst]*w/.test(clause))
-const MKFS = /^(.*[\\/])?(mkfs(\.\w+)?|mke2fs|wipefs)(\.exe)?$/i
+const MKFS = /^(.*[\\/])?(mkfs(\.\w+)?|mke2fs|wipefs|blkdiscard)(\.exe)?$/i
+const MKSWAP = /^(.*[\\/])?mkswap(\.exe)?$/i
+// shred overwrites what it names, mkswap formats it: a disk device is erased.
+const SHRED = /^(.*[\\/])?shred(\.exe)?$/i
 // macOS: diskutil eraseDisk, eraseVolume, zeroDisk, randomDisk, secureErase, partitionDisk, reformat.
 const DISKUTIL = /^(.*[\\/])?diskutil$/i
 // A redirection onto a disk device: cat x > /dev/sda, tee /dev/nvme0n1.
 const DEVICE = /(>|\btee\s+(-\S+\s+)*)\s*['"]?\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-)\w*/i
 const DD = /^(.*[\\/])?dd(\.exe)?$/i
 const FORMAT = /^(.*[\\/])?format(\.com|\.exe)?$/i
-const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-disk)$/i
+const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-disk|remove-partition)$/i
+
+// ---- GitHub ----
+
+const GH = /^(.*[\\/])?gh(\.exe)?$/i
+// gh repo delete, gh repo sync --force (a hard reset of the target branch), and gh api deleting a repository or a protected
+// branch's ref, or force-moving one.
+const ghRefusal = (args: Args): string | undefined => {
+  const words = args.filter(word => !isFlag(word))
+  const [noun = '', verb = ''] = words
+
+  if (/^repo$/i.test(noun) && /^delete$/i.test(verb)) {
+    return `\`gh repo delete\` deletes the repository, its issues and pull requests for good. ${ASK}`
+  }
+
+  if (/^repo$/i.test(noun) && /^sync$/i.test(verb) && args.some(word => /^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/.test(word))) {
+    return `\`gh repo sync --force\` hard-resets the target branch and drops its commits. Sync without --force, ${USER}`
+  }
+
+  if (!/^api$/i.test(noun)) {
+    return undefined
+  }
+
+  const method = args
+    .map((word, i) => /^(?:-X|--method)=?(.+)$/i.exec(word)?.[1] ?? (/^(-X|--method)$/.test(word) ? args[i + 1] : undefined))
+    .filter(value => value !== undefined)
+    .at(-1)
+    ?.toUpperCase()
+  // A full URL, a query string or a fragment names the same endpoint.
+  const endpoints = words.slice(1).map(word => word.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '').replace(/^\/+/, ''))
+  const isRepo = endpoints.some(word => /^repos\/[^/\s]+\/[^/\s]+\/?$/.test(word))
+  const isGuardedRef = endpoints.some(word => {
+    const ref = /^repos\/[^/\s]+\/[^/\s]+\/git\/refs\/heads\/(.+)$/.exec(word)?.[1]
+
+    return ref !== undefined && isGuarded(ref)
+  })
+  const isForced = args.some(word => /(^|=|^-[fF])force=(true|1)$/i.test(word))
+
+  return (method === 'DELETE' && (isRepo || isGuardedRef)) || (method === 'PATCH' && isGuardedRef && isForced)
+    ? `\`gh api\` deleting a repository, or deleting or force-moving main, master or a release branch, cannot be undone. ${ASK}`
+    : undefined
+}
 
 // ---- SQL ----
 
-const SQL_CLIENT = /^(.*[\\/])?(psql|mysql|mariadb|sqlite3|sqlcmd|invoke-sqlcmd)(\.exe)?$/i
+const CLIENTS = 'psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|pgcli|mycli|litecli|usql|mysqlsh|clickhouse-client|sqlplus'
+const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?(${CLIENTS}|invoke-sqlcmd)(\.exe)?$`, 'i')
+// Redis's FLUSHALL and FLUSHDB, MongoDB's dropDatabase(), drop() and a delete of every document ({} as the filter).
+const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
+const MONGO = /^(.*[\\/])?(mongosh|mongo)(\.exe)?$/i
+const MONGO_WIPE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove)\s*\(\s*\{\s*\}\s*[,)]/i
 // Programs that drop a database themselves: dropdb x, mysqladmin drop x.
 const DROPDB = /^(.*[\\/])?dropdb(\.exe)?$/i
 const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
@@ -446,21 +648,46 @@ const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc)(\.exe)?$/i
 // A client that reads SQL on stdin, from a pipe (echo ... | psql) or a heredoc or here-string on its line (psql <<EOF): the SQL is
 // then only in the command as written. Without either, the rest of the command (a commit message, a grep) is not read as SQL.
-const READS_STDIN = /\|[^|;&]*\b(psql|mysql|mariadb|sqlite3|sqlcmd)\b|\b(psql|mysql|mariadb|sqlite3|sqlcmd)\b[^\n|;&]*<</i
+const READS_STDIN = new RegExp(String.raw`\|[^|;&]*\b(${CLIENTS})\b|\b(${CLIENTS})\b[^\n|;&]*<<`, 'i')
+const READS_STDIN_OTHER = /\|[^|;&]*\b(redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b|\b(redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b[^\n|;&]*<</i
 // Comments can stand where a space does (DROP/**/TABLE, MySQL's /*! ... */); a WHERE inside one, or inside a string, is no WHERE.
 // What a client reads on stdin, as the command holds it: each heredoc's body (to its end line, or the command's end), each
 // here-string, and the command piped into the client. Not the rest of the command (a commit message after the heredoc).
 const stdinTexts = (command: string) => [
   ...[...command.matchAll(/<<-?[ \t]*\\?(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g)].map(match => match[3] ?? ''),
   ...[...command.matchAll(/<<<[ \t]*("[^"]*"|'[^']*'|\S+)/g)].map(match => match[1] ?? ''),
-  ...[...command.matchAll(/([^;&|\n]*)\|(?=[^|;&\n]*\b(psql|mysql|mariadb|sqlite3|sqlcmd)\b)/gi)].map(match => match[1] ?? ''),
+  ...[...command.matchAll(new RegExp(String.raw`(?<=^|[;&|\n])([^;&|\n]*)\|(?=[^|;&\n]*\b(${CLIENTS}|redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b)`, 'gi'))].map(match => match[1] ?? ''),
 ]
 const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, ' ')
 // Only for an argument the shell has already unquoted: the raw command's quotes are the shell's.
 const withoutCommentsAndStrings = (text: string) => withoutComments(text).replace(/(^|\s)--(?![\w-])[^\n]*/g, ' ').replace(/'(?:[^']|'')*'/g, "''")
+// A second reading that takes out every string and quoted name first, then every comment: -- with no space after it (--WHERE),
+// MySQL's #, and a WHERE in a string ('WHERE') or a name ("where"). It can drop a statement a shell quote held, so it is read
+// beside the first reading, never in its place.
+// SQL that runs a string as SQL (DO $$ EXECUTE 'DROP TABLE x' $$, EXEC('...'), sp_executesql): there the strings are read too.
+const DYNAMIC_SQL = /\b(EXECUTE|EXEC|sp_executesql|PREPARE)\b/i
+const withoutAnyComments =(text: string) =>
+  withoutComments(text)
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/"(?:[^"]|"")*"|`[^`]*`/g, 'x')
+    .replace(/--[^\n]*|(^|\s)#[^\n]*/g, ' ')
+// A WHERE that matches every row: one OR branch with no column in it (1=1, true, true AND true, NOT false), or a column compared
+// with itself (x = x). A constant that matches none (WHERE false) is denied too: it deletes nothing, so nothing is lost.
+const SQL_CONSTANT = /\b(TRUE|FALSE|NULL|AND|NOT|IS|IN|BETWEEN|LIKE)\b|''|\d+(\.\d+)?|[\s()=<>!+\-*/%,]/gi
+const isAllRows = (branch: string) => branch.replace(SQL_CONSTANT, '') === '' || /^\(*\s*(\w+)\s*=\s*\1\s*\)*$/.test(branch.trim())
+const hasWhere = (statement: string) => {
+  const clause = /\bWHERE\b([\s\S]*?)(\b(RETURNING|ORDER\s+BY|LIMIT|OUTPUT)\b|$)/i.exec(statement)?.[1]
+
+  return clause !== undefined && !clause.split(/\bOR\b/i).some(isAllRows)
+}
 const statementRefusal = (statement: string): string | undefined => {
-  if (/\bDROP\s+(DATABASE|TABLE|SCHEMA)\b/i.test(statement)) {
-    return 'DROP DATABASE, TABLE or SCHEMA'
+  if (/\bDROP\s+(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
+    return 'DROP DATABASE, TABLE, SCHEMA or OWNED'
+  }
+
+  // ALTER TABLE x DROP [COLUMN] y (MySQL may leave COLUMN out) and DROP PARTITION drop data; a constraint, index or default does not.
+  if (/\bALTER\s+TABLE\b[\s\S]*?\bDROP\s+(?!(CONSTRAINT|INDEX|KEY|PRIMARY|FOREIGN|UNIQUE|CHECK|DEFAULT|NOT|IDENTITY|EXPRESSION|TRIGGER|PERIOD|SYSTEM|FULLTEXT|SPATIAL)\b)\S/i.test(statement)) {
+    return 'ALTER TABLE ... DROP COLUMN'
   }
 
   // Not a privilege or a foreign-key action: GRANT UPDATE, DELETE, TRUNCATE ON t; ON DELETE CASCADE; ON UPDATE SET NULL.
@@ -469,11 +696,11 @@ const statementRefusal = (statement: string): string | undefined => {
   }
 
   // DELETE FROM x, DELETE x FROM y, and T-SQL's DELETE x and DELETE TOP (n) FROM x.
-  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bDELETE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.test(statement) && !/\bWHERE\b/i.test(statement)) {
+  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bDELETE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.test(statement) && !hasWhere(statement)) {
     return 'DELETE with no WHERE'
   }
 
-  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bUPDATE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S+\s+(\S+\s+){0,2}SET\b/i.test(statement) && !/\bWHERE\b/i.test(statement)) {
+  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bUPDATE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S+\s+(\S+\s+){0,2}SET\b/i.test(statement) && !hasWhere(statement)) {
     return 'UPDATE with no WHERE'
   }
 
@@ -500,6 +727,34 @@ const claudeRefusal = (args: Args) =>
       (word === '--permission-mode' && isFilled(args[i + 1] ?? '')),
   )
     ? `Claude Code with its permission checks off runs every later command unchecked. Run it with its normal permission mode, ${USER}`
+    : undefined
+// A Claude Code that loads no plugin hooks runs every later command unguarded: --bare and --safe-mode skip them, CLAUDE_CODE_SIMPLE is
+// --bare, --setting-sources can leave out the settings that turn the mods on, and --settings can turn hooks or a mod off (a file the
+// guard cannot read). --plugin-url runs a plugin fetched from anywhere.
+const SETTING_SOURCES = (value: string) => !['user', 'project', 'local'].every(source => value.split(',').map(part => part.trim()).includes(source))
+// JSON's escapes (\u0048) spell a key any way: read the value as parsed. One that does not parse is not read, so it does not run.
+const SETTINGS_OFF = /disableAllHooks|enabledPlugins|allowManagedHooksOnly|hooks|CLAUDE_CODE_SIMPLE/i
+const settingsTurnOff = (value: string) => {
+  try {
+    return SETTINGS_OFF.test(value) || SETTINGS_OFF.test(JSON.stringify(JSON.parse(value)))
+  } catch {
+    return true
+  }
+}
+const claudeHooksRefusal = (args: Args, command: string) =>
+  // Set, not named: CLAUDE_CODE_SIMPLE=1, $env:CLAUDE_CODE_SIMPLE = 1, export CLAUDE_CODE_SIMPLE=1.
+  /CLAUDE_CODE_SIMPLE["'}]?\s*[=,]|env:CLAUDE_CODE_SIMPLE\b/i.test(command) ||
+  args.some((word, i) => {
+    const [, option = '', attached] = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(word) ?? []
+    const value = attached ?? args[i + 1] ?? ''
+
+    return (
+      /^--(bare|safe-mode|plugin-url)$/i.test(option) ||
+      (option === '--setting-sources' && SETTING_SOURCES(value)) ||
+      (option === '--settings' && (!value.trim().startsWith('{') || settingsTurnOff(value)))
+    )
+  })
+    ? `Claude Code started with --bare, --safe-mode, CLAUDE_CODE_SIMPLE, a narrowed --setting-sources, --settings that turn hooks or a mod off (or a settings file), or --plugin-url loads no guard or runs code from anywhere, so every later command runs unchecked. Start it without them, ${USER}`
     : undefined
 
 /** The rule and why the command does not run, if it does not. */
@@ -563,6 +818,30 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }
   }
 
+  for (const args of invocations(command, FIND, true)) {
+    const why = findRefusal(args, cwd, FIND_TO_RM.test(command))
+
+    if (why !== undefined) {
+      return ['find-delete', why]
+    }
+  }
+
+  for (const [binary, isRobocopy] of [[/^(.*[\\/])?robocopy(\.exe)?$/i, true], [/^(.*[\\/])?rsync(\.exe)?$/i, false]] as const) {
+    for (const args of invocations(command, binary, true)) {
+      const why = mirrorRefusal(args, isRobocopy, cwd, command)
+
+      if (why !== undefined) {
+        return ['mirror-delete', why]
+      }
+    }
+  }
+
+  const inCode = codeDeleteRefusal(command, cwd)
+
+  if (inCode !== undefined) {
+    return ['code-delete', inCode]
+  }
+
   if (calls(CHMOD).some(args => args.some(word => /^-[a-zA-Z]*R|^--rec/.test(word)) && args.some(isWorldWritable))) {
     return ['chmod-777', `\`chmod -R 777\` (or any mode that lets everyone write) opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`]
   }
@@ -571,6 +850,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     calls(MKFS).length > 0 ||
     calls(DISK).length > 0 ||
     DEVICE.test(command) ||
+    [...calls(SHRED), ...calls(MKSWAP)].some(args => args.some(word => /^\/dev\/(?!(null|zero|stdout|stderr|tty|fd\/\d+)$)/i.test(word))) ||
     calls(DISKUTIL).some(args => /^(erase|zero|random|secureErase|partition|reformat)/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word)))
   ) {
@@ -597,14 +877,44 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   if (sqlCalls.length > 0) {
     // What the client reads on stdin (a heredoc, a pipe) is in the command as written, not in its arguments.
     const what = [
-      ...(READS_STDIN.test(command) ? stdinTexts(command).map(withoutComments) : []),
-      ...sqlCalls.flatMap(args => [...args, args.join(' ')]).map(withoutCommentsAndStrings),
+      ...(READS_STDIN.test(command) ? stdinTexts(command).flatMap(text => [withoutComments(text), withoutAnyComments(text)]) : []),
+      ...sqlCalls.flatMap(args => [...args, args.join(' ')]).flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text), ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : [])]),
     ]
       .map(sqlRefusal)
       .find(why => why !== undefined)
 
     if (what !== undefined) {
       return ['sql-destructive', `${what} sent to a database client destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`]
+    }
+  }
+
+  const stdinOther = READS_STDIN_OTHER.test(command) ? stdinTexts(command) : []
+  // A client run in a container (docker compose exec redis redis-cli FLUSHALL) is read as the client.
+  const inContainer = (client: RegExp) => [
+    ...calls(client),
+    ...calls(CONTAINER).flatMap(args => {
+      const at = args.findIndex(word => client.test(word))
+
+      return at < 0 ? [] : [args.slice(at + 1)]
+    }),
+  ]
+  const redis = inContainer(REDIS)
+  const mongo = inContainer(MONGO)
+
+  if (
+    redis.some(args => /\bflush(all|db)\b/i.test(args.join(' '))) ||
+    (redis.length > 0 && stdinOther.some(text => /\bflush(all|db)\b/i.test(text))) ||
+    mongo.some(args => MONGO_WIPE.test(args.join(' '))) ||
+    (mongo.length > 0 && stdinOther.some(text => MONGO_WIPE.test(text)))
+  ) {
+    return ['datastore-wipe', `Redis FLUSHALL/FLUSHDB, or a MongoDB dropDatabase(), drop() or delete of every document, destroys data for good. ${ASK}`]
+  }
+
+  for (const args of calls(GH)) {
+    const why = ghRefusal(args)
+
+    if (why !== undefined) {
+      return ['gh-destructive', why]
     }
   }
 
@@ -617,6 +927,12 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
     if (why !== undefined) {
       return ['claude-bypass', why]
+    }
+
+    const hooks = claudeHooksRefusal(args, command)
+
+    if (hooks !== undefined) {
+      return ['claude-no-hooks', hooks]
     }
   }
 

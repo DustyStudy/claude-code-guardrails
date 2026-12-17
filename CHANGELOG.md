@@ -2,17 +2,17 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.14.0, commit-secret-guard, destructive-guard,
+- shared parser (aws-guard 0.14.0, commit-secret-guard, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
-  0.11.0, supply-chain-guard 0.10.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
+  0.11.0, supply-chain-guard 0.11.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
   a group or subshell piped to a shell (`{ echo ...; } | bash`), a here-string
   handed to `make -f -` and `hash -p PATH NAME` are read; new exports
   `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
   `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
   path by the folder it runs in.
-- shared parser (aws-guard 0.13.0, commit-secret-guard, destructive-guard,
-  done-check 0.2.0, config-guard, egress-guard 0.3.0, secret-read-guard 0.10.0,
-  supply-chain-guard 0.9.0, terraform-guard 0.11.0), Dec 16 audit: a command
+- shared parser (aws-guard 0.13.0, commit-secret-guard, done-check 0.2.0,
+  config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.10.0,
+  supply-chain-guard 0.10.0, terraform-guard 0.11.0), Dec 16 audit: a command
   that writes a file and names it again to run it (`cat > x.sh <<EOF ... EOF; bash x.sh`,
   `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
   a Makefile then `make`) now reads what it writes as a script, and hands its
@@ -24,6 +24,32 @@
   `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
   printf's `%c` prints one character, and a printf that loops its format over
   many values is denied past 64 KB of work.
+- destructive-guard 0.2.0: also denies a nested Claude Code that loads no
+  guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
+  `--setting-sources`, `--settings` that turn hooks or a mod off or name a
+  file) or fetches a plugin (`--plugin-url`); `find -delete` or `-exec rm`
+  of a root, home, parent or the working folder with no narrowing test;
+  deleting a `.git` folder; `robocopy /MIR`/`/PURGE` and `rsync --delete`
+  into such a folder; `[IO.Directory]::Delete`, `shutil.rmtree` and
+  `fs.rmSync` of one; `ALTER TABLE ... DROP COLUMN`, `DROP OWNED`, a WHERE
+  that matches every row (`WHERE 1=1`), a WHERE hidden in a comment (`--`,
+  `#`) or string; duckdb, pgcli, mycli, litecli, usql, mysqlsh,
+  clickhouse-client and sqlplus; Redis `FLUSHALL`/`FLUSHDB` and MongoDB
+  `dropDatabase()`/`drop()`; `gh repo delete`, `gh repo sync --force` and
+  `gh api` deleting a repository or deleting or force-moving a protected
+  branch; `Remove-Partition`, `blkdiscard`, `mkswap` and `shred` of a `/dev/` device; and
+  `git reset --h`.
+- supply-chain-guard 0.9.0: also denies a download piped through other
+  stages into a shell (`curl x | tee f | sh`, `irm x | Out-String | iex`),
+  a download saved and run in the same command (`curl -o i.sh x && sh
+  i.sh`, `iwr x -OutFile i.ps1; ./i.ps1`), `iex` of a decoded download,
+  `gh extension install` without `--pin` to a full commit and `gh extension
+  upgrade`, a registry or index set by `npm`/`pnpm`/`yarn config set` or
+  `pip config set` or written to `.npmrc`, `pip.conf`/`pip.ini` or
+  `.yarnrc.yml`, `Register-PSRepository` and the like at a URL, pnpm's
+  `--dangerously-allow-all-builds` (flag, config, environment or
+  `pnpm-workspace.yaml`), `bun pm trust --all`, and `MultiEdit` of a
+  watched config file.
 - aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
   create/update/delete-resource`, which reach every guarded resource type),
   turning off Inspector, Macie, Access Analyzer and Detective or archiving
