@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- injection-guard 0.1.0 (new): scans untrusted tool results (web, MCP, network shell output, files outside the project or fetched into it) for injected instructions after unicode and escape normalization, adds a note the model reads after the result, and on a strong marker marks the session until the user types `/injection-release`, for egress-guard to close the session's own remotes. examples/managed-settings.json now also locks on destructive-guard, commit-secret-guard, prompt-secret-guard, egress-guard and injection-guard.
 - repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
 - repo: README, CLAUDE.md and the guards' comments give a reason for deny-not-ask that matches the Claude Code docs: in auto mode a hook's ask normally goes to the person's prompt, not the classifier.
 
