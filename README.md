@@ -522,8 +522,9 @@ when it would be worth lifting.
   commit`) is not there yet to read; a `git add` of an existing file is read.
   The repo is found from the session's folder and the `cd` and `-C` in the
   command, not from a `cd` in an earlier Bash call. A commit inside a script
-  the command runs (`./release.sh`), `git merge` that commits on its own, and
-  binary files are not read. It shares tf-lint's formats, so JWTs, passwords
+  the command runs (`./release.sh`), `git merge` that commits on its own,
+  `git am`, content a patch brings in earlier in the same command (`git apply
+  --index p.diff && git commit`), and binary files are not read. It shares tf-lint's formats, so JWTs, passwords
   and `user:pass@host` pass; gitleaks in pre-commit and CI covers those. A
   commit message from `$(...)` (Claude's heredoc message) makes it also read
   the tracked changes not staged, as the shell could add `-a` there. Reading

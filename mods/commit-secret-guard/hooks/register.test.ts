@@ -21,6 +21,10 @@ type Repo = {
   ignored?: Record<string, string>
   merge?: { head: string; isPushed: boolean }
   aliases?: Record<string, string>
+  // What git diff hides without a flag: a -diff attribute without --text, a subfolder with diff.relative without --no-relative.
+  hides?: 'binary' | 'relative'
+  // An untracked entry that is not a plain file, or whose real size is bigger than its text here.
+  stats?: Record<string, { kind?: 'file' | 'dir' | 'other'; isLink?: boolean; size?: number }>
 }
 
 const diff = (file: string, ...lines: string[]) =>
@@ -88,6 +92,21 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
     case 'for-each-ref':
       return result(repo.merge?.isPushed ? 'x\n' : '')
     case 'diff':
+      // An untracked symlink, read as git stores it: its target path.
+      if (args.includes('--no-index')) {
+        const file = Object.keys(repo.untracked ?? {}).find(one => normal(args.at(-1) ?? '').endsWith(`${top}/${one}`)) ?? ''
+
+        return result(diff(file, repo.untracked?.[file] ?? ''), 1)
+      }
+
+      if (repo.hides === 'binary' && !args.includes('--text')) {
+        return result('diff --git a/conf.cfg b/conf.cfg\nBinary files a/conf.cfg and b/conf.cfg differ\n')
+      }
+
+      if (repo.hides === 'relative' && !args.includes('--no-relative') && dir !== top) {
+        return result('')
+      }
+
       if (args.includes('--cached')) {
         return result(repo.merge !== undefined && args.includes(repo.merge.head) ? (repo.stagedAgainstMerge ?? '') : (repo.staged ?? ''))
       }
@@ -111,8 +130,28 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
   mock.env(on, { USERPROFILE: '/home/me' })
   on('session.cwd', () => ({ value: '/repo' }))
   on('process.run', (_, e) => ({ value: fakeGit(git, e.argv) }))
+  on('fs.stat', (_, e) => {
+    const path = normal(e.path)
+
+    for (const [top, repo] of Object.entries(git.repos)) {
+      for (const [file, text] of Object.entries({ ...repo.untracked, ...repo.ignored })) {
+        if (path.endsWith(`${top}/${file}`)) {
+          return { value: { kind: 'file' as const, size: new TextEncoder().encode(text).length, mtimeMs: 0, isLink: false, ...repo.stats?.[file] } }
+        }
+      }
+    }
+
+    throw new Error('ENOENT')
+  })
   on('fs.read', (_, e) => {
     const path = normal(e.path)
+
+    for (const repo of Object.values(git.repos)) {
+      // A FIFO or device blocks on read: the guard must never open one.
+      if (Object.entries(repo.stats ?? {}).some(([file, stat]) => path.endsWith(file) && (stat.kind === 'other' || stat.isLink))) {
+        throw new Error('read a special file')
+      }
+    }
 
     for (const [top, repo] of Object.entries(git.repos)) {
       if (repo.merge !== undefined && path.endsWith(`${top}/.git/MERGE_HEAD`)) {
@@ -267,6 +306,18 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['cd pkg && git add app.ts && git commit -m x', { '/repo': { untracked: { 'pkg/app.ts': `k = '${AWS}'` } } }, /pkg\/app\.ts: an AWS access key id/],
   ['git commit --pathspec-from-file=list.txt -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
   ['git commit --pathspec-f list.txt -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  // PR review: a -diff or binary attribute, diff.relative in a subfolder, an alias only a cd reaches, an add in its own -C
+  // folder, and untracked files that are huge or not plain files.
+  ['git commit -m x', { '/repo': { ...staged(AWS)['/repo'], hides: 'binary' } }, /src\/app\.ts: an AWS access key id/],
+  ['git -C sub commit -m x', { '/repo': { ...staged(AWS)['/repo'], hides: 'relative' } }, /src\/app\.ts: an AWS access key id/],
+  ['cd /other && git ci -am x', { '/repo': {}, '/other': { unstaged: diff('a.ts', AWS), aliases: { ci: 'commit' } } }, /a\.ts: an AWS access key id/],
+  ['cd /other && git st', { '/repo': {}, '/other': { unstaged: diff('a.ts', AWS), aliases: { st: 'status' } } }, undefined],
+  ['git -C sub add key.txt && git commit -m x', { '/repo': { untracked: { 'sub/key.txt': `k = '${AWS}'` } } }, /sub\/key\.txt: an AWS access key id/],
+  ['git add big.log && git commit -m x', { '/repo': { untracked: { 'big.log': 'x' }, stats: { 'big.log': { size: 5_000_000 } } } }, /over 4 MB/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { pipe: '', 'a.ts': 'const x = 1' }, stats: { pipe: { kind: 'other' } } } }, undefined],
+  // A symlink is staged as its target path, which is read; what it leads to is not.
+  ['git add -A && git commit -m x', { '/repo': { untracked: { link: `../keys/${AWS}` }, stats: { link: { isLink: true } } } }, /link: an AWS access key id/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { link: '../shared/config.json' }, stats: { link: { isLink: true } } } }, undefined],
   // A secret already committed is not on an added line.
   ['git commit -m x', { '/repo': { staged: `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const k = '${AWS}'\n+const k = process.env.K\n` } }, undefined],
 ]

@@ -30,7 +30,9 @@ const MOST_BYTES = 4 * 1024 * 1024
 const GIT_MS = 15_000
 // Git with the repo's own programs off: fsmonitor and diff drivers run code, and color or quoting would hide a name.
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', '-c', 'color.ui=false']
-const DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
+// --text: a -diff or binary attribute would show a text file as "Binary files differ" (PR review). --no-relative: with
+// diff.relative and a subfolder the diff shows only that folder, while the commit takes the whole index.
+const DIFF = ['--text', '--no-relative', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
 
 const unread = (word: string) => word === DYNAMIC || word.includes('\0')
 // A word the shell (or cmd) fills in or expands: a variable or a glob, which the parser leaves as written.
@@ -247,17 +249,41 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
     }
 
     let bytes = 0
+    const unreadable = () => {
+      throw new Refusal(`could not read a new file git add would stage in ${target.at(-1)}`)
+    }
 
     for (const file of files) {
-      const text = await $.fs.read(`${top.stdout.trim()}/${file}`).then(String, () => {
-        throw new Refusal(`could not read a new file git add would stage in ${target.at(-1)}`)
-      })
-      bytes += text.length
+      const path = `${top.stdout.trim()}/${file}`
+      const stat = await $.fs.stat(path).catch(unreadable)
+
+      // git add stages a symlink as its target path, which may itself be a secret (Codex review): git reads the link, not
+      // what it leads to, so a FIFO or device behind it is never opened.
+      if (stat.isLink) {
+        const link = await git('diff', '--no-index', ...DIFF, '--', '/dev/null', path)
+
+        if (link.exitCode !== 0 && link.exitCode !== 1) {
+          throw new Refusal(`could not read a symlink git add would stage in ${target.at(-1)}`)
+        }
+
+        const names = secretsIn(link.stdout)
+        names.length > 0 && found.push({ file, names })
+        continue
+      }
+
+      // A FIFO, device or folder is not read: git add does not stage what it holds.
+      if (stat.kind !== 'file') {
+        continue
+      }
+
+      // The size before the read, in bytes, so one huge file is never loaded.
+      bytes += stat.size
 
       if (bytes > MOST_BYTES) {
         throw new Refusal(`the new files git add would stage in ${target.at(-1)} are over 4 MB, more than this guard reads. Add them in smaller sets`)
       }
 
+      const text = await $.fs.read(path).then(String, unreadable)
       // A binary file is not read.
       const names = text.includes('\0') ? [] : secretsIn(text)
       names.length > 0 && found.push({ file, names })
@@ -267,48 +293,70 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
   return found
 }
 
+// Every way a git call can run once its aliases are expanded: from the call's own -c first, then the config of each folder the
+// command reaches, where the same name may mean different things (PR review: an alias only `cd other` reaches). An alias may
+// name another; past 5, or set where it cannot be read (GIT_CONFIG_*, -c in a variable), it is taken for a commit.
+async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boolean, depth = 0): Promise<GitCall[]> {
+  if (call.command === undefined || BUILTIN.has(call.command) || call.command === 'commit' || CONTINUES.test(call.command)) {
+    return [call]
+  }
+
+  const asCommit = { ...call, command: 'commit', rest: [DYNAMIC] }
+
+  if (depth >= 5) {
+    return [asCommit]
+  }
+
+  const name = call.command.toLowerCase()
+  const inline = call.aliases.get(name)
+  const meanings = new Set<string>(inline === undefined ? [] : [inline])
+
+  for (const base of inline === undefined ? bases : []) {
+    const ran = await $.process.run(['git', ...base, ...call.globals, ...SAFE, 'config', '--get', `alias.${name}`], { timeoutMs: GIT_MS }).catch(() => {
+      throw new Refusal(`could not read git's alias ${name}`)
+    })
+    ran.exitCode === 0 && meanings.add(ran.stdout.trim())
+  }
+
+  if (meanings.size === 0) {
+    return mayAlias ? [asCommit] : []
+  }
+
+  const expanded: GitCall[] = []
+
+  for (const looked of meanings) {
+    // A shell alias (!git commit -am x) is read from its commit on; one with no commit word in it can still run one.
+    const words = looked.replace(/^!/, '').split(/\s+/).filter(Boolean)
+    const at = looked.startsWith('!') ? words.indexOf('commit') : 0
+    const next = at < 0 ? asCommit : { ...call, command: words[at], rest: [...words.slice(at + 1), ...call.rest] }
+    expanded.push(...(await expand($, next, bases, mayAlias, depth + 1)))
+  }
+
+  return expanded
+}
+
 // The commits a command makes, and where: undefined when it makes none.
-async function plan($: Engine, command: string) {
+async function plan($: Engine, command: string, bases: string[][], isAnyAlias: boolean) {
   const calls = [...invocations(command, GIT, true), ...namedByShell(command).filter(args => args.some(word => /commit|--continue/.test(word)))]
   let scope: Scope = {}
   let isCommit = false
   let isDirUnread = false
   const globals: string[][] = []
-  const mayAlias = /alias\.|GIT_CONFIG/i.test(command)
+  const mayAlias = isAnyAlias || /alias\.|GIT_CONFIG/i.test(command)
 
   for (const args of calls) {
-    let call = readGit(args)
-    let depth = 0
-
-    // An alias: from the call's own -c first, then the repo's config. It may name another alias.
-    while (call.command !== undefined && !BUILTIN.has(call.command) && call.command !== 'commit' && !CONTINUES.test(call.command) && depth++ < 5) {
-      const name = call.command.toLowerCase()
-      const looked = call.aliases.get(name) ?? (await $.process.run(['git', ...call.globals, ...SAFE, 'config', '--get', `alias.${name}`], { timeoutMs: GIT_MS }).then(
-        ran => (ran.exitCode === 0 ? ran.stdout.trim() : undefined),
-        () => {
-          throw new Refusal(`could not read git's alias ${name}`)
-        },
-      ))
-
-      if (looked === undefined) {
-        // An alias set where this guard cannot read it (GIT_CONFIG_*, -c in a variable) is taken for a commit.
-        call = mayAlias ? { ...call, command: 'commit', rest: [DYNAMIC] } : { ...call, command: undefined }
-        break
+    for (const call of await expand($, readGit(args), bases, mayAlias)) {
+      if (call.isUnread || call.command === 'commit' || (call.command !== undefined && CONTINUES.test(call.command) && call.rest.includes('--continue'))) {
+        isCommit = true
+        isDirUnread ||= call.isDirUnread
+        globals.push(call.globals)
+        scope = merge(scope, call.command === 'commit' ? commitScope(call.rest) : call.isUnread ? { tracked: 'all' } : {})
+      } else if (call.command === 'add' || call.command === 'stage') {
+        const added = addScope(call.rest)
+        // An add in its own folder (git -C sub add key.txt) names paths from there, not from the commit's: every file counts.
+        const moved = call.globals.length > 0 || call.isDirUnread
+        scope = merge(scope, moved ? { ...added, tracked: 'all', ...(added.untracked && { untracked: 'all' }) } : added)
       }
-
-      // A shell alias (!git commit -am x) is read from its commit on; one with no commit word in it can still run one.
-      const words = looked.replace(/^!/, '').split(/\s+/).filter(Boolean)
-      const at = looked.startsWith('!') ? words.indexOf('commit') : 0
-      call = at < 0 ? { ...call, command: 'commit', rest: [DYNAMIC] } : { ...call, command: words[at], rest: [...words.slice(at + 1), ...call.rest] }
-    }
-
-    if (call.isUnread || call.command === 'commit' || (call.command !== undefined && CONTINUES.test(call.command) && call.rest.includes('--continue'))) {
-      isCommit = true
-      isDirUnread ||= call.isDirUnread
-      globals.push(call.globals)
-      scope = merge(scope, call.command === 'commit' ? commitScope(call.rest) : call.isUnread ? { tracked: 'all' } : {})
-    } else if (call.command === 'add' || call.command === 'stage') {
-      scope = merge(scope, addScope(call.rest))
     }
   }
 
@@ -335,10 +383,37 @@ export const register: Register = on => {
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
 async function check($: Engine, command: string): Promise<string | undefined> {
-  const planned = await plan($, command)
+  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
+  const tilde = (dir: string) => dir.replace(/^~(?=$|[\\/])/, home)
+  // The folders the commit may run in: the session's, each cd on its own and each after the ones before it (a cd that fails
+  // leaves the shell where it was), and in each the call's -C chain, which git resolves itself.
+  const session = ['-C', await $.session.cwd()]
+  const bases: string[][] = [session]
+  let chain = session
+  let isCdUnread = false
+  const cds = invocations(command, CD, true)
+
+  for (const args of cds) {
+    const dirs = args.filter((word, i) => !word.startsWith('-') || unread(word) || /^-(Path|LiteralPath)$/i.test(args[i - 1] ?? ''))
+    isCdUnread ||= dirs.some(filled)
+
+    for (const dir of dirs.filter(dir => !filled(dir))) {
+      bases.push([...session, '-C', tilde(dir)])
+      chain = [...chain, '-C', tilde(dir)]
+      chain.length > 4 && bases.push(chain)
+    }
+  }
+
+  // Past the cap, aliases are not looked up folder by folder: any alias is taken for a commit, which the cap then denies.
+  const isTooMany = bases.length > MOST_REPOS
+  const planned = await plan($, command, isTooMany ? [] : bases, isTooMany)
 
   if (planned === undefined) {
     return undefined
+  }
+
+  if (isTooMany) {
+    return `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`
   }
 
   if (MOVES_GIT.test(command)) {
@@ -349,31 +424,12 @@ async function check($: Engine, command: string): Promise<string | undefined> {
     return 'this command commits in a folder the shell fills in (git -C with a variable, substitution or glob), so the repo cannot be checked for secrets. Write the folder out.'
   }
 
-  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
-  const tilde = (dir: string) => dir.replace(/^~(?=$|[\\/])/, home)
-  // The folders the commit may run in: the session's, each cd on its own and each after the ones before it (a cd that fails
-  // leaves the shell where it was), and in each the call's -C chain, which git resolves itself.
-  const session = ['-C', await $.session.cwd()]
-  const bases: string[][] = [session]
-  let chain = session
+  if (isCdUnread) {
+    return 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.'
+  }
 
-  const cds = invocations(command, CD, true)
   // A git add's paths are the folder's it ran in, which a cd may have changed: past one, they stand for every file.
   const scope: Scope = cds.length === 0 ? planned.scope : { ...planned.scope, ...(planned.scope.tracked && { tracked: 'all' }), ...(planned.scope.untracked && { untracked: 'all' }) }
-
-  for (const args of cds) {
-    const dirs = args.filter((word, i) => !word.startsWith('-') || unread(word) || /^-(Path|LiteralPath)$/i.test(args[i - 1] ?? ''))
-
-    if (dirs.some(filled)) {
-      return 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.'
-    }
-
-    for (const dir of dirs) {
-      bases.push([...session, '-C', tilde(dir)])
-      chain = [...chain, '-C', tilde(dir)]
-      chain.length > 4 && bases.push(chain)
-    }
-  }
 
   const targets = new Map<string, string[]>()
 
