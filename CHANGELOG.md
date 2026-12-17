@@ -14,7 +14,14 @@
   `yarnPath` and strict TLS off; YAML escaped line breaks in quoted keys; and
   writes to uv.toml, bunfig.toml, .cargo/config, .condarc and .gemrc. Default
   registry checks now end at the host. A browser-pane `preview_start` is read
-  as the command its .claude/launch.json configuration runs.
+  as the command its .claude/launch.json configuration runs. Also denies
+  `--mod=mod` in Go flags, a script run from a clone made with `git -C` or
+  `gh repo clone`, config keys that run a program (`.cargo/config`
+  `rustc-wrapper`, `runner`, `linker`; `bunfig.toml` `preload`), an index or
+  source in `pyproject.toml`, any dotnet `--source` off nuget.org, `composer
+  config repositories` with a value, `gem update --system x.y.z` with more
+  gems, and an index variable written to the registry's Environment key.
+  Comments in TOML and YAML config files are no longer read as settings.
 - destructive-guard 0.6.0: also denies `bypassPermissions` spelled with a
   JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
   last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
