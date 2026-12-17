@@ -1,11 +1,13 @@
 import type { Hook, Register } from 'claude-code'
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations } from './shell'
+import { DYNAMIC, invocations, launchCommandOf } from './shell'
 
 // A quality nudge, not a security guard: whatever it cannot read (no transcript, a line that is not JSON, a command the parser
 // gives up on) it lets pass, and a hook that throws lets the stop go on.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+// The browser pane's preview_start runs the command a .claude/launch.json configuration names: read as a shell line.
+const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 // Prose an edit may change without a check: Markdown and other text formats (in docs/ or anywhere), a license. A .txt that
 // configures a build (requirements*.txt, CMakeLists.txt) is not prose; other files in docs/ (conf.py, a site's code) count.
 const DOC = /(?:^|\/)(?!requirements[^/]*\.txt$|cmakelists\.txt$)[^/]*\.(?:md|mdx|markdown|rst|adoc|txt)$|(?:^|\/)(?:LICENSE|NOTICE|AUTHORS)(?:\.\w+)?$/i
@@ -131,6 +133,7 @@ export const unverified = (
   cwd: string,
   promptId?: string,
   extra?: RegExp,
+  launchJson?: string,
 ): { rule: string; change: string; why: string } | undefined => {
   // This turn only: a change an earlier turn left unchecked was named then. The turn opens at the first line that carries its
   // promptId (the prompt; assistant entries carry none), found in the raw text so only the turn's lines are parsed.
@@ -159,8 +162,17 @@ export const unverified = (
   let change: string | undefined
   let check: { command: string; isPassed: boolean } | undefined
 
+  // A preview's launch command, read from launch.json as it is at the stop; one that cannot be read is skipped.
+  const launched = (input: Record<string, unknown>) => {
+    try {
+      return launchCommandOf(input, launchJson)
+    } catch {
+      return ''
+    }
+  }
+
   for (const use of uses) {
-    const input = use.input ?? {}
+    const input = PREVIEW_TOOLS.includes(use.name ?? '') ? { command: launched(use.input ?? {}) } : (use.input ?? {})
 
     if (EDIT_TOOLS.includes(use.name ?? '')) {
       const file = String(input.file_path ?? input.notebook_path ?? '')
@@ -169,7 +181,7 @@ export const unverified = (
         change = file
         check = undefined
       }
-    } else if (SHELL_TOOLS.includes(use.name ?? '') && typeof input.command === 'string') {
+    } else if ((SHELL_TOOLS.includes(use.name ?? '') || PREVIEW_TOOLS.includes(use.name ?? '')) && typeof input.command === 'string' && input.command !== '') {
       const written = shellWrites(input.command).find(file => file === '' || counts(file, cwd))
 
       if (written !== undefined) {
@@ -226,7 +238,8 @@ async function verdict(
   }
 
   const transcript = await $.fs.read(path).then(String, () => '')
-  const found = unverified(transcript, e.cwd, e.prompt_id, extra)
+  const launchJson = await $.fs.read(`${e.cwd}/.claude/launch.json`).then(String, () => undefined)
+  const found = unverified(transcript, e.cwd, e.prompt_id, extra, launchJson)
 
   if (found === undefined) {
     await logDecision($, { tool: event, rule: 'allow', decision: 'allow', reason: 'no unchecked change' })
