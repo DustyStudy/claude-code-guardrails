@@ -19,6 +19,10 @@
       "source": "./mods/destructive-guard"
     },
     {
+      "name": "egress-guard",
+      "source": "./mods/egress-guard"
+    },
+    {
       "name": "prompt-secret-guard",
       "source": "./mods/prompt-secret-guard"
     },
