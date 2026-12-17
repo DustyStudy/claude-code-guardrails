@@ -2,10 +2,14 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { secretsIn } from './secrets'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations, namedByShell } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
 
 // Every tool that hands a command line to a shell.
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash', 'mcp__Claude_Browser__preview_start']
+
+// The built-in browser's preview_start runs the command its .claude/launch.json configuration names; a url alone runs
+// nothing. A configuration that cannot be read throws, and the guard denies.
+const PREVIEW = 'mcp__Claude_Browser__preview_start'
 const GIT = /^(.*[\\/])?git(\.exe)?$/i
 // cd and PowerShell's Set-Location, by each name it has.
 const CD = /^(.*[\\/])?(cd|pushd|chdir|set-location|sl|push-location)(\.exe)?$/i
@@ -407,7 +411,14 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command.
     // run_in_terminal runs in its cwd, or in a reused tab (tab_id) whose folder an earlier command may have changed: read
     // as a cd there first, an unknown folder as one the shell fills in.
-    const command = `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
+    const command = e.tool === PREVIEW
+      ? launchCommandOf(e as never, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
+      : `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
+
+    if (command === '') {
+      return next(e)
+    }
+
     const [rule, why] =
       (await apiCommit($, command).then(denial => denial ?? check($, command)).catch((error): Denial => {
         if (error instanceof Refusal) {

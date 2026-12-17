@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- secret-read-guard 0.16.0, commit-secret-guard 0.8.0: read the built-in
+  browser's `preview_start`, which runs the command its `.claude/launch.json`
+  configuration names (through the shared parser's `launchCommandOf`): a
+  launch that reads a credential file or commits a secret is denied, a
+  configuration that cannot be read is denied, a url alone runs.
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
