@@ -10,6 +10,28 @@ const GITHUB = `ghp_${mix(36)}`
 const NPM = `npm_${mix(36)}`
 const PEM = ['-----BEGIN RSA ', 'PRIVATE KEY-----'].join('')
 const ANTHROPIC = `sk-ant-api03-${mix(40)}`
+// UTF-16LE as a UTF-8 read shows it: a NUL after each ASCII character.
+const utf16 = (text: string) => [...text].map(one => `${one}\0`).join('')
+
+// Dec 16 review: other vendors' fixed-prefix tokens, built at run time so no scanner reads a fixture as a real key.
+const vary = (n: number, from = 'Q7mZ2pL9xR4tB8vK1nW6cY3jH5gF0dS') => Array.from({ length: n }, (_, i) => from[(i * 7) % from.length]).join('')
+const HEX = '0123456789abcdef'
+const VENDORS: readonly (readonly [string, string])[] = [
+  ['Hugging Face token', `${'hf'}_${vary(34, 'QmZpLxRtBvKnWcYjHgFdSaeiouAEIOUrs')}`],
+  ['SendGrid key', `${'SG'}.${vary(22)}.${vary(43)}`],
+  ['PyPI token', `${'pypi'}-AgEIcHlwaS5vcmc${vary(60)}`],
+  ['Docker Hub token', `${'dckr'}_pat_${vary(27)}`],
+  ['DigitalOcean token', `${'dop'}_v1_${vary(64, HEX)}`],
+  ['Databricks token', `${'dapi'}${vary(32, HEX)}`],
+  ['Shopify token', `${'shpat'}_${vary(32, HEX)}`],
+  ['Azure client secret', `${vary(3)}8${'Q~'}${vary(34)}`],
+  ['HashiCorp Vault token', `${'hvs'}.${vary(95)}`],
+  ['Doppler token', `${'dp'}.st.${vary(43)}`],
+  ['Grafana token', `${'glsa'}_${vary(32)}_${vary(8, HEX)}`],
+  ['Postman key', `${'PMAK'}-${vary(24, HEX)}-${vary(34, HEX)}`],
+  ['Linear key', `${'lin'}_api_${vary(40)}`],
+  ['Groq key', `${'gsk'}_${vary(52)}`],
+]
 
 // A repo's diffs and files, as the fake git below answers for it.
 type Repo = {
@@ -320,6 +342,22 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['git add -A && git commit -m x', { '/repo': { untracked: { link: '../shared/config.json' }, stats: { link: { isLink: true } } } }, undefined],
   // A secret already committed is not on an added line.
   ['git commit -m x', { '/repo': { staged: `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const k = '${AWS}'\n+const k = process.env.K\n` } }, undefined],
+  // Dec 16 review: the message is committed and pushed too, from -m or from the file -F names.
+  [`git commit -m "rotate ${GITHUB}"`, clean, /commit message/],
+  [`git commit -m "$(cat <<'EOF'\nfix: use ${AWS}\nEOF\n)"`, clean, /commit message/],
+  ['git commit -F msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit -F msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  // A UTF-16 file (Windows PowerShell 5.1's > and Out-File) holds a NUL beside each character.
+  ['git add . && git commit -m x', { '/repo': { untracked: { 'conf.txt': utf16(`KEY=${AWS}\r\n`) } } }, /conf\.txt: an AWS access key id/],
+  ['git commit -m x', { '/repo': { staged: diff('conf.txt', utf16(`KEY=${GITHUB}`)) } }, /conf\.txt: a GitHub token/],
+  // Plumbing that commits the index: commit-tree of the tree write-tree makes from it.
+  ['git commit-tree $(git write-tree) -p HEAD -m x', staged(AWS), /an AWS access key id/],
+  ['git write-tree && git commit-tree 4b825dc -p HEAD -m x', staged(AWS), /an AWS access key id/],
+  // git am commits each patch it is handed: the patch is read.
+  ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', `k = '${AWS}'`)}` } } }, /0001-add\.patch: an AWS access key id/],
+  ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', 'k = 1')}` } } }, undefined],
+  ['git am --abort', staged(AWS), undefined],
+  ...VENDORS.map(([name, value]) => ['git commit -m x', staged(value), new RegExp(`src/app\\.ts: an? ${name}`)] as const),
 ]
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)
@@ -422,6 +460,33 @@ test('denies when the untracked files git add would stage are too many to read',
 test('denies a command the shared parser cannot read', async ($, on) => {
   expect((await run($, on, 'Bash', `git commit -m x ${'a '.repeat(40_000)}`, { repos: clean, calls: [] })).deny).toMatch(/commit-secret-guard/)
 })
+
+// Dec 16 review: a GitHub MCP server's push_files and create_or_update_file commit the content they are handed.
+const PUSHES: readonly (readonly [Record<string, unknown>, boolean])[] = [
+  [{ tool: 'mcp__github__push_files', owner: 'o', repo: 'r', branch: 'main', files: [{ path: 'a.ts', content: `k = '${AWS}'` }], message: 'add' }, true],
+  [{ tool: 'mcp__github__create_or_update_file', owner: 'o', repo: 'r', path: 'ci.yml', content: `token: ${GITHUB}`, message: 'ci' }, true],
+  [{ tool: 'mcp__github__push_files', owner: 'o', repo: 'r', branch: 'main', files: [{ path: 'a.ts', content: 'k = 1' }], message: `add ${NPM}` }, true],
+  [{ tool: 'mcp__github__push_files', owner: 'o', repo: 'r', branch: 'main', files: [{ path: 'a.ts', content: 'k = 1' }], message: 'add' }, false],
+  [{ tool: 'mcp__github__get_file_contents', owner: 'o', repo: 'r', path: `${GITHUB}.txt` }, false],
+]
+
+for (const [call, isDenied] of PUSHES) {
+  test(`${String(call.tool)} ${isDenied ? 'is denied' : 'runs'}: ${short(JSON.stringify(call))}`, async ($, on) => {
+    let hasRun = false
+    on('tool.call', { tool: [String(call.tool)] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    const ran = await $.tool.call(call as never)
+    const deny = (ran as { deny?: string }).deny
+
+    expect(hasRun).toBe(!isDenied)
+    isDenied && expect(deny ?? '').toMatch(/commit-secret-guard: /)
+    expect(String(deny).includes(AWS) || String(deny).includes(GITHUB)).toBe(false)
+  })
+}
 
 test('secretsIn names formats, and passes fakes', () => {
   expect(secretsIn(`a ${AWS} b ${GITHUB}`)).toEqual(['an AWS access key id', 'a GitHub token'])

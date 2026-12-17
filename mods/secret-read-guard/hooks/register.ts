@@ -111,6 +111,8 @@ const SECRET_FILE = new RegExp(
     // A service-account key as the console names it (project-0123456789ab.json).
     String.raw`-[0-9a-f]{12}\.json$`,
     String.raw`/\.codex/auth\.json$`,
+    // GnuPG's secret keys: one file per key in private-keys-v1.d (any name), and gpg 1's secring.
+    String.raw`/\.gnupg/(private-keys-v1\.d/[^/]+|secring\.gpg)$`,
     String.raw`/\.claude/\.credentials\.json$`,
     // MCP servers' tokens and the account's own; a project's .mcp.json is left readable, as projects commit it.
     String.raw`(^|/)\.claude\.json(\.backup[^/]*)?$`,
@@ -177,6 +179,8 @@ const HOME_FILES = [
   ...GCLOUD.flatMap(name => [`.config/gcloud/${name}`, `appdata/roaming/gcloud/${name}`]),
   '.codex/auth.json',
   '.claude/.credentials.json',
+  '.gnupg/private-keys-v1.d/*',
+  '.gnupg/secring.gpg',
   '.terraform.d/credentials.tfrc.json',
   'appdata/roaming/terraform.d/credentials.tfrc.json',
   '.cargo/credentials',
@@ -342,7 +346,9 @@ const isSecret = (path: string, world: World) => {
   // Once per path, not once per folder: a long command names many paths.
   const home = norm(world.home)
 
-  if (HOME_DIRS.some(dir => path === home + dir)) {
+  // A folder under the home folder that holds one of its credential files at any depth (~/.aws/cli, ~/.gnupg, gcloud's
+  // legacy_credentials): a recursive search or copy of it reads the file.
+  if (HOME_DIRS.some(dir => path === home + dir) || (path.startsWith(`${home}/`) && HOME_FILES.some(file => `${home}/${file}`.startsWith(`${path}/`)))) {
     return true
   }
 
@@ -606,8 +612,10 @@ const copiedOut = (args: readonly string[], world: World) => {
 // require('dotenv').config({ path: '.env.test' }) loads it into the environment and prints nothing.
 // WebClient's UploadFile sends one.
 const READ_CALL =
-  /ReadAll(Text|Bytes|Lines)|UploadFile|ReadLines|OpenText|OpenRead|StreamReader|ReadToEnd|readFileSync|readFile\b|readTextFile|Bun\.file\(|createReadStream|\bopen\(|read_text|read_bytes|file_get_contents|(File|IO)\.read|\[(system\.)?io\.file(info)?\]::(copy|move|replace|open)|(?<![\w-])-m\s*(json|base64)\b/i
+  /ReadAll(Text|Bytes|Lines)|UploadFile|ReadLines|OpenText|OpenRead|StreamReader|ReadToEnd|readFileSync|readFile\b|readTextFile|Bun\.file\(|createReadStream|\bopen\(|read_text|read_bytes|file_get_contents|(File|IO)\.read|\[(system\.)?io\.file(info)?\]::(copy|move|replace|open)|(?<![\w-])-m\s*(json|base64)\b|\.read\(|\.load\(|configparser|dotenv_values|dotenv\.parse/i
 const REQUIRED = /\brequire\(\s*['"`]([^'"`]+)/g
+// dotenv's loaders hand back the file's values, .env by default: dotenv_values(), dotenv.parse, console.log(require('dotenv').config()).
+const DOTENV_PRINTED = /\bdotenv_values\b|\bdotenv\.parse\b|\bdotenv\b[^;]*?\.parsed\b|console\.\w+\([^;]*?\bdotenv\b[^;]*?\.config\(/i
 
 // A quoted run, or an escaped character outside one: matched too, so that \" opens no quote and a line of them is read once.
 const QUOTED = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g
@@ -1489,6 +1497,8 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
     args =>
       says(args, / state pull /) ||
       (says(args, / output /) && args.some(arg => /^--?(json|raw)(=(?!(false|0)$)[\s\S]*)?$/.test(arg))) ||
+      // output NAME prints one output whole, a sensitive one too: one named for a credential (db_password) is taken as one.
+      (says(args, / output /) && args.slice(args.indexOf('output') + 1).some(arg => SECRET_ONLY.test(arg))) ||
       (says(args, / show /) && args.some(arg => /^--?json(=(?!(false|0)$)[\s\S]*)?$/.test(arg))),
   ],
   // compose config prints the file with the .env values filled in; --services and the like print names only.
@@ -1532,7 +1542,23 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       // oc extract --to=- prints each key.
       (says(args, / extract /) && args.some((arg, i) => arg === '--to=-' || (arg === '-' && args[i - 1] === '--to'))),
   ],
+  // python-dotenv's list and get, and dotenv-cli's -p NAME, print the file's values; dotenvx get prints them all, or one.
+  [bin('dotenv'), args => says(args, / (list|get) /) || args.includes('-p')],
+  [bin('dotenvx'), args => says(args, /^ get /) || (says(args, /^ decrypt /) && args.includes('--stdout'))],
+  // --show-secrets prints a stack's secrets in the clear; config get prints one decrypted.
+  [bin('pulumi'), args => args.some(arg => /^--show-secrets(=(?!(false|0)$)|$)/.test(arg)) || (says(args, / config get /) && args.some(arg => SECRET_ONLY.test(arg)))],
+  // view prints the decrypted file; decrypt only to stdout.
+  [bin('ansible-vault'), args => says(args, /^ view /) || (says(args, /^ decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))],
+  [bin('age|rage'), args => args.some(arg => /^(-d|--decrypt)$/.test(arg)) && printsTo(outputsOf(args, /^(-o|--output)$/, /^(--output=|-o)./))],
+  // infisical export and secrets (get) print the values; set and the example file do not.
+  [
+    bin('infisical'),
+    args =>
+      (says(args, /^ export /) && !args.some(arg => /^--output-file(=|$)/.test(arg))) || says(args, /^ secrets (?!(set|delete|folders|generate-example-env) )/),
+  ],
 ]
+// SDK code that fetches the account's stored keys: boto3's get_credentials(), the JS SDK's fromIni() and its providers.
+const SDK_CREDENTIALS = /\bget_(?:frozen_)?credentials\s*\(|\bfrom(?:Ini|Env|Process|SSO|NodeProviderChain|ContainerMetadata|InstanceMetadata)\s*\(|\bdefaultProvider\s*\(|\.credentials\.(?:secretAccessKey|sessionToken)/
 // aws ecr get-login-password | docker login --password-stdin hands the token to docker, not the conversation. Only when login
 // is the program's own command and nothing after it can run or redirect (docker run ... sh -c "cat # login --password-stdin"
 // is no login); each stretch is bounded, so a long line is read once and one past the bounds is not let through.
@@ -1714,6 +1740,7 @@ const readParts = (command: string) => {
   const codeReads = [
     ...(READ_CALL.test(command) ? command.split(/[\s;|&()<>`,[\]"']+/) : []),
     ...[...command.matchAll(REQUIRED)].map(([, file = '']) => file),
+    ...(invocations(command, CODE_RUNNER).some(args => args.some(arg => DOTENV_PRINTED.test(arg))) ? ['.env'] : []),
     // A file: url, with any number of slashes, is opened by whatever reads it: curl file:/C:/x, iwr, WebClient.DownloadString.
     ...command
       .split(/[\s;|&()<>`,[\]"'{}]+/)
@@ -1992,6 +2019,7 @@ const printsStored = (command: string) =>
       PRINTERS.some(
         ([program, prints]) => invocations(printable, program).some(prints) || runners.some(([name = '', ...args]) => program.test(name) && prints(args)),
       ) ||
+      invocations(printable, CODE_RUNNER).some(args => args.some(arg => SDK_CREDENTIALS.test(arg))) ||
       // (Get-Secret x).GetNetworkCredential().Password and a BSTR round trip turn the SecureString into text.
       (/get-secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring/i.test(command))
     )

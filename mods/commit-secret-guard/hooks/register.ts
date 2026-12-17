@@ -14,7 +14,7 @@ const BUILTIN = new Set(
   `add am annotate apply archive bisect blame branch bundle cat-file check-ignore checkout cherry clean clone config count-objects
   describe diff difftool fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree maintenance
   mergetool mv notes pull push range-diff reflog remote repack replace reset restore rev-list rev-parse rm shortlog show show-ref
-  sparse-checkout stash status submodule switch tag version worktree`.split(/\s+/),
+  sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree`.split(/\s+/),
 )
 // Commands that make a commit from the index when they go on after a stop.
 const CONTINUES = /^(merge|cherry-pick|revert|rebase|am)$/
@@ -43,8 +43,13 @@ const filled = (word: string) => unread(word) || /[$`%*?[]/.test(word)
 const MOVED = String.raw`GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES)\b`
 const MOVES_GIT = new RegExp(String.raw`\b${MOVED}\s*\+?=|Env:\\?${MOVED}|\b(?:export|declare|typeset|readonly|printf\s+-v)\b[^;&|\n]*\b${MOVED}`, 'i')
 
-// What a commit will hold, beyond the index: the tracked files' changes (-a, paths) over these pathspecs ('all' for every one).
-type Scope = { tracked?: string[] | 'all'; untracked?: string[] | 'all'; ignored?: boolean }
+// What a commit will hold, beyond the index: the tracked files' changes (-a, paths) over these pathspecs ('all' for every one),
+// and the files read whole: a message file (-F) and the patches git am commits.
+type Scope = { tracked?: string[] | 'all'; untracked?: string[] | 'all'; ignored?: boolean; read?: string[] }
+
+// A UTF-16 file (Windows PowerShell 5.1's > and Out-File) read as UTF-8 has a NUL beside each character: read without them. A
+// binary file's few NULs are left, so it is not read as text.
+const asText = (text: string) => ((text.slice(0, 4096).match(/\0/g)?.length ?? 0) * 3 >= Math.min(text.length, 4096) ? text.replace(/\0/g, '') : text)
 const widen = (now: string[] | 'all' | undefined, more: string[]): string[] | 'all' =>
   now === 'all' || more.length === 0 ? 'all' : [...(now ?? []), ...more]
 
@@ -86,6 +91,9 @@ const readGit = (args: string[]): GitCall => {
 // What git commit's arguments add to the index: -a every tracked change, paths (and -i, -o) theirs.
 const commitScope = (rest: string[]): Scope => {
   const paths: string[] = []
+  const read = rest.flatMap((word, i) =>
+    /^(-F|--file)$/.test(word) ? [rest[i + 1] ?? ''] : /^--file=/.test(word) ? [word.slice(7)] : /^-[^-]*F./.test(word) ? [word.slice(word.indexOf('F') + 1)] : [],
+  )
   let isAll = false
 
   for (let i = 0; i < rest.length; i++) {
@@ -93,7 +101,7 @@ const commitScope = (rest: string[]): Scope => {
 
     if (unread(word)) {
       // The shell can add -a or a path here.
-      return { tracked: 'all' }
+      return { tracked: 'all', read }
     }
 
     if (word === '--') {
@@ -125,7 +133,7 @@ const commitScope = (rest: string[]): Scope => {
     }
   }
 
-  return isAll ? { tracked: 'all' } : paths.length > 0 ? { tracked: paths } : {}
+  return { ...(isAll ? { tracked: 'all' } : paths.length > 0 ? { tracked: paths } : {}), read }
 }
 
 // What git add will stage: its pathspecs, tracked and untracked; -u only tracked; -f ignored files too.
@@ -147,6 +155,7 @@ const merge = (a: Scope, b: Scope): Scope => ({
     ? { untracked: a.untracked === 'all' || b.untracked === 'all' ? 'all' : [...(a.untracked ?? []), ...(b.untracked ?? [])] }
     : {}),
   ignored: Boolean(a.ignored || b.ignored),
+  read: [...(a.read ?? []), ...(b.read ?? [])],
 })
 
 type Found = { file: string; names: string[] }
@@ -158,7 +167,7 @@ const addedLines = (diff: string): Found[] => {
   let lines: string[] = []
   let isHeader = false
   const flush = () => {
-    const names = lines.length > 0 ? secretsIn(lines.join('\n')) : []
+    const names = lines.length > 0 ? secretsIn(asText(lines.join('\n'))) : []
     names.length > 0 && found.push({ file, names })
     lines = []
   }
@@ -284,7 +293,7 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
         throw new Refusal(`the new files git add would stage in ${target.at(-1)} are over 4 MB, more than this guard reads. Add them in smaller sets`)
       }
 
-      const text = await $.fs.read(path).then(String, unreadable)
+      const text = asText(await $.fs.read(path).then(String, unreadable))
       // A binary file is not read.
       const names = text.includes('\0') ? [] : secretsIn(text)
       names.length > 0 && found.push({ file, names })
@@ -352,6 +361,15 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         isDirUnread ||= call.isDirUnread
         globals.push(call.globals)
         scope = merge(scope, call.command === 'commit' ? commitScope(call.rest) : call.isUnread ? { tracked: 'all' } : {})
+      } else if (call.command === 'commit-tree' && (/write-tree/.test(command) || call.rest.some(filled))) {
+        // commit-tree of the tree write-tree makes from the index commits the index: git commit-tree $(git write-tree) -p HEAD.
+        isCommit = true
+        globals.push(call.globals)
+      } else if (call.command === 'am' && !call.rest.some(word => /^--(abort|skip|quit|show-current-patch)/.test(word))) {
+        // git am commits each patch it is handed, its message too: the patches are read whole.
+        isCommit = true
+        globals.push(call.globals)
+        scope = merge(scope, { read: call.rest.filter(word => !word.startsWith('-')) })
       } else if (call.command === 'add' || call.command === 'stage') {
         const added = addScope(call.rest)
         // An add in its own folder (git -C sub add key.txt) names paths from there, not from the commit's: every file counts.
@@ -390,7 +408,47 @@ export const register: Register = on => {
 
     return { deny: `${$.plugin.name}: ${why}` }
   })
+
+  // An MCP tool that commits what it is handed (GitHub's push_files and create_or_update_file): every string of its input is
+  // read, the files' content and the message alike.
+  on('tool.call', async ($, e, next) => {
+    const { tool, ...input } = e as unknown as { tool: string; [key: string]: unknown }
+
+    if (!MCP_COMMIT.test(tool)) {
+      return next(e)
+    }
+
+    const names = secretsIn(asText(stringsOf(input).join('\n')))
+
+    if (names.length === 0) {
+      return next(e)
+    }
+
+    const why = `this call would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`
+    await logDecision($, { tool, rule: 'secret-in-mcp-commit', decision: 'deny', reason: why })
+
+    return { deny: `${$.plugin.name}: ${why}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    const why = 'its guard failed, so the commit was not checked for secrets.'
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: why })
+
+    return { deny: `${$.plugin.name}: ${why}` }
+  })
 }
+
+const MCP_COMMIT = /^mcp__.+__(push_files|create_or_update_files?|create_commit|create_file|update_file|commit_files?)$/i
+const stringsOf = (value: unknown): string[] =>
+  typeof value === 'string'
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(stringsOf)
+      : value !== null && typeof value === 'object'
+        ? Object.values(value).flatMap(stringsOf)
+        : []
 
 // The rule a deny is logged under, and the text the model is shown.
 type Denial = [rule: string, why: string]
@@ -463,6 +521,22 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
 
   for (const target of targets.values()) {
     found.push(...(await scanRepo($, target, scope, seen)))
+  }
+
+  // The message is committed and pushed too: -m's text (and a heredoc's) is in the command, a -F file is read. A file is looked
+  // for in each folder the commit may run in; one that is not there fails the commit too. - is stdin, which the command holds.
+  const inMessage = secretsIn(command)
+  inMessage.length > 0 && found.push({ file: 'the commit message', names: inMessage })
+
+  for (const file of new Set((scope.read ?? []).filter(file => file !== '' && file !== '-' && !filled(file)))) {
+    const dirs = [...targets.values()].map(target => target.reduce((dir, word, i) => (target[i - 1] === '-C' ? (/^([A-Za-z]:)?[\\/]/.test(word) ? word : `${dir}/${word}`) : dir), ''))
+    const paths = /^([A-Za-z]:)?[\\/]|^~/.test(file) ? [tilde(file)] : [...new Set(dirs)].map(dir => `${dir}/${file}`)
+
+    for (const path of paths) {
+      const text = await $.fs.read(path).then(String, () => undefined)
+      const names = text === undefined ? [] : secretsIn(asText(text))
+      names.length > 0 && found.push({ file, names })
+    }
   }
 
   if (found.length === 0) {

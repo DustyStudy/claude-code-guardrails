@@ -45,6 +45,21 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, true],
   ['an Azure storage account key', /AccountKey=[A-Za-z0-9+/]{86}==/g, true],
   ['a Supabase key', /\bsbp_[a-f0-9]{40}\b|\bsb_secret_[A-Za-z0-9_-]{20,}/g, true],
+  // Dec 16 review: other vendors' fixed-prefix tokens.
+  ['a Hugging Face token', /\bhf_[A-Za-z]{34}(?![A-Za-z0-9])/g, true],
+  ['a SendGrid key', /\bSG\.[\w-]{22}\.[\w-]{43}(?![\w-])/g, true],
+  ['a PyPI token', /\bpypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
+  ['a Docker Hub token', /\bdckr_pat_[\w-]{27,}/g, true],
+  ['a DigitalOcean token', /\bdo[por]_v1_[a-f0-9]{64}\b/g, true],
+  ['a Databricks token', /\bdapi[a-f0-9]{32}(?:-\d)?\b/g, true],
+  ['a Shopify token', /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g, true],
+  ['an Azure client secret', /(?<![\w~.-])[\w~.]{3}\dQ~[\w~.-]{31,34}(?![\w~.-])/g, true],
+  ['a HashiCorp Vault token', /\bhv[sb]\.[\w-]{90,}/g, true],
+  ['a Doppler token', /\bdp\.(?:st|sa|ct|pt|scim|audit)\.[A-Za-z0-9_-]{40,}/g, true],
+  ['a Grafana token', /\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b|\bglc_[A-Za-z0-9+/]{32,}/g, true],
+  ['a Postman key', /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}\b/g, true],
+  ['a Linear key', /\blin_api_[A-Za-z0-9]{40}\b/g, true],
+  ['a Groq key', /\bgsk_[A-Za-z0-9]{52}\b/g, true],
 ]
 
 const isFake = (found: string) => {

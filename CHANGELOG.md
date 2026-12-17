@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- secret-read-guard 0.10.0: Dec 16 review. Denies a recursive search or
+  copy of a folder under the home folder that holds a credential file at any
+  depth (`grep -r x ~/.aws/cli`, `cp -r ~/.gnupg /tmp`, gcloud's
+  `legacy_credentials`), reading GnuPG's secret keys, CLIs that print a
+  stored or decrypted secret (`terraform output <secret-named output>`,
+  `pulumi --show-secrets`, `pulumi config get` of one, `ansible-vault view`,
+  `age -d`, `dotenv list`/`get`, `dotenvx get`, `infisical export`/`secrets`),
+  and inline code that prints `.env` through dotenv (`dotenv_values()`,
+  `console.log(require('dotenv').config())`), reads a credential file with
+  `configparser` or another `.read(`/`.load(`, or fetches the stored AWS keys
+  (boto3 `get_credentials()`, JS SDK `fromIni()`).
+- commit-secret-guard 0.2.0: Dec 16 review. Reads the commit message (`-m`,
+  a heredoc, the `-F` file), `git am` patches and `git commit-tree` of a
+  `write-tree`; reads a UTF-16 file without its NULs; denies a GitHub MCP
+  `push_files`/`create_or_update_file` call that holds a secret; and knows
+  Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear and
+  Groq tokens.
+- prompt-secret-guard 0.2.0: Dec 16 review. Knows the same new token formats.
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
   (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
   a file read outside the project), it denies sending data out (HTTP sends,
