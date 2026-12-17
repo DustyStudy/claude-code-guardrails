@@ -1496,7 +1496,8 @@ export const register: Register = on => {
   })
   // The browser pane's preview_start runs the named .claude/launch.json configuration as a command: it is read as one. A url
   // alone runs nothing; a configuration that cannot be read is denied (launchCommandOf throws).
-  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, async ($, e, next) => {
+  // A cloud session linked to this machine calls it as mcp__remote-devices__Claude_Browser__preview_start.
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start'] }, async ($, e, next) => {
     const input = e as { name?: unknown; url?: unknown }
     const launchJson =
       input.name === undefined || input.name === null ? undefined : await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined)
