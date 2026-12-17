@@ -240,7 +240,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws memorydb describe-clusters', true],
   ['aws elasticache describe-replication-groups', true],
   ['aws opensearch describe-domain --domain-name x', true],
-  ['aws lightsail delete-instance --instance-name x', true],
+  // Denied since Dec 16 (CLOUD-P2-04): it destroys the instance's disk, as ec2 terminate-instances does.
+  ['aws lightsail delete-instance --instance-name x', false],
   // R2-AWS-15: runpy and other Python launchers.
   ['python -m runpy awscli iam delete-role --role-name x', false],
   ['pypy3 -m awscli iam delete-role --role-name x', false],

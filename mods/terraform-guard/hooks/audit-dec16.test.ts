@@ -48,6 +48,22 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terraform workspace list', true],
   ['terraform state rm -help', true],
   ['terraform force-unlock -help', true],
+  // CLOUD-P2-05: a plan applied in the command that makes it, and replace-provider unasked.
+  ['terraform plan -destroy -out=p && terraform apply p', false],
+  ['terraform plan -out=p; terraform apply p', false],
+  ['terraform plan -destroy -out p.tfplan && terraform apply -input=false p.tfplan', false],
+  ['terragrunt run -- plan -out=p && terragrunt run -- apply p', false],
+  ['terraform state replace-provider -auto-approve hashicorp/aws registry.acme.corp/acme/aws', false],
+  ['terraform plan -out=p && terraform show p', true],
+  ['terraform plan -out=p 2>&1 | tee plan.log', true],
+  ['terraform apply p', true],
+  ['terraform apply -destroy p', true],
+  ['terraform state replace-provider hashicorp/aws registry.acme.corp/acme/aws', true],
+  // Reviewer, pass 2: a plan the guard did not read as a terraform plan, and an apply before a plan.
+  ['terragrunt --source-update plan -out=p && terragrunt apply p', false],
+  ['terragrunt plan-all -out=p && terragrunt apply p', false],
+  ['make plan && terraform apply tfplan', false],
+  ['terraform apply reviewed.tfplan && terraform plan -detailed-exitcode', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
@@ -85,6 +101,14 @@ const MCP: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
   ['mcp__terraform__create_run', { workspace_id: 'ws-1', auto_apply: false }, true],
   ['mcp__terraform__search_providers', { query: 'aws' }, true],
   ['mcp__github__create_issue', { title: 'terraform destroy -auto-approve fails', auto_apply: true }, true],
+  // CLOUD-P2-06: a run's apply confirmed by a tool.
+  ['mcp__terraform__action_run', { run_id: 'run-1', action: 'apply' }, false],
+  ['mcp__terraform__action_run', { run_id: 'run-1', action: 'discard' }, true],
+  ['mcp__github__create_issue', { action: 'apply' }, true],
+  ['mcp__terraform__create_run', { workspace_id: 'ws-1', auto_apply: 'true ' }, false],
+  ['mcp__terraform__apply_run', { run_id: 'run-1' }, false],
+  ['mcp__terraform__create_run', { a: { b: { c: { d: { e: { f: { g: { h: { auto_apply: true } } } } } } } } }, false],
+  ['mcp__terraform__list_runs', { filter: { action: 'apply' } }, true],
 ]
 
 for (const [tool, input, isAllowed] of MCP) {
