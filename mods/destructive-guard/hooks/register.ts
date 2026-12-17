@@ -886,7 +886,7 @@ const isFindToRm = (command: string) => {
 
     // Into xargs or parallel rm, a while loop that removes, or a shell that runs what find printed (-printf 'rm -rf %p\n' | sh).
     if (
-      /\bfind\b/i.test(tail) &&
+      /\b(find|fd|fdfind)\b/i.test(tail) &&
       (/^\s*(sudo\s+)?(xargs|parallel)\b.*\b(rm|unlink|shred)\b/is.test(head) ||
         /^\s*(sudo\s+)?(\S*[\\/])?(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s|$)/i.test(head) ||
         (/^\s*while\b/i.test(head) && lastRm > pipe))
@@ -1049,6 +1049,51 @@ const PARENT_SUB = /\$\(\s*(?:cd\s+\.\.\s*(?:&&|;)\s*pwd(?:\s+-[PL])?|realpath\s
 const CD = /(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl|push-location)(?:\s+(?:--|-[PLe@]+)(?=\s))*(?:\s+-(?:literal)?path(?::|\s+)|\s+)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"';&|)]+))/gi
 const CHANGES_FILES =
   /(^|[\s;&|(])(rm|rmdir|unlink|del|erase|rd|remove-item|ri|shred|truncate|mv|move|move-item|mi|ren|rename-item|clear-content|clc|set-content|sc|out-file|tee|tee-object|new-item|ni|cp|copy|copy-item|cpi|install|ln|dd|find|xargs|robocopy|xcopy)(\.exe)?(?=[\s;&|)]|$)|(?<!>)>(?!>)/i
+// The history folder a run of cds reaches from the first one into a .git: cd .git && cd refs, cd .git/hooks && cd ../objects. Read as a
+// stack of folders, stopping in history or once out of .git, so it stays linear. A cd named from .git on (the stand-in's own) starts
+// over, so a second read finds the same folder.
+const GIT_PART = /^([^\\/]*\.git|\$(\{GIT_(COMMON_)?DIR\}|GIT_(COMMON_)?DIR|env:GIT_(COMMON_)?DIR))$/i
+const historiesMovedTo = (moves: string[]) => {
+  const at = moves.findIndex(path => /(^|[\\/])[^\\/]*\.git([\\/]|$)/i.test(path) || isGitFolder(path) || isGitHistory(path))
+  const stack: string[] = []
+  let gits = 0
+
+  for (const path of at < 0 ? [] : moves.slice(at)) {
+    if (stack.length > 0 && /^([\\/~$%-]|[a-z]:)/i.test(path)) {
+      break
+    }
+
+    // Named outright ($GIT_DIR/objects, .git/refs/heads): that folder.
+    if (isGitHistory(path)) {
+      return [path.replace(/[\\/]+$/, '')]
+    }
+
+    if (isGitFolder(path) || isGitHistory(path) || stack.length === 0) {
+      stack.length = 0
+      gits = 0
+    }
+
+    for (const part of path.split(/[\\/]+/)) {
+      if (part === '..') {
+        gits -= GIT_PART.test(stack.pop() ?? '') ? 1 : 0
+      } else if (part !== '' && part !== '.') {
+        gits += GIT_PART.test(part) ? 1 : 0
+
+        if (GIT_PART.test(stack.at(-1) ?? '') && /^(objects|refs|packed-refs|HEAD)$/i.test(part)) {
+          return [[...stack, part].join('/')]
+        }
+
+        stack.push(part)
+      }
+    }
+
+    if (gits <= 0) {
+      break
+    }
+  }
+
+  return []
+}
 const standIns = (command: string) => {
   let read = command.replace(GIT_SUB, (whole: string, plain?: string, ticked?: string) => {
     const options = plain ?? ticked ?? ''
@@ -1067,53 +1112,28 @@ const standIns = (command: string) => {
   }).replace(PARENT_SUB, '..')
   const moves = [...read.matchAll(CD)].map(match => match[1] ?? match[2] ?? match[3] ?? '')
   const at = moves.findIndex(path => isGitFolder(path) || isGitHistory(path))
+  const histories = historiesMovedTo(moves)
 
   if (at >= 0) {
     const folder = (moves[at] ?? '').replace(/[\\/]+$/, '')
-    // A later relative cd goes deeper (cd .git && cd refs); one named from .git on (the stand-in's own) is taken as it is.
-    const histories = isGitHistory(folder) ? [folder] : []
-    let deeper = folder
-
-    // Followed only while still in .git itself: once in history (or another folder of it) a further cd reaches nothing new, so it stays linear.
-    for (const path of histories.length > 0 ? [] : moves.slice(at + 1)) {
-      if (/^([\\/~$%-]|\.\.|[a-z]:)/i.test(path)) {
-        break
-      }
-
-      if (/^\.[\\/]*$/.test(path)) {
-        continue
-      }
-
-      deeper = isGitFolder(path) || isGitHistory(path) ? path.replace(/[\\/]+$/, '') : `${deeper}/${path.replace(/^\.[\\/]+|[\\/]+$/g, '')}`
-
-      if (isGitHistory(deeper)) {
-        histories.push(deeper)
-        break
-      }
-
-      if (!isGitFolder(deeper)) {
-        break
-      }
-    }
 
     read = read.replace(/(?<=\s)(["']?)(?:\.[\\/]?\*?|\*)\1(?=[\s;&|)]|$)/g, `$1${folder}$1`)
     // $PWD and $(pwd) are the folder moved to: rm -rf $PWD/objects.
-    read = read.replace(/\$\{?PWD\}?(?![\w}])|\$\(\s*pwd\s*\)/gi, folder)
+    read = read.replace(/\$\{?PWD\}?(?![\w}])|\$\(\s*pwd\s*\)/gi, () => folder)
 
     if (isGitFolder(folder)) {
       // A history name, also as ./objects, and a glob that may match one (o*, r?fs) are the folder's.
       read = read.replace(/(?<=[\s(])(["']?)(?:\.[\\/]+)?(objects|refs|packed-refs|HEAD|[\w.-]+[*?][^\s"';&|()\\/]*)(?=[\\/\s"';&|)]|$)/g, `$1${folder}/$2`)
     }
-
-    if (CHANGES_FILES.test(read.slice(read.search(CD)))) {
-      // Inside objects or refs every file is history: a delete, move or write there (cd .git/objects && rm -rf pack) reads as one of the
-      // folder. Added once, so the second read (refusal of the stand-in) finds nothing new to add.
-      for (const history of histories) {
-        read += read.includes(`\nrm -rf ${history}\n`) ? '' : `\nrm -rf ${history}\n`
-      }
-    }
   }
 
+  if (histories.length > 0 && CHANGES_FILES.test(read.slice(read.search(CD)))) {
+    // Inside objects or refs every file is history: a delete, move or write there (cd .git/objects && rm -rf pack) reads as one of the
+    // folder. Added once, so the second read (refusal of the stand-in) finds nothing new to add.
+    for (const history of histories) {
+      read += read.includes(`\nrm -rf ${history}\n`) ? '' : `\nrm -rf ${history}\n`
+    }
+  }
   return read
 }
 
@@ -1234,6 +1254,10 @@ const MONGO_WIPE = {
   test: (text: string) => MONGO_WIPE_ONE.test(text) || (/[{,]\s*["']?delete["']?\s*:/i.test(text) && /["']?\bq["']?\s*:\s*\{\s*\}/.test(text)),
 }
 // Programs that drop a database themselves: dropdb x, mysqladmin drop x.
+// A short option's value attached to it (-e"DROP DATABASE x", -cX, -QX) is read on its own. In a bundle (-veDROP, -Xc"..."), the
+// value may also start after a value-taking letter among the first few.
+const attachedValues = (word: string) =>
+  /^-[a-zA-Z]./.test(word) ? [word.slice(0, 2), word.slice(2), ...[...word.slice(0, 9).matchAll(/(?<=^-[a-zA-Z]*)[ecqQ]/g)].map(match => word.slice(match.index + 1))] : [word]
 const PG_RESTORE = /^(.*[\\/])?pg_restore(\.exe)?$/i
 const DROPDB =/^(.*[\\/])?dropdb(\.exe)?$/i
 const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
@@ -1542,7 +1566,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // fd is read as the find it stands for: fd [pattern] [paths] -x rm -rf is find paths -iregex pattern -exec rm -rf.
   for (const args of invocations(command, FD, true)) {
-    const why = findRefusal(fdAsFind(args), cwd, false)
+    const why = findRefusal(fdAsFind(args), cwd, isPipedToRm)
 
     if (why !== undefined) {
       return ['find-delete', why]
@@ -1670,9 +1694,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['wsl-unregister', `\`wsl --unregister\` deletes the Linux distribution and every file in it for good. ${ASK}`]
   }
 
-  // pg_restore --clean (-c, also bundled: -cd) into a database drops its objects before restoring them.
-  if (calls(PG_RESTORE).some(args => args.some(word => word === '--clean' || /^-[^-dfFIjLnNPStTUhp]*c/.test(word)) && args.some(word => /^(-[^-]*d|--dbname)/.test(word)))) {
-    return ['drop-database', `\`pg_restore --clean\` into a database drops its tables before restoring them. ${ASK}`]
+  // pg_restore --clean (-c, also bundled: -cd) drops objects before restoring them, into a database or a script piped into psql.
+  if (calls(PG_RESTORE).some(args => args.some(word => word === '--clean' || /^-[^-dfFIjLnNPStTUhp]*c/.test(word)))) {
+    return ['drop-database', `\`pg_restore --clean\` drops the database's tables before restoring them. ${ASK}`]
   }
 
   if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => /^rm$/i.test(args.find(word => !isFlag(word)) ?? '')) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
@@ -1681,7 +1705,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   if (sqlCalls.length > 0) {
     // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
-    for (const text of [...sqlCalls.flat(), ...(READS_STDIN.test(command) ? stdinTexts(command) : [])]) {
+    for (const text of [...sqlCalls.flat().flatMap(attachedValues), ...(READS_STDIN.test(command) ? stdinTexts(command) : [])]) {
       // Also their abbreviations (.sys, .she), and a file argument that starts with | (.output '|cmd', .read, .import, .once).
       // psql's and mysql's \! and mysql's system run the rest of their line too: psql -c '\! rm -rf ~'.
       for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])(?:\.(?:(?:sys(?:t|te|tem)?|she(?:l|ll)?)\s+|\w+\s+['"]?\|)|\\!\s*|system\s+)([^\n]*)/gi)) {
@@ -1698,7 +1722,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
       ...(READS_STDIN.test(command) ? stdinTexts(command).flatMap(text => [withoutComments(text), withoutAnyComments(text)]) : []),
       // A short option's value attached to it (-e"DROP DATABASE x", -cX, -QX) is read on its own.
       // In a bundle (-veDROP, -Xc"..."), the value may also start after a value-taking letter among the first few.
-      ...sqlCalls.map(args => args.flatMap(word => (/^-[a-zA-Z]./.test(word) ? [word.slice(0, 2), word.slice(2), ...[...word.slice(0, 9).matchAll(/(?<=^-[a-zA-Z]*)[ecqQ]/g)].map(match => word.slice(match.index + 1))] : [word]))).flatMap(args => [...args, args.join(' ')]).flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text), ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : [])]),
+      ...sqlCalls.map(args => args.flatMap(attachedValues)).flatMap(args => [...args, args.join(' ')]).flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text), ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : [])]),
     ]
       .map(sqlRefusal)
       .find(why => why !== undefined)

@@ -639,15 +639,18 @@ when it would be worth lifting.
   `objects` or `refs`, any delete, move, copy or `>` in the command is denied
   (`cd .git/objects && rm -rf pack`; reading there runs). A `cd` is read past
   `--`, `-P`, `-L` and `-Path` (`Push-Location` too), and a later relative
-  `cd` from `.git` is followed (`cd .git && cd refs && rm -rf heads`); after a
+  `cd` from inside `.git` is followed, `..` included, while it stays in `.git`
+  (`cd .git && cd refs && rm -rf heads`, `cd .git/hooks && cd ../refs`); after a
   `cd` into `.git`, `./objects`, `$PWD/objects` and a glob such as `o*` are read
   inside it, and `$(git rev-parse --show-toplevel)` is read as `.`. A glob right
   after `.git` that may match a history file (`.git/o*`, `.git/[o]bjects`,
   `.git/pack*`) is denied; `.git/hooks/*.sample` and `.git/*.lock` run. `xcopy` onto `.git` or
   a history file is denied. `fd` with `-x`/`-X` running a delete is read as
-  `find` (`fd . / -x rm -rf` is denied, `fd -e log -x rm` runs). Also denied:
-  psql's and mysql's `\!` and mysql's `system` shell escapes (read as the
-  command they run), `pg_restore --clean` into a database, `DROP
+  `find`, and so is `fd` printing into `xargs rm` (`fd . / -x rm -rf` and
+  `fd . ~ | xargs rm -rf` are denied, `fd -e log -x rm` runs). Also denied:
+  psql's and mysql's `\!` and mysql's `system` shell escapes, attached to
+  `-c`/`-e` too (read as the command they run), `pg_restore --clean` (`-c`)
+  with or without `-d`, as its script can be piped into `psql`, `DROP
   EXTENSION`/`TYPE`/`FUNCTION`/`DOMAIN`/`VIEW` with `CASCADE`, `MERGE … WHEN
   MATCHED THEN DELETE` with no `AND` on the match, `Remove-Volume`,
   `Remove-ComputerRestorePoint`, `wsl --unregister` and `git submodule deinit
