@@ -24,6 +24,69 @@
   tasks, `php artisan test`, `bundle exec rspec`, `rake`/`rails` test tasks,
   `sbt`, `dart`, `flutter` and `mix`; a `--dry-run`, `rake -T` or
   `npx cypress open` is no check.
+- supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
+  GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
+  `trusted-host`, and `require-hashes` outside [global] or [install];
+  downloads run after `gh release download`, `aria2c`, `bitsadmin`, a git
+  clone's scripts, and downloaded .deb, .rpm or .pkg files handed to an
+  installer; `dotnet restore -s`; `conda update --all`; unpinned poetry,
+  pdm, rye, deno, gem and composer self-updates, `gem update` and `pipx
+  upgrade-all`; `uv pip compile` with an index; `setx` and
+  `SetEnvironmentVariable` of index variables; .yarnrc `--registry`,
+  `yarnPath` and strict TLS off; YAML escaped line breaks in quoted keys; and
+  writes to uv.toml, bunfig.toml, .cargo/config, .condarc and .gemrc. Default
+  registry checks now end at the host. A browser-pane `preview_start` is read
+  as the command its .claude/launch.json configuration runs. Also denies
+  `--mod=mod` in Go flags, a script run from a clone made with `git -C` or
+  `gh repo clone`, config keys that run a program (`.cargo/config`
+  `rustc-wrapper`, `runner`, `linker`; `bunfig.toml` `preload`), an index or
+  source in `pyproject.toml`, any dotnet `--source` off nuget.org, `composer
+  config repositories` with a value, `gem update --system x.y.z` with more
+  gems, and an index variable written to the registry's Environment key.
+- destructive-guard 0.7.0: also denies `bypassPermissions` spelled with a
+  JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
+  last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
+  or `*` push refspec, `git remote add --mirror`), git config keys that run a
+  guarded command (`-c core.sshCommand='rm -rf ~'`), find deleting what
+  matches `.git` or with a test that matches everything (`-name '?*'`,
+  `-regex '.+'`), `rm -rf ?*` and `**`, `rm -rf "$(pwd)"` and
+  `"$(git rev-parse --show-toplevel)"`, SQL in an attached option value
+  (`mysql -e"DROP ..."`), parted, sfdisk, fdisk, diskutil apfs deletes,
+  cryptsetup luksFormat, LVM removes, mkdosfs/mkntfs/newfs, dcfldd, vssadmin
+  delete shadows, `chmod -R 00777`, Perl's `$ENV{HOME}`, `find | while read`
+  into rm, `gh api -X DELETE orgs/x` and a forced ref PATCH via `--input`, and a
+  claude binary under `claude/versions`, a nested claude after HOME or
+  USERPROFILE is set through `Set-Item`/`New-Item Env:` or
+  `[Environment]::SetEnvironmentVariable`, claude run as another user (`sudo -u`,
+  `su -c`, `runuser`, `doas`), `find -name .git | xargs rm`, Mongo
+  `updateMany({}, ...)`, `UPDATE ... JOIN ... SET` with no WHERE, and sqlite3
+  `.shell`/`.system` running a guarded command. Now allows deletes of a named
+  folder joined to the home or working folder in code, `git rm -rf --cached .`,
+  `CREATE POLICY ... FOR DELETE`, trigger events (`BEFORE DELETE OR UPDATE`) and
+  `ALTER PUBLICATION ... DROP TABLE`; find piped into rm, listings piped into a
+  delete, SQL and Mongo heredocs, Mongo delete commands and a repeated find
+  starting point are read in linear time. A browser-pane `preview_start` is
+  read as the command its .claude/launch.json configuration runs. Pass 3
+  follow-up: also denies `$(git -C . rev-parse --show-toplevel)`,
+  `--show-cdup` and PowerShell's `(git rev-parse ...)` as a delete target;
+  sqlite3 `.sys`/`.she` and a `'|cmd'` file argument (`.output`, `.read`,
+  `.import`, `.once`), also echoed into a pipe; a bundled SQL option
+  (`mysql -veDROP ...`, `psql -Xc"..."`); `fdisk -n`; `parted /dev/sda` reading
+  commands from stdin; a joined home or working folder climbed out of with
+  `.parent` or `dirname`; git `ext::` remotes, `protocol.ext.allow`,
+  `core.hooksPath` set with another command, `core.alternateRefsCommand`,
+  `gpg.ssh.defaultKeyCommand` and `sendemail.sendmailCmd`/`smtpServer`; find
+  output run by a shell, `|&` and `parallel` into rm, and `-exec` perl or
+  python rmtree; PowerShell filter stages before `Remove-Item`, `% Delete` and
+  `.Delete()`; `vssadmin resize shadowstorage`, removing `Win32_ShadowCopy`
+  through CIM or WMI, `wbadmin delete` and `bcdedit` turning recovery off;
+  `cryptsetup luksHeaderRestore`, `integritysetup format` and `lvresize`
+  without a `+` size; claude run through `setpriv`, `systemd-run`, `runas` or
+  `machinectl`, or as a `claude-code/cli.js` path; HOME set by `+=`,
+  `printf -v`, `read` or a quoted `set "HOME=..."` before claude; Mongo
+  bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
+  allows `fdisk -lu`, `parted disk.img print` and a joined folder name with a
+  trailing slash.
 - aws-guard 0.19.0, terraform-guard 0.16.0: check the command a
   `preview_start` runs from `.claude/launch.json` like a shell's, and deny one
   whose configuration cannot be read.
