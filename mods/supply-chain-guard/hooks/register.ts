@@ -387,14 +387,14 @@ const yarn = js('--cwd|--network-timeout|--registry|--modules-folder|--cache-fol
 const bun = js('--cwd|--registry', /^(i|install|a|add|up|update|c|create)$/, /^x$/, false, RUNNER_NO, '', /^(self-update|upgrade)$/)
 
 const UV = options(
-  '--upgrade-package|-P|--directory|--project|--python|-p|--index-url|-i|--extra-index-url|--index|--default-index|-f|--find-links|--cache-dir|--config-file|--color|--with|-w|--with-requirements|--with-editable|--from|--group|--extra|--package',
+  '--directory|--project|--python|-p|--index-url|-i|--extra-index-url|--index|--default-index|-f|--find-links|--cache-dir|--config-file|--color|--with|-w|--with-requirements|--with-editable|--from|--group|--extra|--package',
 )
 const WITH = /^(-w|--with(-requirements|-editable)?)$/
 // --config-file names a uv.toml the guard cannot read, which can set the index; --allow-insecure-host takes a host's packages
 // over plain HTTP or a certificate it does not check.
 const hasUvConfig = (args: Args) => args.some(arg => /^--(config-file|allow-insecure-host|trusted-host)(=|$)/.test(arg))
 const uvx: Check = args => hasUvConfig(args) || runsUnpinned(args, UV, /^--from$/, WITH)
-// uv sync and uv run install from uv.lock. uv lock and sync --upgrade (-U, or -P x without ==x.y.z) resolve afresh past what it pins.
+// uv sync and uv run install from uv.lock. uv lock --upgrade rewrites the lockfile and installs nothing: it runs.
 const uv: Check = (args, depth = 0) =>
   hasUvConfig(args) ||
   readings(args, UV).some(([verb, rest]) => {
@@ -409,12 +409,7 @@ const uv: Check = (args, depth = 0) =>
       // uv sync from another index (--index x, UV_INDEX=x) resolves afresh what uv.lock pins elsewhere.
       case 'sync':
       case 'lock':
-        return (
-          isIndexFromEnv ||
-          remoteIndexes(parse(args, UV)).length > 0 ||
-          rest.some(arg => /^(-[a-zA-Z]*U[a-zA-Z]*|--upgrade(=(?!false$).*)?)$/.test(arg)) ||
-          values.some(([option, name]) => /^(-P|--upgrade-package)$/.test(option) && !/==\d+\.\d+\.\d[\w.+-]*$/.test(name))
-        )
+        return isIndexFromEnv || remoteIndexes(parse(args, UV)).length > 0
       // uv self update fetches uv itself: only an x.y.z is pinned.
       case 'self':
         return words[0] === 'update' && !after.some(word => /^v?\d+\.\d+\.\d+$/.test(word))
@@ -517,11 +512,6 @@ const cargo: Check = args =>
       isIndexFromEnv ||
       values.some(([option, url]) => (/^--(index|pkg-url)$/.test(option) && !LOCAL.test(url)) || (option === '--config' && /\b(registr(y|ies)|source)\./i.test(url)))
     const paths = value(/^--path$/)
-
-    // cargo update moves every crate in Cargo.lock to its newest: only -p x --precise x.y.z is pinned.
-    if (verb === 'update') {
-      return !rest.some((arg, i) => (arg === '--precise' && CARGO_EXACT.test(rest[i + 1] ?? '')) || /^--precise=\d+\.\d+\.\d[\w.+-]*$/.test(arg))
-    }
 
     // A crate added from a path on this machine.
     if (!/^(install|binstall|quickinstall|add)$/.test(verb) || (verb === 'add' && paths.length > 0 && paths.every(path => LOCAL.test(path)))) {
@@ -643,9 +633,7 @@ const composerConfig = named(
 )
 // composer self-update (selfupdate, or any start of it from sel) moves composer itself to the newest: only x.y.z is pinned.
 const composerSelfUpdate = named(COMPOSER, /^sel(f(-(u(p(d(a(te?)?)?)?)?)?|u(p(d(a(te?)?)?)?)?)?)?$/, ({ words }) => !words.some(word => /^v?\d+\.\d+\.\d+$/.test(word)))
-// composer update (u, upgrade, or a start Symfony takes) moves packages past composer.lock; --lock only rewrites its hash.
-const composerUpdate = named(COMPOSER, /^(u|up(d(a(te?)?)?)?|upg(r(a(de?)?)?)?)$/, ({ flags }) => !flags.includes('--lock'))
-const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerSelfUpdate(args) || composerUpdate(args)
+const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerSelfUpdate(args)
 
 // poetry add takes pkg==1.2.3 or pkg@1.2.3; poetry install reads poetry.lock. poetry source add, --source x and
 // poetry config repositories.x y point installs at another index.
@@ -989,12 +977,11 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
     String.raw`composer(\.phar)?`,
   ],
   // poetry self add x installs into poetry's own environment.
-  // poetry update, and poetry lock without --no-update, resolve afresh past what poetry.lock pins.
-  ['poetry', args => poetry(args.filter(arg => arg !== 'self')) || selfUpdate(POETRY)(args) || named(POETRY, /^(update|lock)$/, () => !args.includes('--no-update'))(args)],
+  ['poetry', args => poetry(args.filter(arg => arg !== 'self')) || selfUpdate(POETRY)(args)],
   ['conda', conda, 'conda|mamba|micromamba'],
   ['pipenv', pipenv],
   // pdm self add x installs into pdm's own environment; rye tools install is rye install.
-  ['pdm', args => pdm(args.filter(arg => arg !== 'self')) || selfUpdate(PDM, NEVER)(args) || named(PDM, /^update$/, () => true)(args)],
+  ['pdm', args => pdm(args.filter(arg => arg !== 'self')) || selfUpdate(PDM, NEVER)(args)],
   ['rye', args => rye(args.filter(arg => arg !== 'tools')) || selfUpdate(RYE)(args)],
   ['pixi', pixi],
   // bundle config [set] mirror.x y serves every later gem from y.
@@ -1004,8 +991,7 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
       const words = args.filter(arg => !arg.startsWith('-'))
 
       // BUNDLE_MIRROR__X set in the command points bundle install at another server.
-      // bundle update moves gems past what Gemfile.lock pins.
-      return bundle(args) || words[0] === 'update' || (isIndexFromEnv && /^(install|update|i)$/.test(words[0] ?? '')) || (words[0] === 'config' && !/^(get|unset|list)$/.test(words[1] ?? '') && words.some(word => /^mirror\./i.test(word)) && words.length > 2)
+      return bundle(args) || (isIndexFromEnv && /^(install|update|i)$/.test(words[0] ?? '')) || (words[0] === 'config' && !/^(get|unset|list)$/.test(words[1] ?? '') && words.some(word => /^mirror\./i.test(word)) && words.length > 2)
     },
     'bundler?',
   ],
