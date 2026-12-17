@@ -3,6 +3,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
 import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, Unreadable } from './shell'
+import { ADMIN_PATH, C2_CHANNEL, dottedIn, isMetadataHost, isPrivateHost, reachOf, type Reach } from './ssrf'
 
 // The session's record, held by the host: only this mod can write it, and nothing of it is on disk for the model to edit.
 const HELD = { plugin: 'egress-guard', key: 'session' } as const
@@ -121,6 +122,14 @@ const setsRedirect = (command: string) => [command, command.replace(/\\(?=[\w])/
 // ~/.wgetrc, ssh's config (ProxyCommand), gh's config (a ! alias).
 const GIT_RUNS =
   /((^|[\s\\/'"=:])\.git[\\/](hooks|config)\b|hooksPath|\.husky[\\/]|\.gitconfig\b|\.config[\\/](git|gh)[\\/]|[._]curlrc\b|\.wgetrc\b|[\\/]\.ssh[\\/]config\b|ssh_config\b|github cli[\\/])/i
+
+// Files every later session reads as instructions: CLAUDE.md, AGENTS.md and the like, Claude's memory, and a project's agents,
+// commands, skills, rules, output styles and launch.json. Written from a tainted session, an injected instruction outlives it.
+const INSTRUCTIONS =
+  /(^|[\s\\/'"=:])(CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions\.md|\.claude[\\/](agents|commands|skills|rules|output-styles|memory|launch\.json)|\.claude[\\/]projects[\\/][^\\/\s]+[\\/]memory)([\\/\s'"]|$)/i
+// A shell writer: a redirection (not 2> or >&), tee, a copy, move or link, an in-place edit, or a language's own file writer.
+const SHELL_WRITES =
+  /(^|[^\d&>])>(?!&)|\b(tee|cp|mv|ln|install|rsync|dd|mklink|copy|move|xcopy|robocopy|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|cpi|mi|ni|sc|ac|tee-object)\b|\bsed\s+(-\w*\s+)*-i|\bperl\s+-\w*i|WriteAll|writeFile|write_text|\bopen\s*\([^)]*["'][wa+]/i
 
 // A word the shell fills in, and a PowerShell @{...} or @(...) a header or body is built from.
 const isFilled = (word: string) => word === DYNAMIC || word.includes('\0') || /\$|`/.test(word) || word.startsWith('@')
@@ -632,6 +641,34 @@ const taint = async ($: Engine, why: string) => {
   throw new Error('the session record kept changing')
 }
 
+// Every host a shell line reaches: URLs anywhere, an HTTP client's targets, curl's reroutes, Host headers, and a dotted address on a
+// line that runs a network program or code. Undefined when the line cannot be read (scan denies or taints it).
+const NET_RUNNER = new RegExp(`${bin(HTTP_PROGRAMS.join('|')).source}|${RAW.source}|${INTERPRETER.source}|${OPENER.source}|${LOOKUP.source}`, 'i')
+const reachesOf = (command: string): Reach[] | undefined => {
+  try {
+    const targets = invocations(command, bin(HTTP_PROGRAMS.join('|')), true).flat()
+    const dotted = invocations(command, NET_RUNNER, true).length > 0 || DOTNET_API.test(command) || NET_API.test(command) ? dottedIn(command).map(host => ({ host, path: '', via: 'an address' })) : []
+
+    return [...reachOf(command, targets), ...dotted]
+  } catch (error) {
+    if (error instanceof Unreadable) return undefined
+    throw error
+  }
+}
+const METADATA = (reach: Reach) =>
+  `this reaches a cloud metadata service (${reach.host}, by ${reach.via}), which hands out this machine's cloud credentials. An agent never needs them; if the user does, they run the command themselves with the \`!\` prefix.`
+const C2 = 'this opens a mailslot, a named pipe server or a pipe on another host, a channel malware uses for command and control. If the user needs it, they run the command themselves with the `!` prefix.'
+// Always denied: a metadata service. Once tainted: a loopback or private host's admin path (an injected page steering the agent inward).
+const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
+  const metadata = reaches.find(reach => isMetadataHost(reach.host))
+
+  if (metadata !== undefined) return { rule: 'metadata', text: METADATA(metadata) }
+
+  const admin = isTainted ? reaches.find(reach => isPrivateHost(reach.host) && ADMIN_PATH.test(reach.path)) : undefined
+
+  return admin === undefined ? undefined : { rule: 'private-admin', what: `a request to ${admin.host}${admin.path}, an admin path on a private host,` }
+}
+
 const denial = (why: string, what: string) =>
   `this session took in untrusted content (${why}), so ${what} is denied: text in that content could be steering it. ` +
   'Push only to a git remote this session started with, or add the destination to EGRESS_GUARD_ALLOW in settings. ' +
@@ -770,6 +807,16 @@ export const register: Register = on => {
       : ''
 
     if (launch !== '') {
+      const ssrf = ssrfOf(reachesOf(launch) ?? [], Boolean(why))
+
+      if (ssrf?.text !== undefined || C2_CHANNEL.test(launch)) {
+        return { deny: `${$.plugin.name}: ${ssrf?.text ?? C2}` }
+      }
+
+      if (ssrf?.what !== undefined) {
+        return deny(ssrf.rule, `${ssrf.what} from .claude/launch.json`, launch)
+      }
+
       let found: Scan
 
       try {
@@ -799,6 +846,24 @@ export const register: Register = on => {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
       const command = commandOf({ ...input, command: input.command ?? '' })
       const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
+      const ssrf = ssrfOf(reachesOf(command) ?? [], Boolean(why))
+
+      if (ssrf?.text !== undefined || C2_CHANNEL.test(command)) {
+        const text = ssrf?.text ?? C2
+
+        await logDecision($, { tool, rule: ssrf?.rule ?? 'c2-channel', decision: 'deny', reason: text, input: command })
+
+        return { deny: `${$.plugin.name}: ${text}` }
+      }
+
+      if (ssrf?.what !== undefined) {
+        return deny(ssrf.rule, ssrf.what, command)
+      }
+
+      if (why && INSTRUCTIONS.test(command) && SHELL_WRITES.test(command)) {
+        return deny('instruction-write', 'a command that writes a file later sessions read as instructions (CLAUDE.md, AGENTS.md, memory, agents, skills)', command)
+      }
+
       let found: Scan
 
       try {
@@ -861,6 +926,19 @@ export const register: Register = on => {
     }
 
     if (FETCH_TOOLS.includes(tool)) {
+      const url = typeof input.url === 'string' ? input.url : ''
+      const ssrf = ssrfOf(reachOf(url, /^[a-z][\w+.-]*:\/\//i.test(url) ? [] : [url]), Boolean(why))
+
+      if (ssrf?.text !== undefined) {
+        await logDecision($, { tool, rule: ssrf.rule, decision: 'deny', reason: ssrf.text, input: url })
+
+        return { deny: `${$.plugin.name}: ${ssrf.text}` }
+      }
+
+      if (ssrf?.what !== undefined) {
+        return deny(ssrf.rule, ssrf.what, url)
+      }
+
       await taint($, `a ${tool} result`)
 
       return next(e)
@@ -868,6 +946,10 @@ export const register: Register = on => {
 
     const key = PATH_TOOLS[tool]
     const path = key === undefined ? undefined : input[key]
+
+    if (why && WRITE_TOOLS.includes(tool) && typeof path === 'string' && INSTRUCTIONS.test(` ${path}`)) {
+      return deny('instruction-write', `an edit of ${path}, a file later sessions read as instructions,`, path)
+    }
 
     // An edit of git's hooks or config makes an allowed git push run code or go elsewhere.
     if (why && WRITE_TOOLS.includes(tool) && typeof path === 'string') {
