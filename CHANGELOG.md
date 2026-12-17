@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- supply-chain-guard 0.11.0: also denies `go env -w` of proxy, checksum and
+- supply-chain-guard 0.13.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];
   downloads run after `gh release download`, `aria2c`, `bitsadmin`, a git
@@ -15,7 +15,7 @@
   writes to uv.toml, bunfig.toml, .cargo/config, .condarc and .gemrc. Default
   registry checks now end at the host. A browser-pane `preview_start` is read
   as the command its .claude/launch.json configuration runs.
-- destructive-guard 0.4.0: also denies `bypassPermissions` spelled with a
+- destructive-guard 0.6.0: also denies `bypassPermissions` spelled with a
   JSON escape in `--settings`, `git clean`/`git prune` with `--no-dry-run`
   last, push config saved in the same command (`remote.*.mirror`, a `+`, `:`
   or `*` push refspec, `git remote add --mirror`), git config keys that run a
