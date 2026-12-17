@@ -2,7 +2,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 
-const TERRAFORM = /\.(tf|tfvars|hcl|tofu)(\.json)?$/i
+// Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
+const TERRAFORM = /\.(tf|tfvars|hcl|tofu)(\.json)?(::\$DATA)?[. ]*$/i
 // AWS's documented sample keys pass, so docs and tests can quote them: an access key id ending EXAMPLE, and these two secret
 // keys exactly (a value that only holds EXAMPLE does not). Built in parts, so no secret scanner takes them for real ones.
 const SAMPLE_BODIES = ['wJalrXUtnFEMI/K7MDENG/' + 'bPxRfiCYEXAMPLEKEY', 'je7MtGbClwBF/2Zp9Utk/' + 'h3yCo8nvbEXAMPLEKEY'].join('|')
@@ -240,7 +241,7 @@ const secretInText = (text: string) =>
   secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text) ?? secretIn(decodeEscapes(text)))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
-const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml$/i
+const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml(::\$DATA)?[. ]*$/i
 // The tools that hand a command line to a shell, and the parts of one that write a file. 2>&1 and >&- are not redirections;
 // >&file, =>file, ->file (- is its own word) and >=file (the file =file) are. tee counts as a word of its own, by any path or
 // after any wrapper (/usr/bin/tee, command tee, stdbuf -oL tee), not in a filename like tee.log; Tee-Object too.
@@ -285,7 +286,9 @@ const writes = (command: string) =>
   [command, command.replace(/\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])|["']/g, '')].some(
     text => WRITES.test(text) || WRITE_PAIRS.some(([tool, flag]) => tool.test(text) && flag.test(text)),
   )
-const WORLD = /0\.0\.0\.0\/0|::\/0/
+// IPv6's /0 in any spelling: ::/0, ::0/0, 0::/0, 0:0:0:0:0:0:0:0/0.
+// Read from a run's start only, so a long run of 0: is scanned once.
+const WORLD = /0\.0\.0\.0\/0|(?<![\w:.])(?=[0:]{0,64}:)[0:]+\/0(?!\d)/
 const MANAGEMENT_PORTS = [22, 3389]
 
 const port = (body: string, name: string) =>
@@ -428,7 +431,7 @@ const kmsFindings = (text: string): string[] => {
     const rotationAt = settings.search(/\benable_key_rotation\s*=/)
 
     // Only symmetric encryption keys rotate. Terraform reads "true" as true.
-    if (spec === 'SYMMETRIC_DEFAULT' && (rotationAt < 0 || !/^enable_key_rotation\s*=\s*(?:true\b|"true")/.test(body.slice(rotationAt)))) {
+    if (spec === 'SYMMETRIC_DEFAULT' && (rotationAt < 0 || !/^enable_key_rotation\s*=\s*(?:true|"true")[ \t]*(?:\r?\n|,|}|$)/.test(body.slice(rotationAt)))) {
       found.push(NO_ROTATION)
     }
 
@@ -764,10 +767,13 @@ const storageFindings = (text: string): string[] => {
 
   return [
     ...(isManaged ? ['uses the AWS-managed key alias/aws/s3 or alias/aws/ebs; use a customer-managed KMS key with rotation'] : []),
-    ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*"?false\b/.test(keys)
+    ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*(?:"?false\b|!|true\s*&&)/.test(keys)
       ? ['turns off an S3 public access block setting; keep all four true']
       : []),
     ...(/\bacl"?\s*[=:]\s*"(?:public-read(?:-write)?|authenticated-read)"/.test(keys) ? ['gives an S3 bucket a public canned ACL; keep it private'] : []),
+    ...(/\buri"?\s*[=:]\s*"https?:\/\/acs\.amazonaws\.com\/groups\/global\/(?:AllUsers|AuthenticatedUsers)"/.test(text)
+      ? ['grants S3 access to AllUsers or AuthenticatedUsers; keep it private']
+      : []),
   ]
 }
 
@@ -798,16 +804,20 @@ const portFindings = (text: string): string[] => {
   const blocks = closed.map(block => {
     const head = headOf(block)
     const parent = parents.get(block)
+    // The numbers of a dynamic block's for_each list (for_each = [22, 3389]), which its content's ports can be (ingress.value).
+    const forEach = (one: Block) => /\bfor_each\s*=\s*(?:toset\(\s*)?\[([^\]]{0,400})\]/.exec(ownText(rest, one, ''))?.[1]
+    const listed = forEach(block) ?? (parent === undefined ? undefined : forEach(parent)) ?? ''
 
     // The content of dynamic "egress" is an egress block: it is read under its parent's head.
     return {
       head: parent !== undefined && /^\s*content\s*$/.test(head) && /^\s*dynamic\s/.test(headOf(parent)) ? headOf(parent) : head,
       list: listOf.get(block) ?? '',
       body: ownText(rest, block, ''),
+      ports: [...listed.matchAll(/(?<![\w.])\d+(?![\w.])/g)].map(Number),
     }
   })
 
-  for (const { head, list, body } of blocks.length > 0 ? blocks : [{ head: '', list: '', body: text }]) {
+  for (const { head, list, body, ports } of blocks.length > 0 ? blocks : [{ head: '', list: '', body: text, ports: [] }]) {
     if (!WORLD.test(body)) {
       continue
     }
@@ -825,8 +835,10 @@ const portFindings = (text: string): string[] => {
     const from = port(body, 'from_port')
     const to = port(body, 'to_port')
     // Protocol -1 is every port, whatever from_port and to_port say.
-    const isEveryPort = /protocol\s*=\s*"?(-1|all)\b/.test(body)
-    const open = MANAGEMENT_PORTS.filter(one => isEveryPort || (from <= one && one <= to))
+    const isEveryPort = /protocol\s*=\s*"?(-1|all)\b/i.test(body)
+    // A port that is no number (ingress.value) is each of for_each's numbers.
+    const listed = Number.isNaN(from) && Number.isNaN(to) ? ports : []
+    const open = MANAGEMENT_PORTS.filter(one => isEveryPort || (from <= one && one <= to) || listed.includes(one))
 
     if (!isExempt && open.length > 0) {
       found.push(openPorts(open))
@@ -919,7 +931,7 @@ const jsonFindings = (source: string): string[] => {
       if (own.some(one => typeof one === 'string' && WORLD.test(one)) && !/egress/.test(last ?? '') && body.type !== 'egress' && !isTrue(body.egress) && body.rule_action !== 'deny' && body.action !== 'deny') {
         const from = number(body.from_port) ?? Number.NaN
         const to = number(body.to_port) ?? Number.NaN
-        const isEveryPort = /^(-1|all)$/.test(String(body.protocol ?? body.ip_protocol ?? ''))
+        const isEveryPort = /^(-1|all)$/i.test(String(body.protocol ?? body.ip_protocol ?? ''))
         const open = MANAGEMENT_PORTS.filter(one => isEveryPort || (from <= one && one <= to))
 
         if (open.length > 0) {
@@ -940,7 +952,56 @@ const jsonFindings = (source: string): string[] => {
 
 // shortcut: reads only the text being written, block by block (after an Edit, the whole file too); a rule built from
 // variables is missed, upgrade to checkov on the file if that matters.
-const findings = (source: string): string[] => {
+// A \u or \U escape in a string is the character it names ("0.0.0.0\u002f0", "arn:\u0061ws:"); a quote, backslash, brace, $ or line
+// break stays escaped, so no string is split. ${"aws"} is the text aws.
+const unescaped = (source: string) =>
+  source
+    .replace(/\\u([\da-fA-F]{4})|\\U([\da-fA-F]{8})/g, (escape, short?: string, long?: string) => {
+      const point = parseInt(short ?? long ?? '', 16)
+      const one = point <= 0x10ffff ? String.fromCodePoint(point) : ''
+
+      return one === '' || /["'\\{}$\r\n]/.test(one) ? escape : one
+    })
+    .replace(/(?<!\$)\$\{\s*"([^"\\{}$\n]*)"\s*\}/g, '$1')
+// A name given the world (anywhere = "0.0.0.0/0" in locals, a variable's default, a .tf.json key) is the world where local.name or
+// var.name stands, so a rule that names it reads the address. shortcut: one set in another file is not followed.
+// Read with comments gone, so a commented-out assignment names nothing, and only in locals: a resource's own cidr_blocks names no
+// local. The world may stand anywhere in a list. Each blank run is matched one way only, so the scan stays linear.
+const IN_LIST = String.raw`(?:\[(?:\s*"[^"\n]{0,64}"\s*,){0,32}\s*)?`
+const WORLD_NAME = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?\s*[=:]\s*${IN_LIST}"(?:${WORLD.source})"`, 'g')
+const WORLD_DEFAULT = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault\s*=\s*${IN_LIST}"(?:${WORLD.source})"`, 'g')
+const localsText = (live: string) => {
+  try {
+    const doc: unknown = JSON.parse(live)
+
+    return JSON.stringify(each(doc).map(body => body.locals ?? null))
+  } catch {
+    const closed = blocksIn(live)
+
+    return [...live.matchAll(/\blocals\s*\{/g)]
+      .map(({ index = 0, 0: head }) => {
+        const block = closed.get(index + head.length - 1)
+
+        return block === undefined ? '' : live.slice(block.open, block.close + 1)
+      })
+      .join('\n')
+  }
+}
+const worldNamed = (source: string) => {
+  const live = uncomment(source, HCL_COMMENT)
+  const locals = new Set([...localsText(live).matchAll(WORLD_NAME)].map(([, name = '']) => name))
+  const variables = new Set([...live.matchAll(WORLD_DEFAULT)].map(([, name = '']) => name))
+
+  // local.c.any names the world when any of its parts does (locals { c = { any = "0.0.0.0/0" } }).
+  return locals.size === 0 && variables.size === 0
+    ? source
+    : source.replace(/\b(local|var)((?:\.[A-Za-z_][\w-]*)+)/g, (ref, kind: string, path: string) =>
+        path.slice(1).split('.').some(name => (kind === 'local' ? locals : variables).has(name)) ? '0.0.0.0/0' : ref,
+      )
+}
+
+const findings = (written: string): string[] => {
+  const source = worldNamed(unescaped(written))
   // A block comment, only when it starts its line and outside strings and heredocs: "bucket/*", "cron(0 */2 * * ? *)" and a
   // heredoc line starting /* are not one. $${ is HCL's escape for a literal ${, not an interpolation.
   const masked = source.includes('/*') ? eachString(blankHeredocs(source), quoted => ' '.repeat(quoted.length)) : source
