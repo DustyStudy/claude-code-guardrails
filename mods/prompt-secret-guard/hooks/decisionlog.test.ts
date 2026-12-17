@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { redact } from './decisionlog'
+
 // prompt-secret-guard's own decision log tests: a drop is logged with the kinds and places, never the prompt.
 const GITHUB = `${'ghp'}_${'a1B2c3D4e'.repeat(4)}`
 const PROMPT = `why does this fail?\ngit clone https://${GITHUB}@github.com/o/r`
@@ -68,4 +70,13 @@ test('a clean prompt is sent unchanged with logging on', async ($, on) => {
 
   expect((result as { drop?: unknown }).drop).toBeUndefined()
   expect([...files.values()].join('')).toContain('"decision":"allow"')
+})
+
+test('a reason that quotes a denied endpoint or flag keeps no query value and no secret-named setting', () => {
+  // A reason that quotes a denied endpoint or flag keeps no query value and no secret-named setting.
+  expect(redact(`gh api --method POST https://other.example/upload?${'tok'}en=hunter2&n=1 denied`)).toBe(
+    'gh api --method POST https://other.example/upload?token=[redacted]&n=[redacted] denied',
+  )
+  expect(redact(`mysql --pass${'word'}=hunter2 -h db`)).toBe('mysql --password=[redacted] -h db')
+  expect(redact('-auto-approve is not allowed on destroy, see main.tf')).toBe('-auto-approve is not allowed on destroy, see main.tf')
 })

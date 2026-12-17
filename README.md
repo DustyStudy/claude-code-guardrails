@@ -28,6 +28,29 @@ Terraform as it is edited.
 > permissions, SCPs and branch protection as the real controls. The known
 > limits of each mod are listed [below](#known-limits).
 
+## What's new in 0.13.0
+
+- **Six new mods:** [destructive-guard](mods/destructive-guard) (irreversible
+  git, file, disk and SQL commands), [prompt-secret-guard](mods/prompt-secret-guard)
+  (a prompt holding a live credential is dropped before the model sees it),
+  [done-check](mods/done-check) (sends a turn back once when it changed code
+  and ran no passing check), [commit-secret-guard](mods/commit-secret-guard)
+  (a commit whose added lines hold a secret), [egress-guard](mods/egress-guard)
+  (sending data out after untrusted content enters a session) and
+  [config-guard](mods/config-guard) (the agent changing its own guardrails).
+- **Decision log:** every mod can log its denies and warnings with a rule id
+  when `GUARDRAILS_LOG` is set ([Decision log](#decision-log)).
+- **Dec 16 security review:** five lanes (shared parser, secrets, cloud,
+  destructive and supply-chain, integrity) ran up to five passes each of
+  bypass hunts, hostile reviews of each fix and a Codex review. Every
+  confirmed bypass closed has a must-deny test; what a text guard cannot
+  close is listed under [Residual risk after the Dec 16 audit](#residual-risk-after-the-dec-16-audit).
+  The browser pane's `preview_start` is now read as the command its
+  `.claude/launch.json` configuration runs.
+- **Tests:** time-limited tests run in their own pass, one mod at a time
+  (`*.speed.test.ts`). The [changelog](CHANGELOG.md#0130-2026-12-17) has
+  every change.
+
 ## The mods
 
 | Mod | Kind | Works in | What it does |
@@ -131,7 +154,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.12.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.13.0" }
     }
   },
   "enabledPlugins": {
@@ -157,7 +180,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.12.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.13.0`, then
   enable the mods in `/plugin`.
 
 #### A managed-settings baseline
@@ -340,7 +363,10 @@ false deny can be read back instead of reproduced:
   escape such as `\x41` or `%41`, a long upper-case or key-like run, a known
   token shape) becomes `*`. So `docker login -u bob -p hunter2 reg.io` logs
   as `docker login -u * -p * reg.io`. `reason` is the guard's own text; known
-  token shapes and long random runs in it are masked. Only the first 4096
+  token shapes, long random runs, URL query values and values set by a
+  secret-sounding name (`token=`, `--password=`) in it are masked. A
+  secret the guard quotes in any other form (a bare word, a short one in a
+  path) is kept. Only the first 4096
   characters are read, then `input` is cut to 300 and `reason` to 500.
 - **Never changes a decision:** a failed write, read or missing session id is
   swallowed and the call is judged the same as with the log off; a log call
@@ -371,7 +397,7 @@ only the mod's own files (`<id>.<mod>.jsonl`).
 ## Development
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.335)
+npm ci      # installs the pinned Claude Code release (2.1.341)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -902,6 +928,36 @@ when it would be worth lifting.
   count. The turn is found by the prompt's `promptId` in the transcript; a
   transcript without it is read from the last prompt the person typed, so a
   reminder the session injects as a user message can cut the turn short.
+
+### Residual risk after the Dec 16 audit
+
+What the Dec 16 review left open across mods, each detailed in the entries
+above:
+
+- **Not read:** URLs and commands built at run time; a secret typed into a
+  GET or clone URL; the contents of a script or sourced file the command
+  runs; editors' and pagers' shell escapes; `claude --plugin-dir`; an
+  `allowed-tools` line in an agent or skill's front matter; what a session
+  writes to `CLAUDE.md` or memory for later sessions; inputs to
+  `gh workflow run` on the session's own repository; a `.claude/launch.json`
+  write racing `preview_start` in the same turn.
+- **Allowed by design:** a cloned repository's build (`git clone x && cd x &&
+  make`, `npm ci`); done-check passes a check that hides its exit code
+  (`|| true`, `| tail`) or runs in the background, and lets a turn end when
+  its own check throws (a nudge must not trap a session); egress-guard taints a
+  session on any MCP result, not only untrusted ones.
+- **Known over-denials** (fail safe, left denied): `HOME=x cmd` and `cat
+  ~/.ssh/config` after egress taint; `gci ~ -Filter *.log | Remove-Item`;
+  `find ... -exec echo`; some PowerShell index, format and type text read as
+  path globs by secret-read-guard; a JavaScript `fromCharCode` string read as
+  an AWS call; `ls ~/.aws/cli/`; a bunfig comment URL; `uv`/`cargo
+  --config-file x --version`; `sudo -u x ...; claude` and `git config --unset
+  http.proxy` after taint.
+- **Not live-tested:** real AWS calls (the AWS tests use mocked tool calls);
+  a real `cmd.exe` `preview_start`; pnpm and yarn runs; hook timeouts; Git
+  Bash path conversion; and the config-file and pipe-to-shell cases this
+  machine's own installed guards blocked from running, which were checked by
+  tests through the engine only.
 
 ### Limits noted in the Dec 16 audit (cloud mods)
 

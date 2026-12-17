@@ -257,6 +257,12 @@ test('the logged command keeps only its shape: no secret survives', () => {
   expect(shape('x -wait-for-it -keep-going')).toBe('x -wait-for-it *')
   expect(shape('cmdkey /list /pass:x')).toBe('cmdkey /list /pass:*')
   expect(redact(`denied: ${GH}`)).toBe('denied: [redacted]')
+  // A reason that quotes a denied endpoint or flag keeps no query value and no secret-named setting.
+  expect(redact(`gh api --method POST https://other.example/upload?${'tok'}en=hunter2&n=1 denied`)).toBe(
+    'gh api --method POST https://other.example/upload?token=[redacted]&n=[redacted] denied',
+  )
+  expect(redact(`mysql --pass${'word'}=hunter2 -h db`)).toBe('mysql --password=[redacted] -h db')
+  expect(redact('-auto-approve is not allowed on destroy, see main.tf')).toBe('-auto-approve is not allowed on destroy, see main.tf')
 })
 
 test("the folder keeps this mod's 200 newest log files and never removes a file this mod did not write", async ($, on) => {
