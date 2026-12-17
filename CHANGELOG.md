@@ -65,6 +65,13 @@
   bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
   allows `fdisk -lu`, `parted disk.img print` and a joined folder name with a
   trailing slash.
+- egress-guard 0.8.0, config-guard 0.8.0, done-check 0.6.0: the browser
+  pane's `preview_start` is read as the shell line its `.claude/launch.json`
+  configuration runs (`launchCommandOf`): egress-guard taints on a download
+  in it and denies a send from it once tainted, config-guard denies one that
+  changes a guarded file or runs `claude` without its guards, and done-check
+  counts one that is a test or build; a url alone runs nothing and passes,
+  and a configuration that cannot be read is denied (done-check skips it).
 - shared parser (aws-guard 0.18.0, commit-secret-guard 0.8.0, config-guard 0.7.0,
   destructive-guard 0.6.0, egress-guard 0.7.0, done-check 0.5.0, secret-read-guard
   0.16.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a

@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { commandOf, inUnknownFolder, invocations, unreadable } from './shell'
+import { commandOf, inUnknownFolder, invocations, launchCommandOf, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
 
@@ -506,6 +506,8 @@ const DENY = 'which changes the guardrails Claude Code loads in every later sess
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's
 // shell, and Cowork's mcp__workspace__bash is its Bash.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
+// The browser pane's preview_start runs the command a .claude/launch.json configuration names: read as a shell line.
+const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
 // A read verb first and no write word anywhere in the name: search_and_replace and get_or_create write.
 const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat|info|tree|directory)([_-]|$)/i
@@ -654,12 +656,21 @@ export const register: Register = on => {
     return found !== undefined ? { deny: `${$.plugin.name}: ${tool} changes ${found}, ${DENY}` } : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
-  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
+  on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
     const env = await envOf($)
+    // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
+    const launch = PREVIEW_TOOLS.includes(String(e.tool))
+      ? launchCommandOf(e as { name?: unknown }, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
+      : undefined
+
+    if (launch === '') {
+      return next(e)
+    }
+
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
     // The terminal tool runs in the folder its cwd names: read as a cd before the command.
     const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
-    const placed = commandOf({ ...input, command: input.command ?? '' })
+    const placed = launch ?? commandOf({ ...input, command: input.command ?? '' })
     // A reused tab, no cwd, or one the guard cannot spell ($TERMINAL_CWD) is a folder not known here.
     const unplaced =
       inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
