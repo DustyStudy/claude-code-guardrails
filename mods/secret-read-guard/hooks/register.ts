@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations as callsIn, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations as callsIn, namedByShell, unreadable } from './shell'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
 let calls: { source: string; found: Map<string, string[][]> } | undefined
@@ -2434,7 +2434,9 @@ export const register: Register = on => {
 
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const written = String((e as { command?: unknown }).command ?? '')
+    // run_in_terminal runs in its cwd, or in a reused tab (tab_id) whose folder an earlier command may have changed: read
+    // as a cd there first, an unknown folder as one the shell fills in.
+    const written = `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
     const cwd = await $.session.cwd()
     const world = worldOf(cwd, (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
     let found = denial(e.tool, written, world)

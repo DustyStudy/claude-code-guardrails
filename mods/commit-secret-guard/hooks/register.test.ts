@@ -147,7 +147,7 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
 }
 
 // Runs `command` through `tool` against the fake repos; the session sits in /repo.
-const run = async ($: EngineInterface, on: On, tool: string, command: string, git: Git) => {
+const run = async ($: EngineInterface, on: On, tool: string, command: string, git: Git, extra: Record<string, unknown> = {}) => {
   let hasRun = false
   mock.env(on, { USERPROFILE: '/home/me' })
   on('session.cwd', () => ({ value: '/repo' }))
@@ -195,7 +195,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  const ran = await $.tool.call({ tool, command } as never)
+  const ran = await $.tool.call({ tool, command, ...extra } as never)
 
   return { deny: (ran as { deny?: string }).deny, hasRun }
 }
@@ -453,6 +453,33 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
 for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']) {
   test(`${tool} is checked too`, async ($, on) => {
     expect((await run($, on, tool, 'git commit -m x', { repos: staged(AWS), calls: [] })).deny).toMatch(/an AWS access key id/)
+  })
+}
+
+// Pass 4: the terminal tool's cwd is the repo it commits in; a reused tab (tab_id) is a folder the guard cannot know.
+const TERMINAL = 'mcp__terminal__run_in_terminal'
+const other = { ...clean, '/other': staged(AWS)['/repo'] }
+const TERMINAL_CASES: readonly (readonly [string, Record<string, unknown>, Record<string, Repo>, RegExp | undefined])[] = [
+  ['git commit -m x', { cwd: '/other' }, other, /an AWS access key id/],
+  ['git commit -am x', { cwd: '/other' }, other, /an AWS access key id/],
+  ['git commit -m x', { tab_id: '3' }, clean, /folder the shell fills in/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input body.json', { tab_id: '3' }, body('body.json', '{}'), /cannot read/],
+  ['git commit -m x', { cwd: '/repo' }, other, undefined],
+  ['git status', { tab_id: '3' }, clean, undefined],
+  ['npm test', { tab_id: '3' }, clean, undefined],
+]
+
+for (const [command, extra, repos, denial] of TERMINAL_CASES) {
+  test(`terminal ${denial === undefined ? 'runs' : 'is denied'}: ${command} ${JSON.stringify(extra)}`, async ($, on) => {
+    const { deny, hasRun } = await run($, on, TERMINAL, command, { repos, calls: [] }, extra)
+
+    if (denial === undefined) {
+      expect(deny).toBeUndefined()
+      expect(hasRun).toBe(true)
+    } else {
+      expect(deny ?? '').toMatch(denial)
+      expect(hasRun).toBe(false)
+    }
   })
 }
 

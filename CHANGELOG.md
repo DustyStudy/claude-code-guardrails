@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- secret-read-guard 0.14.0, commit-secret-guard 0.6.0: Dec 16 review, pass 4.
+  A `run_in_terminal` call is read in its `cwd` (`type credentials` with
+  `cwd: ~/.aws` is denied, `git commit` reads the repo `cwd` names), and a
+  reused tab (`tab_id`) as a folder the shell fills in, so a relative path to a
+  credential file or a commit there is denied.
 - commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
