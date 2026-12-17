@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+- supply-chain-guard 0.16.0, Dec 16 audit pass 5: also denies fetch-and-eval through node's
+  http/https, undici and node-fetch, Python's `__import__`, `import_module` and
+  `http.client`, and `perl -M` fetch modules; PowerShell `-EncodedCommand`,
+  judged as its decoded command wherever it sits; a download onto a watched
+  config, manifest, lockfile, `Makefile` or auto-run file (shell profiles,
+  `$PROFILE`, git and husky hooks, `.envrc`, `.vscode/tasks.json`) by any
+  output flag, certutil or bitsadmin, the URL's name, `dd of=`, `sponge` or a
+  later `mv`/`cp`; `java -jar` of a download; hg, svn and fossil clones; an
+  unpacked download run in the same command; cargo `rustc`, `rustdoc`,
+  rustflags linkers, `[env]` preloads and credential providers; pyproject URL
+  and unpinned git dependencies; `nuget.config` and `pdm.toml` sources; conda
+  `safety_checks`, pip `constraint` and uv `verify-hashes`/`require-hashes`.
+- destructive-guard 0.9.0, Dec 16 audit pass 5: also denies, on `.git` history, a `cd` past
+  `--`, `-P` or `-L`, `Push-Location`, `env -C`, chained cds (`..` included),
+  `./objects`, `../objects`, quoted, bracket and brace names and the working
+  folder in any spelling after a cd into `.git`; globs over history files
+  (`.git/o*`) and paths with `./` or `..` in them; `fd -x`/`-X` and `fd |
+  xargs rm` read as `find`; psql and mysql shell escapes (`\!`, `system`,
+  `\o |`, `\g |`, `TO PROGRAM`, `pager`), attached to `-c`/`-e` too;
+  `Remove-Volume`, `Remove-VirtualDisk`, `Remove-StoragePool`,
+  `Remove-ComputerRestorePoint`, `wsl --unregister`, `wslconfig /unregister`;
+  `pg_restore --clean` and its prefixes, with or without `-d`; `DROP
+  EXTENSION|TYPE|FUNCTION|DOMAIN|VIEW|INDEX ... CASCADE`; `MERGE ... WHEN
+  MATCHED THEN DELETE`; and `git submodule deinit --force` with `--all`, `.`
+  or `:/`.
+- supply-chain-guard 0.16.0, Dec 16 audit pass 4: also denies `npm pkg set` of a dependency,
+  override or resolution that is not `x.y.z` or a `file:` path; a conda, mamba
+  or micromamba env or spec file from a URL; `uv self update` without a
+  version; npm, pnpm and yarn config that runs a program (`script-shell`,
+  `node-options`, `git`, `shell`, `onload-script`, `init-module`, a pnpmfile,
+  `.yarnrc.yml` `plugins`); in `pnpm-workspace.yaml` a pnpmfile, `registry`,
+  `registries`, `strictSsl` or `verifyStoreIntegrity` off and an override that
+  is not exact, and `verify-store-integrity=false` in `.npmrc`; `CONDARC`,
+  `MAMBARC`, `GEMRC`, `BUNDLE_APP_CONFIG` and `npm_config_script_shell` in the
+  command; `UV_INSECURE_HOST` and `--allow-insecure-host`. Also those config
+  names (and `npm_config_git`, `_shell`, `_pnpmfile`) saved with `setx`,
+  `SetEnvironmentVariable` or the registry; `pnpm.overrides`,
+  `packageExtensions` and a `packageManager` other than `name@x.y.z` in
+  `npm pkg set` and `bun pm pkg set`; config keys compared without case, `-`
+  or `_` (`pnpm config set scriptShell`); `${...}` in an `.npmrc` key; and in
+  `pnpm-workspace.yaml` `scriptShell`, `nodeOptions`, `shell`, `git`,
+  `packageExtensions` and an `overrides:` flow map that does not close on its
+  line.
+- destructive-guard 0.9.0, Dec 16 audit pass 4: also denies a delete of history files in `.git`, a
+  bare `repo.git` or `$GIT_DIR` (`objects`, `refs`, `packed-refs`, `HEAD`),
+  recursive or not, by `rm`, `unlink` or code (`[IO.File]::Delete`,
+  `os.remove`, `unlinkSync`, `File.delete`); `find` deleting or overwriting from `.git` however narrowed; `mv` of
+  `.git` or its history out; `shred`, `truncate`, `Clear-Content`, `dd of=` and
+  `>` onto history files or `.git/config`; `$(git rev-parse --git-dir)` (also
+  `--absolute-git-dir`, `--git-common-dir`, in backticks); `$CLAUDE_PROJECT_DIR`
+  and `$OLDPWD` whole; the working folder's parent (`$(dirname "$PWD")`,
+  `${PWD%/*}`); `clickhouse client`/`local`, `cqlsh`, `snowsql` and `bq query`
+  as SQL clients, `DROP KEYSPACE`, and `bq rm`. Also, on history files: a
+  delete, move or write after a `cd` into `.git` or anywhere inside `objects`
+  or `refs`; `/./` and `//` in a path; every argument order of `mv`,
+  `Move-Item` and `mv -t`; `$(git rev-parse --git-dir|--git-path ...)` with
+  options or a redirect; a pipe into a delete; `cp`, `Copy-Item`, `install`,
+  `ln`, `xcopy`, `Set-Content`, `Out-File`, `tee` and `New-Item` onto them;
+  code that writes, renames or copies them (`open(..., 'w')`, `writeFileSync`,
+  `shutil.move`, perl `unlink`); `robocopy /MOVE` of `.git`; a recursive delete
+  of any `*.git` folder; `$GIT_COMMON_DIR`; and `$(realpath ..)` as `..`.
 - tests and CI only (no mod changes): every test with a time limit moves, limit
   unchanged, into its mod's `*.speed.test.ts`. `npm test` runs the other tests
   two mods at a time, then the speed files one mod at a time, so two mods

@@ -595,7 +595,34 @@ when it would be worth lifting.
   installs or only mentions an install. Plain `npm update`,
   `pnpm update`, `yarn upgrade`, `bun update`, `poetry update`,
   `composer update` and `uv sync --upgrade` run: they stay inside the
-  declared ranges, and the change shows in the lockfile diff.
+  declared ranges, and the change shows in the lockfile diff. Also denied:
+  `uv self update` without a version, `npm pkg set` of a
+  dependency, override or resolution to anything but `x.y.z` or a `file:`
+  path; a conda, mamba or micromamba env or spec file (`-f`, `--file`)
+  from a URL; config that runs a program (`.npmrc` or `npm`/`pnpm`/`yarn
+  config set` of `script-shell`, `node-options`, `git`, `shell`,
+  `onload-script`, `init-module` or a pnpmfile; `.yarnrc.yml` `plugins`
+  with any entry); in `pnpm-workspace.yaml` a pnpmfile, `registry` other
+  than npm's, `registries`, `strictSsl` or `verifyStoreIntegrity` off, or
+  an `overrides` value that is not `x.y.z`, `-` or `$name`;
+  `verify-store-integrity=false` in `.npmrc`; `CONDARC`, `MAMBARC`,
+  `GEMRC` or `BUNDLE_APP_CONFIG` set in the command; and `UV_INSECURE_HOST`
+  or `--allow-insecure-host` on uv. A dependency written into
+  `package.json` by an editor (`pnpm.overrides` too) is not read; brew,
+  scoop, choco, winget, nix, jbang and VS Code extensions are not read.
+  Config set from anywhere is read the same way: a variable saved with `setx`,
+  `SetEnvironmentVariable` or the registry's Environment key counts as one set
+  inline, for both index and config-file names (`npm_config_script_shell`,
+  `CONDARC`, `GEMRC`). Config keys are compared without case, `-` or `_`, so
+  pnpm's `scriptShell` is npm's `script-shell`. `npm pkg set` and `bun pm pkg
+  set` are read for `pnpm.overrides`, `pnpm.packageExtensions` and
+  `packageManager` (only `name@x.y.z`, with or without `+sha`). Text the guard
+  cannot read is denied rather than guessed at: an `.npmrc` key holding
+  `${...}`, or a pnpm `overrides:` flow map that does not close on its line.
+  `scriptShell`, `nodeOptions`, `shell`, `git` and `packageExtensions` in
+  `pnpm-workspace.yaml` are denied (a `git` or `shell` catalog entry with a
+  version runs). `setx npm_config_force false` and `uv self update --verbose
+  0.5.11` are denied too: harmless, but the same shape.
 - **destructive-guard** cannot see the working tree, so `git reset --hard`
   is denied even when nothing is uncommitted: stash or commit first, then
   `git reset --keep`. It does not know the current branch, so a force push
@@ -603,7 +630,67 @@ when it would be worth lifting.
   A recursive delete of any top-level folder written out (`/tmp`, `/app`,
   `C:\build`) is denied, and so is `rm -rf *` with no `cd` before it in
   the same command, as the hook cannot see the working folder. A `cd` is
-  read wherever it stands in the command, not only before the delete. Not read: a git alias saved in config (one set for
+  read wherever it stands in the command, not only before the delete. Inside
+  `.git` (or a bare `repo.git`, or `$GIT_DIR`), the history files (`objects`, `refs`,
+  `packed-refs`, `HEAD`) are denied to any delete, recursive or not (`unlink` and
+  a delete from code such as `[IO.File]::Delete` or `os.remove` too); to
+  `find` deleting or overwriting from there however narrowed (so
+  `find .git -name '*.lock' -delete` is denied too: delete the lock by name);
+  to `mv` out; and to `shred`, `truncate`, `Clear-Content`, `dd of=` and a
+  `>` redirect, also onto `.git/config` (a `>` inside quotes counts too).
+  Also denied: `Set-Content`, `Out-File`, `tee`, `New-Item`, `cp`,
+  `Copy-Item`, `install` and `ln` onto a history file (to repair `HEAD`, run
+  `git symbolic-ref HEAD refs/heads/main`; `>>`, `tee -a` and `Add-Content`
+  run), `mv` or `Move-Item` with `.git` or a history file as any word (the
+  destination too), `robocopy .git … /MOVE`, a pipeline that names a history
+  file and ends in a delete (`Get-Item .git\HEAD | Remove-Item`), a recursive
+  delete of any folder named `*.git`, `$(git rev-parse --git-dir)` or
+  `--git-path objects` read as `.git`, `$(realpath ..)` as `..`, and after a
+  `cd` into `.git` a bare `objects`, `refs`, `packed-refs`, `HEAD`, `.` or
+  `*` read as inside it (a later `cd ..` is not followed, so
+  `cd .git && cd .. && rm -rf refs` is denied too); after a `cd` anywhere inside
+  `objects` or `refs`, any delete, move, copy or `>` in the command is denied
+  (`cd .git/objects && rm -rf pack`; reading there runs). A `cd` is read past
+  `--`, `-P`, `-L` and `-Path` (`Push-Location` too), and a later relative
+  `cd` from inside `.git` is followed, `..` included, while it stays in `.git`
+  (`cd .git && cd refs && rm -rf heads`, `cd .git/hooks && cd ../refs`); after a
+  `cd` into `.git`, `./objects`, `$PWD/objects` and a glob such as `o*` are read
+  inside it, and `$(git rev-parse --show-toplevel)` is read as `.`. A glob right
+  after `.git` that may match a history file (`.git/o*`, `.git/[o]bjects`,
+  `.git/pack*`) is denied; `.git/hooks/*.sample` and `.git/*.lock` run. `xcopy` onto `.git` or
+  a history file is denied. `fd` with `-x`/`-X` running a delete is read as
+  `find`, and so is `fd` printing into `xargs rm` (`fd . / -x rm -rf` and
+  `fd . ~ | xargs rm -rf` are denied, `fd -e log -x rm` runs). Also denied:
+  psql's and mysql's `\!` and mysql's `system` shell escapes, attached to
+  `-c`/`-e` too (read as the command they run), `pg_restore --clean` (`-c`)
+  with or without `-d`, as its script can be piped into `psql`, `DROP
+  EXTENSION`/`TYPE`/`FUNCTION`/`DOMAIN`/`VIEW` with `CASCADE`, `MERGE … WHEN
+  MATCHED THEN DELETE` with no `AND` on the match, `Remove-Volume`,
+  `Remove-ComputerRestorePoint`, `wsl --unregister` and `git submodule deinit
+  --force --all`. After a cd into or under `.git` (also `env -C .git`, or a cd
+  word built from quoted and bare parts such as
+  `"$(git rev-parse --show-toplevel)"/.git`), a relative `../objects`, a quoted,
+  bracket or brace word that may match a history name (`"obj"ects`,
+  `[o]bjects`, `ob{j,}ects`), and the working folder in any spelling (`$PWD`,
+  `$(pwd -P)`, `` `pwd` ``, `$PWD.Path`, `(Get-Location).Path`) are read as that
+  folder's. Paths are read with `./` and `..` resolved (`.git/hooks/../o*`).
+  fd's `^` anchors at the start of a file's name. psql's `\o |cmd`, `\g |cmd` and
+  `COPY ... TO PROGRAM`, and mysql's `pager` and `\P`, run their command through
+  the same checks as `\!`. Also denied: `git submodule deinit -f .` (or `:/`),
+  `pg_restore --cl` and other prefixes of `--clean` (so a plain `pg_restore -c
+  x.dump` that only prints is denied too), `wslconfig /unregister`,
+  `Remove-VirtualDisk`, `Remove-StoragePool`, a MERGE `WHEN MATCHED AND <always
+  true> THEN DELETE`, and `DROP INDEX ... CASCADE`. A command that these
+  rewrites grow past 64 KB is denied as unreadable. Harmless commands denied
+  by this reading: `cd .git && cd objects && cd ../.. && rm build` (a `cd` back
+  out of a history folder is not followed) and `rm -rf "$PWD/objects" && cd
+  .git && ls`. Code that deletes,
+  writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
+  `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
+  also names a history file or `.git` is denied, even in another statement
+  (`node -e "fs.writeFileSync('out.txt','')" && cat .git/HEAD` is denied; a
+  script file's code is not read). A `*.lock` file there runs. `kubectl delete` and `docker volume`/`system
+  prune` are not read. Not read: a git alias saved in config (one set for
   the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), local-only
   branch moves (`git branch -f main x`, `git update-ref -d`), a substitution
   whose output is a flag, a `+main` refspec or a path (`rm -rf $(cat list)`),
@@ -901,7 +988,42 @@ when it would be worth lifting.
   denied. A cloned repo's build runs (`git clone x && cd x && make`, `npm ci`,
   `cargo build`): only a script of the clone run by path or by a shell is
   denied, and a folder of that name anywhere in the path counts, so
-  `sh ~/src/x/build.sh` after cloning `x` is denied too. In
+  `sh ~/src/x/build.sh` after cloning `x` is denied too; `hg clone`,
+  `svn checkout`/`co`/`export` and `fossil clone` count as clones. Also
+  denied: interpreter code that fetches with node's `http`/`https` module,
+  Python's `__import__('requests')` or a `perl -M` fetcher and then evals;
+  `powershell -enc`/`-EncodedCommand`, judged as the command it decodes to (one
+  that does not decode is denied); a download written straight onto a watched
+  config, a manifest or lockfile (`package.json`, `requirements.txt`,
+  `Gemfile`, `go.mod`, `Cargo.toml`, `Makefile`...) or a file that runs on its
+  own later (`~/.bashrc`, `~/.zshrc`, `~/.profile`, `$PROFILE`, `.git/hooks/*`,
+  `.husky/*`, `.envrc`, `.vscode/tasks.json`), by `-o`, `-OutFile`, `>` or
+  `>>`; `java -jar` of a file the command downloaded; and a download unpacked
+  (`tar`, `unzip`, `7z`, `Expand-Archive`) then anything run by path in the
+  same command. Config writes also deny cargo's `rustc`, `rustdoc` and a
+  rustflags linker; in `pyproject.toml` a `name @ URL` dependency, an inline
+  source with `url` or with `git` and no `rev`/`tag`, and
+  `allow-insecure-host`; a `nuget.config` package source other than
+  nuget.org; a `pdm.toml` `pypi.url` other than PyPI or `verify_ssl = false`;
+  `.condarc` `safety_checks: disabled|warn`; pip.conf `constraint`; and
+  uv.toml `verify-hashes = false`. A source in its own
+  `[tool.uv.sources.foo]` table is not read. PowerShell's `-EncodedCommand` is
+  decoded wherever it sits before `-Command` or `-File`, `--enc` and
+  `-enc:<base64>` included. A download written onto a watched file is denied
+  however it gets there: an attached `-o` or `-OutFile:` value, certutil's or
+  bitsadmin's output argument, the URL's own name (wget, `curl -O`), `dd of=` or
+  `sponge` in its pipe, or a later `mv`/`cp`/`Move-Item`/`Copy-Item` of the saved
+  file. Code that fetches with undici, node-fetch, requests via
+  `import_module`, `http.client` or a `perl -M` user-agent, HTTP or socket
+  module and evaluates the result is denied. `java -jar` of any saved download,
+  `make` after an unpack (`python -m zipfile` and `cmake -E tar` count as
+  unpacks), and a script run after `fossil open` are denied. A `nuget.config`
+  feed on a share or spelled with XML character references, cargo `[env]`
+  `LD_*`/`DYLD_*` keys, credential providers (cargo's own `cargo:token` too) and
+  `-fuse-ld`, and uv's `require-hashes = false` are denied. Harmless but
+  denied: `tar tf` (a listing) after a download and before a local script, and
+  any inline `url =` table in `pyproject.toml`, even under another tool's
+  settings. In
   `pyproject.toml` only uv's, poetry's and pdm's index and source keys are
   read: a file that already has a private index is denied on every Edit. A
   `.cargo/config` with any `runner`, `linker` or `rustc-wrapper`, or a quoted
