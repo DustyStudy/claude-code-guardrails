@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
+  quotes, a git alias set in the same command (`git config alias.p push &&
+  git p --force`), `git push -f -o x`, `git read-tree -u --reset`,
+  `git checkout-index -f`, commands run by `git submodule foreach`,
+  `git rebase --exec` and `git bisect run`, globs that reach `.git` (`.g*`),
+  wildcard-only globs of a home or root folder (`~/?*`), `${HOME%/}`,
+  `FileSystem::C:\` and `\\host\C$\` paths, whole-folder deletes after a `cd`
+  the guard cannot read or after the delete, `$PWD`, a WHERE that is only in
+  a WITH, MySQL `/*! ... */` comments, Mongo `runCommand({drop})` and
+  `bulkWrite` wipes, `xargs redis-cli del`, `gh alias set` of a guarded
+  command, listings piped through `ForEach-Object` or `xargs` into a delete,
+  more code deletes (`(gi ~).Delete`, `DirectoryInfo`, Ruby `rm_rf`, Python
+  raw strings), `sgdisk --zap-all`, `nvme format`, `zpool destroy`, a copy
+  onto a disk device, and `CLAUDE_CONFIG_DIR` set for a nested Claude Code.
 - destructive-guard 0.2.0: also denies a nested Claude Code that loads no
   guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
   `--setting-sources`, `--settings` that turn hooks or a mod off or name a

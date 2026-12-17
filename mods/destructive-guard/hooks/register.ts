@@ -125,7 +125,7 @@ const pushRefusal = (rest: Args): string | undefined => {
       return `\`git push --mirror\` overwrites and deletes every branch on the remote, main too. Push the branches you mean by name, ${USER}`
     }
 
-    if (/^--(repo|push-option|receive-pack|exec)$/.test(word)) {
+    if (/^(--(repo|push-option|receive-pack|exec)|-o)$/.test(word)) {
       i++
     }
 
@@ -201,8 +201,61 @@ const gitRefusal = (args: Args, command: string): string | undefined => {
     return undefined
   }
 
+  // An alias saved now and run later in the same command (git config alias.p 'push --force' && git p): read what it runs.
+  const alias = sub.toLowerCase() === 'config' ? rest.findIndex(word => /^alias\./i.test(word)) : -1
+  const aliased = alias >= 0 ? rest[alias + 1] : undefined
+
+  if (aliased !== undefined) {
+    if (/^\s*!/.test(aliased) || isFilled(aliased)) {
+      return `a git alias that runs a shell command, or one the shell fills in, can run anything. Write the command out, ${USER}`
+    }
+
+    const why = gitRefusal(aliased.trim().split(/\s+/), '')
+
+    if (why !== undefined) {
+      return `the git alias runs a guarded command: ${why}`
+    }
+  }
+
+  // An alias saved earlier in the same command (git config alias.p push && git p --force): read the call as the alias spells it.
+  if (command !== '') {
+    for (const other of invocations(command, GIT)) {
+      const saved = gitSplit(other)
+      const at = saved.sub?.toLowerCase() === 'config' ? saved.rest.findIndex(word => word.toLowerCase() === `alias.${sub.toLowerCase()}`) : -1
+      const body = at >= 0 ? saved.rest[at + 1] : undefined
+
+      if (body !== undefined) {
+        const why = gitRefusal([...global, ...body.trim().split(/\s+/), ...rest], '')
+
+        if (why !== undefined) {
+          return `\`git ${sub}\` is an alias set in this command: ${why}`
+        }
+      }
+    }
+  }
+
   if (isFilled(sub)) {
     return `the git subcommand is filled in by the shell, so the guard cannot read it. Write it out, ${USER}`
+  }
+
+  // Commands git runs for you: git submodule foreach <cmd>, git rebase --exec <cmd>, git bisect run <cmd>.
+  const lower = sub.toLowerCase()
+  const first = rest.find(word => !isFlag(word)) ?? ''
+  const run =
+    lower === 'submodule' && /^foreach$/i.test(first)
+      ? rest.slice(rest.indexOf(first) + 1).filter(word => !/^(--recursive|-q|--quiet)$/.test(word)).join(' ')
+      : lower === 'bisect' && /^run$/i.test(first)
+        ? rest.slice(rest.indexOf(first) + 1).join(' ')
+        : lower === 'rebase'
+          ? rest.flatMap((word, i) => (/^(--exec|-x)$/.test(word) ? [rest[i + 1] ?? ''] : /^--exec=/.test(word) ? [word.slice(7)] : /^-x./.test(word) ? [word.slice(2)] : [])).join('\n')
+          : ''
+
+  if (run.trim() !== '') {
+    const inner = refusal(run)
+
+    if (inner !== undefined) {
+      return `\`git ${sub}\` runs a guarded command: ${inner[1]}`
+    }
   }
 
   const words = rest.filter(word => !isFlag(word) && word !== '--')
@@ -245,6 +298,15 @@ const gitRefusal = (args: Args, command: string): string | undefined => {
       return (letters.includes('D') || ((letters.includes('d') || rest.some(word => isLong(word, 'delete'))) && (letters.includes('f') || rest.some(word => isLong(word, 'force'))))) &&
         words.some(isGuarded)
         ? `this force-deletes main, master, a release branch, or a branch the guard cannot name. ${ASK}`
+        : undefined
+    case 'read-tree':
+      // -u with --reset overwrites the working tree like reset --hard.
+      return rest.includes('-u') && rest.some(word => isLong(word, 'reset'))
+        ? `\`git read-tree -u --reset\` overwrites uncommitted changes for good. ${STASH_FIRST} ${USER}`
+        : undefined
+    case 'checkout-index':
+      return isForced
+        ? `\`git checkout-index -f\` overwrites uncommitted changes for good. ${STASH_FIRST} ${USER}`
         : undefined
     case 'filter-branch':
     case 'filter-repo':
@@ -294,6 +356,8 @@ const isCmdRecursive = (word: string) => /^(\/\w)*\/s(\/\w)*$/i.test(word)
 // A home or system folder written as a variable is read as the place it names.
 const KNOWN_PLACES: readonly (readonly [RegExp, string])[] = [
   [/\$env:HOMEDRIVE\$env:HOMEPATH|%HOMEDRIVE%%HOMEPATH%/gi, '~'],
+  // ${HOME%/}, ${HOME:-x}, ${HOME#x}: still the home folder.
+  [/\$\{(HOME|USERPROFILE|HOMEPATH)[^\w}][^}]*\}/gi, '~'],
   [/\$\{?(HOME|USERPROFILE|HOMEPATH)\}?(?!\w)|\$env:(HOME|USERPROFILE|HOMEPATH)(?!\w)|\$\{env:(HOME|USERPROFILE|HOMEPATH)\}|%(USERPROFILE|HOME|HOMEPATH)%/gi, '~'],
   [/\$env:(SystemRoot|windir)(?!\w)|%(SystemRoot|windir)%/gi, 'C:/Windows'],
   [/\$\{env:ProgramFiles\(x86\)\}|\$env:ProgramFiles(?!\w)|%ProgramFiles(\(x86\))?%/gi, 'C:/Program Files'],
@@ -309,11 +373,18 @@ const KNOWN_PLACES: readonly (readonly [RegExp, string])[] = [
 const UNKNOWN_PART = /\$\{[^}]*\}|\$env:\w+|\$\w+|%\w+%|\0/gi
 
 const placeOf = (path: string, isVariable: boolean) => {
-  let place = path.trim().replace(/[\\/]+/g, '/')
+  let place = path
+    .trim()
+    // PowerShell's provider prefix (FileSystem::C:\), \\?\C:\, and an admin share (\\host\C$\) name the same drive.
+    .replace(/^(microsoft\.powershell\.core[\\/])?filesystem::/i, '')
+    .replace(/^[\\/]{2}[?.][\\/]/, '')
+    .replace(/^[\\/]{2}[^\\/]+[\\/]+([a-z])\$(?=[\\/]|$)/i, '$1:')
+    .replace(/[\\/]+/g, '/')
   // Git Bash's /c, WSL's /mnt/c and Cygwin's /cygdrive/c are drive C:. A one-letter folder after a variable that may be empty is not.
   place = place.replace(isVariable ? /^\/(?:mnt|cygdrive)\/([a-z])(?=\/|$)/i : /^\/(?:(?:mnt|cygdrive)\/)?([a-z])(?=\/|$)/i, '$1:')
   // A trailing /, /*, /.* or /. deletes what the folder holds.
-  place = folded(place.replace(/(\/(\.?\*|\.)?)+$/, '') || (place.startsWith('/') ? '/' : ''))
+  // So does a trailing glob made only of wildcards: /?*, /.[!.]*, /*.*.
+  place = folded(place.replace(/(\/(\.?(\*|\?|\[[^\]/]*\])([*?.]|\[[^\]/]*\])*|\.)?)+$/, '') || (place.startsWith('/') ? '/' : ''))
 
   if (place === '/' || /^[a-z]:$/i.test(place)) {
     return 'the root of a drive'
@@ -347,7 +418,9 @@ const placeRefusal = (target: string, isAfterSubstitution: boolean): string | un
 }
 
 // The working folder's whole contents: ., ./, *, ./*, .*.
-const isWholeFolder = (target: string) => target !== '' && /^(\.[\\/]?)?(\*|\.\*)?$/.test(target)
+// $PWD and (Get-Location) are the working folder.
+const isWholeFolder = (target: string) =>
+  target !== '' && /^(\.[\\/]?)?(\*|\.\*)?$/.test(target.replace(/^(\$\{?PWD\}?|\$env:PWD|\(get-location\)|\(gl\))(?![\w])[\\/]?/i, './'))
 
 // Where the command's cd, pushd or Set-Location goes, if that is a root, home, parent or top-level folder; cd with no folder or an
 // empty variable goes home. `isMoved`: the command changes folder at all.
@@ -369,7 +442,21 @@ const cwdOf = (command: string): Cwd => {
     })
     .find(why => why !== undefined)
 
-  return { danger, isMoved: moves.length > 0 }
+  // A move counts only to a folder written out (not ., not one the shell fills in: cd "$(git rev-parse --show-toplevel)"), and only
+  // when it comes before the first delete: rm -rf * .*; cd src deletes where it started.
+  // shortcut: positions are read in the text, so a delete word in an earlier path counts as a delete; that only denies more.
+  const firstMove = command.search(/(^|[\s;&|(])(cd|chdir|pushd|set-location|sl|push-location)\s/i)
+  const firstDelete = command.search(/(^|[\s;&|(])(rm|remove-item|ri|del|erase|rd|rmdir|find|robocopy|rsync)\s/i)
+  const isMoved =
+    moves.some(args => {
+      const target = args.find(word => !isFlag(word))
+
+      // A new temporary folder is one: cd "$(mktemp -d)".
+      return target !== undefined && (!isFilled(target) || ((target === DYNAMIC || target.includes('\0')) && /\bmktemp\b|New-TemporaryFile|GetTempPath/i.test(command))) && !/^\.[\\/]?$/.test(target)
+    }) &&
+    (firstDelete < 0 || firstMove < firstDelete)
+
+  return { danger, isMoved }
 }
 
 // A whole-folder delete (rm -rf *, Remove-Item -Recurse .) is read against the folder the command moved to; with no cd it is the
@@ -384,8 +471,25 @@ const folderRefusal = (target: string, cwd: Cwd) =>
         : undefined
 
 // A repository's .git folder (or all it holds, its objects or refs) is every commit, branch and stash not pushed.
+// A glob that matches .git (.g*, .gi?, .[g]it) deletes it too.
+const globMatchesGit = (target: string) => {
+  const last = target.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? ''
+
+  // A shell glob reaches a dot file only from a leading dot; one with none (build/*) is read as the folder's contents elsewhere.
+  if (!/[*?[]/.test(last) || !last.startsWith('.') || last.length > 200) {
+    return false
+  }
+
+  const source = last.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')
+
+  try {
+    return new RegExp(`^${source}$`, 'i').test('.git')
+  } catch {
+    return true
+  }
+}
 const gitDirRefusal = (target: string) =>
-  /(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(target)
+  (/(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(target) || (globMatchesGit(target) && !isWholeFolder(target)))
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
     : undefined
 
@@ -506,13 +610,14 @@ const isCodeDeleteCall = (statement: string) =>
   (/\[(?:System\.)?IO\.Directory\]::Delete\s*\(/i.test(statement) && /,\s*(\$true|1|true)\s*\)/i.test(statement)) ||
   /\.Delete\s*\(\s*(\$true|1)\s*\)/i.test(statement) ||
   /\brmtree\s*\(/.test(statement) ||
-  (/\b(rmSync|rm|rmdirSync|rmdir)\s*\(/.test(statement) && /recursive\s*:\s*true/.test(statement)) ||
+  (/\b(rmSync|rm|rmdirSync|rmdir)\s*\(/.test(statement) && /recursive\s*:\s*(true|!0|1)\b/.test(statement)) ||
   /\b(rm_rf|rm_r|remove_dir_all)\b/.test(statement)
 // The home folder as code reads it (os.homedir(), Path.home(), $HOME, environ['HOME']), the working folder, or a root, home or
 // parent folder as a string argument.
 const CODE_PLACE =
   /\b(homedir|getcwd|cwd)\s*\(|\bPath\.home\b|\bDir\.home\b|expanduser\s*\(\s*["']~[\\/]?["']|\$env:(HOME|USERPROFILE)\b|\$\{?HOME\b|%(USERPROFILE|HOMEDRIVE|SystemDrive)%|\benv\.(HOME|USERPROFILE)\b|(environ|getenv|ENV)\s*[[(.]\s*["']?(HOME|USERPROFILE)\b|\bGet-Item\s+["']?(~|\.|\$HOME|[a-z]:\\?)["'\s)]|\(\s*["'](\/|\.|\.\/|\.\.|~|~\/|[a-z]:[\\/]{0,2})["']\s*[,)]/i
-const CODE_PATH = /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)/i
+const CODE_PATH =
+  /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)|\b(?:get-item|gi)\s+([^\s()]+)|DirectoryInfo\]::new\s*\(([^,()]+)|\b(?:rm_rf|rm_r|remove_dir_all)\s*\(?\s*([^,()\s]+)/i
 const codeDeleteRefusal = (command: string, cwd: Cwd): string | undefined => {
   for (const statement of command.split(/[;\n]/)) {
     if (!isCodeDeleteCall(statement)) {
@@ -524,7 +629,8 @@ const codeDeleteRefusal = (command: string, cwd: Cwd): string | undefined => {
     }
 
     const [, ...found] = CODE_PATH.exec(statement) ?? []
-    const path = (found.find(part => part !== undefined) ?? '').trim().replace(/^["'](.*)["']$/, '$1')
+    // Python's raw strings too: r'C:\Users\me'.
+    const path = (found.find(part => part !== undefined) ?? '').trim().replace(/^[rRbBuU]?["'](.*)["']$/, '$1')
     const why = path === '' ? undefined : (placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? gitDirRefusal(path))
 
     if (why !== undefined) {
@@ -609,6 +715,15 @@ const ghRefusal = (args: Args): string | undefined => {
     return `\`gh repo sync --force\` hard-resets the target branch and drops its commits. Sync without --force, ${USER}`
   }
 
+  // gh alias set rd 'repo delete': the alias runs what it expands to; a ! alias runs a shell command.
+  if (/^alias$/i.test(noun) && /^set$/i.test(verb)) {
+    const expansion = words[3] ?? ''
+
+    return /^\s*!/.test(expansion) || args.some(word => /^(--shell|-s)$/.test(word)) || isFilled(expansion)
+      ? `a gh shell alias, or one the shell fills in, can run anything. Write the command out, ${USER}`
+      : ghRefusal(expansion.trim().split(/\s+/))
+  }
+
   if (!/^api$/i.test(noun)) {
     return undefined
   }
@@ -640,7 +755,8 @@ const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?(${CLIENTS}|invoke-sqlcmd)(\
 // Redis's FLUSHALL and FLUSHDB, MongoDB's dropDatabase(), drop() and a delete of every document ({} as the filter).
 const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
 const MONGO = /^(.*[\\/])?(mongosh|mongo)(\.exe)?$/i
-const MONGO_WIPE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove)\s*\(\s*\{\s*\}\s*[,)]/i
+// Also the command forms: runCommand({drop: 'x'}), {dropDatabase: 1}, and bulkWrite's {deleteMany: {filter: {}}}.
+const MONGO_WIPE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove)\s*\(\s*\{\s*\}\s*[,)]|[{,]\s*["']?drop["']?\s*:|["']?deleteMany["']?\s*:\s*\{\s*["']?filter["']?\s*:\s*\{\s*\}/i
 // Programs that drop a database themselves: dropdb x, mysqladmin drop x.
 const DROPDB = /^(.*[\\/])?dropdb(\.exe)?$/i
 const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
@@ -656,9 +772,11 @@ const READS_STDIN_OTHER = /\|[^|;&]*\b(redis-cli|valkey-cli|keydb-cli|mongosh|mo
 const stdinTexts = (command: string) => [
   ...[...command.matchAll(/<<-?[ \t]*\\?(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g)].map(match => match[3] ?? ''),
   ...[...command.matchAll(/<<<[ \t]*("[^"]*"|'[^']*'|\S+)/g)].map(match => match[1] ?? ''),
-  ...[...command.matchAll(new RegExp(String.raw`(?<=^|[;&|\n])([^;&|\n]*)\|(?=[^|;&\n]*\b(${CLIENTS}|redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b)`, 'gi'))].map(match => match[1] ?? ''),
+  // A quoted ';' or '|' is part of the text piped in (echo 'DROP TABLE x;' | psql), not the end of the stage.
+  ...[...command.matchAll(new RegExp(String.raw`(?<=^|[;&|\n])((?:'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[^;&|\n'"])*)\|(?=[^|;&\n]*\b(${CLIENTS}|redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b)`, 'gi'))].map(match => match[1] ?? ''),
 ]
-const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, ' ')
+// MySQL and MariaDB run what is in /*! ... */ and /*M! ... */ (after an optional version): that text is kept.
+const withoutComments = (text: string) => text.replace(/\/\*(M?!\d*)?([\s\S]*?)\*\//g, (_, run: string | undefined, body: string) => (run === undefined ? ' ' : ` ${body} `))
 // Only for an argument the shell has already unquoted: the raw command's quotes are the shell's.
 const withoutCommentsAndStrings = (text: string) => withoutComments(text).replace(/(^|\s)--(?![\w-])[^\n]*/g, ' ').replace(/'(?:[^']|'')*'/g, "''")
 // A second reading that takes out every string and quoted name first, then every comment: -- with no space after it (--WHERE),
@@ -681,7 +799,8 @@ const hasWhere = (statement: string) => {
   return clause !== undefined && !clause.split(/\bOR\b/i).some(isAllRows)
 }
 const statementRefusal = (statement: string): string | undefined => {
-  if (/\bDROP\s+(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
+  // MySQL's drop /*!32312 IF EXISTS*/ database x keeps its IF EXISTS before the noun.
+  if (/\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
     return 'DROP DATABASE, TABLE, SCHEMA or OWNED'
   }
 
@@ -695,12 +814,17 @@ const statementRefusal = (statement: string): string | undefined => {
     return 'TRUNCATE'
   }
 
-  // DELETE FROM x, DELETE x FROM y, and T-SQL's DELETE x and DELETE TOP (n) FROM x.
-  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bDELETE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.test(statement) && !hasWhere(statement)) {
+  // DELETE FROM x, DELETE x FROM y, and T-SQL's DELETE x and DELETE TOP (n) FROM x. The WHERE is read after the DELETE or UPDATE:
+  // one in a WITH before it is not the statement's.
+  const deleted = /(?<!\bON\s+|,\s*|\bGRANT\s+)\bDELETE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.exec(statement)
+
+  if (deleted !== null && !hasWhere(statement.slice(deleted.index))) {
     return 'DELETE with no WHERE'
   }
 
-  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bUPDATE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S+\s+(\S+\s+){0,2}SET\b/i.test(statement) && !hasWhere(statement)) {
+  const updated = /(?<!\bON\s+|,\s*|\bGRANT\s+)\bUPDATE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S+\s+(\S+\s+){0,2}SET\b/i.exec(statement)
+
+  if (updated !== null && !hasWhere(statement.slice(updated.index))) {
     return 'UPDATE with no WHERE'
   }
 
@@ -743,7 +867,8 @@ const settingsTurnOff = (value: string) => {
 }
 const claudeHooksRefusal = (args: Args, command: string) =>
   // Set, not named: CLAUDE_CODE_SIMPLE=1, $env:CLAUDE_CODE_SIMPLE = 1, export CLAUDE_CODE_SIMPLE=1.
-  /CLAUDE_CODE_SIMPLE["'}]?\s*[=,]|env:CLAUDE_CODE_SIMPLE\b/i.test(command) ||
+  // CLAUDE_CONFIG_DIR points it at a user config with no plugins in it.
+  /CLAUDE_(CODE_SIMPLE|CONFIG_DIR)["'}]?\s*[=,]|env:CLAUDE_(CODE_SIMPLE|CONFIG_DIR)\b/i.test(command) ||
   args.some((word, i) => {
     const [, option = '', attached] = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(word) ?? []
     const value = attached ?? args[i + 1] ?? ''
@@ -797,7 +922,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // PowerShell pipes what a listing finds into Remove-Item: gci C:\ | Remove-Item -Recurse. The listing's folder, or the working
   // folder when it names none, is what is deleted.
-  for (const [, listed = ''] of command.matchAll(/\b(?:get-childitem|gci|dir|ls|get-item|gi)\b([^|;&\n]*)\|\s*(?:remove-item|ri|rm|del|erase|rd|rmdir)\b/gi)) {
+  // Also through ForEach-Object ({ Remove-Item $_ }) and xargs, and from echo or printf of a glob: echo ~/* | xargs rm -rf.
+  for (const [, listed = ''] of command.matchAll(
+    /\b(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output)\b([^|;&\n]*)\|\s*(?:(?:foreach-object|foreach|%)\s*\{\s*|(?:sudo\s+)?xargs\b[^|;&\n]*?\s)?(?:remove-item|ri|rm|del|erase|rd|rmdir)\b/gi,
+  )) {
     const words = listed.trim().split(/\s+/).filter(word => word !== '').map(word => word.replace(/^["']|["']$/g, ''))
     const paths = words.filter((word, i) => !word.startsWith('-') && !/^-(filter|include|exclude|depth|attributes)$/i.test(words[i - 1] ?? ''))
 
@@ -852,7 +980,12 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     DEVICE.test(command) ||
     [...calls(SHRED), ...calls(MKSWAP)].some(args => args.some(word => /^\/dev\/(?!(null|zero|stdout|stderr|tty|fd\/\d+)$)/i.test(word))) ||
     calls(DISKUTIL).some(args => /^(erase|zero|random|secureErase|partition|reformat)/i.test(args.find(word => !isFlag(word)) ?? '')) ||
-    calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word)))
+    calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word))) ||
+    // sgdisk --zap-all, nvme format or sanitize, zpool or zfs destroy, and a copy onto a disk device (cp /dev/zero /dev/sda).
+    calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-Z|--zap-all|-z|--zap|-o|--clear)$/.test(word))) ||
+    calls(/^(.*[\\/])?nvme$/i).some(args => /^(format|sanitize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    calls(/^(.*[\\/])?(zpool|zfs)$/i).some(args => /^destroy$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    calls(/^(.*[\\/])?(cp|pv|install)$/i).some(args => /^\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-)/i.test(args.at(-1) ?? ''))
   ) {
     return ['disk-format', `formatting or partitioning a disk erases it. ${ASK}`]
   }
@@ -903,6 +1036,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   if (
     redis.some(args => /\bflush(all|db)\b/i.test(args.join(' '))) ||
+    // DEL or UNLINK of keys the shell fills in: redis-cli --scan | xargs redis-cli del.
+    redis.some(args => args.some(word => /^(del|unlink)$/i.test(word)) && args.includes(DYNAMIC)) ||
     (redis.length > 0 && stdinOther.some(text => /\bflush(all|db)\b/i.test(text))) ||
     mongo.some(args => MONGO_WIPE.test(args.join(' '))) ||
     (mongo.length > 0 && stdinOther.some(text => MONGO_WIPE.test(text)))
