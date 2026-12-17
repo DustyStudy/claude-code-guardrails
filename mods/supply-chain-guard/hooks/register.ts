@@ -536,16 +536,22 @@ const gemSources: Check = args => readings(args, GEM).some(([verb, rest]) => /^s
 const gemUpdate: Check = args =>
   readings(args, GEM).some(
     ([verb, rest]) =>
-      /^up(d(a(te?)?)?)?$/.test(verb) && !rest.some((arg, i) => /^\d+\.\d+\.\d+$/.test(/^--system=(.*)$/.exec(arg)?.[1] ?? (arg === '--system' ? (rest[i + 1] ?? '') : ''))),
+      /^up(d(a(te?)?)?)?$/.test(verb) &&
+      // gem update --system 3.5.0 rails still moves rails to its newest: the pinned version must be the only word.
+      !(
+        rest.some((arg, i) => /^\d+\.\d+\.\d+$/.test(/^--system=(.*)$/.exec(arg)?.[1] ?? (arg === '--system' ? (rest[i + 1] ?? '') : ''))) &&
+        rest.filter(arg => !arg.startsWith('-')).length === (rest.some(arg => arg.startsWith('--system=')) ? 0 : 1)
+      ),
   )
-const GO = options('-o|-C|-ldflags|-gcflags|-asmflags|-tags|-mod|-modfile|-p|-pkgdir|-buildmode|-compiler|-overlay|-toolexec|-exec')
+// Go's flag package takes -x and --x alike.
+const GO = options('--?(o|C|ldflags|gcflags|asmflags|tags|mod|modfile|p|pkgdir|buildmode|compiler|overlay|toolexec|exec)')
 // The go and toolchain modules take a bare or go-prefixed release: go@1.22.0, toolchain@go1.22.1.
 const GO_PINNED = /^[^@\s]+@v\d+\.\d+\.\d[\w.+-]*$|^(go|toolchain)@(go)?\d+\.\d+(\.\d+|rc\d+)$/
 // Set for one refusal() when the command sets GOFLAGS with -mod=mod: GOFLAGS=-mod=mod go install ./...
 let isGoModFromEnv = false
 // -mod=mod lets the build add and move modules go.mod does not pin.
 const isModMod = ({ values, flags }: ReturnType<typeof parse>) =>
-  isGoModFromEnv || flags.some(flag => /^--?mod=mod$/.test(flag)) || values.some(([option, mode]) => option === '-mod' && mode === 'mod')
+  isGoModFromEnv || flags.some(flag => /^--?mod=mod$/.test(flag)) || values.some(([option, mode]) => /^--?mod$/.test(option) && mode === 'mod')
 // go get x@none removes a module.
 // go get -u moves every dependency to its newest version, whatever it names.
 const goInstall = named(
@@ -598,14 +604,14 @@ const composerCreate = named(
   },
 )
 // composer config lock false: later installs resolve the ranges afresh and write no composer.lock.
-// composer config repositories.x (or repo.x) with a value adds a repository every later require reads.
+// composer config repositories.x (or repo.x, or repositories with a --json list) with a value adds a repository every later require reads.
 const composerConfig = named(
   COMPOSER,
   /^con(f(ig?)?)?$/,
   // secure-http off or disable-tls on fetches packages over plain HTTP.
   ({ words: [key = '', value] }) =>
     value !== undefined &&
-    (((key === 'lock' || key === 'secure-http') && !/^(true|1)$/i.test(value)) || (key === 'disable-tls' && !/^(false|0)$/i.test(value)) || /^repos?(itories)?\./i.test(key)),
+    (((key === 'lock' || key === 'secure-http') && !/^(true|1)$/i.test(value)) || (key === 'disable-tls' && !/^(false|0)$/i.test(value)) || /^repos?(itories)?(\.|$)/i.test(key)),
 )
 // composer self-update (selfupdate, or any start of it from sel) moves composer itself to the newest: only x.y.z is pinned.
 const composerSelfUpdate = named(COMPOSER, /^sel(f(-(u(p(d(a(te?)?)?)?)?)?|u(p(d(a(te?)?)?)?)?)?)?$/, ({ words }) => !words.some(word => /^v?\d+\.\d+\.\d+$/.test(word)))
@@ -850,6 +856,19 @@ const dotnet: Check = args =>
     const { words, at, values } = parse(rest, DOTNET)
     const isInstall =
       verb === 'add' ? words.slice(0, 2).includes('package') : verb === 'package' ? words[0] === 'add' : verb === 'tool' && /^(install|update)$/.test(words[0] ?? '')
+
+    // Any verb that takes --source or --add-source (test, run, tool restore, add package -s) reads a feed other than nuget.org's.
+    // -s is --source only where restore runs: dotnet test -s names a .runsettings file.
+    if (
+      values.some(
+        ([option, source]) =>
+          (/^--(add-)?source$/.test(option) || (option === '-s' && /^(restore|add|package|tool)$/.test(verb))) &&
+          !LOCAL.test(source) &&
+          !/^https:\/\/api\.nuget\.org\/v3\/index\.json$/i.test(source),
+      )
+    ) {
+      return true
+    }
 
     if (verb === 'tool' && words[0] === 'exec') {
       return dnx(rest.slice((at[0] ?? rest.length) + 1))
@@ -1106,8 +1125,14 @@ const PERSISTED_INDEX_ENV = new RegExp(
   String.raw`(?<![\w-])(setx(\.exe)?(\s+/\w+)*\s+|SetEnvironmentVariable\s*\(\s*)["']?(${INDEX_ENV_NAME}|goproxy|goflags)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`,
   'i',
 )
+// The same names written to the registry's Environment key (reg add HKCU\Environment /v x, Set-ItemProperty HKCU:\Environment -Name x)
+// are kept as setx keeps them. Each command is read on its own, so a long line stays linear.
+const REGISTRY_WRITE = /(?<![\w-])(reg(\.exe)?\s+add|set-itemproperty|new-itemproperty|sp)\s/i
+const REGISTRY_ENV_NAME = new RegExp(String.raw`(?<![\w-])["']?(${INDEX_ENV_NAME}|goproxy|goflags)["']?(?=[\s"']|$)`, 'i')
+const isRegistryIndexEnv = (text: string) =>
+  text.split(/[\n;&|]/).some(part => REGISTRY_WRITE.test(part) && /\\environment\b/i.test(part) && REGISTRY_ENV_NAME.test(part))
 // GOFLAGS holding -mod=mod, read by go install and go run.
-const GO_MOD_ENV = /(?<![\w-])goflags\}?["']?(\s*[=,]\s*|\s+)["']?(-[\w=.,-]*\s+){0,8}-mod=mod\b/i
+const GO_MOD_ENV = /(?<![\w-])goflags\}?["']?(\s*[=,]\s*|\s+)["']?(-[\w=.,-]*\s+){0,8}--?mod=mod\b/i
 const JS_INDEX_ENV =
   /(?<![\w-])(p?npm_config_(registry|@[^=\s]*:registry)|yarn_npm_registry_server|yarn_registry|yarn_checksum_behavior|bun_config_registry|corepack_npm_registry|corepack_integrity_keys)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])/i
 // cargo reads CARGO_ALIAS_X as an alias for the verb x.
@@ -1256,7 +1281,7 @@ const FETCHER = /^(.*[\\/])?(curl|curlie|wget2?|aria2c|bitsadmin|start-bitstrans
 // httpie and xh are fetchers too; http and https only as a word on their own, never the start of a URL.
 // .NET's WebClient, HttpClient and WebRequest fetch as irm does.
 // A git clone fetches a folder whose scripts can be run next: git clone x && sh x/install.sh.
-const FETCH = String.raw`((curl|curlie|wget2?|aria2c|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|https?(?=\s)|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create)(?![\w-])`
+const FETCH = String.raw`((curl|curlie|wget2?|aria2c|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|https?(?=\s)|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view|repo\s+clone)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create)(?![\w-])`
 const FETCHES = new RegExp(String.raw`(?<![\w-])${FETCH}`, 'i')
 // wsl runs its arguments, or what it reads, in Linux's shell; tclsh reads a script from the pipe.
 const SHELL = String.raw`(ba|z|da|k|mk|a|c|tc|fi|ya)?sh|cmd|pwsh|powershell|iex|invoke-expression|wsl|tclsh`
@@ -1361,9 +1386,11 @@ const runsSavedDownload = (text: string) => {
   const globs = new Map<string, RegExp>()
   // Folders a git clone made, and whether a cd went into one.
   const cloned = new Set<string>()
+  // The same folders as /x/, matched against a path once per word: a long chain of clones stays fast.
+  const clonedPaths = new Set<string>()
   let isInClone = false
   let isFetchChain = false
-  const folder = (word: string) => word.replace(/^\.[\\/]/, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
+  const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
   for (let i = 0; i < parts.length; i += 2) {
     const stage = parts[i] ?? ''
@@ -1375,8 +1402,9 @@ const runsSavedDownload = (text: string) => {
     const isSaved = (word: string) =>
       saved.has(baseName(word)) || ((/[\\/]/.test(word) || CODE_FILE.test(word)) && [...globs.values()].some(glob => glob.test(baseName(word))))
     // A path in a cloned folder (x/install.sh, /tmp/x/install.sh), or after a cd into one, a relative path or code file (./configure).
+    // The folder may sit anywhere in the path: git -C /tmp clone x && sh /tmp/x/install.sh, or sh $PWD/x/install.sh.
     const isCloned = (word: string) =>
-      [...cloned].some(dir => folder(word).startsWith(`${dir}/`) || folder(word).startsWith(`${dir}\\`)) ||
+      (path => [...clonedPaths].some(dir => path.includes(dir)))(`/${folder(word)}`) ||
       (isInClone && !/^([\\/~-]|[a-z]:)/i.test(word) && (/[\\/]/.test(word) || CODE_FILE.test(word)))
 
     if (saved.size > 0 || globs.size > 0 || cloned.size > 0) {
@@ -1419,12 +1447,16 @@ const runsSavedDownload = (text: string) => {
         }
       }
 
-      // git clone url [folder]: each word after clone may name the folder (a value a flag takes too, which only denies more).
+      // git clone url [folder], gh repo clone owner/x [folder]: each word after clone may name the folder (a value a flag takes too,
+      // which only denies more).
       const clone = after.indexOf('clone')
 
-      if (GIT.test(program) && clone >= 0) {
+      if ((GIT.test(program) || (GH.test(program) && after[0] === 'repo')) && clone >= 0) {
         for (const word of after.slice(clone + 1).filter(word => !word.startsWith('-'))) {
-          cloned.add(baseName(folder(word))).add(folder(word))
+          for (const dir of [baseName(folder(word)), folder(word)].filter(dir => dir !== '')) {
+            cloned.add(dir)
+            clonedPaths.add(`/${dir}/`)
+          }
         }
       }
 
@@ -1591,10 +1623,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['remote-installer', `msiexec or mshta would run a package or page fetched from a URL. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  // A git clone is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
+  // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     (invocations(command, FETCHER).length > 0 && [command, joined(command)].some(runsDownload)) ||
-    (invocations(command, GIT).some(args => args.includes('clone')) && [command, joined(command)].some(runsSavedDownload))
+    ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.includes('clone')) && [command, joined(command)].some(runsSavedDownload))
   ) {
     return ['download-to-shell', `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
@@ -1615,8 +1647,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['cargo-alias-env', `CARGO_ALIAS_* set beside a cargo call can turn any cargo verb into cargo install. Run the cargo command itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (texts.some(text => PERSISTED_INDEX_ENV.test(text))) {
-    return ['persistent-index-env', `setx or SetEnvironmentVariable would keep a registry, index or checksum setting for every later command, so code no lockfile or hash pins can come in. Give the user the exact command to run themselves with the \`!\` prefix.`]
+  if (texts.some(text => PERSISTED_INDEX_ENV.test(text) || isRegistryIndexEnv(text))) {
+    return ['persistent-index-env', `setx, SetEnvironmentVariable or a write to the registry's Environment key would keep a registry, index or checksum setting for every later command, so code no lockfile or hash pins can come in. Give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   const wasIndexFromEnv = isIndexFromEnv
@@ -1670,6 +1702,17 @@ const BUNFIG = /(^|[\\/])\.?bunfig\.toml(::?[^\\/:]*)?$/i
 const CARGO_CONFIG = /(^|[\\/])\.cargo[\\/]config(\.toml)?(::?[^\\/:]*)?$/i
 const CONDARC = /(^|[\\/])\.?condarc(::?[^\\/:]*)?$/i
 const GEMRC = /(^|[\\/])\.?gemrc(::?[^\\/:]*)?$/i
+// pyproject.toml only for its index and source keys: uv's [[tool.uv.index]] and index-url, poetry's and pdm's sources.
+const PYPROJECT = /(^|[\\/])pyproject\.toml(::?[^\\/:]*)?$/i
+const TOML_CONF = [UV_TOML, BUNFIG, CARGO_CONFIG, PYPROJECT]
+// A # outside quotes starts a comment, in TOML anywhere and in YAML after a space. Read before escapes are decoded: \u0022 in a
+// string is no quote. A quote that does not close leaves the rest of the line in, which only denies more.
+const uncommented = (file: string, text: string) =>
+  TOML_CONF.some(toml => toml.test(file))
+    ? text.replace(/^((?:[^#"'\n]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')*)#[^\n]*/gm, '$1')
+    : [CONDARC, GEMRC].some(yaml => yaml.test(file))
+      ? text.replace(/^((?:[^#"'\n]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|(?<=\S)#)*?)(?<!\S)#[^\n]*/gm, '$1')
+      : text
 const YAML_CONF = [PNPM_CONF, YARNRC_YML, CONDARC, GEMRC]
 // npm's and yarn's own registries, ending where the host does: registry.npmjs.org.evil.example and registry.npmjs.org@evil.example
 // are other hosts.
@@ -1698,7 +1741,7 @@ const folded = (text: string) => text.replace(/"(?:[^"\\]|\\[\s\S])*"/g, quoted 
 const configWrite = (file: string, text: string) => {
   const isYaml = YAML_CONF.some(yaml => yaml.test(file))
 
-  return (isYaml && /^[ \t]*\?([ \t]|$)/m.test(text)) || configKeys(file, normalized(isYaml ? folded(text) : text))
+  return (isYaml && /^[ \t]*\?([ \t]|$)/m.test(text)) || configKeys(file, normalized(uncommented(file, isYaml ? folded(text) : text)))
 }
 // The items of a YAML list under a key: key: [a, b], or key: then - a lines. A [ that does not close on its line is read as an item
 // of its own, so the list is denied rather than read.
@@ -1707,7 +1750,8 @@ const yamlList = (text: string, key: string) =>
     [
       ...inline.replace(/#.*/, '').split(','),
       ...(/\[/.test(inline) && !/\]/.test(inline) ? [MARK] : []),
-      ...block.split('\n').map(line => /^[ \t]*-(.*)$/.exec(line.replace(/#.*/, ''))?.[1] ?? ''),
+      // A bare - takes its item from the next line: read as an item of its own, so the list is denied.
+      ...block.split('\n').map(line => /^[ \t]*-(.*)$/.exec(line.replace(/#.*/, ''))?.[1]?.replace(/^[ \t]*$/, MARK) ?? ''),
     ]
       .map(item => item.replace(/^[\s[]+|[\s\]]+$/g, '').replace(/^["']|["']$/g, ''))
       .filter(item => item !== ''),
@@ -1747,15 +1791,18 @@ const configKeys = (file: string, text: string) =>
   // uv.toml: an index other than PyPI's (an [[index]] url too), a Python download mirror, or a host it takes over plain HTTP.
   (UV_TOML.test(file) &&
     /(^|[{,.])[ \t]*["']?((index-url|extra-index-url|find-links|default-index|url|python-install-mirror|pypy-install-mirror|python-downloads-json-url)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*((#.*)?\r?$|[,}]))|allow-insecure-host["']?[ \t]*=)/im.test(text)) ||
-  // bunfig.toml: a registry or scope URL other than npm's own, or a registry from a variable.
+  // bunfig.toml: a registry or scope URL other than npm's own, or a registry from a variable; preload runs a script first.
   (BUNFIG.test(file) &&
-    (new RegExp(String.raw`:\/\/(?!${JS_HOST})`, 'i').test(text) ||
+    (/(^|[{,.])[ \t]*["']?preload["']?[ \t]*=/im.test(text) ||
+      new RegExp(String.raw`:\/\/(?!${JS_HOST})`, 'i').test(text) ||
       new RegExp(String.raw`(^|[{,.])[ \t]*["']?(registry|url)["']?[ \t]*=(?![ \t]*["']?https:\/\/${JS_HOST})`, 'im').test(text))) ||
   // .cargo/config: a source replaced, or a registry, index or git source defined, serves whatever it likes (cargo vendor's
-  // vendored-sources and crates.io's own index pass); an alias can turn any verb into cargo install.
+  // vendored-sources and crates.io's own index pass); an alias can turn any verb into cargo install, even after flags
+  // ("-q install x"); rustc-wrapper, rustc-workspace-wrapper, a target's runner and linker run a program of the config's choosing.
   (CARGO_CONFIG.test(file) &&
-    (/(^|[{,.])[ \t]*["']?(registry|index|git|replace-with)["']?[ \t]*=(?![ \t]*["']?(vendored-sources|sparse\+https:\/\/index\.crates\.io\/?)["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
-      /=[ \t]*\[?[ \t]*["'](b?install|quickinstall)\b/i.test(text))) ||
+    (/(^|[{,.])[ \t]*["']?(rustc-wrapper|rustc-workspace-wrapper|runner|linker)["']?[ \t]*=/im.test(text) ||
+      /(^|[{,.])[ \t]*["']?(registry|index|git|replace-with)["']?[ \t]*=(?![ \t]*["']?(vendored-sources|sparse\+https:\/\/index\.crates\.io\/?)["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
+      /["']([^"'\n]*\s)?(b?install|quickinstall)(?=["'\s])/i.test(text))) ||
   // .condarc: a channel off the well-known list, or the alias or defaults every named channel resolves through; ssl_verify off.
   (CONDARC.test(file) &&
     (/(^|[{,])[ \t]*["']?(channel_alias|default_channels|custom_channels|custom_multichannels|channel_settings)["']?[ \t]*:|(^|[{,])[ \t]*["']?ssl_verify["']?[ \t]*:[ \t]*["']?(false|no|off|0)\b/im.test(text) ||
@@ -1763,7 +1810,14 @@ const configKeys = (file: string, text: string) =>
   // .gemrc: a source other than rubygems.org, one named in a command's default arguments (gem: --source x), or no TLS check.
   (GEMRC.test(file) &&
     (yamlList(text, 'sources').some(source => !/^https:\/\/rubygems\.org\/?$/i.test(source)) ||
-      /(^|\s)(--source|-s|--clear-sources)(?![\w-])|ssl_verify_mode["']?[ \t]*:[ \t]*["']?0\b/i.test(text)))
+      // ssl_verify_mode other than 1 (VERIFY_PEER): 0x0, 0o0 and 0b0 are 0 too.
+      /(^|[\s"'])(--source|-s|--clear-sources)(?![\w-])|ssl_verify_mode["']?[ \t]*:(?![ \t]*["']?1["']?[ \t]*\r?$)/im.test(text))) ||
+  // pyproject.toml: uv's index-url, extra-index-url and find-links, and a url other than PyPI's beside an index or source table
+  // (uv's, poetry's or pdm's). [tool.coverage.run] source = [...] beside no url passes.
+  (PYPROJECT.test(file) &&
+    (/(^|[{,.])[ \t]*["']?(index-url|extra-index-url|find-links|default-index)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text) ||
+      (/(^|[\s.[{,"'])(index|source)["']?[ \t]*[\]=]/m.test(text) &&
+        /(^|[{,.])[ \t]*["']?url["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text))))
 
 // The same in a command: a config file named beside a key it would set (echo force=true >> .npmrc), or edited in place, copied or
 // moved onto, where the text cannot be read (sed -i, cp x .npmrc).
@@ -1798,7 +1852,12 @@ const LOCK_CONFIG_KEY = new RegExp(
   String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
   'i',
 )
+// pyproject.toml beside an index or source key: echo '[[tool.uv.index]]' >> pyproject.toml.
+const PYPROJECT_NAME = /(?<![\w.-])pyproject\.toml[. ]*(?![\w.-])/i
+const PYPROJECT_KEY =
+  /(?<![\w-])(index-url|extra-index-url|find-links|default-index)["']?\s*=(?!\s*["']?https:\/\/pypi\.org\/simple\b)|\[\[?\s*tool\.(uv\.index|poetry\.source|pdm\.source)\b|(?<![\w-])index["']?\s*=\s*\[/i
 const shellConfigWrite = (command: string, unquoted: string) =>
+  [command, unquoted].some(text => PYPROJECT_NAME.test(text) && PYPROJECT_KEY.test(text)) ||
   [command, unquoted].some(text => LOCK_CONFIG.test(text) && LOCK_CONFIG_KEY.test(text)) ||
   ([command, unquoted].some(text => CONFIG_NAME.test(text)) &&
   ([command, unquoted].some(text => CONFIG_KEY.test(text) || REDIRECTED.test(text) || WRITE_CALL.test(text)) ||
@@ -1822,7 +1881,7 @@ export const register: Register = on => {
       .replace(/(^|[\\/])pip~\d+\.con$/i, '$1pip.conf')
       .replace(/(^|[\\/])pnpm-w~\d+\.yam$/i, '$1pnpm-workspace.yaml')
       .replace(/(^|[\\/])yarnrc~\d+(\.yml)?$/i, '$1.yarnrc$2')
-    const isWatched = [NPMRC, PIP_CONF, PNPM_CONF, YARNRC, YARNRC_YML, UV_TOML, BUNFIG, CARGO_CONFIG, CONDARC, GEMRC].some(watched => watched.test(name))
+    const isWatched = [NPMRC, PIP_CONF, PNPM_CONF, YARNRC, YARNRC_YML, UV_TOML, BUNFIG, CARGO_CONFIG, CONDARC, GEMRC, PYPROJECT].some(watched => watched.test(name))
     // An Edit may change only a value (true to false): the file is read and the edit applied. One that cannot be read is denied, as
     // its fragment alone cannot be judged (Edit needs the file to exist, so a missing one fails anyway).
     const whole = isEdit && isWatched ? await $.fs.read(file).then(String, () => undefined) : ''
