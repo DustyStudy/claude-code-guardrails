@@ -760,6 +760,18 @@ const policyFindings = (text: string): string[] => {
 // name of a data aws_kms_alias): a policy that denies its use names it in a condition's values.
 const S3_WORDS = /^"(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets|acl|false|public-read|public-read-write|authenticated-read|[\w-]*(?:kms[\w-]*|key_id|key_arn|encryption_key)|name)"$/
 const KEY_SETTING = /(?:kms[\w-]*|key_id|key_arn|encryption_key|(?<![\w-])name)"?\s*[=:]\s*$/
+// A public access block with a setting left out: Terraform sets it false. shortcut: HCL only; a .tf.json block is not read for this.
+const PAB_HEAD = /\bresource\s+"aws_s3_(?:bucket|account)_public_access_block"\s+"[^"\n]*"\s*\{/g
+const unsetBlocks = (text: string) => {
+  const closed = blocksIn(text)
+
+  return [...text.matchAll(PAB_HEAD)].some(({ index = 0, 0: head }) => {
+    const block = closed.get(index + head.length - 1)
+    const body = block === undefined ? '' : text.slice(block.open, block.close + 1)
+
+    return block !== undefined && ['block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets'].some(name => !new RegExp(String.raw`\b${name}\s*=`).test(body))
+  })
+}
 const storageFindings = (text: string): string[] => {
   const keys = eachString(text, quoted => (S3_WORDS.test(quoted) ? quoted : /[":]alias\/aws\/(?:s3|ebs)"$/.test(quoted) ? '"alias/aws/s3"' : '""'))
   // Each alias read with the 100 characters before it, so the scan stays linear.
@@ -770,6 +782,7 @@ const storageFindings = (text: string): string[] => {
     ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*(?:"?false\b|!|true\s*&&)/.test(keys)
       ? ['turns off an S3 public access block setting; keep all four true']
       : []),
+    ...(unsetBlocks(text) ? ['leaves an S3 public access block setting unset, which is false; set all four true'] : []),
     ...(/\bacl"?\s*[=:]\s*"(?:public-read(?:-write)?|authenticated-read)"/.test(keys) ? ['gives an S3 bucket a public canned ACL; keep it private'] : []),
     ...(/\buri"?\s*[=:]\s*"https?:\/\/acs\.amazonaws\.com\/groups\/global\/(?:AllUsers|AuthenticatedUsers)"/.test(text)
       ? ['grants S3 access to AllUsers or AuthenticatedUsers; keep it private']
@@ -1000,8 +1013,39 @@ const worldNamed = (source: string) => {
       )
 }
 
+// A name given a plain value in the same file (a local, a variable's default: ssh = 22, part = "aws", on = false) is that value where
+// local.name, var.name or ${local.name} stands, so a rule reads arn:${local.part}:, from_port = var.p and region = var.region.
+// A name given two different values is left alone. shortcut: one set in another file is not followed, as for the world above.
+const SCALAR = String.raw`("[^"\\$\n]{0,128}"|-?\d{1,10}|true|false)(?=[ \t]*(?:[,}\]\r\n]|$))`
+const NAMED_SCALAR = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?[ \t]*[=:][ \t]*${SCALAR}`, 'g')
+const DEFAULT_SCALAR = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault[ \t]*=[ \t]*${SCALAR}`, 'g')
+const valuesOf = (matches: Iterable<RegExpMatchArray>) => {
+  const values = new Map<string, string | undefined>()
+
+  for (const [, name = '', value = ''] of matches) {
+    values.set(name, values.has(name) && values.get(name) !== value ? undefined : value)
+  }
+
+  return values
+}
+const scalarNamed = (source: string) => {
+  const live = uncomment(source, HCL_COMMENT)
+  const values = { local: valuesOf(localsText(live).matchAll(NAMED_SCALAR)), var: valuesOf(live.matchAll(DEFAULT_SCALAR)) }
+  const valueOf = (kind: string, name: string) => (kind === 'local' ? values.local : values.var).get(name)
+
+  return values.local.size === 0 && values.var.size === 0
+    ? source
+    : source
+        .replace(/(?<!\$)\$\{\s*(local|var)\.([A-Za-z_][\w-]*)\s*\}/g, (ref, kind: string, name: string) => {
+          const value = valueOf(kind, name)
+
+          return value === undefined ? ref : value.replace(/^"|"$/g, '')
+        })
+        .replace(/(?<![\w.$-])(local|var)\.([A-Za-z_][\w-]*)(?![\w.[-])/g, (ref, kind: string, name: string) => valueOf(kind, name) ?? ref)
+}
+
 const findings = (written: string): string[] => {
-  const source = worldNamed(unescaped(written))
+  const source = scalarNamed(worldNamed(unescaped(written)))
   // A block comment, only when it starts its line and outside strings and heredocs: "bucket/*", "cron(0 */2 * * ? *)" and a
   // heredoc line starting /* are not one. $${ is HCL's escape for a literal ${, not an interpolation.
   const masked = source.includes('/*') ? eachString(blankHeredocs(source), quoted => ' '.repeat(quoted.length)) : source

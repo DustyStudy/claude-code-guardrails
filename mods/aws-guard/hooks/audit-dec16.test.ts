@@ -88,6 +88,48 @@ const CASES: readonly (readonly [string, boolean])[] = [
   // CLOUD-P1-05: aws2, the AWS CLI v2 preview's name.
   ['aws2 iam delete-role --role-name x', false],
   ['aws2 s3 ls', true],
+  // CLOUD-P2-01: a request signed by hand (curl --aws-sigv4, awscurl) reaches any API without the CLI.
+  [`curl --aws-sigv4 "aws:amz:us-east-1:iam" --user "$K:$S" -d "Action=DeleteRole&RoleName=x&Version=2010-05-08" https://iam.amazonaws.com/`, false],
+  [`curl --aws-sigv4 aws:amz:us-east-1:dynamodb -u "$K:$S" -H "X-Amz-Target: DynamoDB_20120810.DeleteTable" -d '{"TableName":"t"}' https://dynamodb.us-east-1.amazonaws.com/`, false],
+  ['awscurl --service iam -X POST -d "Action=DeleteRole&RoleName=x&Version=2010-05-08" https://iam.amazonaws.com/', false],
+  ['awscurl --service s3 -X DELETE https://b.s3.amazonaws.com/', false],
+  ['curl -sS --aws-sigv4 aws:amz:us-east-1:s3 -u "$K:$S" -XDELETE https://b.s3.amazonaws.com/k', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" -d @body.txt https://iam.amazonaws.com/', false],
+  ['curl --aws-sigv4 aws:amz:us-east-1:iam -u "$K:$S" -d "Action=ListRoles&Version=2010-05-08" -d "Action=DeleteRole" https://iam.amazonaws.com/', false],
+  [`curl --aws-sigv4 "aws:amz:us-east-1:iam" --user "$K:$S" -d "Action=ListRoles&Version=2010-05-08" https://iam.amazonaws.com/`, true],
+  ['awscurl --service execute-api https://abc.execute-api.us-east-1.amazonaws.com/prod/items', true],
+  [`curl --aws-sigv4 aws:amz:us-east-1:dynamodb -u "$K:$S" -H "X-Amz-Target: DynamoDB_20120810.Scan" -d '{"TableName":"t"}' https://dynamodb.us-east-1.amazonaws.com/`, true],
+  ['curl -X DELETE https://api.example.com/items/1', true],
+  ['curl -d "Action=DeleteRole" https://example.com/form', true],
+  // CLOUD-P2-02: a credential helper that runs the call after its own words.
+  ['aws-sso-util run-as --account-id 1 --role-name r -- aws iam delete-role --role-name x', false],
+  ['aws-sso exec -p prod -- aws iam delete-role --role-name x', false],
+  ['aws-sso-util run-as --account-id 1 --role-name r -- aws s3 ls', true],
+  // CLOUD-P2-03: the config file's cli_pager is a command line the CLI runs.
+  [`aws configure set cli_pager "sh -c 'aws iam delete-role --role-name x'"; aws sts get-caller-identity`, false],
+  ['aws configure set cli_pager ""', true],
+  // CLOUD-P2-04: more stores of data, and web firewalls and DDoS protection, removed.
+  ['aws eks delete-cluster --name c', false],
+  ['aws ecr delete-repository --repository-name r --force', false],
+  ['aws ecr batch-delete-image --repository-name r --image-ids imageTag=v1', false],
+  ['aws glacier delete-vault --account-id - --vault-name v', false],
+  ['aws lightsail delete-instance --instance-name i', false],
+  ['aws s3tables delete-table-bucket --table-bucket-arn a', false],
+  ['aws s3vectors delete-vector-bucket --vector-bucket-name b', false],
+  ['aws cognito-idp delete-user-pool --user-pool-id p', false],
+  ['aws ssm delete-parameter --name p', false],
+  ['aws ssm delete-parameters --names p q', false],
+  ['aws wafv2 delete-web-acl --name n --scope REGIONAL --id i --lock-token t', false],
+  ['aws network-firewall delete-firewall --firewall-name f', false],
+  ['aws shield delete-protection --protection-id p', false],
+  ['Remove-EKSCluster -Name c -Force', false],
+  ['Remove-SSMParameter -Name p -Force', false],
+  ['Remove-CGIPUserPool -UserPoolId p -Force', false],
+  ['aws eks describe-cluster --name c', true],
+  ['aws ecr describe-repositories', true],
+  ['aws ssm get-parameter --name p', true],
+  ['aws lightsail get-instances', true],
+  ['Get-EKSCluster -Name c', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

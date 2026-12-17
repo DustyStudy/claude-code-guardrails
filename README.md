@@ -777,14 +777,18 @@ when it would be worth lifting.
   IAM and EC2 denies are; a runbook that only weakens a setting (a public
   access block, versioning) with no Delete, Disable, Remove or like verb in its name
   runs, and so does an `executeScript` step whose names are built at run
-  time. A `cli_pager` set in the AWS config file is not read. On a server
+  time. A `cli_pager` set in the AWS config file is not read, nor is a curl
+  config file (`-K`, `.curlrc`) that adds `--aws-sigv4`. Turning off
+  deletion protection (`--no-deletion-protection`) runs: the delete it
+  allows is denied. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
   asks); `pulumi up --yes` and other IaC tools are not read. `terraform
   refresh`, the same as `apply -refresh-only -auto-approve`, runs: it
   changes only the state to match what exists. `state mv` and `import` run.
   `workspace delete "$WS"` is denied, as the workspace name could be
-  `-force`.
+  `-force`. A plan applied in a later command is not checked for review in
+  between: the guard reads one command at a time.
   An HCP Terraform server is known by `terraform`, `tfe`, `hcp` or `tofu` in
   its name.
 - **tf-lint.** A world CIDR named in another file (a `locals.tf`, a module's
@@ -793,7 +797,10 @@ when it would be worth lifting.
   (`resource "aws_kms_key" /* x */ "k"`) hides the block from the KMS rule.
   A CIDR built by a function or a non-literal interpolation
   (`format("0.0.0.0/%d", 0)`, `"0.0.0.0/${0}"`) is not read. A Terraform file
-  named by its Windows 8.3 short name (`MAIN~1.TF`) is not read.
+  named by its Windows 8.3 short name (`MAIN~1.TF`) is not read. An ARN built
+  by `format()` or `join()` is not read, nor is a value set in a `.tfvars`
+  file. A turned-off S3 versioning is not a finding (no rule reads
+  versioning).
 
 ### Limits noted in the Dec 11 audit
 

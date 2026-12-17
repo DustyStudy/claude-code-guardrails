@@ -11,7 +11,7 @@ const IMAGE = /(^|\/)aws-cli(:[\w.-]+)?(@sha256:\w+)?$/i
 // the package and environment runners, the credential helpers, ssh and the container tools.
 // shortcut: a list of names, so a runner not named here hides the call; add it when one is seen in use.
 const RUNNER =
-  /^(.*[\\/])?(i?py(thon[\d.]*)?w?|pypy[\d.]*|uvx?|poetry|pipx|pipenv|pdm|hatch|rye|conda|mamba|micromamba|pixi|npx|bunx|saml2aws|aws-okta|awsume|granted|assume|gimme-aws-creds|chamber|ssh|sshpass|docker|podman|nerdctl|kubectl)(\.exe|\.cmd)?$/i
+  /^(.*[\\/])?(i?py(thon[\d.]*)?w?|pypy[\d.]*|uvx?|poetry|pipx|pipenv|pdm|hatch|rye|conda|mamba|micromamba|pixi|npx|bunx|saml2aws|aws-okta|aws-sso-util|aws-sso|awsume|granted|assume|gimme-aws-creds|chamber|ssh|sshpass|docker|podman|nerdctl|kubectl)(\.exe|\.cmd)?$/i
 // Global options that take a value, which is not the service or the operation.
 const VALUE_OPTION =
   /^--(profile|region|output|endpoint-url|query|color|ca-bundle|cli-read-timeout|cli-connect-timeout|cli-binary-format)$/
@@ -166,13 +166,24 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   keyspaces: ['delete-(keyspace|table)'],
   'timestream-write': ['delete-(database|table)'],
   'timestream-influxdb': ['delete-db-(instance|cluster)'],
-  lightsail: ['delete-relational-database(-snapshot)?'],
   elasticache: ['delete-(replication-group|global-replication-group|cache-cluster|serverless-cache|snapshot|serverless-cache-snapshot)'],
   opensearch: ['delete-domain'],
   es: ['delete-elasticsearch-domain'],
   opensearchserverless: ['delete-collection'],
   route53: ['delete-hosted-zone'],
   route53domains: ['delete-domain', 'disable-domain-transfer-lock', 'transfer-domain-to-another-aws-account'],
+  // Dec 16 pass 2: more stores of data, and the web firewalls and DDoS protection, removed.
+  lightsail: ['delete-(relational-database(-snapshot)?|instance(-snapshot)?|disk(-snapshot)?|bucket)'],
+  eks: ['delete-cluster'],
+  ecr: ['delete-repository', 'batch-delete-image'],
+  glacier: ['delete-(vault|archive)'],
+  s3tables: ['delete-(table-bucket|table|namespace)'],
+  s3vectors: ['delete-(vector-bucket|index)'],
+  'cognito-idp': ['delete-user-pool'],
+  ssm: ['delete-parameters?'],
+  wafv2: ['delete-web-acl', 'disassociate-web-acl'],
+  'network-firewall': ['delete-firewall', 'disassociate-firewall-policy'],
+  shield: ['delete-(protection|subscription)'],
 }
 const DENIED = new Map(
   Object.entries(OPERATIONS).map(([service, operations]) => [service, new RegExp(`^(${operations.join('|')})$`)]),
@@ -364,7 +375,7 @@ const CMDLET_NAME = [
   // MemoryDB, Keyspaces, Timestream, Lightsail, ElastiCache and OpenSearch. shortcut: the noun prefixes are the modules' as known
   // (MDB, KS, TSW, TIDB, LS, EC, OS, ES, OSS); correct one if a module uses another.
   r`Remove-MDB(MultiRegion)?(Cluster|Snapshot)|Remove-KS(Keyspace|Table)|Remove-TSW(Database|Table)|Remove-TIDBDb(Instance|Cluster)`,
-  r`Remove-LSRelationalDatabase(Snapshot)?|Remove-EC(ReplicationGroup|GlobalReplicationGroup|CacheCluster|ServerlessCache|Snapshot|ServerlessCacheSnapshot)`,
+  r`Remove-LS(RelationalDatabase(Snapshot)?|Instance(Snapshot)?|Disk(Snapshot)?|Bucket)|Remove-EC(ReplicationGroup|GlobalReplicationGroup|CacheCluster|ServerlessCache|Snapshot|ServerlessCacheSnapshot)`,
   r`Remove-(OS|ES)Domain|Remove-OSSCollection`,
   r`(Remove|Move)-R53DDomain\w*|Disable-R53DDomainTransferLock`,
   // Cloud Control, Config's recorder, and the other detection services. shortcut: the noun prefixes are the modules' as known
@@ -372,6 +383,10 @@ const CMDLET_NAME = [
   r`(New|Update|Remove)-CCAResource|Write-CFGConfigurationRecorder`,
   r`(Disable|Unregister|Remove)-INS2\w+|(New|Update)-INS2Filter|(Disable|Unregister|Remove)-MAC2\w+|Update-MAC2MacieSession|(New|Update)-MAC2FindingsFilter`,
   r`(New|Update|Start)-IAMAAArchiveRule|Update-IAMAAFinding|(Remove|Disable|Unregister)-DTCT\w+`,
+  // Dec 16 pass 2. shortcut: the noun prefixes are the modules' as known (EKS, ECR, GLC, S3T, S3V, CGIP, SSM, WAF2, NWFW, SHLD).
+  r`Remove-EKSCluster|Remove-ECR(Repository|ImageBatch)|Remove-GLC(Vault|Archive)|Remove-S3T(TableBucket|Table|Namespace)`,
+  r`Remove-S3V(VectorBucket|Index)|Remove-CGIPUserPool|Remove-SSMParameter(Collection)?`,
+  r`Remove-WAF2WebACL(Association)?|Remove-NWFWFirewall|Unregister-NWFWFirewallPolicy|Remove-SHLD(Protection|Subscription)`,
 ].join('|')
 const named = (name: string) => new RegExp(r`^([\w.]+\\)?(${name})$`, 'i')
 const CMDLET = named(CMDLET_NAME)
@@ -949,7 +964,7 @@ const CODE_GLUE = /^[^\w-]|^\d|^\w+=$/
 const SCHEDULER = /^(.*[\\/])?(at|batch|schtasks|crontab)(\.exe)?$/i
 const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|AWS_PAGER|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
 const RUNNER_TEXT =
-  /\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
+  /cli_pager|\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
 // make or just reading its recipes from stdin (just --justfile - <<EOF), whose body the parser does not hand on.
 const MAKE = /^(.*[\\/])?(g?make|just)(\.exe)?$/i
 const readsStdin = (args: readonly string[]) =>
@@ -1245,6 +1260,38 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
   return /\.aws(?![\w-])/i.test(`${bare} ${command} ${cwd}`) || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
 }
 
+// A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI: denied unless it is plainly a read, a GET or
+// HEAD that sends nothing, or one whose every named operation (Action=ListRoles, X-Amz-Target: DynamoDB_20120810.Scan) is a read
+// and whose body is written out.
+// shortcut: a curl config file (-K, .curlrc) that adds --aws-sigv4 is not read; read it if that comes into use.
+const CURL = /^(.*[\\/])?curl(\.exe)?$/i
+const AWSCURL = /^(.*[\\/])?awscurl(\.exe)?$/i
+const READ_OPERATION = /^(Get|List|Describe|Head|Search|Query|Scan|Lookup|BatchGet|Select|Simulate|Estimate|Preview)([A-Z]|$)/
+const SENDS = /^(-[a-zA-Z]*[dFT]|--(data[\w-]*|json|form[\w-]*|upload-file))$|^--(data[\w-]*|json|form[\w-]*)=/
+const isSignedRead = (args: readonly string[]) => {
+  const at = args.findIndex(word => /^(-[a-zA-Z]*X|--request)$/.test(word))
+  const method = at >= 0 ? (args[at + 1] ?? '') : (args.find(word => /^-X\w+$|^--request=/.test(word))?.replace(/^-X|^--request=/, '') ?? 'GET')
+  const operations = args.flatMap(word =>
+    [...word.matchAll(/(?:^|[?&\s])Action=(\w+)|X-Amz-Target:\s*[\w.]*\.(\w+)/gi)].map(([, action, target]) => action ?? target ?? ''),
+  )
+  // A body from a file (-d @body.json) or the shell is not read; a user:secret pair from variables is no body.
+  const isUnwritten = args.some(word => word.startsWith('@') || word === DYNAMIC || (isShellFilled(word) && !/^[^=&\s]*:[^=&\s]*$/.test(word)))
+
+  return operations.length > 0
+    ? operations.every(operation => READ_OPERATION.test(operation)) && !isUnwritten && /^(GET|HEAD|POST)$/i.test(method)
+    : !args.some(word => SENDS.test(word)) && !args.includes(DYNAMIC) && /^(GET|HEAD)$/i.test(method)
+}
+const signedRequest = (command: string): string | undefined => {
+  const signed = [
+    ...invocations(command, AWSCURL).map(args => ['awscurl', ...args]),
+    ...invocations(command, CURL)
+      .filter(args => args.some(word => word.startsWith('--aws-sigv4')) || (args.includes(DYNAMIC) && /aws-sigv4/i.test(command)))
+      .map(args => ['curl', ...args]),
+  ]
+
+  return signed.find(([, ...args]) => !isSignedRead(args))?.join(' ')
+}
+
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 const ASK_USER = "needs the user's explicit confirmation. Give them the exact command to run themselves with the `!` prefix."
@@ -1266,6 +1313,7 @@ const refusal = (command: string, cwd: string): [rule: string, reason: string] |
     ['wildcard-lookup', () => wildcardLookup(command)],
     ['sdk-call', () => sdkCall(command)],
     ['cli-in-code', () => cliInCode(command)],
+    ['signed-request', () => signedRequest(command)],
   ]
 
   for (const [id, check] of checks) {

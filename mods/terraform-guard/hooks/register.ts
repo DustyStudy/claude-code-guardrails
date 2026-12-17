@@ -409,10 +409,12 @@ const isFilledIn = (word: string) => isUnread(word) || HIDDEN.test(word)
 // State changes no plan shows: state rm forgets resources (the next apply makes them again), state push overwrites the stored
 // state, workspace delete -force drops a workspace's state with its resources still running, and force-unlock breaks another
 // run's lock (its prompt can be answered from a pipe). A word the shell fills in where the verb or -force stands counts as one.
+// The subcommand a call runs: its first positional word, past terragrunt's run, run-all and --.
+const subcommand = (args: readonly string[]) => positional(args.filter(word => word !== '--')).find(word => !/^(run|run-all)$/.test(word)) ?? ''
 const stateSurgery = (args: readonly string[]): string | undefined => {
   // terragrunt run -- state rm x and run-all state rm x run terraform's own state rm.
   // A -- is no flag that takes the next word as its value.
-  const first = positional(args.filter(word => word !== '--')).find(word => !/^(run|run-all)$/.test(word)) ?? ''
+  const first = subcommand(args)
   const rest = args.slice(args.indexOf(first) + 1)
   const second = rest.find(word => !word.startsWith('-') || isFilledIn(word)) ?? ''
   const isForced = args.some(word => (/^--?force(=.*)?$/.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))
@@ -424,6 +426,11 @@ const stateSurgery = (args: readonly string[]): string | undefined => {
   // state mv -state-out moves a resource out of the state, as state rm does.
   if (first === 'state' && second === 'mv' && args.some(word => /^--?state-out(=|$)/.test(word))) {
     return 'state mv -state-out'
+  }
+
+  // replace-provider -auto-approve points the state's resources at another provider source, unasked.
+  if (first === 'state' && second === 'replace-provider' && args.some(word => (/^--?auto-approve(=.*)?$/i.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))) {
+    return 'state replace-provider -auto-approve'
   }
 
   if (first === 'workspace' && (second === 'delete' || isFilledIn(second)) && isForced) {
@@ -572,6 +579,11 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
     if (verb === 'apply' && positional(rest).length === 0) {
       return ['apply-without-plan', `apply needs a saved plan file. ${HOW}`]
     }
+
+    // A plan made in the same command (terraform plan -destroy -out=p && terraform apply p) is applied before anyone reads it.
+    if (verb === 'apply' && calls(command).some(other => subcommand(other) === 'plan')) {
+      return ['plan-and-apply', `the plan is applied in the same command that makes it, so no one reviews it. Run the plan, show it to the user, then apply it in a later command.`]
+    }
   }
 
   return undefined
@@ -654,8 +666,13 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited): [rule: stri
 
   walk(input, '', 0)
 
-  return isTerraform && values.some(([key, value]) => /^auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value))))
-    ? ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
+  if (isTerraform && values.some(([key, value]) => /^auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value))))) {
+    return ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
+  }
+
+  // A run's apply confirmed by a tool (the Terraform MCP server's action_run with action apply) is the user's yes, given unasked.
+  return isTerraform && values.some(([key, value]) => /^action$/i.test(key) && /^\s*(apply|confirm)\s*$/i.test(String(value)))
+    ? ['mcp-apply-run', `confirming a run's apply is the user's call. Show them the plan and let them apply it. ${HOW}`]
     : undefined
 }
 

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- aws-guard 0.13.0: denies a request signed by hand (`curl --aws-sigv4`,
+  `awscurl`) unless it is plainly a read; reads the call after
+  `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line
+  set in the same command; and denies deleting EKS clusters, ECR
+  repositories and images, Glacier vaults, Lightsail instances, disks and
+  buckets, S3 Tables and S3 Vectors buckets, Cognito user pools and SSM
+  parameters, and removing a WAF web ACL, a Network Firewall or Shield
+  protection.
+- terraform-guard 0.11.0: denies an apply in the same command as the plan it
+  applies (`terraform plan -out=p && terraform apply p`), `state
+  replace-provider -auto-approve`, and an MCP tool confirming a run's apply
+  (`action_run` with `action: apply`).
+- tf-lint 0.15.0: reads a port, partition, region or setting named by a local
+  or a variable's default in the same file (`from_port = local.ssh`,
+  `arn:${local.part}:`, `region = var.region`), and finds a public access
+  block with a setting left out.
 - aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
   create/update/delete-resource`, which reach every guarded resource type),
   turning off Inspector, Macie, Access Analyzer and Detective or archiving
