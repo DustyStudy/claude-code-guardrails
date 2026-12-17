@@ -2,18 +2,18 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.18.0, commit-secret-guard 0.7.0, config-guard 0.7.0,
+- shared parser (aws-guard 0.18.0, commit-secret-guard 0.8.0, config-guard 0.7.0,
   destructive-guard 0.6.0, egress-guard 0.7.0, done-check 0.5.0, secret-read-guard
-  0.15.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a
+  0.16.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a
   cmd `for` loop's body is read once per item of a plain list, and its variable
   pasted into the program word is read as filled in (`cmd /c "for %i in (x) do
   %iy ..."`, `%~i`, `%%i`, any character as the variable, `for /f`, carets and
   `,;=` as separators); `Start-Process` reads its program and (`-FilePath:x` too)
   `-ArgumentList` items, by name or by place, as one command line
   (`Start-Process pwsh -ArgumentList '-c','...'`).
-- shared parser (aws-guard 0.17.0, commit-secret-guard 0.6.0, config-guard 0.6.0,
+- shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
-  0.14.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
+  0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
   `builtin` before a wrapper (`builtin exec aws ...`, `builtin command ...`) and
   .NET's `[Diagnostics.Process]::Start('prog', 'args')` and a `ProcessStartInfo`
   (made from both, or given `FileName` and `Arguments` in either order; one
@@ -24,6 +24,25 @@
   New export `launchCommandOf` gives the command a `preview_start` with a `name`
   runs (its `.claude/launch.json` configuration; one that cannot be read denies),
   and `inUnknownFolder` is also true for a `cwd` that is no string.
+- secret-read-guard 0.14.0, commit-secret-guard 0.6.0: Dec 16 review, pass 4.
+  A `run_in_terminal` call is read in its `cwd` (`type credentials` with
+  `cwd: ~/.aws` is denied, `git commit` reads the repo `cwd` names), and a
+  reused tab (`tab_id`) as a folder the shell fills in, so a relative path to a
+  credential file or a commit there is denied. A file read or recursive search
+  through a reused tab is also read as in the home folder, `~/.ssh`, `~/.kube`
+  and the AWS token caches (an earlier call may have moved the tab there), so
+  `type README.md` with a `tab_id` is denied: pass `cwd` instead.
+- prompt-secret-guard 0.3.0, commit-secret-guard 0.6.0, secret-allow-guard
+  0.11.0: Dec 16 review, pass 5. Shared `secrets.ts` knows OpenRouter, AWS
+  Bedrock, Terraform Cloud, Pulumi, Stripe webhook, Atlassian, xAI,
+  Perplexity, Replicate, Twilio, Telegram bot, New Relic and Sentry tokens,
+  Azure SAS URLs and a base64 PEM key (kubeconfig `client-key-data`), and an
+  AWS secret key labelled with spaces (`Secret access key:`, `aws configure`'s
+  `[None]:`) or in backticks. commit-secret-guard denies a `-F` message or
+  patch file whose path the shell fills in (`-F "$TMPDIR/msg.txt"`).
+  secret-read-guard 0.14.0 also guards sops' age keys, podman's and helm's
+  registry logins, `client_secret*.json`, `*.p8` keys, Copilot, Gemini and
+  Firebase CLI tokens, and NuGet, pip, Composer, fly and Stripe CLI configs.
 - egress-guard 0.5.0: reads the terminal tool in the folder its `cwd`
   names, and once tainted denies a push from a reused terminal tab whose
   folder is not known; also denies `git send-pack`, `http-push`, `lfs push`

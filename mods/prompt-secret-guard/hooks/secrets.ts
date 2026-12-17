@@ -13,7 +13,7 @@
 // assignment, so no piece ends in KEY before a comma.
 const SAMPLE_BODIES = [`wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLE${'KEY'}`, `je7MtGbClwBF/2Zp9Utk/${'h3yCo8nvb'}EXAMPLE${'KEY'}`].join('|')
 // A quote, plain or escaped for JSON, a shell or PowerShell: " \" \\\" `"
-const QUOTE = String.raw`(?:[\\\x60]{0,8}["'])?`
+const QUOTE = String.raw`(?:[\\\x60]{0,8}["']|\x60)?`
 
 // name, pattern, and whether the EXAMPLE rule applies
 const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
@@ -24,7 +24,7 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   [
     'an AWS secret access key',
     new RegExp(
-      String.raw`secret[_.-]?(?:access[_.-]?)?key${QUOTE}\]?(?:\s*[=:>,]+|\s)\s*(?:[|>][-+\d]*\s*|<<[-~]?${QUOTE}\w+${QUOTE}\s*)?${QUOTE}(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9/+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])`,
+      String.raw`secret[_. -]?(?:access[_. -]?)?key${QUOTE}\]?(?:\s*\[[^\]\n]{0,12}\])?(?:\s*[=:>,]+|\s)\s*(?:[|>][-+\d]*\s*|<<[-~]?${QUOTE}\w+${QUOTE}\s*)?${QUOTE}(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9/+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])`,
       'gi',
     ),
     false,
@@ -40,7 +40,7 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Slack token', /\bxox[bps]-\d[A-Za-z0-9-]{9,}|\bxox[ar]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bxoxe-\d-[A-Za-z0-9-]{10,}/g, true],
   ['a Slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g, true],
   // sk-ant-..., sk-proj-..., and the older bare sk- with one long run (a CSS class sk-fade-in-... has none).
-  ['an Anthropic or OpenAI key', /\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}/g, true],
+  ['an Anthropic or OpenAI key', /\bsk-(?:ant|proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}/g, true],
   ['a Stripe live key', /\b[sr]k_live_[A-Za-z0-9]{20,}/g, true],
   ['a Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, true],
   ['an Azure storage account key', /AccountKey=[A-Za-z0-9+/]{86}==/g, true],
@@ -60,6 +60,23 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Postman key', /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}\b/g, true],
   ['a Linear key', /\blin_api_[A-Za-z0-9]{40}\b/g, true],
   ['a Groq key', /\bgsk_[A-Za-z0-9]{52}\b/g, true],
+  // Dec 16 review, pass 5.
+  ['an AWS Bedrock API key', /\bABSKQmVkcm9ja0FQSUtleS[A-Za-z0-9+/=]{20,}/g, true],
+  ['a Terraform Cloud token', /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}/g, true],
+  ['a Pulumi token', /\bpul-[a-f0-9]{40}\b/g, true],
+  ['a Stripe webhook secret', /\bwhsec_[A-Za-z0-9+/=]{24,}/g, true],
+  ['an Atlassian token', /\bATATT3[A-Za-z0-9_=-]{50,}/g, true],
+  ['an xAI key', /\bxai-[A-Za-z0-9]{70,}/g, true],
+  ['a Perplexity key', /\bpplx-[A-Za-z0-9]{40,}/g, true],
+  ['a Replicate token', /\br8_[A-Za-z0-9]{37}(?![A-Za-z0-9])/g, true],
+  ['a Twilio key', /\bSK[0-9a-f]{32}\b/g, true],
+  ['a Telegram bot token', /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, true],
+  ['a New Relic key', /\bNRAK-[A-Z0-9]{27}\b/g, true],
+  ['a Sentry token', /\bsntry[su]_[A-Za-z0-9+/=_-]{60,}/g, true],
+  // Its parameters come in any order: sv= before or after sig=. Both are in the match, as a token is checked again on its own.
+  ['an Azure SAS token', /[?&]sv=\d{4}-\d\d-\d\d&[^\s"'<>]{0,300}?\bsig=[A-Za-z0-9%+/]{30,}|[?&]sig=[A-Za-z0-9%+/]{30,}[^\s"'<>]{0,300}?&sv=\d{4}-\d\d-\d\d/g, true],
+  // A PEM private key in base64 (a kubeconfig's client-key-data).
+  ['a base64 private key', /\bLS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}?(?:UFJJVkFURSBLR|BSSVZBVEUgS0V|QUklWQVRFIEtF)[A-Za-z0-9+/]{60,}/g, true],
 ]
 
 const isFake = (found: string) => {
