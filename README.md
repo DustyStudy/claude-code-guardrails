@@ -958,7 +958,26 @@ when it would be worth lifting.
   denied. A cloned repo's build runs (`git clone x && cd x && make`, `npm ci`,
   `cargo build`): only a script of the clone run by path or by a shell is
   denied, and a folder of that name anywhere in the path counts, so
-  `sh ~/src/x/build.sh` after cloning `x` is denied too. In
+  `sh ~/src/x/build.sh` after cloning `x` is denied too; `hg clone`,
+  `svn checkout`/`co`/`export` and `fossil clone` count as clones. Also
+  denied: interpreter code that fetches with node's `http`/`https` module,
+  Python's `__import__('requests')` or a `perl -M` fetcher and then evals;
+  `powershell -enc`/`-EncodedCommand`, judged as the command it decodes to (one
+  that does not decode is denied); a download written straight onto a watched
+  config, a manifest or lockfile (`package.json`, `requirements.txt`,
+  `Gemfile`, `go.mod`, `Cargo.toml`, `Makefile`...) or a file that runs on its
+  own later (`~/.bashrc`, `~/.zshrc`, `~/.profile`, `$PROFILE`, `.git/hooks/*`,
+  `.husky/*`, `.envrc`, `.vscode/tasks.json`), by `-o`, `-OutFile`, `>` or
+  `>>`; `java -jar` of a file the command downloaded; and a download unpacked
+  (`tar`, `unzip`, `7z`, `Expand-Archive`) then anything run by path in the
+  same command. Config writes also deny cargo's `rustc`, `rustdoc` and a
+  rustflags linker; in `pyproject.toml` a `name @ URL` dependency, an inline
+  source with `url` or with `git` and no `rev`/`tag`, and
+  `allow-insecure-host`; a `nuget.config` package source other than
+  nuget.org; a `pdm.toml` `pypi.url` other than PyPI or `verify_ssl = false`;
+  `.condarc` `safety_checks: disabled|warn`; pip.conf `constraint`; and
+  uv.toml `verify-hashes = false`. A source in its own
+  `[tool.uv.sources.foo]` table is not read. In
   `pyproject.toml` only uv's, poetry's and pdm's index and source keys are
   read: a file that already has a private index is denied on every Edit. A
   `.cargo/config` with any `runner`, `linker` or `rustc-wrapper`, or a quoted
