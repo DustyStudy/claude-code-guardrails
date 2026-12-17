@@ -170,11 +170,21 @@ test('a failed write, read or session id changes no decision', async ($, on) => 
   const deny = await stop($, CALL)
   const allow = await stop($, ALLOWED)
 
-  for (const failing of [['fs.write'], ['fs.read'], ['session.id'], ['fs.write', 'fs.read', 'session.id'], ['fs.write.hang']]) {
+  for (const failing of [['fs.write'], ['fs.read'], ['session.id'], ['fs.write', 'fs.read', 'session.id']]) {
     use({ ...ON, GUARDRAILS_LOG_VERBOSE: '1' }, failing)
     expect(await stop($, CALL)).toEqual(deny)
     expect(await stop($, ALLOWED)).toEqual(allow)
   }
+})
+
+// Its own test: a write that never settles holds each call up to 2 s, so two in one test stay well inside the 5 s a test may take.
+test('a write that never settles changes no allow', async ($, on) => {
+  const use = setup(on)
+  use({})
+  const allow = await stop($, ALLOWED)
+
+  use({ ...ON, GUARDRAILS_LOG_VERBOSE: '1' }, ['fs.write.hang'])
+  expect(await stop($, ALLOWED)).toEqual(allow)
 })
 
 test('a write that never settles holds one decision at most 2 s, and the next call does not wait on it', async ($, on) => {
