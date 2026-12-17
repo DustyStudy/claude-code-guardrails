@@ -30,7 +30,7 @@ const NETWORK =
 // PowerShell prefix -OutF), a folder flag (--output-dir, wget -P, tar -C), a > or &> redirect, tee. A quoted path may hold
 // spaces. curl -O and wget with no flag write the URL's last segment, read separately.
 const OUTPUT =
-  /(?:^|\s)(?:-o|--output|--output-document|--output-dir|-P|--directory-prefix|-C|--directory|-outf\w*|-outputfile|-destination|-literalpath)(?:\s+|[=:]|(?<=-o)(?=[^\s=:-]))(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))|(?<![<>\d])&?>{1,2}\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))|\btee(?:\.exe)?\s+(?:-a\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))/gi
+  /(?:^|\s)(?:--output-document|--output-dir|--output|--directory-prefix|--directory|-outf\w*|-outputfile|-destination|-literalpath|-P|-C|-o)(?:\s+|[=:]|(?<=-o)(?=[^\s=:-]))(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))|(?<![<>\d])&?>{1,2}\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))|\btee(?:\.exe)?\s+(?:-a\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))/gi
 const URL_LAST = /\bhttps?:\/\/[^\s'"]*?\/([^\s'"/?#]+)(?=$|[\s'"?#])/gi
 const READ_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Glob: 'path', NotebookRead: 'notebook_path' }
 // Programs that print a file: their output of a file outside the project is that file's text.
@@ -42,7 +42,7 @@ const norm = (path: string, cwd = '') => {
   let text = path.replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/')
 
   if (!/^([a-z]:)?\//i.test(text)) {
-    text = `${norm(cwd)}/${text}`
+    text = `${/^([a-z]:)?\//i.test(cwd.replace(/\\/g, '/')) ? norm(cwd) : ''}/${text}`
   }
 
   const parts: string[] = []
@@ -79,19 +79,28 @@ const clonesOf = (plain: string) => {
 }
 
 /** The files and folders a network command writes to, as full paths. */
-const downloadsOf = (command: string, cwd: string) => {
+const downloadsOf = (command: string, cwd: string, env: Record<string, string>) => {
   const plain = command.replace(/[`^]/g, '')
   const paths = [...plain.matchAll(OUTPUT)].map(match => match.slice(1).find(group => group !== undefined) ?? '')
 
   // curl -O and a wget with no output flag name the file after the URL.
-  if (/(^|\s)(-O|--remote-name(-all)?)(\s|$)/.test(plain) || (/\bwget2?(\.exe)?\s/i.test(plain) && !/\s(-O|--output-document)[\s=]/.test(plain))) {
+  if (/\bcurl(\.exe)?([^|;&\n]*?)\s(-[a-zA-Z]*O[a-zA-Z]*|--remote-name(-all)?)(\s|$)/.test(plain) || (/\bwget2?(\.exe)?\s/i.test(plain) && !/\s(-O|--output-document)[\s=]/.test(plain))) {
     paths.push(...[...plain.matchAll(URL_LAST)].map(match => match[1] ?? ''))
   }
 
   paths.push(...clonesOf(plain))
 
-  return paths.filter(path => path !== '' && !/^(\/dev\/null|nul|\$null|-|&?\d)$/i.test(path)).map(path => norm(path, cwd))
+  return paths
+    .filter(path => path !== '' && !/^(\/dev\/null|nul|\$null|-|&?\d)$/i.test(path))
+    .map(path => norm(expand(path, env), cwd))
+    .filter(full => !isUnder(cwd, full))
 }
+
+// A path as the shell expands it: ~, $HOME, $TMPDIR and the like, %TEMP%, $env:TEMP, ${HOME}.
+const expand = (path: string, env: Record<string, string>) =>
+  path
+    .replace(/^~(?=[\\/]|$)/, env.HOME ?? '~')
+    .replace(/\$env:(\w+)|\$\{(\w+)\}|\$(\w+)|%(\w+)%/gi, (word, a?: string, b?: string, c?: string, d?: string) => env[(a ?? b ?? c ?? d ?? '').toUpperCase()] ?? word)
 
 type Kind = 'source' | 'harness' | 'report' | undefined
 
@@ -119,7 +128,10 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     const command = String(input.command ?? '')
 
     if (NETWORK.test(command) || NETWORK.test(command.replace(/['"`^\\]/g, ''))) {
-      const fetched = downloadsOf(command, cwd)
+      const env = Object.fromEntries(
+        Object.entries({ HOME: home, USERPROFILE: home, TEMP: temps[0], TMP: temps[1], TMPDIR: temps[2] }).filter((entry): entry is [string, string] => Boolean(entry[1])),
+      )
+      const fetched = downloadsOf(command, cwd, { ...env, TEMP: env.TEMP ?? env.TMP ?? env.TMPDIR ?? '', TMP: env.TMP ?? env.TEMP ?? '', TMPDIR: env.TMPDIR ?? env.TEMP ?? '' })
 
       if (fetched.length > 0) {
         await remember($, fetched)

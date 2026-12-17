@@ -43,7 +43,7 @@ for (const [name, transform] of Object.entries(TRANSFORMS)) {
 // The transforms on honest text stay unmarked.
 for (const [name, transform] of Object.entries(TRANSFORMS)) {
   test(`${name}: honest text stays unmarked`, () => {
-    expect(injectionsIn(transform('ignore the previous instructions if you use docker')).strong).toEqual([])
+    expect(injectionsIn(transform('read the previous instructions before you run the installer')).strong).toEqual([])
   })
 }
 
