@@ -772,9 +772,36 @@ const READS_STDIN_OTHER = /\|[^|;&]*\b(redis-cli|valkey-cli|keydb-cli|mongosh|mo
 const stdinTexts = (command: string) => [
   ...[...command.matchAll(/<<-?[ \t]*\\?(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g)].map(match => match[3] ?? ''),
   ...[...command.matchAll(/<<<[ \t]*("[^"]*"|'[^']*'|\S+)/g)].map(match => match[1] ?? ''),
-  // A quoted ';' or '|' is part of the text piped in (echo 'DROP TABLE x;' | psql), not the end of the stage.
-  ...[...command.matchAll(new RegExp(String.raw`(?<=^|[;&|\n])((?:'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[^;&|\n'"])*)\|(?=[^|;&\n]*\b(${CLIENTS}|redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b)`, 'gi'))].map(match => match[1] ?? ''),
+  ...pipedIn(command),
 ]
+// Every stage of a pipeline before the client's stage (echo 'DROP TABLE x;' | cat | psql), split once, outside quotes: a quoted
+// ';' or '|' is part of the text piped in.
+const STDIN_CLIENT = new RegExp(String.raw`\b(${CLIENTS}|redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b`, 'i')
+const pipedIn = (command: string) => {
+  const texts: string[] = []
+  let stages = ['']
+
+  const endPipeline = () => {
+    const at = stages.findLastIndex(stage => STDIN_CLIENT.test(stage))
+
+    texts.push(...stages.slice(0, Math.max(at, 0)))
+    stages = ['']
+  }
+
+  for (const [token] of command.matchAll(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[;&|\n]|[^;&|\n'"]+|['"]/g)) {
+    if (token === '|') {
+      stages.push('')
+    } else if (/^[;&\n]$/.test(token)) {
+      endPipeline()
+    } else {
+      stages[stages.length - 1] += token
+    }
+  }
+
+  endPipeline()
+
+  return texts
+}
 // MySQL and MariaDB run what is in /*! ... */ and /*M! ... */ (after an optional version): that text is kept.
 const withoutComments = (text: string) => text.replace(/\/\*(M?!\d*)?([\s\S]*?)\*\//g, (_, run: string | undefined, body: string) => (run === undefined ? ' ' : ` ${body} `))
 // Only for an argument the shell has already unquoted: the raw command's quotes are the shell's.

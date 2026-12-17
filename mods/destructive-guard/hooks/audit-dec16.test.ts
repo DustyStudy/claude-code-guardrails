@@ -236,6 +236,12 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['sgdisk -p /dev/sda', true],
   ['zfs list', true],
   ['cp disk.img backup.img', true],
+  // Codex, pass 2.
+  ["echo 'DROP TABLE users;' | cat | psql", false],
+  ["echo 'DROP TABLE users' | tee log.sql | psql", false],
+  ["echo 'SELECT 1;' | cat | psql", true],
+  [`echo ${'a'.repeat(60000)} | cat; echo 'SELECT 1' | psql`, true],
+  [`${'a|'.repeat(20000)}psql`, true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
