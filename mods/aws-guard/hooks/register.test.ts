@@ -970,6 +970,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['Update-SHUBFinding -Filter $f -RecordState ARCHIVED', false],
   ['Update-SHUBFinding -Filter $f -RecordState ACTIVE', true],
   ["New-SHUBAutomationRule -RuleName r -RuleOrder 1 -Description d -Criterion $c -Action @{Type='FINDING_FIELDS_UPDATE'; FindingFieldsUpdate=@{Workflow=@{Status='SUPPRESSED'}}}", false],
+  // Dec 16 audit: a script or SDK file written and run in the same command, printf escapes piped to a shell, more runners.
+  ["cat > x.sh <<'EOF'\naws iam delete-role --role-name x\nEOF\nbash x.sh", false],
+  ["echo 'aws iam delete-role --role-name x' > x.sh; sh x.sh", false],
+  ["printf 'aws iam delete-r\\x6fle --role-name x' | bash", false],
+  ["Set-Content d.ps1 'Remove-IAMRole -RoleName x -Force'; ./d.ps1", false],
+  ['arch -x86_64 aws iam delete-role --role-name x', false],
+  ['perf stat aws iam delete-role --role-name x', false],
+  ["cat > d.py <<'EOF'\nimport boto3\nprint(boto3.client('iam').list_roles())\nEOF\npython d.py", true],
+  ["echo 'aws sts get-caller-identity' > x.sh; sh x.sh", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
