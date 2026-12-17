@@ -50,7 +50,7 @@ const isUnknown = (ref: string) => isFilled(ref) || /^(HEAD|@)$/i.test(ref) || r
 const isGuarded = (ref: string) => isUnknown(ref) || PROTECTED.test(ref)
 // Config keys whose value git runs as a command.
 const RUNS_COMMAND =
-  /^(core\.(sshCommand|pager|editor|askPass|fsmonitor|gitProxy)|sequence\.editor|diff\.external|gpg(\.\w+)?\.program|credential(\..+)?\.helper|pager\..+|interactive\.diffFilter|uploadpack\.packObjectsHook|(diff|merge|filter|mergetool|difftool)\..+\.(command|textconv|driver|clean|smudge|process|cmd))$/i
+  /^(core\.(sshCommand|pager|editor|askPass|fsmonitor|gitProxy|alternateRefsCommand)|gpg\.ssh\.defaultKeyCommand|sendemail\.(sendmailCmd|smtpServer)|sequence\.editor|diff\.external|gpg(\.\w+)?\.program|credential(\..+)?\.helper|pager\..+|interactive\.diffFilter|uploadpack\.packObjectsHook|(diff|merge|filter|mergetool|difftool)\..+\.(command|textconv|driver|clean|smudge|process|cmd))$/i
 
 // A path with its . and .. folded away (a/./b/../c is a/c); a .. that climbs past ~, a drive or / leaves /.
 const folded = (path: string) => {
@@ -216,6 +216,12 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
     }
   }
 
+  // ext:: runs its URL as a shell command once protocol.ext.allow (or protocol.allow) lets it; a hooks folder set for this one call
+  // runs whatever that folder holds.
+  if (global.some(word => /^(protocol\.(ext\.)?allow=(?!never$)|core\.hooksPath=)/i.test(word.replace(/^--config-env=/i, ''))) || args.some(word => /^ext::/i.test(word))) {
+    return `an ext:: remote, protocol.ext.allow, or a hooks folder set for this one command makes git run a shell command the guard cannot read. ${ASK}`
+  }
+
   if (sub === undefined) {
     return undefined
   }
@@ -365,6 +371,10 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
           (/^remote\..+\.push$/i.test(word) && (/^[+:]/.test(value) || value.includes('*') || isFilled(value)))
         ) {
           return `a remote saved as a mirror, or with a push refspec that forces, deletes or matches every branch, makes a later \`git push\` overwrite or delete main. Push the branches you mean by name, ${USER}`
+        }
+
+        if ((/^protocol\.(ext\.)?allow$/i.test(word) && !/^never$/i.test(value)) || (/^core\.hooksPath$/i.test(word) && /[;&|\n]/.test(command))) {
+          return `\`git config ${word}\` lets git run a shell command the guard cannot read (an ext:: remote, or the hooks in that folder). ${ASK}`
         }
 
         const inner = RUNS_COMMAND.test(word) ? refusal(value.replace(/^\s*!/, '')) : undefined
@@ -833,9 +843,9 @@ const CODE_PLACE =
 // The home or working folder joined with a named folder below it (os.path.join(os.getcwd(), 'build'), Path.home() / '.cache') is
 // that folder, not the home or working folder. Not when the statement climbs back out ('..', os.pardir) or joins a path from the
 // root ('/', 'C:\'), which path.join and path.resolve then go to.
-const CLIMBS_OUT = /\.\.|pardir|["'][\\/]|["'][a-z]:/i
+const CLIMBS_OUT = /\.\.|pardir|\.parents?\b|dirname|["'][\\/]|["'][a-z]:/i
 const JOINED_PLACE =
-  /(\b(homedir|getcwd|cwd|home)\s*\(\s*\)|\bDir\.home\b|\bexpanduser\s*\(\s*["']~[\\/]?["']\s*\))\s*[,/]\s*[rRbBuUf]?["'][\w.-]*\w[\w.-]*["']/g
+  /(\b(homedir|getcwd|cwd|home)\s*\(\s*\)|\bDir\.home\b|\bexpanduser\s*\(\s*["']~[\\/]?["']\s*\))\s*[,/]\s*[rRbBuUf]?["'][\w.-]*\w[\w.-]*[\\/]?["']/g
 const CODE_PATH =
   /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)|\b(?:get-item|gi)\s+([^\s()]+)|DirectoryInfo\]::new\s*\(([^,()]+)|\b(?:rm_rf|rm_r|remove_dir_all)\s*\(?\s*([^,()\s]+)/i
 const codeDeleteRefusal = (command: string, cwd: Cwd): string | undefined => {
@@ -896,9 +906,9 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
 
   // (Get-Location) or (Get-Location).Path reaches the parser as a substitution: it is the working folder. So are "$(pwd)" and `pwd`
   // standing as a whole word, and "$(git rev-parse --show-toplevel)" is the project wherever the command moved.
-  const isWholeSubstitution = args.some(word => /^(-?\0)[\\/]?\*?$/.test(word))
+  const isWholeSubstitution = args.some(word => /^(\.[\\/])?(-?\0)[\\/]?\*?$/.test(word))
 
-  if (isWholeSubstitution && /(^|\s)["']?\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)["']?[\\/]?\*?(?=[\s;&|)]|$)/i.test(command)) {
+  if (isWholeSubstitution && GIT_TOPLEVEL.test(command)) {
     return `\`$(git rev-parse --show-toplevel)\` is the whole project: a recursive delete of it cannot be undone. Delete the folders you mean by name, ${USER}`
   }
 
@@ -921,6 +931,9 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
   return undefined
 }
 
+// $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
+const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+){0,10}?\s+--show-(?:toplevel|cdup)\s*\)`
+const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?\$?\(\s*${GIT_TOP}["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
@@ -929,14 +942,28 @@ const isWorldWritable = (mode: string) =>
 const MKFS = /^(.*[\\/])?(mkfs(\.\w+)?|mke2fs|mkdosfs|mkntfs|mkexfatfs|mkudffs|mkreiserfs|newfs(_\w+)?|wipefs|blkdiscard|lvremove|vgremove|pvremove|lvreduce)(\.exe)?$/i
 // Partition tables: sfdisk, fdisk, gdisk and cfdisk are read-only only with listing options and no other; parted only when its
 // commands are print and the like (parted -l, parted /dev/sda unit s print).
-const PARTITIONER = /^(.*[\\/])?(sfdisk|fdisk|gdisk|cfdisk)(\.exe)?$/i
+const PARTITIONER = /^(.*[\\/])?(fdisk|gdisk|cfdisk)(\.exe)?$/i
+const SFDISK = /^(.*[\\/])?sfdisk(\.exe)?$/i
 const PARTED = /^(.*[\\/])?parted(\.exe)?$/i
-const isPartitionRead = (args: Args) =>
+// -n is sfdisk's --no-act but fdisk's --noauto-pt. Bundled letters (-lu) are read one by one.
+const isPartitionRead = (args: Args, isSfdisk = false) =>
   args.some(isFlag) &&
-  args.filter(isFlag).every(word => /^(-l|--list|-d|--dump|-J|--json|-s|--show-size|-V|--verify|-g|--show-geometry|-F|--list-free|-T|--list-types|-h|--help|-v|--version|-n|--no-act)$/.test(word))
-const isPartedRead = (args: Args) =>
-  args.filter(isFlag).every(word => /^(-l|--list|-h|--help|-v|--version|-s|--script|-m|--machine)$/.test(word)) &&
-  args.filter(word => !isFlag(word) && !word.startsWith('/dev/')).every(word => /^(print|p|unit|s|b|[kmgt]i?b|%|cyl|chs|compact|free|all|list|devices|help|version)$/i.test(word))
+  args
+    .filter(isFlag)
+    .flatMap(word => (/^-[a-zA-Z]{2,}$/.test(word) ? [...word.slice(1)].map(letter => `-${letter}`) : [word]))
+    .every(word => /^(-l|--list|-d|--dump|-J|--json|-s|--show-size|-V|--verify|-g|--show-geometry|-F|--list-free|-T|--list-types|-h|--help|-v|--version|-u|--units(=\w+)?)$/.test(word) || (isSfdisk && /^(-n|--no-act)$/.test(word)))
+// parted's first word is the disk (any path); with no command word after it, parted reads its commands from stdin.
+const PARTED_READ = /^(print|p|unit|s|b|[kmgt]i?b|%|cyl|chs|compact|free|all|list|devices|help|version)$/i
+const isPartedRead = (args: Args) => {
+  const words = args.filter(word => !isFlag(word))
+
+  return (
+    args.filter(isFlag).every(word => /^(-l|--list|-h|--help|-v|--version|-s|--script|-m|--machine)$/.test(word)) &&
+    (args.some(word => /^(-l|--list|-h|--help|-v|--version)$/.test(word))
+      ? words.filter(word => !word.startsWith('/dev/')).every(word => PARTED_READ.test(word))
+      : words.length > 1 && words.slice(1).every(word => PARTED_READ.test(word)))
+  )
+}
 // cryptsetup's actions that format or wipe the keys of a volume.
 const CRYPTSETUP = /^(.*[\\/])?cryptsetup$/i
 const MKSWAP = /^(.*[\\/])?mkswap(\.exe)?$/i
@@ -1330,6 +1357,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
       return /^(erase|zero|random|secureErase|partition|reformat|delete|split|merge|resize|destroy)/i.test(/^(apfs|cs|coreStorage|ar|appleRAID)$/i.test(verb) ? action : verb)
     }) ||
     calls(PARTITIONER).some(args => !isPartitionRead(args)) ||
+    calls(SFDISK).some(args => !isPartitionRead(args, true)) ||
     calls(PARTED).some(args => !isPartedRead(args)) ||
     calls(CRYPTSETUP).some(args => args.some(word => /^(luksFormat|erase|luksErase|luksKillSlot|luksRemoveKey|reencrypt)$/i.test(word))) ||
     calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word))) ||
@@ -1369,8 +1397,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   if (sqlCalls.length > 0) {
     // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
     for (const text of [...sqlCalls.flat(), ...(READS_STDIN.test(command) ? stdinTexts(command) : [])]) {
-      for (const [, , run = ''] of text.matchAll(/(?:^|[\s;])\.(shell|system)\s+([^\n]*)/gi)) {
-        const inner = refusal(run)
+      // Also their abbreviations (.sys, .she), and a file argument that starts with | (.output '|cmd', .read, .import, .once).
+      for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])\.(?:(?:sys(?:t|te|tem)?|she(?:l|ll)?)\s+|\w+\s+['"]?\|)([^\n]*)/gi)) {
+        const inner = refusal(run) ?? refusal(run.replace(/['"\s]+$/, ''))
 
         if (inner !== undefined) {
           return inner
@@ -1382,7 +1411,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     const what = [
       ...(READS_STDIN.test(command) ? stdinTexts(command).flatMap(text => [withoutComments(text), withoutAnyComments(text)]) : []),
       // A short option's value attached to it (-e"DROP DATABASE x", -cX, -QX) is read on its own.
-      ...sqlCalls.map(args => args.flatMap(word => (/^-[a-zA-Z]./.test(word) ? [word.slice(0, 2), word.slice(2)] : [word]))).flatMap(args => [...args, args.join(' ')]).flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text), ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : [])]),
+      // In a bundle (-veDROP, -Xc"..."), the value may also start after a value-taking letter among the first few.
+      ...sqlCalls.map(args => args.flatMap(word => (/^-[a-zA-Z]./.test(word) ? [word.slice(0, 2), word.slice(2), ...[...word.slice(0, 9).matchAll(/(?<=^-[a-zA-Z]*)[ecqQ]/g)].map(match => word.slice(match.index + 1))] : [word]))).flatMap(args => [...args, args.join(' ')]).flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text), ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : [])]),
     ]
       .map(sqlRefusal)
       .find(why => why !== undefined)
