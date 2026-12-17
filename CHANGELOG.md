@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- prompt-secret-guard 0.1.0 (new mod): drops a submitted prompt that holds an
+  AWS secret access key, a private key or a GitHub, GitLab, npm, Slack,
+  Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token
+  before the model sees it, naming the kind and its line and column, never
+  the value. Its formats come from tf-lint, kept in a shared
+  `hooks/secrets.ts` that `npm test` checks is identical in every mod that
+  carries it.
 - done-check 0.1.0: a new mod. On `Stop` and `SubagentStop` it reads the
   transcript and, when the turn changed project files (not docs) and no
   test, build, lint or typecheck passed after the last change, sends the

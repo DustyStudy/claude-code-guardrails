@@ -15,6 +15,10 @@
       "source": "./mods/destructive-guard"
     },
     {
+      "name": "prompt-secret-guard",
+      "source": "./mods/prompt-secret-guard"
+    },
+    {
       "name": "secret-allow-guard",
       "source": "./mods/secret-allow-guard"
     },
