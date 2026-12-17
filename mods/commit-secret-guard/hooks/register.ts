@@ -478,7 +478,9 @@ type Denial = [rule: string, why: string]
 // from the parsed words, so quoting does not hide the endpoint. The body is read: the words, each body file the call names
 // (size-capped), JSON escapes undone and base64 decoded (wrapped, URL-safe). A body or endpoint the shell fills in, stdin,
 // a pipe into Invoke-RestMethod, a splat or a curl config file cannot be read, so it denies.
-const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|graphql|\/repository\/(?:files|commits)\b|createCommitOnBranch/i
+const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|\/repository\/(?:files|commits)\b|\/2\.0\/repositories\/\S*\/src\b|createCommitOnBranch/i
+// GraphQL commits too, on gh, hub or glab api graphql, or GitHub's or GitLab's own GraphQL URL: another site's /graphql is not one.
+const HOST_GRAPHQL = /^https?:\/\/(?:api\.github\.com|[^/]*(?:github|gitlab)[^/]*\/api)\/graphql\b/i
 const HOST_API = /^(.*[\\/])?(gh|hub|glab)(\.exe)?$/i
 const CLIENTS: readonly (readonly [string, RegExp])[] = [
   ['host', HOST_API],
@@ -495,6 +497,7 @@ const bodyOf = (kind: string, args: readonly string[]) => {
   const values: string[] = []
   const files: string[] = []
   let isWrite = false
+  let isRead = false
   let isUnreadable = false
   const value = (text: string) => {
     isWrite = true
@@ -509,11 +512,20 @@ const bodyOf = (kind: string, args: readonly string[]) => {
 
   args.forEach((word, i) => {
     const next = args[i + 1] ?? ''
-    const [flag = '', glued] = word.startsWith('--') ? (word.split(/=(.*)/s) as [string, string | undefined]) : [word, undefined]
+    // A short option may close a cluster (curl -sd @f) or hold its value glued (-XPUT, -d@f, gh -Fcontent=@f).
+    const short = word.startsWith('--') ? null : kind === 'curl' ? /^-[a-zA-Z]*?([dTFKX])(.*)$/s.exec(word) : kind === 'host' ? /^-([fFX])(.+)$/s.exec(word) : null
+    const [flag = '', glued] = word.startsWith('--')
+      ? (word.split(/=(.*)/s) as [string, string | undefined])
+      : short !== null
+        ? [`-${short[1]}`, short[2] === '' ? undefined : short[2]]
+        : [word, undefined]
     const after = glued ?? next
 
     if (/^(-X|--method|--request)$/.test(flag) || /^-Method$/i.test(word.split(':')[0] ?? '')) {
-      isWrite ||= /^(PUT|POST|PATCH)$/i.test(word.includes(':') && !word.startsWith('--') ? word.split(':')[1] ?? '' : after)
+      const method = word.includes(':') && !word.startsWith('--') && flag !== '-X' ? word.split(':')[1] ?? '' : after
+      isWrite ||= /^(PUT|POST|PATCH)$/i.test(method)
+      // An explicit GET or HEAD reads: its fields go in the query string (gh api -X GET ... -f ref=x).
+      isRead ||= /^(GET|HEAD)$/i.test(method)
     } else if (/^-X(PUT|POST|PATCH)$/i.test(word)) {
       isWrite = true
     }
@@ -576,7 +588,7 @@ const bodyOf = (kind: string, args: readonly string[]) => {
     }
   })
 
-  return { isWrite, values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
+  return { isWrite: isWrite && !isRead, values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
 }
 
 const unescaped = (text: string) =>
@@ -616,7 +628,10 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     // An endpoint word the shell fills in, for gh, hub or glab api, may be any of them.
     // A PowerShell call whose words the shell fills in (a splat, @p) may hold the endpoint and body: the command text names it.
     const isSplat = kind === 'ps' && API_COMMIT.test(command) && !args.some(word => API_COMMIT.test(word)) && args.some(word => unread(word) || /^@\w/.test(word))
-    const isEndpoint = isSplat || args.some(word => API_COMMIT.test(word)) || (kind === 'host' && args.some(word => !word.startsWith('-') && isUnread(word)))
+    const isEndpoint =
+      isSplat ||
+      args.some(word => API_COMMIT.test(word) || HOST_GRAPHQL.test(word)) ||
+      (kind === 'host' && args.includes('graphql')) || (kind === 'host' && args.some(word => !word.startsWith('-') && isUnread(word)))
 
     if (!isApi || !isEndpoint || !(body.isWrite || isPsPiped || isSplat)) {
       continue

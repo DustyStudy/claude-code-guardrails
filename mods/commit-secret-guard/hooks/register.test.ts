@@ -416,6 +416,15 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['curl -X PUT https://api.github.com/repos/o/r/contents/a.ts --data-binary @/dev/fd/0', clean, /cannot read/],
   [`hub api -X PUT repos/o/r/contents/a.ts -f content=${B64}`, clean, /an AWS access key id/],
   [`glab api -X POST projects/1/repository/files/a.ts -f content=${B64}`, clean, /an AWS access key id/],
+  // Codex review: a curl short-option cluster, a gh field glued to -F, Bitbucket's src upload.
+  ['curl -sd @body.json -X PUT https://api.github.com/repos/o/r/contents/a.ts', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['curl -sd@body.json -XPUT https://api.github.com/repos/o/r/contents/a.ts', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['gh api -X PUT repos/o/r/contents/a.ts -Fcontent=@key.b64', body('key.b64', B64), /an AWS access key id/],
+  [`curl -X POST https://api.bitbucket.org/2.0/repositories/o/r/src -F "a.ts=k = '${AWS}'"`, clean, /an AWS access key id/],
+  ['curl -X POST https://api.bitbucket.org/2.0/repositories/o/r/src -F a.ts=@a.ts', body('a.ts', `k = '${AWS}'`), /an AWS access key id/],
+  // Codex review, must run: another site's /graphql, and an explicit GET read with fields.
+  [`curl -d 'token=${GITHUB}' https://example.com/graphql`, clean, undefined],
+  [`gh api -X GET repos/o/r/contents/a -f ref=${GITHUB}`, clean, undefined],
   // Must run: reads with a template or a token from gh, a GraphQL query with variables, a clean body after $(gh auth token).
   ["gh api repos/o/r/contents/docs -t '{{range .}}{{.name}}{{end}}'", clean, undefined],
   ['curl -D - -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/o/r/contents/README.md', clean, undefined],

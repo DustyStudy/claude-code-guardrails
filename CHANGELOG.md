@@ -4,7 +4,7 @@
 
 - commit-secret-guard 0.3.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
-  repository files and commits; by `gh`/`hub`/`glab api`, `curl`, `wget`,
+  repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
   httpie or `Invoke-RestMethod`): its words with JSON escapes undone and
   base64 decoded, and each body file it names. A body from stdin, a pipe, a
   variable, a substitution, a splat or a curl config file is denied.
