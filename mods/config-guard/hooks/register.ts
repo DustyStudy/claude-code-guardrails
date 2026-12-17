@@ -625,7 +625,15 @@ export const register: Register = on => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
     const cwd = await $.session.cwd()
-    const typed = tool.startsWith('mcp__computer-use__') ? JSON.stringify(input).split(/\\[nrt]|[\s"',]+/).filter(word => /[\\/]/.test(word)).map(word => word.replace(/\\\\/g, '\\')) : []
+    // Computer use types or pastes into whatever app is in front: each string it is handed is read whole and word by word.
+    const texts: string[] = []
+    const collect = (value: unknown, depth: number): void => {
+      if (typeof value === 'string') texts.push(value, ...value.split(/[\s"',]+/))
+      else if (value !== null && typeof value === 'object' && depth < 8) Object.values(value as Record<string, unknown>).forEach(item => collect(item, depth + 1))
+    }
+
+    tool.startsWith('mcp__computer-use__') && collect(input, 0)
+    const typed = texts.filter(word => /[\\/]/.test(word))
     const strings = [...new Set([...pathValues(input, 0), ...typed])]
     // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
     const files = strings.filter(item => /[\\/~]/.test(item))

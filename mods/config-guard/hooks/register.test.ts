@@ -834,6 +834,7 @@ test('computer use that types or pastes a guarded path is denied', async ($, on)
 
   await $.tool.call({ tool: 'mcp__computer-use__type', text: 'C:\\Users\\me\\.claude\\settings.json' } as never)
   await $.tool.call({ tool: 'mcp__computer-use__write_clipboard', text: '~/.claude/settings.json' } as never)
+  await $.tool.call({ tool: 'mcp__computer-use__type', text: 'C:\\Users\\Jane Doe\\.claude\\settings.json' } as never)
   await $.tool.call({ tool: 'mcp__computer-use__type', text: 'C:\\repos\\app\\notes.txt' } as never)
   await $.tool.call({ tool: 'mcp__computer-use__type', text: 'hello world' } as never)
   expect(ran).toEqual(['C:\\repos\\app\\notes.txt', 'hello world'])

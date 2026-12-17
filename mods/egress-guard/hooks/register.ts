@@ -20,8 +20,9 @@ const LOCAL_SINK = /^mcp__ccd_session(_mgmt)?__(start_session|hand_off_to_sessio
 const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript|get_session|list_sessions)$/
 // An MCP tool whose name starts with a read verb (get_x, list_x, query-docs) only reads; any other may write or send.
 // shortcut: an MCP tool that writes under a read name (get_or_create, fetch with a URL) passes; deny it by name in managed settings if one bites.
-const READ_VERB = /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|whoami|balance|screenshot|zoom|tabs|guide)$/i
-const isReadName = (tool: string) => READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
+const READ_VERB = /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|whoami|balance|screenshot|zoom|guide)$/i
+// The browser's tab list only reads; its other tab tools open or close tabs.
+const isReadName = (tool: string) => /__tabs_context(_mcp)?$/.test(tool) || READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
 
 // The tools whose result is text from outside: the web, and every MCP server's answer.
 // shortcut: WebFetch and an MCP fetch are sources, never sinks, so a GET that carries data in its URL passes; use the sandbox network allowlist.
@@ -240,7 +241,7 @@ const gitSinks = (args: string[]): Sink[] => {
     return [{ what: `git remote ${rest[0]}` }]
   }
 
-  if (sub === 'config' && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
+  if (sub === 'config' && !rest.some(arg => /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|get|list)$/.test(arg)) && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
     return [{ what: 'git config of a remote, URL rewrite, alias, hook or helper' }]
   }
 
@@ -503,7 +504,13 @@ export const scan = (command: string, tool: string): Scan => {
     }
   }
 
-  if (invocations(command, bin('certutil|bitsadmin|start-bitstransfer'), true).length > 0) {
+  // certutil fetches with -urlcache, -verifyctl or a URL; a hash or a decode is local. BITS always moves a file.
+  const fetches = [
+    ...invocations(command, bin('certutil'), true).filter(args => args.some(arg => /^[-/](urlcache|verifyctl|syncwithwu|ping)/i.test(arg) || arg.includes('://'))),
+    ...invocations(command, bin('bitsadmin|start-bitstransfer'), true),
+  ]
+
+  if (fetches.length > 0) {
     result.sources.push('a download by certutil or BITS')
   }
 
