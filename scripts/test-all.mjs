@@ -86,34 +86,35 @@ const run = mod =>
   })
 
 // The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
-// three times, once with the mod's other test files passing). That one message is retried once; every assertion
-// failure and any other error stays fatal, and the retry must pass in full.
-const test = async mod => {
-  let result = await run(mod)
+// three times, once with the mod's other test files passing; more often with several mods running at once). That one
+// message is retried once, after the others, on its own; every assertion failure and any other error stays fatal, and the
+// retry must pass in full.
+const isLoadOnly = result => {
   const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
-  // Retry only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
+  // Only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
   const fails = lines.filter(line => line.startsWith('(fail)'))
-  const loadOnly = fails.length === 1 && fails[0] === '(fail) the file did not load'
+  return result.status !== 0 && fails.length === 1 && fails[0] === '(fail) the file did not load'
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
-  if (result.status !== 0 && loadOnly) {
-    console.error(`retrying ${mod}: the engine did not load its test file`)
-    result = await run(mod)
-  }
-
-  return result
 }
 
-// The mods run a few at a time (the suite outgrew a 15-minute CI job run one by one); each one's report is printed whole, in
-// folder order.
+// The mods run two at a time (the suite outgrew a 15-minute CI job run one by one; four at a time on a 4-core runner made
+// the engine's load error common); each one's report is printed whole, in folder order.
 const results = new Array(mods.length)
 let next = 0
-const workers = Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
+const workers = Array.from({ length: Math.min(2, availableParallelism()) }, async () => {
   while (next < mods.length) {
     const at = next++
-    results[at] = await test(mods[at])
+    results[at] = await run(mods[at])
   }
 })
 await Promise.all(workers)
+
+for (const [at, mod] of mods.entries()) {
+  if (isLoadOnly(results[at])) {
+    console.error(`retrying ${mod}: the engine did not load its test file`)
+    results[at] = await run(mod)
+  }
+}
 
 for (const result of results) {
   process.stdout.write(result.stdout)
