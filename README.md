@@ -467,10 +467,16 @@ when it would be worth lifting.
   PowerShell variable, and a config file a task runner reads (`package.json`
   then `npm run`, `Taskfile.yml`, `go run`). Text joined from several writes
   (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile made by a
-  process substitution (`make -f <(...)`) are not followed either. Where a variable or
+  process substitution (`make -f <(...)`) are not followed either. A `sed -f` script file is
+  not read for GNU sed's `e` command (one on the line is refused). A `preview_start` is
+  read from `.claude/launch.json` as it stands when the call is checked: a write to that
+  file racing the call in the same turn is not seen. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.
+  Denied though harmless: text put in a variable is read as the commands it
+  would run (`$c = @'...'@`, `c='...'`), since a later `iex $c` or `& $c` would
+  run it; text piped to a file (`@'...'@ | Set-Content x`) is not.
 - **Every command guard** checks the five tools that hand a command line
   to a shell: `Bash`, `PowerShell`, `Monitor`, the desktop app's
   `mcp__terminal__run_in_terminal` and Cowork's `mcp__workspace__bash`

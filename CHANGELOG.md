@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.20.0, commit-secret-guard 0.10.0, config-guard 0.12.0,
+  destructive-guard 0.8.0, egress-guard 0.11.0, done-check 0.10.0, secret-read-guard
+  0.18.0, supply-chain-guard 0.15.0, terraform-guard 0.17.0), Dec 16 audit pass 5: a
+  package runner's `--call` value (`npx --call='...'`, `npm exec --call ...`) and
+  npm's, pnpm's and yarn's `-c` value are read as a command line, and `npx`, `pnpx`
+  and `bunx` run what follows them; a `sed` script, read command by command as GNU
+  sed reads it, with an `e` command or an `s///e` flag is refused (what it runs is
+  not on the line); `launchCommandOf` also gives `cmd /c` and the words joined as
+  they are, with the config's env in `%NAME%`, so an argument holding `&` is read,
+  and matches a configuration's name without case (two that differ only in case
+  are refused). done-check: a test tool's `install`, `init`, `list` or `open`
+  is no check also when reached through `npx`, which now runs what follows it.
 - egress-guard 0.10.0, config-guard 0.11.0: Dec 16 audit pass 5. egress-guard reads
   `get`/`list` as git config's read mode only as its first word (`git config
   alias.p '!x' get` writes), treats `http.*`, `imap.*`, `tar.*`, `man.*` and
