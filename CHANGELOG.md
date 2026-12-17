@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- secret-allow-guard 0.10.0: Dec 16 review, pass 2. Warns of the other
+  vendor tokens in the shared `hooks/secrets.ts` (Hugging Face, SendGrid,
+  PyPI, Docker Hub, DigitalOcean and more), a Stripe test key, `curl -u key:`
+  and `-u :key`, `--auth <key>`, `?auth=` and `?sig=` in a URL, an env or
+  header named for a PAT, credentials, auth or a cookie, and a helper command
+  that only echoes a literal key.
 - secret-read-guard 0.10.0: Dec 16 review. Denies a recursive search or
   copy of a folder under the home folder that holds a credential file at any
   depth (`grep -r x ~/.aws/cli`, `cp -r ~/.gnupg /tmp`, gcloud's

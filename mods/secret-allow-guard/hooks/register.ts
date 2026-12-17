@@ -1,10 +1,11 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { secretsAt } from './secrets'
 
 // Key formats, specific enough to be read anywhere in a file's text as well as in the fields listed below.
 const FORMAT = [
-  /\b(?:[sr]k_live_[A-Za-z0-9]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,}\.)/,
+  /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,}\.)/,
   /\bsb_secret_[A-Za-z0-9_-]{20,}/,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\bsk-[A-Za-z0-9_-]{20,}/,
@@ -82,7 +83,13 @@ const SECRET = [
   // A secret store's set command, whose --value is the secret: az keyvault secret set, aws ssm put-parameter --type SecureString.
   /\b(?:az(?:\.cmd)?\s+keyvault\s+secret\s+set\b|aws(?:\.exe)?\s+ssm\s+put-parameter\b(?=[^;&|]{0,400}\s--type[= ]["']?SecureString\b))[^;&|]{0,400}\s--value(?:=|\s+)["']?(?![$(@-]|fileb?:\/\/)[^\s"')]/,
   // -u user:password; `:*` ends a rule (`Bash(curl -u admin:*)`).
-  /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-[A-Za-z]{0,6}u\s*|--user[= ])["']?[^\s"':]+:(?!\*|\$(?!['"]))[^\s"')]/,
+  // A key may be the user with no password (-u sk_x:, Stripe's form) or the password with no user (-u :key).
+  /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-[A-Za-z]{0,6}u\s*|--user[= ])["']?(?:[^\s"':]*:(?!\*|\$(?!['"]))[^\s"')]|(?=[^\s"':]{0,200}\d)[^\s"':$*]{12,}:(?=[\s"')]|$))/,
+  // shortcut: a prefix-less key after a short flag (flyctl -t, args ["-k", key]) or in a URL path is not read; add per-tool flags if one is seen in use.
+  // --auth <key> (netlify, and others): a value with a digit, so --auth basic or --auth oauth is a mode.
+  /(?<![\w-])--auth(?:=|\s+)["']?(?![$*(-])(?=[^\s"')]{0,200}\d)[^\s"'):]{12,}/i,
+  // A helper that prints a literal (apiKeyHelper: echo <key>) holds the key in settings.
+  /^\s*(?:echo|printf|write-output|write-host)\s+(?:-n\s+)?["']?(?![$%-])(?=[^\s"']{0,200}\d)[^\s"']{12,}["']?\s*$/i,
   /--password[= ]["']?(?!\$(?!['"]))[^\s"'):-]/i,
   // --token x, --api-key=x, the value after a space, = or (PowerShell) :; --with-token and --token-file name no value. One
   // dash is PowerShell's -Password x; the dash must start a word (not get-token), and an unquoted all-letter value is prose
@@ -93,7 +100,7 @@ const SECRET = [
   /secret_access_key\s+["']?(?!\$)[A-Za-z0-9/+]{40}\b/i,
   /\baws_session_token\s+["']?(?!\$)[A-Za-z0-9/+=]{20,}/i,
   // A key in a URL's query (?key=...), with a digit so a word or a path is not one.
-  /[?&]key=(?=[\w-]{0,200}\d)[\w-]{12}/i,
+  /[?&](?:key|auth|sig)=(?=[\w-]{0,200}\d)[\w-]{12}/i,
   /\bbearer\s+(?!\$)[A-Za-z0-9._~+/-]{8,}/i,
   // Any other scheme: Basic, token, or none (a raw key; a lone scheme word, with no scheme before it, is not one, but a word followed by a -flag is the
   // whole unquoted value), its value quoted or not; a PowerShell hashtable spells it Authorization='...'. A value
@@ -115,6 +122,9 @@ const SECRET = [
     String.raw`^(?!pwd=(?:[~.]{0,2}[\\/]|[a-z]:[\\/]))[\w.-]{0,200}?${WORD}(?:(?:_{1,2}[a-z\d]{1,30}){1,6}\d{0,3}(?<!_(?:ms|ttl|secs?|seconds|timeout|ids?|arn|name|type|method|endpoint|url|uri|path|policy|file|dir))(?:=|: )(?!(?:[\d.]+[a-z]{0,2}|true|false|yes|no|on|off)$)|=|: )(?!\$[A-Za-z_{(]|$)`,
     'i',
   ),
+  // An env or header pair named for a PAT, credentials, auth or a cookie (GH_PAT, NPM_AUTH, X-Auth, AUTH_HEADER, Cookie),
+  // whose value has a digit and is not a path: GOOGLE_APPLICATION_CREDENTIALS=/path/key.json names a file.
+  /^[\w.-]{0,200}?(?<![a-z])(?:pat|credentials?|auth(?:orization)?(?:[_-]?header)?|cookie)(?:=|: )(?!\$[A-Za-z_{(]|[~.]{0,2}[\\/]|[a-z]:[\\/])(?=[^\n]{0,400}\d)[^\n]{8,}/i,
   new RegExp(String.raw`^(?![\w.-]{0,200}?(?:public|publishable|kms))[\w.-]{0,200}?(?<![a-z])key\d{0,3}(?:=|: )(?!alias/|arn:)(?:base64:)?(?=[^\d\s]{0,200}\d)(?:[\w+/=-]{16,}|[\w=.-]{16,})(?=\n|$)`, 'i'),
 ]
 
@@ -167,7 +177,8 @@ const parse = (text: string): unknown => {
 // whole: as written, with "NAME": "value" turned into NAME=value so the name-based matchers apply to it too, and with
 // ["a", "b" turned into a b so a flag in args meets its value. The first NAME=value pair that matches leads it,
 // on its own line, so the anchored pair matchers meet it; the file is still one entry.
-const matches = (entry: string): boolean => SECRET.some(one => one.test(entry))
+// secrets.ts adds the other vendors' token formats commit-secret-guard and prompt-secret-guard know.
+const matches = (entry: string): boolean => SECRET.some(one => one.test(entry)) || secretsAt(entry).length > 0
 
 const entries = (text: string): string[] => {
   try {
@@ -201,7 +212,11 @@ const decode = (text: string): string =>
     hex === undefined ? (({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }) as Record<string, string>)[one] ?? one : String.fromCharCode(parseInt(hex, 16)),
   )
 
-const formats = (text: string): string[] => FORMAT.flatMap(one => text.match(new RegExp(one.source, `${one.flags}g`)) ?? [])
+const formats = (text: string): string[] => [
+  ...FORMAT.flatMap(one => text.match(new RegExp(one.source, `${one.flags}g`)) ?? []),
+  // secrets.ts gives where each starts; the word from there stands for it (only fingerprinted, like the rest).
+  ...secretsAt(text).map(({ index }) => /^[^\s"'\\),;]+/.exec(text.slice(index))?.[0] ?? ''),
+]
 
 // The entries, plus the key formats in the file's text that no entry holds, as one entry: one outside the fields read
 // (a marketplace's git url) or in a duplicate key JSON.parse dropped.
