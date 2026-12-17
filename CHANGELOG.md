@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- egress-guard 0.4.0: reads the terminal tool in the folder its `cwd`
+- egress-guard 0.5.0: reads the terminal tool in the folder its `cwd`
   names, and once tainted denies a push from a reused terminal tab whose
   folder is not known; also denies `git send-pack`, `http-push`, `lfs push`
   and `pre-push`, `svn dcommit`/`set-tree`, `p4 submit`, git config keys
@@ -13,15 +13,25 @@
   `gh release download`, `gh pr checkout`, a certutil or BITS download and
   another session's details now taint; computer use's screenshot and zoom,
   the browser's tab list and the artifact guide no longer count as sends.
-- config-guard 0.4.0: reads the terminal tool in the folder its `cwd`
+- config-guard 0.5.0: reads the terminal tool in the folder its `cwd`
   names, and from a reused tab whose folder is not known denies a command
   that would change a guarded folder if run there, and any git that writes;
   also denies `claude --permission-prompt-tool`, `--plugin-url` and
   `--agents` that turn checks off or whose value the shell fills in, an agent's `hooks` as a quoted key or in
   a flow mapping, and computer use that types or pastes a guarded path.
-- done-check 0.2.1: a `--version`, `--help`, `--collect-only` call or a lookup
+- done-check 0.3.1: a `--version`, `--help`, `--collect-only` call or a lookup
   (`command -v pytest`, `which eslint`) no longer counts as a check.
 
+- shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
+  done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
+  0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:
+  a group, subshell or compound piped or written to a shell (`{ echo ...; } 2>&1 |
+  bash`, `for ...; done | sh`, `( ... ) > >(bash)`), a here-string or pipe
+  handed to `make -f -` (any spelling, recipe prefixes and `$(shell ...)` too)
+  and `hash -p PATH NAME` are read; new exports
+  `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
+  `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
+  path by the folder it runs in.
 - aws-guard 0.14.0: denies a request signed by hand (`curl --aws-sigv4`,
   `awscurl`) unless it is plainly a read; reads the call after
   `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line

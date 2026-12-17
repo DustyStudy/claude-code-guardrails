@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { invocations, unreadable } from './shell'
+import { commandOf, inUnknownFolder, invocations, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
 
@@ -658,10 +658,12 @@ export const register: Register = on => {
     const env = await envOf($)
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
     // The terminal tool runs in the folder its cwd names: read as a cd before the command.
-    const input = e as { command?: unknown; cwd?: unknown }
-    const folder = e.tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' && !/['`$"]/.test(input.cwd) ? input.cwd : undefined
-    const unplaced = e.tool === 'mcp__terminal__run_in_terminal' && folder === undefined
-    const command = ((folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? ''))
+    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
+    const placed = commandOf({ ...input, command: input.command ?? '' })
+    // A reused tab, no cwd, or one the guard cannot spell ($TERMINAL_CWD) is a folder not known here.
+    const unplaced =
+      inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
+    const command = placed
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
       // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
       .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)

@@ -2,7 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, Unreadable } from './shell'
+import { commandOf, inUnknownFolder, DYNAMIC, invocations, Unreadable } from './shell'
 
 // The session's record, held by the host: only this mod can write it, and nothing of it is on disk for the model to edit.
 const HELD = { plugin: 'egress-guard', key: 'session' } as const
@@ -751,10 +751,9 @@ export const register: Register = on => {
     }
 
     if (SHELL_TOOLS.includes(tool)) {
-      // The terminal tool runs in the folder its cwd names, or, without one, in a tab's folder that is not known here.
-      const folder = tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' && !/['`$"]/.test(input.cwd) ? input.cwd : undefined
-      const unplaced = tool === 'mcp__terminal__run_in_terminal' && folder === undefined
-      const command = (folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? '')
+      // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
+      const command = commandOf({ ...input, command: input.command ?? '' })
+      const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
       let found: Scan
 
       try {
