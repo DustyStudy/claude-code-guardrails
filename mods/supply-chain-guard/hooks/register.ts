@@ -256,20 +256,24 @@ const DEFAULT_REGISTRY = /^["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|n
 const setsNoLock = (rest: Args) =>
   rest.some(arg => new RegExp(String.raw`npmRegistryServer["']?\s*[:=]\s*["']?(?!https:\/\/${JS_HOST})\S`, 'i').test(arg)) ||
   rest.some((arg, i) => {
-    const [, key, value = rest[i + 1]] =
-      /^(package-lock|lockfile|shrinkwrap|force|dangerously-allow-all-builds|(?:@[^=\s]*:)?registry|(?:[\w.@-]*\.)?npmRegistryServer|globalconfig|userconfig|checksumBehavior|strict-ssl|enableStrictSsl|yarnPath|yarn-path|script-shell|node-options|git|shell|onload-script|init-module|(?:global-)?pnpmfile|verify-store-integrity|plugins)(?:=(.*))?$/.exec(arg) ?? []
+    // pnpm reads scriptShell as script-shell and npm script_shell: the key is compared lowercased, with - and _ gone.
+    const [, written, value = rest[i + 1]] = /^(?!-)([^=]+)(?:=(.*))?$/.exec(arg) ?? []
+    const [, key] =
+      /^(packagelock|lockfile|shrinkwrap|force|dangerouslyallowallbuilds|(?:@[^=\s]*:)?registry|(?:[\w.@]*\.)?npmregistryserver|globalconfig|userconfig|checksumbehavior|strictssl|enablestrictssl|yarnpath|scriptshell|nodeoptions|git|shell|onloadscript|initmodule|(?:global)?pnpmfile|verifystoreintegrity|plugins)$/.exec(
+        (written ?? '').replace(/[-_]/g, '').toLowerCase(),
+      ) ?? []
 
     // userconfig and globalconfig name a file the guard cannot read, yarnPath a script every yarn call runs; yarn's checksumBehavior
     // other than throw lets a changed package in; strict-ssl off takes any certificate.
     return (
       key !== undefined &&
       // script-shell, node-options, git, shell, onload-script, init-module, a pnpmfile and a yarn plugin name a program npm, pnpm or yarn runs.
-      (/config$|^yarn-?[pP]ath$|^(script-shell|node-options|git|shell|onload-script|init-module|(global-)?pnpmfile|plugins)$/.test(key) ||
-        (key === 'checksumBehavior'
+      (/config$|^yarnpath$|^(scriptshell|nodeoptions|git|shell|onloadscript|initmodule|(global)?pnpmfile|plugins)$/.test(key) ||
+        (key === 'checksumbehavior'
           ? value !== 'throw'
-          : /registry|RegistryServer/i.test(key)
+          : /registry/.test(key)
             ? !DEFAULT_REGISTRY.test(value ?? '')
-            : value !== (/^(force|dangerously-allow-all-builds)$/.test(key) ? 'false' : 'true')))
+            : value !== (/^(force|dangerouslyallowallbuilds)$/.test(key) ? 'false' : 'true')))
     )
   })
 
@@ -333,14 +337,18 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
       }
 
       // npm pkg set dependencies.x=<url> or overrides.x=^1 writes what the next install fetches: only x.y.z or a file: path passes.
-      if (verb === 'pkg' && words[0] === 'set') {
-        return words.slice(1).some(word => {
+      // bun pm pkg set is the same; pnpm.overrides and pnpm.packageExtensions are pnpm's. packageManager names the tool corepack
+      // fetches: only name@x.y.z, with or without its +sha hash.
+      const pkgSet = verb === 'pkg' && words[0] === 'set' ? 1 : verb === 'pm' && words[0] === 'pkg' && words[1] === 'set' ? 2 : 0
+      if (pkgSet > 0) {
+        return words.slice(pkgSet).some(word => {
           const [, key, value] = /^([^=]*)=([\s\S]*)$/.exec(word) ?? []
 
           return (
             key !== undefined &&
-            /^["']?((dev|optional|peer|bundle|bundled)?dependencies|overrides|resolutions)(?![\w-])/i.test(key) &&
-            !/^["']?(\d+\.\d+\.\d+([-+][\w.+-]*)?|file:(?![\\/]{2})[^\s"']*|file:\/\/(localhost)?\/[^\s"']*)["']?$/.test(value ?? '')
+            ((/^["']?(pnpm\.)?((dev|optional|peer|bundle|bundled)?dependencies|overrides|resolutions|packageExtensions)(?![\w-])/i.test(key) &&
+              !/^["']?(\d+\.\d+\.\d+([-+][\w.+-]*)?|file:(?![\\/]{2})[^\s"']*|file:\/\/(localhost)?\/[^\s"']*)["']?$/.test(value ?? '')) ||
+              (/^["']?packageManager(?![\w-])/i.test(key) && !/^["']?[a-z][\w.-]*@\d+\.\d+\.\d+(\+sha\d+\.[\w+/=.-]+)?["']?$/i.test(value ?? '')))
           )
         })
       }
@@ -412,7 +420,8 @@ const uv: Check = (args, depth = 0) =>
         return isIndexFromEnv || remoteIndexes(parse(args, UV)).length > 0
       // uv self update fetches uv itself: only an x.y.z is pinned.
       case 'self':
-        return words[0] === 'update' && !after.some(word => /^v?\d+\.\d+\.\d+$/.test(word))
+        // An x.y.z after --token is the option's value, not the version.
+        return words[0] === 'update' && !after.some((word, i) => /^v?\d+\.\d+\.\d+$/.test(word) && !/^--[^=]+$/.test(after[i - 1] ?? ''))
       case 'tool':
         return words[0] === 'run' ? uvx([...indexesBefore(args, after, UV), ...after]) : /^(install|upgrade)$/.test(words[0] ?? '')
       case 'run':
@@ -1143,14 +1152,16 @@ const GO_SUMDB = String.raw`(?:"${GO_SUMDB_NAME}(\s+https://sum\.golang\.org/?)?
 const INDEX_ENV_NAME = String.raw`(p?npm_config_(registry|@[^=\s]*:registry)|cargo_(registries_\w+_index|registry_index|source_\w+)|go(nosumdb|nosumcheck|insecure|private)|gosumdb(?=\}?["']?(\s*[=,]\s*|\s+)(?!\s*[=,]?\s*${GO_SUMDB}))|yarn_npm_registry_server|yarn_checksum_behavior|bundle_mirror__\w+|yarn_registry|corepack_npm_registry|corepack_integrity_keys|bun_config_registry|uv_(index|index_url|extra_index_url|default_index|find_links|config_file)|uv_insecure_host|pip_(index|index_url|extra_index_url|find_links|trusted_host)|pipenv_pypi_mirror|pdm_pypi_url|conda_(channels|channel_alias|default_channels|custom_channels\w*))`
 const INDEX_ENV = new RegExp(String.raw`(?<![\w-])${INDEX_ENV_NAME}\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`, 'i')
 // setx and SetEnvironmentVariable keep one for every later command (the user's or the machine's environment).
+// Another config file or a program npm runs, named by a variable (CONFIG_ENV below). pnpm reads globalPnpmfile too.
+const CONFIG_ENV_NAME = String.raw`p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_?shell|node_?options|onload_?script|init_?module|git|shell|pnpmfile|global_?pnpmfile)`
 const PERSISTED_INDEX_ENV = new RegExp(
-  String.raw`(?<![\w-])(setx(\.exe)?(\s+/\w+)*\s+|SetEnvironmentVariable\s*\(\s*)["']?(${INDEX_ENV_NAME}|goproxy|goflags)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`,
+  String.raw`(?<![\w-])(setx(\.exe)?(\s+/\w+)*\s+|SetEnvironmentVariable\s*\(\s*)["']?(${INDEX_ENV_NAME}|${CONFIG_ENV_NAME}|goproxy|goflags)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`,
   'i',
 )
 // The same names written to the registry's Environment key (reg add HKCU\Environment /v x, Set-ItemProperty HKCU:\Environment -Name x)
 // are kept as setx keeps them. Each command is read on its own, so a long line stays linear.
 const REGISTRY_WRITE = /(?<![\w-])(reg(\.exe)?\s+add|set-itemproperty|new-itemproperty|sp)\s/i
-const REGISTRY_ENV_NAME = new RegExp(String.raw`(?<![\w-])["']?(${INDEX_ENV_NAME}|goproxy|goflags)["']?(?=[\s"']|$)`, 'i')
+const REGISTRY_ENV_NAME = new RegExp(String.raw`(?<![\w-])["']?(${INDEX_ENV_NAME}|${CONFIG_ENV_NAME}|goproxy|goflags)["']?(?=[\s"']|$)`, 'i')
 const isRegistryIndexEnv = (text: string) =>
   text.split(/[\n;&|]/).some(part => REGISTRY_WRITE.test(part) && /\\environment\b/i.test(part) && REGISTRY_ENV_NAME.test(part))
 // GOFLAGS holding -mod=mod, read by go install and go run.
@@ -1164,8 +1175,10 @@ const CARGO_BIN = /^(.*[\\/])?cargo(\.exe)?$/i
 const PIP_ENV = /(?<![\w-])(PIP_(REQUIREMENT|EDITABLE)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])|(install|global|download|wheel)\.((requirement|editable)(?![\w-])|require[-_]hashes(\s+|\s*=\s*)["']?(false|no|off|0)\b))/i
 // Another config file (it can turn the lockfile off or name what pip installs), or npm's force, set by environment or flag.
 // Only an assignment counts: X=, $env:X =, SetEnvironmentVariable('X', Set-Item Env:X value; echo $X reads it.
-const CONFIG_ENV =
-  /(?<![\w-])(p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_shell|node_options|onload_script|init_module|git|shell|pnpmfile|global_pnpmfile))(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c/i
+const CONFIG_ENV = new RegExp(
+  String.raw`(?<![\w-])(${CONFIG_ENV_NAME})(\}?["']?\s*[=,]|(?<=env:\w+)\s+(?![&|;>\s]))|(?<![\w-])p?npm_config_(force|dangerously_allow_all_builds)(\}?["']?\s*[=,]|(?<=env:\w+)\s+)(?!\s*["']?false\b)|(?<![\w])--(user|global)c`,
+  'i',
+)
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
@@ -1802,7 +1815,13 @@ const configKeys = (file: string, text: string) =>
   (PNPM_CONF.test(file) &&
     (/(^|[{,])[ \t]*["']?(pnpmfile|pnpmfilePath|globalPnpmfile|registries)["']?[ \t]*:|(^|[{,])[ \t]*["']?(strictSsl|verifyStoreIntegrity)["']?[ \t]*:(?![ \t]*["']?true["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
       new RegExp(String.raw`(^|[{,])[ \t]*["']?registry["']?[ \t]*:(?![ \t]*["']?https:\/\/${JS_HOST}\/?["']?[ \t]*((#.*)?\r?$|[,}]))`, 'im').test(text) ||
-      yamlMap(text, 'overrides').some(value => !isExactOverride(value)))) ||
+      yamlMap(text, 'overrides').some(value => !isExactOverride(value)) ||
+      // An overrides flow map that does not close on its line goes on at any indent: denied rather than read.
+      /(^|[{,])[ \t]*["']?overrides["']?[ \t]*:[ \t]*\{[^}\n]*$/im.test(text) ||
+      // scriptShell, nodeOptions, shell and git name a program pnpm runs; packageExtensions adds dependencies the lockfile then pins.
+      // git and shell at any indent may be a catalog's package: an exact or ^~ version passes.
+      /(^|[{,])[ \t]*["']?(script-?shell|node-?options|package-?extensions)["']?[ \t]*:/im.test(text) ||
+      /(^|[{,])[ \t]*["']?(git|shell)["']?[ \t]*:(?![ \t]*["']?[\^~]?\d+\.\d+\.\d+([-+][\w.]+)?["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text))) ||
   // A yarn plugin, a path or a spec, runs as code in every yarn call.
   (YARNRC_YML.test(file) && yamlList(text, 'plugins').length > 0) ||
   // yarn classic reads --registry and --<verb>.registry as registry; yarn-path names a script every yarn call runs.
@@ -1815,6 +1834,8 @@ const configKeys = (file: string, text: string) =>
   // checksumBehavior other than throw installs packages whose checksum does not match the lockfile.
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?checksumBehavior["']?[ \t]*:(?![ \t]*["']?throw\b)/im.test(text)) ||
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?npmRegistryServer["']?[ \t]*:(?![ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*(#.*)?\r?$|[ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*[,}])/im.test(text)) ||
+  // npm expands ${VAR} in a key: script-${X?}shell is script-shell. A key holding one is denied rather than read.
+  (NPMRC.test(file) && /^(?![ \t]*[#;])[^=\n]*\$\{/m.test(text)) ||
   (NPMRC.test(file) &&
     /^[ \t]*["']?((script-shell|node-options|git|shell|onload-script|init-module|globalconfig|userconfig|(global-)?pnpmfile)["']?[ \t]*=|(package[-_]lock|lockfile|shrinkwrap|strict-ssl|verify-store-integrity)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
   // pip drops a key's leading --, and reads trusted-host as a host whose certificate it does not check.
