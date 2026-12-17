@@ -23,9 +23,197 @@
 //   word itself left out: `$NPM install x` gives ['install', 'x'], `sudo $(x) terraform plan` ['terraform', 'plan']. Throws Unreadable.
 //   invocations is unchanged: it still passes over a variable first and takes the next word as the program.
 
+// A sed's script, as GNU sed puts it together: its -e/--expression values joined by newlines, or else its first word that is
+// no option. A -f file's script is not read.
+const sedScript = (args: readonly string[]) => {
+  const scripts: string[] = []
+  let hasFile = false
+  let plain: string | undefined
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    const long = /^--([a-z-]+)(=([\s\S]*))?$/.exec(arg)
+
+    if (arg === '--') {
+      plain ??= args[i + 1]
+      break
+    } else if (long !== null) {
+      // --expression, --file and --line-length (and their prefixes) take a value, after = or as the next word.
+      const value = long[2] === undefined && /^(e|fi|l)/.test(long[1] ?? '') ? args[++i] : long[3]
+
+      if (/^e/.test(long[1] ?? '')) {
+        scripts.push(value ?? '')
+      }
+
+      hasFile ||= /^fi/.test(long[1] ?? '')
+    } else if (/^-./.test(arg)) {
+      // Short options group (-nE); -e, -f and -l take the rest of the word or the next word, -i the rest as a suffix.
+      for (let at = 1; at < arg.length; at++) {
+        const letter = arg[at] ?? ''
+
+        if (/[efl]/.test(letter)) {
+          const value = arg.slice(at + 1) || args[++i]
+
+          if (letter === 'e') {
+            scripts.push(value ?? '')
+          }
+
+          hasFile ||= letter === 'f'
+          break
+        } else if (letter === 'i') {
+          break
+        }
+      }
+    } else {
+      plain ??= arg
+    }
+  }
+
+  return scripts.length > 0 || hasFile ? scripts.join('\n') : (plain ?? '')
+}
+
+// Whether a sed script runs a command line: GNU sed's e command (e, 1e prog, /x/Ie, 0~1e, 1{e}) or an s command with the e
+// flag (s/a/b/e, s|a|b|ge). The script is read command by command as GNU sed reads it; one it cannot read counts as one that
+// runs, as sed refuses it anyway.
+const isSedExec = (script: string) => {
+  let at = 0
+  const peek = () => script[at] ?? ''
+  const skip = (pattern: RegExp) => {
+    while (at < script.length && pattern.test(peek())) {
+      at++
+    }
+  }
+  const fail = () => {
+    throw new Error('sed')
+  }
+  // A /regex/ or an s or y part, up to its closing delimiter; a backslash escapes the next character.
+  const delimited = (delimiter: string) => {
+    if (delimiter === '' || delimiter === '\n' || delimiter === '\\') {
+      fail()
+    }
+
+    for (; at < script.length; at++) {
+      if (peek() === '\\') {
+        at++
+      } else if (peek() === delimiter) {
+        at++
+        return
+      }
+    }
+
+    fail()
+  }
+  const address = () => {
+    if (/\d/.test(peek())) {
+      skip(/\d/)
+
+      if (peek() === '~') {
+        at++
+        skip(/\d/)
+      }
+    } else if (peek() === '$') {
+      at++
+    } else if (peek() === '/' || peek() === '\\') {
+      at += peek() === '\\' ? 1 : 0
+      delimited(script[at++] ?? '')
+      skip(/[IM]/)
+    } else {
+      return false
+    }
+
+    return true
+  }
+  const toLineEnd = () => {
+    const end = script.indexOf('\n', at)
+    at = end === -1 ? script.length : end
+  }
+  const label = () => {
+    skip(/[ \t]/)
+    skip(/[^\s;}]/)
+  }
+  const end = () => {
+    skip(/[ \t]/)
+
+    if (at < script.length && !/[;\n}#]/.test(peek())) {
+      fail()
+    }
+  }
+
+  try {
+    for (;;) {
+      skip(/[\s;]/)
+
+      if (at >= script.length) {
+        return false
+      }
+
+      if (address()) {
+        skip(/[ \t]/)
+
+        if (peek() === ',') {
+          at++
+          skip(/[ \t]/)
+
+          if (/[+~]/.test(peek())) {
+            at++
+            skip(/\d/)
+          } else if (!address()) {
+            fail()
+          }
+        }
+      }
+
+      skip(/[ \t!]/)
+      const command = script[at++] ?? ''
+
+      if (command === 'e') {
+        return true
+      } else if (command === 's') {
+        const delimiter = script[at++] ?? ''
+        delimited(delimiter)
+        delimited(delimiter)
+        skip(/[gpiImM\d \t]/)
+
+        if (peek() === 'e') {
+          return true
+        } else if (peek() === 'w') {
+          toLineEnd()
+        }
+
+        end()
+      } else if (command === 'y') {
+        const delimiter = script[at++] ?? ''
+        delimited(delimiter)
+        delimited(delimiter)
+        end()
+      } else if (/[aic]/.test(command)) {
+        // Text to the line's end; a backslash escapes the next character, a newline too (a\ then lines).
+        for (; at < script.length && peek() !== '\n'; at++) {
+          at += peek() === '\\' ? 1 : 0
+        }
+      } else if (/[rRwW#]/.test(command)) {
+        toLineEnd()
+      } else if (/[btT:v]/.test(command)) {
+        label()
+        end()
+      } else if (/[qQlL]/.test(command)) {
+        skip(/[ \t]/)
+        skip(/\d/)
+        end()
+      } else if (/[=dDgGhHnNpPxzF]/.test(command)) {
+        end()
+      } else if (!/[{}]/.test(command)) {
+        fail()
+      }
+    }
+  } catch {
+    return true
+  }
+}
+
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
-  /^(builtin|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0)(\.exe)?$/i
+  /^(builtin|npx|pnpx|bunx|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0)(\.exe)?$/i
 // What can stand before a command's first word: VAR=x, !, a keyword, a redirection, PowerShell's dot call and `$out =`.
 const LEAD = /^(\w+(\[[^\]]*\])?\+?=.*|!|-|\.|if|then|else|elif|do|while|until|\d*[<>].*|(\[[^\]]*\])*\$[\w:.{}[\]]*|[-+*/%]?=)$/
 // PowerShell's assignment written as one word: $out=terraform runs terraform.
@@ -1818,6 +2006,42 @@ const read = (source: string, depth: number, state: State): string[][] => {
         kept[0] = assigned[1] ?? ''
       }
 
+      // GNU sed's e command runs a command line, its input's line where none is given (echo "prog ..." | sed e), and s///e runs
+      // what the substitution makes: what runs is not on the line, so a sed with either is refused.
+      // Each word named sed may be the program (env -u sed /usr/bin/sed e): the words up to the next sed word are read as its
+      // arguments, so each word is read once.
+      const isSed = (word: string) => /^(.*[\\/])?g?sed(\.exe)?$/i.test(word)
+
+      for (let at = kept.length - 1, end = kept.length; at >= 0; at--) {
+        if (isSed(kept[at] ?? '')) {
+          if (isSedExec(sedScript(kept.slice(at + 1, end)))) {
+            throw new Unreadable("sed's e command runs a command line that cannot be read")
+          }
+
+          end = at
+        }
+      }
+
+      // npx, npm exec, pnpm and yarn run a --call value as a command line (npx --call='prog ...', npm exec --call 'prog'), and
+      // npm's, pnpm's and yarn's -c value too (npm exec -c 'prog ...').
+      const isRunner = /^(.*[\\/])?(npm|pnpm|yarn)(\.cmd|\.exe)?$/i.test(kept[0] ?? '')
+      // In shell mode (pnpm -c or --shell-mode anywhere, yarn exec) the words after exec are a command line.
+      const run = kept.findIndex((word, i) => i > 0 && /^(exec|x|dlx)$/.test(word))
+
+      if (isRunner && run !== -1 && (/yarn/i.test(kept[0] ?? '') || kept.some(word => /^(-c|--shell-mode)$/.test(word)))) {
+        nested(kept.slice(run + 1).filter(word => !/^(-c|--shell-mode)$/.test(word)).join(' '))
+      }
+
+      for (let at = 0; at < kept.length; at++) {
+        const word = kept[at] ?? ''
+
+        if (/^--call(=|$)/.test(word)) {
+          nested(word === '--call' ? (kept[at + 1] ?? '') : word.slice(7))
+        } else if (isRunner && word === '-c') {
+          nested(kept[at + 1] ?? '')
+        }
+      }
+
       // bash expands a glob in the program word to a path (/usr/bin/terr* destroy, /bin/b?sh <<EOF), first or right after a
       // wrapper: which program runs is not known, so the line is refused. find takes paths, not a program, there. In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
@@ -2238,7 +2462,14 @@ export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launch
   }
 
   const configurations = (parsed as { configurations?: unknown })?.configurations
-  const matches = Array.isArray(configurations) ? configurations.filter(item => (item as { name?: unknown })?.name === input.name) : []
+  // Matched without case, as the app may match it (Dev, dev): two configurations that differ only in case are refused.
+  const wanted = input.name.toLowerCase()
+  const matches = Array.isArray(configurations)
+    ? configurations.filter(item => {
+        const name = (item as { name?: unknown })?.name
+        return typeof name === 'string' && name.toLowerCase() === wanted
+      })
+    : []
 
   if (matches.length !== 1 || typeof matches[0] !== 'object' || matches[0] === null) {
     throw new Unreadable(`launch.json has no one configuration named ${input.name}`)
@@ -2264,8 +2495,16 @@ export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launch
 
   const assignments = Object.entries(env as Record<string, string>).map(([key, value]) => `${key}=${shellWord(value)} `)
   const line = `${assignments.join('')}${[runtimeExecutable, ...(runtimeArgs as string[])].map(shellWord).join(' ')}`
+  const quoted = cwd === undefined || cwd === '' ? line : `cd ${shellWord(cwd)} && ${line}`
+  // Where the app starts it through cmd.exe (a .cmd such as npm), the words are joined as they are and cmd reads the line, with
+  // the config's env in %NAME%: that reading is given too, on a line of its own, so an argument holding & | ^ is not hidden in a
+  // quote.
+  const joined = Object.entries(env as Record<string, string>).reduce(
+    (text, [key, value]) => text.replace(new RegExp(`%${key}%`, 'gi'), () => value),
+    [runtimeExecutable, ...(runtimeArgs as string[])].join(' '),
+  )
 
-  return cwd === undefined || cwd === '' ? line : `cd ${shellWord(cwd)} && ${line}`
+  return `${quoted}\ncmd /c ${joined}`
 }
 
 /** Why `source` cannot be read (too long, nested too deeply, too complex), or undefined. A guard must deny a line that has a reason. */

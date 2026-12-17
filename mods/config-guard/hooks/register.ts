@@ -469,6 +469,24 @@ const isConfigChange = (args: readonly string[]) =>
     return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
   })
 
+// A claude run whose home folder is moved (HOME=/t claude -p ...) reads no ~/.claude/settings.json: the person's rules and hooks are gone.
+const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH`
+// A read spells the name $HOME, ${HOME}, $env:HOME or %HOME% and is dropped; any other mention is taken as a write: HOME=,
+// HOME+=, read HOME, printf -v HOME, for HOME in, Set-Item Env:HOME, $env:HOME = x, ['HOME']=. A bare HOME in a prompt is denied too.
+const HOME_READ = new RegExp(String.raw`\$\{?(?:env:)?(?:${HOMES})\}?(?![\w}]|\s*[-+]?=(?!=))|%(?:${HOMES})%`, 'gi')
+const HOME_NAMED = new RegExp(String.raw`(?<![\w/\\.-])(?:${HOMES})(?![\w])`)
+// Env:HOME, Env:\HOME, Env:/HOME; ['HOME']; and, as Windows names ignore case, set userprofile=x or userprofile=x in any case.
+const HOME_NAMED_PS = new RegExp(String.raw`env:[\\/]*(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]|\bset\s+"?(?:${HOMES})\s*=|(?<![\w/\\.$-])(?:${HOMES})\s*\+?=`, 'i')
+// Another user's run takes that user's home: sudo (which sets HOME on many systems), su, runuser, doas, pkexec, machinectl, runas.
+const OTHER_HOME = /(?<![\w.-])(?:sudo|gsudo|su|su-exec|gosu|runuser|doas|pkexec|machinectl|runas|setpriv|systemd-run|chpst|psexec\d*)(?:\.exe)?(?![\w.-])|-Credential\b/i
+// claude named anywhere as a word (a ProcessStartInfo, npx @anthropic-ai/claude-code): with a home move beside it, denied.
+const CLAUDE_NAMED = /@anthropic-ai\/claude-code\b|(?<![\w./\\-])claude(?:\.exe|\.cmd)?(?![\w./\\-])/i
+const movesHome = (text: string) => {
+  const rest = text.replace(HOME_READ, '')
+
+  // A quoted or escaped program name ("sudo", s\udo) is read without its quotes and backslashes too.
+  return HOME_NAMED.test(rest) || HOME_NAMED_PS.test(rest) || [text, text.replace(/["'\\]/g, '')].some(view => OTHER_HOME.test(view))
+}
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
@@ -693,6 +711,10 @@ export const register: Register = on => {
 
     if (invocations(command, CLAUDE).some(isConfigChange) || (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange))) {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
+    }
+
+    if ((invocations(command, CLAUDE).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && movesHome(withoutMessages(command))) {
+      return { deny: `${$.plugin.name}: this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}` }
     }
 
     const unmessaged = withoutMessages(command)

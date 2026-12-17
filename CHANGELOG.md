@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- supply-chain-guard (pass 5): also denies fetch-and-eval through node's
+- supply-chain-guard 0.16.0, Dec 16 audit pass 5: also denies fetch-and-eval through node's
   http/https, undici and node-fetch, Python's `__import__`, `import_module` and
   `http.client`, and `perl -M` fetch modules; PowerShell `-EncodedCommand`,
   judged as its decoded command wherever it sits; a download onto a watched
@@ -14,7 +14,7 @@
   rustflags linkers, `[env]` preloads and credential providers; pyproject URL
   and unpinned git dependencies; `nuget.config` and `pdm.toml` sources; conda
   `safety_checks`, pip `constraint` and uv `verify-hashes`/`require-hashes`.
-- destructive-guard (pass 5): also denies, on `.git` history, a `cd` past
+- destructive-guard 0.9.0, Dec 16 audit pass 5: also denies, on `.git` history, a `cd` past
   `--`, `-P` or `-L`, `Push-Location`, `env -C`, chained cds (`..` included),
   `./objects`, `../objects`, quoted, bracket and brace names and the working
   folder in any spelling after a cd into `.git`; globs over history files
@@ -27,7 +27,7 @@
   EXTENSION|TYPE|FUNCTION|DOMAIN|VIEW|INDEX ... CASCADE`; `MERGE ... WHEN
   MATCHED THEN DELETE`; and `git submodule deinit --force` with `--all`, `.`
   or `:/`.
-- supply-chain-guard 0.15.0: also denies `npm pkg set` of a dependency,
+- supply-chain-guard 0.16.0, Dec 16 audit pass 4: also denies `npm pkg set` of a dependency,
   override or resolution that is not `x.y.z` or a `file:` path; a conda, mamba
   or micromamba env or spec file from a URL; `uv self update` without a
   version; npm, pnpm and yarn config that runs a program (`script-shell`,
@@ -45,7 +45,7 @@
   `pnpm-workspace.yaml` `scriptShell`, `nodeOptions`, `shell`, `git`,
   `packageExtensions` and an `overrides:` flow map that does not close on its
   line.
-- destructive-guard 0.8.0: also denies a delete of history files in `.git`, a
+- destructive-guard 0.9.0, Dec 16 audit pass 4: also denies a delete of history files in `.git`, a
   bare `repo.git` or `$GIT_DIR` (`objects`, `refs`, `packed-refs`, `HEAD`),
   recursive or not, by `rm`, `unlink` or code (`[IO.File]::Delete`,
   `os.remove`, `unlinkSync`, `File.delete`); `find` deleting or overwriting from `.git` however narrowed; `mv` of
@@ -63,6 +63,46 @@
   code that writes, renames or copies them (`open(..., 'w')`, `writeFileSync`,
   `shutil.move`, perl `unlink`); `robocopy /MOVE` of `.git`; a recursive delete
   of any `*.git` folder; `$GIT_COMMON_DIR`; and `$(realpath ..)` as `..`.
+- shared parser (aws-guard 0.20.0, commit-secret-guard 0.10.0, config-guard 0.12.0,
+  destructive-guard 0.8.0, egress-guard 0.11.0, done-check 0.10.0, secret-read-guard
+  0.18.0, supply-chain-guard 0.15.0, terraform-guard 0.17.0), Dec 16 audit pass 5: a
+  package runner's `--call` value (`npx --call='...'`, `npm exec --call ...`) and
+  npm's, pnpm's and yarn's `-c` value are read as a command line, and `npx`, `pnpx`
+  and `bunx` run what follows them; a `sed` script, read command by command as GNU
+  sed reads it, with an `e` command or an `s///e` flag is refused (what it runs is
+  not on the line); `launchCommandOf` also gives `cmd /c` and the words joined as
+  they are, with the config's env in `%NAME%`, so an argument holding `&` is read,
+  and matches a configuration's name without case (two that differ only in case
+  are refused). done-check: a test tool's `install`, `init`, `list` or `open`
+  is no check also when reached through `npx`, which now runs what follows it.
+- egress-guard 0.10.0, config-guard 0.11.0: Dec 16 audit pass 5. egress-guard reads
+  `get`/`list` as git config's read mode only as its first word (`git config
+  alias.p '!x' get` writes), treats `http.*`, `imap.*`, `tar.*`, `man.*` and
+  `instaweb.*` git config as risky after taint, and adds `git imap-send`,
+  `git cvsexportcommit`, WMI/CIM ping, COM objects made by ProgID or CLSID,
+  `pathping` and `nltest` as sends. config-guard reads `Env:\HOME`, `Env:/HOME`
+  and a home variable set in any case (`set userprofile=`), and denies a
+  `claude` run on a line with `sudo`, `su`, `runuser`, `doas`, `pkexec`,
+  `machinectl`, `runas`, `gosu`, `setpriv`, `systemd-run`, `psexec` or
+  `-Credential` (a quoted or escaped name too). After taint egress-guard also
+  denies setting `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `EDITOR`,
+  `VISUAL`, `PAGER` or `SSH_ASKPASS` to anything but a plain editor or pager,
+  `hook.*` git config, `New-Object -Com`, `Microsoft.XMLDOM`, `BindToMoniker`
+  and `[wmisearcher]`, and skips a valued option's value when it reads git
+  config's mode (`--comment get` is a comment).
+- done-check 0.9.0: a browser pane `preview_start` is no longer counted as a
+  check, even when its launch command is a test: it reports success when the
+  process starts, not when it passes.
+- config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
+  denies a nested `claude` run whose home folder is moved (`HOME=`,
+  `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any
+  shell spelling, or `sudo -H`/`su -`), as it starts without the person's
+  settings. done-check no longer counts `npx playwright
+  install`, `--init`, `go test -list` or `npx vitest list` as a check, and now
+  counts `yarn workspace <name> test`, `yarn workspaces foreach`, `turbo`/`nx`
+  tasks, `php artisan test`, `bundle exec rspec`, `rake`/`rails` test tasks,
+  `sbt`, `dart`, `flutter` and `mix`; a `--dry-run`, `rake -T` or
+  `npx cypress open` is no check.
 - supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];

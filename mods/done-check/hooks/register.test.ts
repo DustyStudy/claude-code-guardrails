@@ -72,6 +72,8 @@ const FIRES: [string, (tool: string) => Step[]][] = [
   ['tee into a source file', tool => [shell(tool, 'echo x | tee src/a.go')]],
   ['a lint that is not a check (npm install)', tool => [edit(), shell(tool, 'npm install')]],
   ['git status is no check', tool => [edit(), shell(tool, 'git status && git diff')]],
+  ['an install, an init or a test list is no check', tool => [edit(), shell(tool, 'npx playwright install'), shell(tool, 'npx tsc --init'), shell(tool, 'npx jest --init'), shell(tool, 'go test -list .'), shell(tool, 'npx vitest list')]],
+  ['a dry run, a task list, a setup task or an interactive runner is no check', tool => [edit(), shell(tool, 'turbo run test --dry-run'), shell(tool, 'rake -T test'), shell(tool, 'bundle exec rake db:migrate'), shell(tool, 'rake test:prepare'), shell(tool, 'npx playwright install-deps'), shell(tool, 'npx cypress open')]],
 ]
 // Passes: nothing changed, only docs, a check passed after the last change, or the change lies outside the project.
 const PASSES: [string, (tool: string) => Step[]][] = [
@@ -113,6 +115,25 @@ const PASSES: [string, (tool: string) => Step[]][] = [
       'pnpm --filter api run build',
       'yarn --cwd app lint',
       'mvn -V test',
+      'yarn workspace web test',
+      'npx turbo run test',
+      'npx nx test app',
+      'turbo run build',
+      'php artisan test',
+      'bundle exec rspec',
+      'dart test',
+      'flutter test',
+      'mix test',
+      'sbt test',
+      'yarn workspaces foreach -A run test',
+      'sbt testOnly com.x.Spec',
+      'sbt compile',
+      'rake spec',
+      'bundle exec rails test',
+      'php -d memory_limit=-1 artisan test',
+      'flutter build apk',
+      'mix format --check-formatted',
+      'dart format --set-exit-if-changed .',
     ] as const
   ).map((command): [string, (tool: string) => Step[]] => [`edit then ${command}`, tool => [edit(), shell(tool, command)]]),
   ['a check that writes its log', tool => [edit(), shell(tool, 'npm test > out.log 2>&1')]],
@@ -235,10 +256,10 @@ const LAUNCH = JSON.stringify({
   ],
 })
 
-test('a preview whose launch command is a check counts as one; a dev server does not', () => {
+test('a preview is no check, even when its launch command is a test', () => {
   const preview = (name: string): Step => ({ tool: 'mcp__Claude_Browser__preview_start', input: { name } })
 
-  expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, LAUNCH)).toBe(undefined)
+  expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, LAUNCH)?.rule).toBe('no-check')
   expect(unverified(transcript([edit(), preview('dev')]), CWD, PROMPT, undefined, LAUNCH)?.rule).toBe('no-check')
   expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, undefined)?.rule).toBe('no-check')
 })

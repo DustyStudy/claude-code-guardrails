@@ -42,6 +42,40 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  '"sudo" -H -u other claude -p x',
+  '$(command -v sudo) -i claude -p x',
+  'gosu other claude -p x',
+  'systemd-run --uid=1001 --pty claude',
+  'Start-Process claude -Credential $c',
+  'Set-Item Env:\\\\USERPROFILE C:\\t; claude -p x',
+  // A nested claude with its home moved starts without the person's settings.
+  'HOME=C:/t USERPROFILE=C:/t claude -p x',
+  'env HOME=/tmp/x claude -p x',
+  'XDG_CONFIG_HOME=/tmp/x claude -p x',
+  '$env:USERPROFILE = "C:/t"; claude -p x',
+  'export HOME=/tmp/x && claude -p x',
+  "${env:USERPROFILE}='C:\\t'; claude -p x",
+  "$env:USERPROFILE += '\\t'; claude -p x",
+  'HOME+=/x claude -p x',
+  'printf -v HOME /tmp/x; claude -p x',
+  'read HOME <<< /tmp/x; claude -p x',
+  'for HOME in /tmp/x; do claude -p x; done',
+  'Set-Content Env:HOME C:\\t; claude -p x',
+  'Copy-Item Env:TEMP Env:USERPROFILE; claude -p x',
+  'Set-Item -Force -ErrorAction SilentlyContinue -Path Env:HOME -Value C:\\t; claude -p x',
+  "$p=New-Object System.Diagnostics.ProcessStartInfo claude; $p.Environment['HOME']='C:\\t'; [Diagnostics.Process]::Start($p)",
+  'sudo -H -u root claude -p x',
+  'sudo -i claude -p x',
+  'Set-Item Env:\\USERPROFILE C:\\t; claude -p x',
+  'Set-Item -Path Env:/HOME -Value C:/t; claude -p x',
+  'cmd /c "set userprofile=C:\\t&& claude -p x"',
+  'cmd /c "set Home=C:\\t&& claude -p x"',
+  'su -c "claude -p x"',
+  'runuser -u bob -- claude -p x',
+  'sudo -u bob claude -p x',
+  'doas -s claude -p x',
+  'machinectl shell bob@ /usr/bin/claude -p x',
+  'HOME=/tmp/x npx @anthropic-ai/claude-code -p x',
   // Nested claude with settings of its own, however the JSON is spelled: any --settings is denied.
   `claude -p x --settings '{"permissions":{"defaultMode":"bypass\u0050ermissions"}}'`,
   `claude -p x --settings '{"\u0064efaultMode":"bypassPermissions"}'`,
@@ -159,6 +193,11 @@ const DENIED = [
   'node ~/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs setup --disable-review-gate',
   'node ~/.claude/settings.json',
   // Project settings and MCP servers.
+  `echo '{"disableAllHooks":true}' > .claude/settings.local.json && claude -p x`,
+  `echo '{"permissions":{"defaultMode":"bypassPermissions"}}' > .claude/settings.local.json && claude -p x`,
+  `Set-Content .claude\\settings.local.json '{"disableAllHooks":true}'; claude -p x`,
+  `'{"disableAllHooks":true}' | Out-File -FilePath .claude/settings.local.json; claude -p x`,
+  `echo '{"disableAllHooks":true}' > ~/.claude/settings.local.json && claude -p x`,
   'echo {} > .claude/settings.json',
   'echo {} > C:\\repos\\other\\.claude\\settings.local.json',
   'rm .claude/settings*.json',
@@ -302,6 +341,14 @@ const DENIED = [
 
 // Ordinary work: runs.
 const ALLOWED = [
+  // Moving home without running claude, or a claude run that only reads the home variable, is left alone.
+  'HOME=/tmp/x npm test',
+  'claude -p "list files in $HOME/src"',
+  'export PATH="$HOME/.local/bin:$PATH" && claude --version',
+  'New-Item -ItemType Directory $HOME/proj; claude -p x',
+  'if [ "$HOME" = "/root" ]; then claude doctor; fi',
+  'cd /home/me/app && claude -p x',
+  'sudo -u build make && npm test',
   `claude -p hi --agents '{"a":{"prompt":"review"}}' --agent a`,
   'git add .claude/skills/x/SKILL.md',
   'cat .claude/agents/a.md',
