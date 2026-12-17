@@ -18,6 +18,32 @@
   or a variable's default in the same file (`from_port = local.ssh`,
   `arn:${local.part}:`, `region = var.region`), and finds a public access
   block with a setting left out.
+- destructive-guard 0.2.0: also denies a nested Claude Code that loads no
+  guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
+  `--setting-sources`, `--settings` that turn hooks or a mod off or name a
+  file) or fetches a plugin (`--plugin-url`); `find -delete` or `-exec rm`
+  of a root, home, parent or the working folder with no narrowing test;
+  deleting a `.git` folder; `robocopy /MIR`/`/PURGE` and `rsync --delete`
+  into such a folder; `[IO.Directory]::Delete`, `shutil.rmtree` and
+  `fs.rmSync` of one; `ALTER TABLE ... DROP COLUMN`, `DROP OWNED`, a WHERE
+  that matches every row (`WHERE 1=1`), a WHERE hidden in a comment (`--`,
+  `#`) or string; duckdb, pgcli, mycli, litecli, usql, mysqlsh,
+  clickhouse-client and sqlplus; Redis `FLUSHALL`/`FLUSHDB` and MongoDB
+  `dropDatabase()`/`drop()`; `gh repo delete`, `gh repo sync --force` and
+  `gh api` deleting a repository or deleting or force-moving a protected
+  branch; `Remove-Partition`, `blkdiscard`, `mkswap` and `shred` of a `/dev/` device; and
+  `git reset --h`.
+- supply-chain-guard 0.9.0: also denies a download piped through other
+  stages into a shell (`curl x | tee f | sh`, `irm x | Out-String | iex`),
+  a download saved and run in the same command (`curl -o i.sh x && sh
+  i.sh`, `iwr x -OutFile i.ps1; ./i.ps1`), `iex` of a decoded download,
+  `gh extension install` without `--pin` to a full commit and `gh extension
+  upgrade`, a registry or index set by `npm`/`pnpm`/`yarn config set` or
+  `pip config set` or written to `.npmrc`, `pip.conf`/`pip.ini` or
+  `.yarnrc.yml`, `Register-PSRepository` and the like at a URL, pnpm's
+  `--dangerously-allow-all-builds` (flag, config, environment or
+  `pnpm-workspace.yaml`), `bun pm trust --all`, and `MultiEdit` of a
+  watched config file.
 - aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
   create/update/delete-resource`, which reach every guarded resource type),
   turning off Inspector, Macie, Access Analyzer and Detective or archiving
