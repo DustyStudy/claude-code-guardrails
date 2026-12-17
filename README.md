@@ -610,7 +610,9 @@ when it would be worth lifting.
   `sudo`, `su`, `doas` or `runuser` command (`sudo grep claude file`), and a
   Mongo command text holding both a `delete:` command and an empty filter
   `q: {}` anywhere, even in unrelated parts. Also denied though harmless:
-  any `claude` word under `setpriv`, `systemd-run`, `runas` or `machinectl`;
+  `HOME=x` prefixing any command in a line that later runs claude
+  (`HOME=x npm test; claude`), `find ... -exec echo rm ...`, `fdisk -u`
+  without `-l`, any `claude` word under `setpriv`, `systemd-run`, `runas` or `machinectl`;
   a recursive listing piped through a filter (`Where-Object`, `Sort-Object`)
   into `Remove-Item` (put the filter on the listing, `-Filter`/`-Include`, or
   name the paths); `lvresize` with a size that grows but has no `+`;

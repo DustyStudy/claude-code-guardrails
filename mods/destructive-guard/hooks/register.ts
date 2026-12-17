@@ -648,10 +648,9 @@ const execDeletes = (expression: Args) => {
     counts.push((counts.at(-1) ?? 0) + (DELETER.test(word) || EXEC_DELETES.test(word) ? 1 : 0))
   }
 
-  // -exec echo rm -rf {} + prints the delete; it runs only when piped into a shell (read as a print there).
+  // -exec echo rm -rf {} + is read as the delete too: its output can be saved and sourced, or piped through env bash or iex.
   return (i: number) =>
     /^-(exec|execdir|ok|okdir)$/.test(expression[i] ?? '') &&
-    !ECHOES.test(expression[i + 1] ?? '') &&
     (counts[ends[i + 1] ?? expression.length] ?? 0) > (counts[i + 1] ?? 0)
 }
 const ECHOES = /^(\S*[\\/])?(echo|printf)$/i
@@ -965,7 +964,12 @@ const isPartitionRead = (args: Args, isSfdisk = false) =>
   args
     .filter(isFlag)
     .flatMap(word => (/^-[a-zA-Z]{2,}$/.test(word) ? [...word.slice(1)].map(letter => `-${letter}`) : [word]))
-    .every(word => /^(-l|--list|-d|--dump|-J|--json|-s|--show-size|-V|--verify|-g|--show-geometry|-F|--list-free|-T|--list-types|-h|--help|-v|--version|-u|--units(=\w+)?)$/.test(word) || (isSfdisk && /^(-n|--no-act)$/.test(word)))
+    .every(word => /^(-l|--list|-d|--dump|-J|--json|-s|--show-size|-V|--verify|-g|--show-geometry|-F|--list-free|-T|--list-types|-h|--help|-v|--version|-u|--units(=\w+)?)$/.test(word) || (isSfdisk && /^(-n|--no-act)$/.test(word))) &&
+  // -u alone leaves fdisk interactive, reading commands from stdin: it counts only beside a read-only option.
+  args
+    .filter(isFlag)
+    .flatMap(word => (/^-[a-zA-Z]{2,}$/.test(word) ? [...word.slice(1)].map(letter => `-${letter}`) : [word]))
+    .some(word => !/^(-u|--units(=\w+)?)$/.test(word))
 // parted's first word is the disk (any path); with no command word after it, parted reads its commands from stdin.
 const PARTED_READ = /^(print|p|unit|s|b|[kmgt]i?b|%|cyl|chs|compact|free|all|list|devices|help|version)$/i
 const isPartedRead = (args: Args) => {
@@ -1243,14 +1247,9 @@ const settingsTurnOff = (value: string) => {
 // [Environment]::SetEnvironmentVariable('HOME', x). Env:HOME named by anything but a read is taken as set. Read once per command.
 const ENV_HOME = /(?<!\$)\benv:[\\/]?["']?(HOME|USERPROFILE)\b/i
 const ENV_READ = /^\s*(\S*[\\/])?(get-item|gi|get-childitem|gci|dir|ls|test-path|get-content|gc|cat|echo|write-output|write-host)\b/i
-// An assignment that prefixes one command (HOME=x npm test) sets it for that command only, unless the command is claude or a
-// special builtin, after which it stays (: export eval exec . source set readonly).
-const PREFIX_HOME = /(^|[;&|\n(])(\s*(?:\w+=[^\s;&|\n(]*\s+)*)(?:HOME|USERPROFILE)=[^\s;&|\n(]*(\s+[^;&|\n]*)/gi
+// A HOME=x that only prefixes another command (HOME=x npm test; claude) is denied too: a redirect, a comment, a newline, a
+// function, a heredoc or a pipe can make it stay, and a hostile review found each of them.
 const changesHome = (command: string) =>
-  changesHomeAsWritten(command.replace(PREFIX_HOME, (all, before: string, assigned: string, rest: string) =>
-    /^\s*$/.test(rest) || /claude|^\s*(:|\.|eval|exec|export|readonly|set|source|declare|typeset|local)(\s|$)/i.test(rest) ? all : before + assigned + rest,
-  ))
-const changesHomeAsWritten = (command: string) =>
   /(^|[\s;&|("'])(HOME|USERPROFILE)\+?=|\bprintf\s+-v\s*["']?(HOME|USERPROFILE)\b|\bread\b[^;&|\n]*?\s["']?(HOME|USERPROFILE)\b|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
   command.replace(/\$\{env:/gi, '$$env:').split(/[\n;&|(){}]/).some(part => ENV_HOME.test(part) && !ENV_READ.test(part))
 // Another user's Claude Code (sudo -u x claude, su x -c 'claude ...') loads that user's config, which has no mods. Also sudo grep claude.

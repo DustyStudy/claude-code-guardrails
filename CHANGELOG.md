@@ -57,9 +57,8 @@
   `machinectl`, or as a `claude-code/cli.js` path; HOME set by `+=`,
   `printf -v`, `read` or a quoted `set "HOME=..."` before claude; Mongo
   bracket method names (`db.x["deleteMany"]({})`); and `chmod -R o=u`. Now
-  allows `fdisk -lu`, `parted disk.img print`, `find ... -exec echo rm {} +`,
-  a joined folder name with a trailing slash, and `HOME=x` prefixing another
-  command before a later claude.
+  allows `fdisk -lu`, `parted disk.img print` and a joined folder name with a
+  trailing slash.
 - shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
   destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
