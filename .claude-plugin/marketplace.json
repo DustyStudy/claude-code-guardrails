@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "destructive-guard",
+      "source": "./mods/destructive-guard"
+    },
+    {
       "name": "prompt-secret-guard",
       "source": "./mods/prompt-secret-guard"
     },
