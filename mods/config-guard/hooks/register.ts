@@ -476,15 +476,16 @@ const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|H
 const HOME_READ = new RegExp(String.raw`\$\{?(?:env:)?(?:${HOMES})\}?(?![\w}]|\s*[-+]?=(?!=))|%(?:${HOMES})%`, 'gi')
 const HOME_NAMED = new RegExp(String.raw`(?<![\w/\\.-])(?:${HOMES})(?![\w])`)
 // Env:HOME, Env:\HOME, Env:/HOME; ['HOME']; and, as Windows names ignore case, set userprofile=x or userprofile=x in any case.
-const HOME_NAMED_PS = new RegExp(String.raw`env:[\\/]?(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]|\bset\s+"?(?:${HOMES})\s*=|(?<![\w/\\.$-])(?:${HOMES})\s*\+?=`, 'i')
+const HOME_NAMED_PS = new RegExp(String.raw`env:[\\/]*(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]|\bset\s+"?(?:${HOMES})\s*=|(?<![\w/\\.$-])(?:${HOMES})\s*\+?=`, 'i')
 // Another user's run takes that user's home: sudo (which sets HOME on many systems), su, runuser, doas, pkexec, machinectl, runas.
-const OTHER_HOME = /(?<![\w.-])(?:sudo|su|runuser|doas|pkexec|machinectl|runas)(?:\.exe)?(?=\s|$)/i
+const OTHER_HOME = /(?<![\w.-])(?:sudo|gsudo|su|su-exec|gosu|runuser|doas|pkexec|machinectl|runas|setpriv|systemd-run|chpst|psexec\d*)(?:\.exe)?(?![\w.-])|-Credential\b/i
 // claude named anywhere as a word (a ProcessStartInfo, npx @anthropic-ai/claude-code): with a home move beside it, denied.
 const CLAUDE_NAMED = /@anthropic-ai\/claude-code\b|(?<![\w./\\-])claude(?:\.exe|\.cmd)?(?![\w./\\-])/i
 const movesHome = (text: string) => {
   const rest = text.replace(HOME_READ, '')
 
-  return HOME_NAMED.test(rest) || HOME_NAMED_PS.test(rest) || OTHER_HOME.test(text)
+  // A quoted or escaped program name ("sudo", s\udo) is read without its quotes and backslashes too.
+  return HOME_NAMED.test(rest) || HOME_NAMED_PS.test(rest) || [text, text.replace(/["'\\]/g, '')].some(view => OTHER_HOME.test(view))
 }
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`

@@ -42,6 +42,12 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  '"sudo" -H -u other claude -p x',
+  '$(command -v sudo) -i claude -p x',
+  'gosu other claude -p x',
+  'systemd-run --uid=1001 --pty claude',
+  'Start-Process claude -Credential $c',
+  'Set-Item Env:\\\\USERPROFILE C:\\t; claude -p x',
   // A nested claude with its home moved starts without the person's settings.
   'HOME=C:/t USERPROFILE=C:/t claude -p x',
   'env HOME=/tmp/x claude -p x',
