@@ -597,6 +597,19 @@ when it would be worth lifting.
   or `--allow-insecure-host` on uv. A dependency written into
   `package.json` by an editor (`pnpm.overrides` too) is not read; brew,
   scoop, choco, winget, nix, jbang and VS Code extensions are not read.
+  Config set from anywhere is read the same way: a variable saved with `setx`,
+  `SetEnvironmentVariable` or the registry's Environment key counts as one set
+  inline, for both index and config-file names (`npm_config_script_shell`,
+  `CONDARC`, `GEMRC`). Config keys are compared without case, `-` or `_`, so
+  pnpm's `scriptShell` is npm's `script-shell`. `npm pkg set` and `bun pm pkg
+  set` are read for `pnpm.overrides`, `pnpm.packageExtensions` and
+  `packageManager` (only `name@x.y.z`, with or without `+sha`). Text the guard
+  cannot read is denied rather than guessed at: an `.npmrc` key holding
+  `${...}`, or a pnpm `overrides:` flow map that does not close on its line.
+  `scriptShell`, `nodeOptions`, `shell`, `git` and `packageExtensions` in
+  `pnpm-workspace.yaml` are denied (a `git` or `shell` catalog entry with a
+  version runs). `setx npm_config_force false` and `uv self update --verbose
+  0.5.11` are denied too: harmless, but the same shape.
 - **destructive-guard** cannot see the working tree, so `git reset --hard`
   is denied even when nothing is uncommitted: stash or commit first, then
   `git reset --keep`. It does not know the current branch, so a force push
@@ -622,7 +635,10 @@ when it would be worth lifting.
   `--git-path objects` read as `.git`, `$(realpath ..)` as `..`, and after a
   `cd` into `.git` a bare `objects`, `refs`, `packed-refs`, `HEAD`, `.` or
   `*` read as inside it (a later `cd ..` is not followed, so
-  `cd .git && cd .. && rm -rf refs` is denied too). Code that deletes,
+  `cd .git && cd .. && rm -rf refs` is denied too); after a `cd` anywhere inside
+  `objects` or `refs`, any delete, move, copy or `>` in the command is denied
+  (`cd .git/objects && rm -rf pack`; reading there runs). `xcopy` onto `.git` or
+  a history file is denied. Code that deletes,
   writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
   `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
   also names a history file or `.git` is denied, even in another statement

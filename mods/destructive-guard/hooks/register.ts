@@ -1001,6 +1001,8 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
 const GIT_SUB = /\$\(\s*git\b[^()]*?\srev-parse\b([^()]*)\)|\x60\s*git\b[^\x60]*?\srev-parse\b([^\x60]*)\x60/gi
 const PARENT_SUB = /\$\(\s*(?:cd\s+\.\.\s*(?:&&|;)\s*pwd(?:\s+-[PL])?|realpath\s+\.\.|readlink\s+-f\s+\.\.)\s*\)/gi
 const CD = /(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl)\s+(?:-(?:literal)?path\s+)?["']?([^\s"';&|)]+)/gi
+const CHANGES_FILES =
+  /(^|[\s;&|(])(rm|rmdir|unlink|del|erase|rd|remove-item|ri|shred|truncate|mv|move|move-item|mi|ren|rename-item|clear-content|clc|set-content|sc|out-file|tee|tee-object|new-item|ni|cp|copy|copy-item|cpi|install|ln|dd|find|xargs|robocopy|xcopy)(\.exe)?(?=[\s;&|)]|$)|(?<!>)>(?!>)/i
 const standIns = (command: string) => {
   let read = command.replace(GIT_SUB, (whole: string, plain?: string, ticked?: string) => {
     const options = plain ?? ticked ?? ''
@@ -1017,6 +1019,10 @@ const standIns = (command: string) => {
 
     if (isGitFolder(folder)) {
       read = read.replace(/(?<=[\s(])(["']?)(objects|refs|packed-refs|HEAD)(?=[\\/\s"';&|)]|$)/g, `$1${folder}/$2`)
+    } else if (CHANGES_FILES.test(read.slice(read.search(CD))) && !read.endsWith(`\nrm -rf ${folder}`)) {
+      // Inside objects or refs every file is history: a delete, move or write there (cd .git/objects && rm -rf pack) reads as one of the
+      // folder. Added once, so the second read (refusal of the stand-in) finds nothing new to add.
+      read += `\nrm -rf ${folder}`
     }
   }
 
@@ -1464,6 +1470,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     // Set-Content, Out-File, tee and New-Item onto a history file (an append runs, as >> does); cp, Copy-Item, install and ln onto one.
     calls(WRITER).flatMap(args => (args.some(word => /^-(a|-append|ap\w*)$/i.test(word)) ? [] : args.map(valueOf).filter(isGitHistory)))[0] ??
     calls(COPIER).map(copyDestination).find(word => word !== undefined && isHistoryOrFolder(word)) ??
+    // xcopy src dst /E /Y: the destination is the second word that is not a /switch.
+    calls(/^(.*[\\/])?xcopy(\.exe)?$/i).map(args => args.filter(word => !/^\/[a-z-]+(:\S*)?$/i.test(word) && !isFlag(word))[1]).find(word => word !== undefined && isHistoryOrFolder(word)) ??
     // A pipeline that names a history file and ends in a delete: Get-Item .git\HEAD | Remove-Item, echo .git/HEAD | xargs rm.
     (PIPED_DELETE.test(command) ? parts.find(isGitHistory) : undefined) ??
     calls(DD).flatMap(args => args.filter(word => /^of=/i.test(word) && isGitHistory(word.slice(3))))[0] ??

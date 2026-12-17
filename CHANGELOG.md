@@ -11,7 +11,15 @@
   `registries`, `strictSsl` or `verifyStoreIntegrity` off and an override that
   is not exact, and `verify-store-integrity=false` in `.npmrc`; `CONDARC`,
   `MAMBARC`, `GEMRC`, `BUNDLE_APP_CONFIG` and `npm_config_script_shell` in the
-  command; `UV_INSECURE_HOST` and `--allow-insecure-host`.
+  command; `UV_INSECURE_HOST` and `--allow-insecure-host`. Also those config
+  names (and `npm_config_git`, `_shell`, `_pnpmfile`) saved with `setx`,
+  `SetEnvironmentVariable` or the registry; `pnpm.overrides`,
+  `packageExtensions` and a `packageManager` other than `name@x.y.z` in
+  `npm pkg set` and `bun pm pkg set`; config keys compared without case, `-`
+  or `_` (`pnpm config set scriptShell`); `${...}` in an `.npmrc` key; and in
+  `pnpm-workspace.yaml` `scriptShell`, `nodeOptions`, `shell`, `git`,
+  `packageExtensions` and an `overrides:` flow map that does not close on its
+  line.
 - destructive-guard 0.8.0: also denies a delete of history files in `.git`, a
   bare `repo.git` or `$GIT_DIR` (`objects`, `refs`, `packed-refs`, `HEAD`),
   recursive or not, by `rm`, `unlink` or code (`[IO.File]::Delete`,
@@ -21,7 +29,15 @@
   `--absolute-git-dir`, `--git-common-dir`, in backticks); `$CLAUDE_PROJECT_DIR`
   and `$OLDPWD` whole; the working folder's parent (`$(dirname "$PWD")`,
   `${PWD%/*}`); `clickhouse client`/`local`, `cqlsh`, `snowsql` and `bq query`
-  as SQL clients, `DROP KEYSPACE`, and `bq rm`.
+  as SQL clients, `DROP KEYSPACE`, and `bq rm`. Also, on history files: a
+  delete, move or write after a `cd` into `.git` or anywhere inside `objects`
+  or `refs`; `/./` and `//` in a path; every argument order of `mv`,
+  `Move-Item` and `mv -t`; `$(git rev-parse --git-dir|--git-path ...)` with
+  options or a redirect; a pipe into a delete; `cp`, `Copy-Item`, `install`,
+  `ln`, `xcopy`, `Set-Content`, `Out-File`, `tee` and `New-Item` onto them;
+  code that writes, renames or copies them (`open(..., 'w')`, `writeFileSync`,
+  `shutil.move`, perl `unlink`); `robocopy /MOVE` of `.git`; a recursive delete
+  of any `*.git` folder; `$GIT_COMMON_DIR`; and `$(realpath ..)` as `..`.
 - supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];
