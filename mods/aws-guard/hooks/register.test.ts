@@ -6,6 +6,11 @@ const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (
 const CASES: readonly (readonly [string, boolean])[] = [
   // A program the shell names (a variable, a substitution) is read as aws once it names a guarded service.
   ['$AWS iam delete-role --role-name x', false],
+  // Shared parser, pass 3 and 4: builtin before a wrapper, a cmd for loop's variable in the program or an argument.
+  ['builtin exec aws iam delete-role --role-name x', false],
+  ['cmd /c "for %i in (a) do %iws iam delete-role --role-name x"', false],
+  ['cmd /c "for %i in (delete-role) do aws iam %i --role-name x"', false],
+  ['cmd /c "for /f %i in (\'echo delete-role\') do aws iam %i --role-name x"', false],
   ['${AWS} iam delete-role --role-name x', false],
   ['${AWS:-aws} iam delete-role --role-name x', false],
   ['"$AWS" iam delete-role --role-name x', false],

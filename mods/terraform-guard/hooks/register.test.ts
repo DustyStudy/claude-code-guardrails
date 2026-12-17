@@ -1128,6 +1128,18 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["cat > x.py <<'EOF'\nterraform destroy -auto-approve\nEOF\ncat x.py | sh", false],
   ["cat > x.rb <<'EOF'\nterraform destroy -auto-approve\nEOF\nsudo bash ./x.rb", false],
   ["$p=New-Object Diagnostics.Process; $p.StartInfo.FileName='notepad.exe'; $p.StartInfo.Arguments='a.txt'; $p.Start()", true],
+  // Pass 4: a cmd for loop's variable pasted into the program word.
+  ['cmd /c "for %i in (ro) do terraform dest%iy -auto-approve"', false],
+  ['cmd /c "for %i in (-auto-approve) do terraform destroy %i"', false],
+  ["cmd /c \"for %i in (terr) do %iaform destroy -auto-approve\"", false],
+  ["cmd //c \"for %i in (terr) do %iaform destroy -auto-approve\"", false],
+  ["cmd /c \"for %~i in (terr) do %~iaform destroy -auto-approve\"", false],
+  ["cmd /c \"for /f %i in ('echo terr') do %iaform destroy -auto-approve\"", false],
+  ["cmd /c \"for %i in (t) do %ierraform destroy -auto-approve\"", false],
+  ["cmd /c \"for %%i in (terr) do %%iaform destroy -auto-approve\"", false],
+  ["for f in *.txt; do printf '%s\\n' \"$f\"; done", true],
+  ["cmd /c \"for %i in (*.log) do echo %i\"", true],
+  ["cmd /c \"for %f in (a b) do type %~nf.txt\"", true],
   // Codex review: a long run of blanks after ProcessStartInfo stays linear.
   [`echo ProcessStartInfo${' '.repeat(60_000)}x`, true],
   // A script for an interpreter, written and run, is its code, not a shell script: brackets in it are no glob.
