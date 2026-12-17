@@ -24,3 +24,5 @@ ef7b5c095f741c7bf6663ea251c494c234ea81e9:mods/prompt-secret-guard/hooks/register
 76365749ea0ede898bbed31f93528cef6725e8fe:mods/egress-guard/hooks/decisionlog.test.ts:curl-auth-header:176
 2ee2bb33982e31c50ba83d391c3abd1f4261f28a:mods/done-check/hooks/decisionlog.test.ts:curl-auth-header:209
 88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
+# Test fixture, not a secret: a base64 PEM header with made-up text after it, since rebuilt at run time with btoa (ff43eaa).
+f1453be6ef1c83d67731491173a83ac364e38818:mods/prompt-secret-guard/hooks/pass5.test.ts:private-key:22
