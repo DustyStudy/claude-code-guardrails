@@ -8,8 +8,10 @@
   buildspec), including comma lists (`command=aws,iam,delete-role`), `sh -c`
   inside one and a list run by an image whose entrypoint is `aws`, and their
   AWS Tools cmdlets; reads a Step Functions state machine's SDK tasks
-  (`aws-sdk:iam:deleteRole`); and denies any CodeBuild `--buildspec-override`
-  and a job's overrides or steps read from a file.
+  (`aws-sdk:iam:deleteRole`), an EventBridge Scheduler universal target, an
+  EventBridge target's input and EC2 user-data; and denies any CodeBuild
+  `--buildspec-override`, a job's overrides or steps read from a file, and
+  user-data read from a file for an instance given a role.
 - tf-lint 0.16.0: finds the 14 token formats commit-secret-guard added
   (Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
   Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear,

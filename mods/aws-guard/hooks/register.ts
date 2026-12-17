@@ -243,6 +243,7 @@ const DOCUMENT = prefixOf('--document-name')
 const BUILDSPEC = prefixOf('--buildspec-override')
 const CONTAINER_OVERRIDES = prefixOf('--container-overrides')
 const STEPS = prefixOf('--steps')
+const USER_DATA = prefixOf('--user-data')
 // An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
 const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
 // An option's value, written after it or joined with =.
@@ -262,6 +263,8 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ...['codebuild start-build', 'codebuild start-build-batch'].map(call => [call, orDynamic(has(new RegExp(`${BUILDSPEC.source}|^--cli-input`)))] as const),
   // A job's overrides or steps from a file or the shell are not read.
   ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(CONTAINER_OVERRIDES)(args, valued)],
+  // A boot script from a file or the shell runs unread with the instance's role.
+  ['ec2 run-instances', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--iam/)(args) && (has(/^--cli-input/)(args) || unreadValue(USER_DATA)(args, valued))],
   ['emr add-steps', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(STEPS)(args, valued)],
   ['s3 rm', orDynamic(has(/^--rec/))],
   // Its JSON input can carry ForceDeleteWithoutRecovery, and is not read.
@@ -946,10 +949,11 @@ const isDotnet = (command: string) =>
 // and maintenance-window tasks, Session Manager's interactive command, ECS Exec and an ECS task's command override, and an SSM
 // document's content or an Automation's parameters. Also the jobs that run a command line with their service's role: CodeBuild's
 // buildspec, a Batch job's command, an EMR step's arguments, a SageMaker job's entrypoint, an ECS task definition's command, and a
-// Step Functions state machine's SDK calls (arn:aws:states:::aws-sdk:iam:deleteRole) (Dec 16 pass 3).
+// Step Functions state machine's SDK calls (arn:aws:states:::aws-sdk:iam:deleteRole) (Dec 16 pass 3); an EventBridge Scheduler
+// universal target (Arn=arn:aws:scheduler:::aws-sdk:...), an EventBridge target's input, and EC2 user-data (Dec 16 pass 4).
 // shortcut: --parameters file://x is not read.
 const RUN_COMMAND =
-  /\b(codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
+  /\b(scheduler\b[^;|&\n]{0,200}?\b(create|update)-schedule|events\b[^;|&\n]{0,200}?\bput-targets|ec2\b[^;|&\n]{0,200}?\brun-instances|(New|Update)-SCHDSchedule|Write-EVBTarget|New-EC2Instance|codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
 // Programs that run code: the code they are handed (an inline-code flag's value, a script's arguments, and the stdin the shell
 // parser hands over as their last words) is read for aws calls. Also the Tcl and AppleScript runners, make and just (a recipe from
 // --eval or stdin), vim's -c and + commands (!cmd), and npm/pnpm/yarn (exec -c).
@@ -1209,8 +1213,8 @@ const cliInCode = (command: string): string | undefined => {
     // A Step Functions SDK task names its call: a Task's Resource aws-sdk:iam:deleteRole is iam delete-role. JSON's \u escapes are
     // read decoded (delete\u0052ole); a Pass state's data that names one is no call.
     const decoded = command.replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    const sdkTask = [...decoded.matchAll(/Resource["']?\s*:\s*["']?[^"'\s,}]{0,200}?aws-sdk:([\w-]+):(\w+)/gi)]
-      .map(([, service = '', operation = '']) =>
+    const sdkTask = [...decoded.matchAll(/(Resource|Arn)["']?\s*[:=]\s*["']?[^"'\s,}]{0,200}?aws-sdk:([\w-]+):(\w+)/gi)]
+      .map(([, , service = '', operation = '']) =>
         mutation([service.toLowerCase(), operation.replace(/[A-Z]/g, one => `-${one.toLowerCase()}`).replace(/^-/, '')], new Set(), 'code'),
       )
       .find(Boolean)

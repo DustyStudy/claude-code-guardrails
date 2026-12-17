@@ -187,6 +187,15 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`aws stepfunctions create-state-machine --name x --role-arn r --definition '{"StartAt":"X","States":{"X":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:iam:delete\\u0052ole","Parameters":{"RoleName":"x"},"End":true}}}'`, false],
   [`aws stepfunctions create-state-machine --name x --role-arn r --definition '{"StartAt":"X","States":{"X":{"Type":"Pass","Result":"aws-sdk:iam:deleteRole","End":true}}}'`, true],
   [`aws ecs register-task-definition --family f --container-definitions '[{"name":"x","image":"nginx","command":["nginx","-g","daemon off;"],"environment":[]}]'`, true],
+  // Pass 4: Scheduler universal targets, an EventBridge Run Command target, EC2 user-data.
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --target '{"Arn":"arn:aws:scheduler:::aws-sdk:iam:deleteRole","RoleArn":"r","Input":"{\\"RoleName\\":\\"x\\"}"}'`, false],
+  [`aws scheduler update-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --target Arn=arn:aws:scheduler:::aws-sdk:kms:scheduleKeyDeletion,RoleArn=r,Input={}`, false],
+  [`aws ec2 run-instances --image-id ami-1 --iam-instance-profile Name=admin --user-data '#!/bin/bash\naws iam delete-role --role-name x'`, false],
+  ['aws ec2 run-instances --image-id ami-1 --iam-instance-profile Name=admin --user-data file://boot.sh', false],
+  [`aws events put-targets --rule r --targets '[{"Id":"1","Arn":"arn:aws:ssm:us-east-1::document/AWS-RunShellScript","RoleArn":"r","RunCommandParameters":{"RunCommandTargets":[{"Key":"InstanceIds","Values":["i-1"]}]},"Input":"{\\"commands\\":[\\"aws iam delete-role --role-name x\\"]}"}]'`, false],
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 day)' --flexible-time-window Mode=OFF --target '{"Arn":"arn:aws:scheduler:::aws-sdk:s3:listBuckets","RoleArn":"r"}'`, true],
+  ['aws ec2 run-instances --image-id ami-1 --instance-type t3.micro', true],
+  [`aws ec2 run-instances --image-id ami-1 --user-data '#!/bin/bash\nyum install -y nginx'`, true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
