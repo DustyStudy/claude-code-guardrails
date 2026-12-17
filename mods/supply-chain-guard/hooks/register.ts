@@ -1279,7 +1279,7 @@ const installsInCode = (command: string): boolean =>
 // Code that fetches and runs what it fetched, with no pipe: exec(urlopen(x).read()), fetch(x).then(r=>r.text()).then(eval),
 // eval URI.open(x).read, import('https://x'). Fetching and printing, or evaluating a literal, runs.
 const FETCH_CODE =
-  /\b(urlopen|urlretrieve|requests\.(get|post|request)|httpx|urllib3|aiohttp|fetch\s*\(|URI\.open|open-uri|Net::HTTP|https?\.(get|request)\s*\(|require\s*\(\s*["'](node:)?https?2?["']|__import__\s*\(\s*["'](requests|httpx|urllib3|aiohttp)\b|axios|got\s*\(|Invoke-(WebRequest|RestMethod)|LWP|HTTP::Tiny|curl_exec|\bfile\s*\(\s*["']\w+:\/\/|file_get_contents\s*\(\s*["']\w+:\/\/|WebClient|HttpClient)/i
+  /\b(urlopen|urlretrieve|requests["')]*\.(get|post|request)|http\.client|HTTPS?Connection|undici|node-fetch|httpx|urllib3|aiohttp|fetch\s*\(|URI\.open|open-uri|Net::HTTP|https?\.(get|request)\s*\(|require\s*\(\s*["'](node:)?https?2?["']|__import__\s*\(\s*["'](requests|httpx|urllib3|aiohttp)\b|axios|got\s*\(|Invoke-(WebRequest|RestMethod)|LWP|HTTP::Tiny|curl_exec|\bfile\s*\(\s*["']\w+:\/\/|file_get_contents\s*\(\s*["']\w+:\/\/|WebClient|HttpClient)/i
 const EVAL_CODE =
   /(?<![.\w])(exec|eval|execfile)\b|\b(runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\b|\bconstructor\s*\(|\bimport\s*\(|\b([Ii]nvoke-[Ee]xpression|iex)\b/
 // import() of a URL, or of a name the code computes (import(u)), loads code from anywhere.
@@ -1306,7 +1306,8 @@ const runsFetchedCode = (command: string) =>
     // perl -MLWP::Simple -e 'eval get(x)': the module the code fetches with is named before it.
     const modules = args.filter(arg => /^-M/.test(arg)).map(arg => arg.slice(2)).join(' ')
 
-    return REMOTE_IMPORT.test(code) || (FETCH_CODE.test(modules + ' ' + code) && EVAL_CODE.test(code))
+    // Any module named for a user agent, HTTP, LWP, Mojo or a socket fetches (-MMojo::UserAgent, -MIO::Socket::SSL).
+    return REMOTE_IMPORT.test(code) || ((FETCH_CODE.test(modules + ' ' + code) || /UserAgent|HTTP|LWP|Mojo|Socket/i.test(modules)) && EVAL_CODE.test(code))
   })
 
 // A download handed straight to a shell or an interpreter runs code nothing pins: curl x | sh, irm x | iex, bash <(curl x),
@@ -1395,7 +1396,8 @@ const evalsFetch = (text: string) =>
 // ./i.ps1, irm x | Out-File i.ps1; ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile, > target or
 // the file a later stage of the download's pipe writes (tee, Out-File, Set-Content), or the URL's last part. aria2c's is --out.
 const SAVED =
-  /(?:^|\s)(?:--out(?:put(?:-document)?)?|-outf\w*|-filepath|-dest\w*|-path|-[a-zA-Z]*[oO](?=[\s=])|>>?|tee(?:-object)?|out-file|set-content|add-content|sc|ac)(?:\s+-[a-z]\S*)*[\s=]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)|downloadfile\s*\(\s*["'][^"']*["']\s*,\s*["']([^"']+)["']/gi
+  // A value may be attached (curl -opackage.json, -sopackage.json, -OutFile:x); dd of= and sponge write what the pipe brings.
+  /(?:^|\s)(?:--out(?:put(?:-document)?)?|-outf\w*|-filepath|-dest\w*|-path|-[a-zA-Z]*?[oO]|>>?|tee(?:-object)?|out-file|set-content|add-content|sc|ac|of=|sponge)(?:\s+-[a-z]\S*)*[\s=:]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)|downloadfile\s*\(\s*["'][^"']*["']\s*,\s*["']([^"']+)["']/gi
 // What a stage runs: wrappers, assignments and their options go first (sudo -E, env X=1, timeout 60, then, {).
 const WRAPPER_WORD = /^(sudo|doas|env|command|exec|nohup|time|nice|timeout|then|do|else|\{|\(|\d+[smh]?|-\S*|\w+=\S*)$/i
 // A shell given the file runs it whatever its options (powershell -ExecutionPolicy Bypass -File i.ps1, bash < i.sh); an interpreter
@@ -1420,6 +1422,9 @@ const globTest = (glob: string) =>
   /[[\\]/.test(glob) || (glob.match(/[*?]/g) ?? []).length > 1
     ? /^/
     : new RegExp(`^${glob.toLowerCase().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/[*?]/g, '.*')}$`)
+// certutil -urlcache -f URL name and bitsadmin /transfer j URL name save to the word after each URL.
+const savedAfterUrl = (program: string, after: string[]) =>
+  /^(.*[\\/])?(certutil|start-bitstransfer|bitsadmin)(\.exe)?$/i.test(program) ? after.flatMap((word, n) => (/:\/\//.test(word) ? [after[n + 1] ?? ''] : [])) : []
 const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
@@ -1458,17 +1463,28 @@ const runsSavedDownload = (text: string) => {
         (READER.test(program) && after.some(is) && parts[i + 1] === '|' && (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next)))
 
       // shortcut: after an unpack, any path or code file counts, as its folder is not known (tar x && ./x/install, unzip && python x/i.py).
-      if (runs(isSaved) || runs(isCloned) || (isUnpacked && runs(word => /[\\/]/.test(word) || CODE_FILE.test(word)))) {
+      // java -jar runs any file the command saved, whatever its name; make after an unpack runs the archive's Makefile.
+      if (
+        runs(isSaved) ||
+        runs(isCloned) ||
+        (isUnpacked && (runs(word => /[\\/]/.test(word) || CODE_FILE.test(word)) || /^(.*[\\/])?g?make(\.exe)?$/i.test(program))) ||
+        (/^(.*[\\/])?javaw?(\.exe)?$/i.test(program) && after.some(isSaved))
+      ) {
         return true
       }
     }
 
-    // An archive the download fetched (or pipes in) unpacked: curl -o x.tgz URL && tar xf x.tgz, curl URL | tar xz.
-    isUnpacked ||= UNPACK.test(program) && (isFetchChain || after.some(isSaved))
+    // An archive the download fetched (or pipes in) unpacked: curl -o x.tgz URL && tar xf x.tgz, curl URL | tar xz, and python -m
+    // zipfile -e or cmake -E tar.
+    const unpacks = UNPACK.test(program) || (/^(.*[\\/])?((python|pypy)[\d.]*|py|cmake)(\.exe)?$/i.test(program) && after.some(word => /^(zipfile|tarfile|tar)$/i.test(word)))
+    isUnpacked ||= unpacks && (isFetchChain || after.some(isSaved))
 
     if (CD.test(program)) {
       isInClone = cloned.has(folder(after[0] ?? ''))
     }
+
+    // fossil open r.fossil checks the clone out into the current folder.
+    isInClone ||= GIT.test(program) && after[0] === 'open' && cloned.size > 0
 
     // The download, and every stage it is piped through, names the files it writes.
     isFetchChain = FETCHES.test(stage) || isFetchChain
@@ -1478,9 +1494,8 @@ const runsSavedDownload = (text: string) => {
         saved.add(baseName(file ?? fromUrl ?? downloaded ?? ''))
       }
 
-      // certutil -urlcache -f URL name and bitsadmin /transfer j URL name save to the word after each URL.
-      if (/^(.*[\\/])?(certutil|start-bitstransfer|bitsadmin)(\.exe)?$/i.test(program)) {
-        after.forEach((word, n) => /:\/\//.test(word) && saved.add(baseName(after[n + 1] ?? '')))
+      for (const word of savedAfterUrl(program, after)) {
+        saved.add(baseName(word))
       }
 
       if (GH.test(program) && /^(release|run)$/.test(after[0] ?? '') && after[1] === 'download') {
@@ -1664,12 +1679,15 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // powershell -enc <base64 UTF-16LE>: the command it decodes to is judged instead; one that does not decode is not run.
   for (const args of invocations(command, POWERSHELL)) {
-    const end = args.findIndex(arg => /^[-/](c\w*|f\w*)$/i.test(arg))
+    // Only -Command and -File (any prefix of them, after - -- or /) end the options: -ConfigurationName x and -CustomPipeName p
+    // do not. -EncodedCommand may be written --enc or -enc:<base64>.
+    const end = args.findIndex(arg => /^(--?|\/)(c|co|com|comm|comma|comman|command|f|fi|fil|file)(:.*)?$/i.test(arg))
     const flags = end < 0 ? args : args.slice(0, end)
-    const at = flags.findIndex(arg => /^[-/](e|ec|en\w*)$/i.test(arg))
+    const at = flags.findIndex(arg => /^(--?|\/)(e|ec|en\w*)(:.*)?$/i.test(arg))
 
     if (at >= 0) {
-      const decoded = fromBase64Utf16(flags[at + 1] ?? '')
+      const colon = (flags[at] ?? '').indexOf(':')
+      const decoded = fromBase64Utf16(colon >= 0 ? (flags[at] ?? '').slice(colon + 1) : (flags[at + 1] ?? ''))
       const inner: [string, string] | undefined =
         decoded === undefined
           ? ['unreadable', `an -EncodedCommand that is not base64 UTF-16 cannot be read, so it does not run. Give the command as text, or give the user the exact command to run themselves with the \`!\` prefix.`]
@@ -1901,7 +1919,7 @@ const configKeys = (file: string, text: string) =>
         !pipHashed(text)))) ||
   // uv.toml: an index other than PyPI's (an [[index]] url too), a Python download mirror, or a host it takes over plain HTTP.
   (UV_TOML.test(file) &&
-    /(^|[{,.])[ \t]*["']?((index-url|extra-index-url|find-links|default-index|url|python-install-mirror|pypy-install-mirror|python-downloads-json-url)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*((#.*)?\r?$|[,}]))|allow-insecure-host["']?[ \t]*=|verify-hashes["']?[ \t]*=(?![ \t]*["']?true\b)|no-verify-hashes["']?[ \t]*=)/im.test(text)) ||
+    /(^|[{,.])[ \t]*["']?((index-url|extra-index-url|find-links|default-index|url|python-install-mirror|pypy-install-mirror|python-downloads-json-url)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*((#.*)?\r?$|[,}]))|allow-insecure-host["']?[ \t]*=|(verify|require)-hashes["']?[ \t]*=(?![ \t]*["']?true\b)|no-verify-hashes["']?[ \t]*=)/im.test(text)) ||
   // bunfig.toml: a registry or scope URL other than npm's own, or a registry from a variable; preload runs a script first.
   (BUNFIG.test(file) &&
     (/(^|[{,.])[ \t]*["']?preload["']?[ \t]*=/im.test(text) ||
@@ -1913,7 +1931,9 @@ const configKeys = (file: string, text: string) =>
   (CARGO_CONFIG.test(file) &&
     (/(^|[{,.])[ \t]*["']?(rustc-wrapper|rustc-workspace-wrapper|runner|linker|rustc|rustdoc)["']?[ \t]*=/im.test(text) ||
       // rustflags = ["-C", "linker=/x"] or "-Clinker=/x".
-      /linker=|-C["',\s]*linker\b/i.test(text) ||
+      /linker=|-C["',\s]*linker\b|fuse-ld|link-args?=["']?-B/i.test(text) ||
+      // [env] LD_PRELOAD or DYLD_INSERT_LIBRARIES loads a library into every program cargo runs; a credential provider is a program.
+      /(^|[{,.])[ \t]*["']?(LD_\w+|DYLD_\w+|global-credential-providers|credential-provider)["']?[ \t]*=/im.test(text) ||
       /(^|[{,.])[ \t]*["']?(registry|index|git|replace-with)["']?[ \t]*=(?![ \t]*["']?(vendored-sources|sparse\+https:\/\/index\.crates\.io\/?)["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
       /["']([^"'\n]*\s)?(b?install|quickinstall)(?=["'\s])/i.test(text))) ||
   // .condarc: a channel off the well-known list, or the alias or defaults every named channel resolves through; ssl_verify off.
@@ -1928,7 +1948,15 @@ const configKeys = (file: string, text: string) =>
   // pyproject.toml: uv's index-url, extra-index-url and find-links, and a url other than PyPI's beside an index or source table
   // (uv's, poetry's or pdm's). [tool.coverage.run] source = [...] beside no url passes.
   // nuget.config: a package source other than nuget.org's.
-  (NUGET_CONFIG.test(file) && /<add\b[^>]*\bvalue\s*=\s*["']\s*(?!https:\/\/api\.nuget\.org\/v3\/index\.json["'])[\w+.-]+:\/\//i.test(text)) ||
+  // XML character references are read as NuGet reads them (h&#116;tps), and a UNC share (\\host\share) is a remote feed too.
+  (NUGET_CONFIG.test(file) &&
+    /<add\b[^>]*\bvalue\s*=\s*["']\s*((?!https:\/\/api\.nuget\.org\/v3\/index\.json["'])[\w+.-]+:\/\/|[\\/]{2})/i.test(
+      text.replace(/&#(x[0-9a-f]{1,6}|\d{1,7});?/gi, (all: string, code: string) => {
+        const point = code[0] === 'x' || code[0] === 'X' ? parseInt(code.slice(1), 16) : parseInt(code, 10)
+
+        return point <= 0x10ffff ? String.fromCodePoint(point) : all
+      }),
+    )) ||
   // pdm.toml: a pypi url other than PyPI's, or no TLS check.
   (PDM_TOML.test(file) &&
     /(^|[{,.\s])["']?url["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))|verify_ssl["']?[ \t]*=[ \t]*["']?false/im.test(text)) ||
@@ -1984,18 +2012,43 @@ const DOWNLOAD_TARGET = new RegExp(
   String.raw`((^|[\\/])(${CONFIG_FILE}|pnpm-workspace\.yaml|\.yarnrc(\.ya?ml)?|pyproject\.toml|pdm\.toml|nuget\.config|package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements[\w.-]*\.txt|pipfile(\.lock)?|poetry\.lock|uv\.lock|gemfile(\.lock)?|go\.(mod|sum)|cargo\.(toml|lock)|composer\.(json|lock)|(gnu)?makefile|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zprofile|\.zshenv|\.zlogin|\.envrc|microsoft\.(powershell|vscode)_profile\.ps1|profile\.ps1|\.vscode[\\/]tasks\.json)[. ]*(::?[^\\/:]*)?$|(^|[\\/])\.(git[\\/]hooks|husky)[\\/]|^\$profile\b)`,
   'i',
 )
+// wget with no -O, and curl -O or --remote-name(-all), save under the URL's last part. Read word by word, so it stays linear.
+const namesFromUrl = (program: string, after: string[]) =>
+  /^(.*[\\/])?wget2?(\.exe)?$/i.test(program)
+    ? !after.some(word => /^(-[a-zA-Z]*O|--output-document)/.test(word))
+    : /^(.*[\\/])?curl(\.exe)?$/i.test(program) && after.some(word => /^(-[a-zA-Z]*O|--remote-name)/.test(word))
 // The files a download writes (-o, -O, --output, -OutFile, > or >>, a tee or Out-File it is piped to), read as runsSavedDownload does.
 const downloadsOnto = (text: string) => {
   const parts = text.replace(/>&|&>/g, '>').split(/(\|\||&&|[;&|\n])/)
   let isFetchChain = false
+  // Names a download saved: one moved or copied onto a target later is written there too (curl -o x URL && mv x ~/.bashrc).
+  const saved = new Set<string>()
 
   for (let i = 0; i < parts.length; i += 2) {
     const stage = parts[i] ?? ''
+    const words = stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+    const at = words.findIndex(word => !WRAPPER_WORD.test(word))
+    const after = words.slice(at + 1)
+
+    if (saved.size > 0 && COPIES.test(words[at] ?? '') && after.some(word => saved.has(baseName(word))) && after.some(word => DOWNLOAD_TARGET.test(word))) {
+      return true
+    }
 
     isFetchChain = FETCHES.test(stage) || isFetchChain
 
-    if (isFetchChain && [...stage.matchAll(SAVED)].some(([, file, , downloaded]) => DOWNLOAD_TARGET.test(file ?? downloaded ?? ''))) {
-      return true
+    if (isFetchChain) {
+      const isNamedFromUrl = namesFromUrl(words[at] ?? '', after)
+      const files = [...stage.matchAll(SAVED)].map(([, file, fromUrl, downloaded]) => file ?? (isNamedFromUrl ? fromUrl : undefined) ?? downloaded ?? '')
+
+      for (const file of [...files, ...savedAfterUrl(words[at] ?? '', after)]) {
+        if (DOWNLOAD_TARGET.test(file)) {
+          return true
+        }
+
+        saved.add(baseName(file))
+      }
+
+      saved.delete('')
     }
 
     isFetchChain &&= parts[i + 1] === '|'
