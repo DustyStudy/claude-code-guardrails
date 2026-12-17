@@ -184,7 +184,7 @@ const words = (command: string, home: string) =>
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
-const HOLDER = /(^|\/)(\.claude(\/(hooks|plugins|guardrails-log))?|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
@@ -193,9 +193,34 @@ const mentions = (command: string, cwd: string, home: string, guarded: Guarded, 
   return (
     isGuarded(cwd, guarded) ||
     paths(read, cwd, home).some(path => isGuarded(path, guarded)) ||
-    paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => HOLDER.test(path.toLowerCase()))
+    paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => HOLDER.test(path.toLowerCase())) ||
+    (paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => /\/\.claude$/i.test(path)) &&
+      !keepsClaudeFolder(read, cwd, home, guarded))
   )
 }
+
+// A project's .claude folder (git add .claude, mkdir .claude, cp notes.md .claude/) holds guarded files, so only these run on it: readers,
+// git add, mkdir, and a copy that is not recursive and whose files do not land on a guarded name there (cp settings.json .claude/).
+const COPY = bin('cp|copy|Copy-Item|cpi')
+const MAKES_DIR = bin('mkdir|md')
+const RECURSIVE = /^(-[a-z]*[ra][a-z]*|--recursive|--archive|-rec\w*|\/[se])$/i
+const landsFree = (args: readonly string[], cwd: string, home: string, guarded: Guarded) => {
+  const all = paths(args.join(' '), cwd, home)
+
+  return (
+    all.length <= MOST_BASES &&
+    !args.some(word => RECURSIVE.test(word)) &&
+    all.filter(path => /\/\.claude$/i.test(path)).every(dir => all.every(path => !isGuarded(`${dir}/${path.slice(path.lastIndexOf('/') + 1)}`, guarded)))
+  )
+}
+const keepsClaudeFolder = (command: string, cwd: string, home: string, guarded: Guarded) =>
+  !writesFile(command) &&
+  !READER_RUNS(command) &&
+  invocations(command, /./).length ===
+    invocations(command, READER).length +
+      invocations(command, GIT).filter(args => isGitRead(args) || isGitAdd(args)).length +
+      invocations(command, MAKES_DIR).length +
+      invocations(command, COPY).filter(args => landsFree(args, cwd, home, guarded)).length
 
 // A shell or wrapper with no arguments is no call to invocations, but it runs the text it reads: cat <<'EOF' | sh.
 const RUNNER =
@@ -301,12 +326,14 @@ const basesOf = (command: string, cwd: string, home: string) => {
 
 // Programs that only read, test or move around; anything else that names a guarded path is a change.
 const READER = bin(
-  String.raw`cat|cut|which|type|gc|Get-Content|ls|dir|gci|Get-ChildItem|Get-Item|gi|Test-Path|Resolve-Path|Split-Path|head|tail|less|more|grep|egrep|rg|Select-String|sls|wc|stat|diff|jq|echo|printf|Write-Output|Write-Host|true|false|:|test|\[\[?|cd|pushd|popd|chdir|Set-Location|sl|pwd|Get-Location|Select-Object|select|Where-Object|where|Measure-Object|measure|Sort-Object|ConvertFrom-Json|ConvertTo-Json|Format-List|fl|Format-Table|ft|Out-String|realpath|dirname|basename|file|md5sum|sha256sum|Get-FileHash`,
+  String.raw`cat|cut|which|type|gc|Get-Content|ls|dir|gci|Get-ChildItem|Get-Item|gi|Test-Path|Resolve-Path|Split-Path|head|tail|less|more|grep|egrep|rg|Select-String|sls|wc|stat|diff|jq|echo|printf|Write-Output|Write-Host|true|false|:|test|\[\[?|cd|pushd|popd|chdir|Set-Location|sl|pwd|Get-Location|Select-Object|select|Where-Object|where|Measure-Object|measure|Sort-Object|ConvertFrom-Json|ConvertTo-Json|Format-List|fl|Format-Table|ft|Out-String|realpath|dirname|basename|file|md5sum|sha256sum|Get-FileHash|find|fd|fdfind|tree|du|readlink|nl|od|hexdump|strings|Get-Acl|Get-ItemProperty|gp`,
 )
 const GIT = bin('git')
 const GIT_VALUE = /^(-C|-c|--git-dir|--work-tree|--namespace)$/
 const GIT_READS = /^(status|log|diff|show|rev-parse|ls-files|blame|describe)$/
 // git diff --output and log -o write a file, and a config value can name a program git then runs (-c core.fsmonitor=...).
+const isGitAdd = (args: readonly string[]) =>
+  args.find((word, i) => !word.startsWith('-') && !GIT_VALUE.test(args[i - 1] ?? '')) === 'add' && !args.some(arg => /^(-c$|--config-env)/.test(arg))
 const isGitRead = (args: readonly string[]) =>
   GIT_READS.test(args.find((word, i) => !word.startsWith('-') && !GIT_VALUE.test(args[i - 1] ?? '')) ?? '') &&
   !args.some(arg => /^(--output|-o|-c$|--config-env)/.test(arg))
@@ -354,18 +381,24 @@ const runsScript = (args: readonly string[], cwd: string, home: string, guarded:
 // (GIT_CONFIG_*, GIT_EXTERNAL_DIFF, LESSOPEN, PAGER, BASH_ENV, LD_PRELOAD).
 const RUNS_PROGRAM =
   /(^|[\s;&|(])(\$env:|export\s+|set\s+)?(GIT_\w+|LESSOPEN|LESSCLOSE|LESSKEY\w*|\w*PAGER|EDITOR|VISUAL|BASH_ENV|ENV|PERL5OPT|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|RUBYOPT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|RIPGREP_CONFIG_PATH|GREP_OPTIONS)\s*=/i
+// find -delete/-exec/-fprint, fd --exec, tree -o: a reader's option that writes or runs.
 const READER_RUNS = (command: string) =>
   RUNS_PROGRAM.test(command) ||
+  invocations(command, bin('find')).some(args => args.some(word => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(word))) ||
+  invocations(command, bin('fd|fdfind')).some(args => args.some(word => /^(-x|-X|--exec|--exec-batch)(=|$)/.test(word))) ||
+  invocations(command, bin('tree')).some(args => args.some(word => /^(-o|--output)/.test(word))) ||
   invocations(command, bin('rg|ripgrep')).some(args => args.some(word => /^--pre(=|$)/.test(word))) ||
   invocations(command, bin('less|more')).some(args => args.some(word => /^\+/.test(word)))
 
 // NODE_OPTIONS, in the command or the session's environment, can preload other code into a script run.
+// find is a wrapper to the parser (find -exec runs a program); with no option that runs or writes it is read as ls.
+const findAsLs = (command: string) => command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls')
 const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
   !writesFile(command) &&
   !READER_RUNS(command) &&
   // Every call is a reader: a wrapper (bash -c, xargs, env) counts as a call of its own and is not one.
-  invocations(command, /./).length ===
-    invocations(command, READER).length +
+  invocations(findAsLs(command), /./).length ===
+    invocations(findAsLs(command), READER).length +
       invocations(command, GIT).filter(isGitRead).length +
       (preloads ? 0 : invocations(command, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
 
@@ -386,7 +419,22 @@ const isConfigChange = (args: readonly string[]) =>
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
-const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(=|,)`, 'i')
+// {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
+const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(:?=|,|:(?![-?+]))`, 'i')
+// export X, unset X, env -u X, Remove-Item Env:X, del os.environ['X'], printf -v X: a setter that needs no =.
+const SETTER = new RegExp(
+  String.raw`(\b(export|unset|unsetenv|setenv|declare|typeset|local|readonly|read|del|delete|pop|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Set-Variable|Rename-Item|setdefault|putenv|Setenv|Unsetenv)\b|\benv\s+-u|--unset|printf\s+-v)[^;|&\n]{0,40}?(?<![\w])(${SETTINGS})(?![\w])`,
+  'i',
+)
+// A git or gh message names a setting without setting it; a message that runs a command ($(...), a backtick) is kept, except
+// $(cat <<'EOF' ... EOF), which runs nothing.
+const MESSAGE = /(\s)(-a?m|--message|--body|--title)(=|\s+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&'"]+)/g
+const withoutMessages = (command: string) =>
+  /\b(git|gh)\b/.test(command)
+    ? command.replace(MESSAGE, (all, space: string, flag: string, joint: string, value: string) =>
+        !/`|\$\(/.test(value) || /^"\$\(cat <<-?\s*'(\w+)'\n[\s\S]*\n\s*\1\s*\)"$/.test(value) ? `${space}${flag}${joint}""` : all,
+      )
+    : command
 // A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
 // name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
 const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
@@ -493,8 +541,10 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, ${DENY}` }
     }
 
-    if ((SETTING.test(command) && (SETS.test(command) || !isReadOnly(command, cwd, home, guarded, preloads))) || setsPersistently(command)) {
-      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(command)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
+    const unmessaged = withoutMessages(command)
+
+    if ([unmessaged, expandVariables(unmessaged)].some(text => SETS.test(text) || SETTER.test(text)) || setsPersistently(unmessaged)) {
+      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(unmessaged)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
     }
 
     // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
@@ -525,8 +575,13 @@ export const register: Register = on => {
       gits: invocations(view, GIT),
     }))
 
+    // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
     const changes = read.some(({ view, bases, isReadOnly, removers, placers }) =>
-      bases.some(base => (!isReadOnly && mentions(view, base, home, guarded, preloads)) || removesAbove(removers, placers, base, home, guarded)),
+      bases.some(
+        base =>
+          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
+          removesAbove(removers, placers, base, home, guarded),
+      ),
     )
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
@@ -546,7 +601,13 @@ export const register: Register = on => {
     }
 
     // A command that writes: its paths are looked up where they land, through a link or short name.
-    const written = [...new Set(views.flatMap(view => words(view, home)))].slice(0, MOST_LOOKUPS)
+    const all = [...new Set(views.flatMap(view => words(view, home)))]
+    const written = all.slice(0, MOST_LOOKUPS)
+
+    // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
+    if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
+      return { deny: `${$.plugin.name}: this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
 
     return linked.some(Boolean)

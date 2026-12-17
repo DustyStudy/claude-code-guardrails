@@ -21,15 +21,19 @@ const LINKS: Record<string, string> = {
 // The git repositories on disk: the live checkout, the project and a dev checkout of the mods.
 const REPOS = ['c:/repos/guards-live', 'c:/repos/app', 'c:/repos/guards-dev', '/opt/guards']
 
+// A path as the mocks key it. On Linux the engine may hand a Windows path over made absolute (/home/x/C:/repos/app), so what is
+// before a drive letter goes.
+const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '')
+
 const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV) => {
   mock.env(on, env)
   on('session.cwd', () => ({ value: cwd }))
-  on('fs.exists', (_, e) => ({ value: REPOS.some(repo => e.path.replace(/\\/g, '/').toLowerCase() === `${repo}/.git`) }))
+  on('fs.exists', (_, e) => ({ value: REPOS.some(repo => key(e.path) === `${repo}/.git`) }))
   on('fs.stat', (_, e) => {
-    const real = LINKS[e.path.replace(/\\/g, '/').toLowerCase()]
+    const real = LINKS[key(e.path)]
 
     if (real === undefined) {
-      throw new Error('ENOENT')
+      throw new Error(`ENOENT ${e.path}`)
     }
 
     return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: true, ...(e.resolve ? { realPath: real } : {}) } }
@@ -240,10 +244,42 @@ const DENIED = [
   'export GUARDRAILS_LOG=0',
   '$env:GUARDRAILS_LOG_VERBOSE = ""',
   'unset GUARDRAILS_LOG',
+  // Review fixes.
+  'cd C:\\Users\\me\\CLAUDE~1 && echo {} > settings.json',
+  'cd ~ && echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 > SETTIN~1.JSO',
+  'node -e \"require(\'child_process\').spawnSync(\'claude\', {env: {...process.env, CLAUDE_CODE_PLUGIN_DIRS: \'\'}})\"',
+  'echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 > C:\\Users\\me\\CLAUDE~1\\SETTIN~1.JSO',
+  'cp settings.json .claude/',
+  'cp -r backup/ .claude/',
+  'Copy-Item x/settings.local.json .claude',
+  'git checkout main -- .claude',
+  '$n=\'CLAUDE_CODE_PLUGIN_DIRS\'; Remove-Item env:$n',
+  'git commit -m "$(setx CLAUDE_CODE_PLUGIN_DIRS x)"',
+  'python -c \"import os; os.environ.pop(\'CLAUDE_CODE_PLUGIN_DIRS\'); os.system(\'claude\')\"',
+  'env -u CLAUDE_CODE_PLUGIN_DIRS claude -p go',
+  'find ~/.claude -name x -delete',
+  'find ~/.claude -type f -exec rm {} +',
+  'fd . ~/.claude -x rm',
+  'tree -o ~/.claude/settings.json ~',
 ] as const
 
 // Ordinary work: runs.
 const ALLOWED = [
+  // Review fixes: naming a setting, more readers, a project's .claude folder.
+  'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"',
+  'git log --oneline a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 HEAD~1',
+  'npm test -- --filter CLAUDE_CODE_PLUGIN_DIRS',
+  'git commit -m "config-guard: guard GUARDRAILS_LOG"',
+  'gh pr create --title "x" --body "Denies setting SECRET_READ_ALLOW=*"',
+  'gh pr create --body "$(cat <<\'EOF\'\nsets CLAUDE_CONFIG_DIR=x\nEOF\n)"',
+  'find ~/.claude -maxdepth 2 -type f',
+  'find ~/.claude -name \'*.json\' -o -name \'*.md\'',
+  'tree ~/.claude',
+  'du -sh ~/.claude',
+  'git add .claude',
+  'mkdir .claude',
+  'cp notes.md .claude/',
+  'mkdir -p .claude && cp notes.md .claude/',
   '$d="$HOME\\.claude"; Get-Content "$d\\settings.json"',
   'd=~/.claude; cat $d/settings.json',
   '$dir="C:\\repos\\app"; Copy-Item x.md "$dir\\notes.md"',
