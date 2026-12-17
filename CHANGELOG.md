@@ -15,7 +15,7 @@
   clickhouse-client and sqlplus; Redis `FLUSHALL`/`FLUSHDB` and MongoDB
   `dropDatabase()`/`drop()`; `gh repo delete`, `gh repo sync --force` and
   `gh api` deleting a repository or deleting or force-moving a protected
-  branch; `Remove-Partition`, `mkswap`, `blkdiscard`, `shred /dev/...`; and
+  branch; `Remove-Partition`, `blkdiscard`, `mkswap` and `shred` of a `/dev/` device; and
   `git reset --h`.
 - supply-chain-guard 0.9.0: also denies a download piped through other
   stages into a shell (`curl x | tee f | sh`, `irm x | Out-String | iex`),

@@ -193,7 +193,7 @@ const pip: Check = args =>
     if (verb === 'config') {
       const [action, key = '', value = ''] = words
 
-      return action === 'set' && /(^|\.)(index-url|extra-index-url|find-links|index)$/.test(key) && !LOCAL.test(value) && !/^https:\/\/pypi\.org\/simple\/?$/i.test(value)
+      return action === 'set' && /(^|\.)(index[-_]url|extra[-_]index[-_]url|find[-_]links|index)$/i.test(key) && !LOCAL.test(value) && !/^https:\/\/pypi\.org\/simple\/?$/i.test(value)
     }
 
     // uv pip sync installs what its requirements files name.
@@ -237,8 +237,9 @@ const PACKAGE = /^(-p|--package)$/
 // npm config set force true: anything but false turns force on, so npm audit fix is npm audit fix --force.
 // npm config set registry x (yarn's npmRegistryServer, a scope's @x:registry) points every later runner, pinned or not, at x;
 // pnpm's dangerously-allow-all-builds runs every dependency's install scripts.
-const DEFAULT_REGISTRY = /^["']?https:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?["']?$/i
+const DEFAULT_REGISTRY = /^["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?$/i
 const setsNoLock = (rest: Args) =>
+  rest.some(arg => /npmRegistryServer["']?\s*[:=]\s*["']?(?!https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\b)\S/i.test(arg)) ||
   rest.some((arg, i) => {
     const [, key, value = rest[i + 1]] = /^(package-lock|lockfile|shrinkwrap|force|dangerously-allow-all-builds|(?:@[^=\s]*:)?registry|(?:[\w.@-]*\.)?npmRegistryServer)(?:=(.*))?$/.exec(arg) ?? []
 
@@ -263,7 +264,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
     const isLockOff = isLockless(args)
 
     // yarn --no-lockfile: no verb is an install. pnpm 10 runs dependencies' install scripts under --dangerously-allow-all-builds.
-    if ((isLockOff && parse(args, valued).words.length === 0) || args.some(arg => /^--dangerously-allow-all-builds(=(?!false$).*)?$/.test(arg))) {
+    if ((isLockOff && parse(args, valued).words.length === 0) || args.some(arg => /^--(config\.)?dangerously-allow-all-builds(=(?!false$).*)?$/.test(arg))) {
       return true
     }
 
@@ -712,10 +713,11 @@ const ghExtension: Check = args => {
   const words = args.filter((arg, i) => !arg.startsWith('-') && args[i - 1] !== '--pin')
   const pin = args.map((arg, i) => /^--pin=(.*)$/.exec(arg)?.[1] ?? (arg === '--pin' ? args[i + 1] : undefined)).find(value => value !== undefined)
 
-  return /^ext(ension)?s?$/.test(words[0] ?? '') && (words[1] === 'upgrade' || (words[1] === 'install' && !/^[0-9a-f]{40}$/i.test(pin ?? '')))
+  return /^ext(ension)?s?$/.test(words[0] ?? '') && (words[1] === 'upgrade' || (words[1] === 'install' && !LOCAL.test(words[2] ?? '') && !/^[0-9a-f]{40}$/i.test(pin ?? '')))
 }
 // A PowerShell repository or package source registered at a URL serves whatever it likes under an exact version; the gallery's own passes.
 const psRepository: Check = args =>
+  args.some(arg => /^[@$]/.test(arg) || arg.includes(MARK)) ||
   args.some(arg => {
     const value = arg.replace(/^-\w+:/, '').replace(/^["']|["']$/g, '')
 
@@ -1091,26 +1093,60 @@ const groupedStages = (text: string) => {
 }
 // Invoke-Expression of anything holding a download on its line, however it is decoded first:
 // iex ([Text.Encoding]::UTF8.GetString((iwr x).Content)).
-const EVAL_OF_FETCH = new RegExp(String.raw`(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*\([^;\n]*?(?<![\w-])${FETCH}`, 'i')
+// Read once per line from its first iex (, so a line of many stays linear.
+const EVAL_OPEN = /(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*\(/i
+const evalsFetch = (text: string) =>
+  text.split(/[;\n]/).some(segment => {
+    const open = EVAL_OPEN.exec(segment)
+
+    return open !== null && FETCHES.test(segment.slice(open.index + open[0].length))
+  })
 // A download saved to a file and run in the same command, before anyone reads it: curl -o i.sh x && sh i.sh, iwr x -OutFile i.ps1;
-// ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile or > target, or the URL's last part.
-const SAVED = /(?:^|\s)(?:--output(?:-document)?|-outfile|-destination|-[a-zA-Z]*[oO](?=[\s=])|>>?)[\s=]*["']?([^\s"';&|<>]+)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)/gi
-const RUNS_FILE = /^(?:(?:sudo|env|command|exec|nohup|time)\s+)*(?:(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|(?:python|pypy)[\d.]*|py|node|deno|bun|perl|ruby|php[\d.]*|source|\.|&|start-process|start|iex|invoke-expression)(?:\.exe)?(?:\s+(?:-\S+|\/c|\())*\s+)?["'(]*([^\s"';&|<>()]+)/i
+// ./i.ps1, irm x | Out-File i.ps1; ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile, > target or
+// the file a later stage of the download's pipe writes (tee, Out-File, Set-Content), or the URL's last part.
+const SAVED =
+  /(?:^|\s)(?:--output(?:-document)?|-outfile|-filepath|-destination|-path|-[a-zA-Z]*[oO](?=[\s=])|>>?|tee(?:-object)?|out-file|set-content|add-content|sc|ac)(?:\s+-[a-z]\S*)*[\s=]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)/gi
+// What a stage runs: wrappers, assignments and their options go first (sudo -E, env X=1, timeout 60, then, {).
+const WRAPPER_WORD = /^(sudo|doas|env|command|exec|nohup|time|nice|timeout|then|do|else|\{|\(|\d+[smh]?|-\S*|\w+=\S*)$/i
+// A shell given the file runs it whatever its options (powershell -ExecutionPolicy Bypass -File i.ps1, bash < i.sh); an interpreter
+// runs a code file (python3 x.py), not its data (python3 parse.py data.json).
+const SHELL_RUNNER = /^((ba|z|da|k|fi)?sh|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|msiexec|cscript|wscript)(\.exe)?$/i
+const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx)(\.exe)?$/i
+const CODE_FILE = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|msi|exe|vbs)$/i
+// A stage that only reads the file, piped into a shell: cat i.sh | bash.
+const READER = /^(cat|type|gc|get-content)(\.exe)?$/i
 const baseName = (path: string) => path.replace(/^.*[\\/]/, '').toLowerCase()
 const runsSavedDownload = (text: string) => {
-  // One pass: each stage is checked against the names saved by the downloads before it, then adds its own.
+  // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
+  const parts = text.split(/(\|\||&&|[;&|\n])/)
   const saved = new Set<string>()
+  let isFetchChain = false
 
-  return text.split(/\|\||&&|[;&|\n]/).some(stage => {
-    const ran = RUNS_FILE.exec(stage.trim())?.[1] ?? ''
-    // gc/Get-Content/cat inside iex: iex (Get-Content i.ps1 -Raw).
-    const read = /(?:iex|invoke-expression)\s*\(\s*(?:gc|get-content|cat|type)\s+["']?([^\s"';&|<>()]+)/i.exec(stage)?.[1] ?? ''
+  for (let i = 0; i < parts.length; i += 2) {
+    const stage = parts[i] ?? ''
+    const words = stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+    const at = words.findIndex(word => !WRAPPER_WORD.test(word))
+    const program = words[at] ?? ''
+    const after = words.slice(at + 1)
+    const isSaved = (word: string) => saved.has(baseName(word))
 
-    if (saved.size > 0 && [ran, read].some(file => file !== '' && saved.has(baseName(file)))) {
-      return true
+    if (saved.size > 0) {
+      const next = (parts[i + 2] ?? '').split(/[\s<>"'(){}]+/).find(word => word !== '' && !WRAPPER_WORD.test(word)) ?? ''
+
+      if (
+        isSaved(program) ||
+        (SHELL_RUNNER.test(program) && after.some(isSaved)) ||
+        (LANGUAGE_RUNNER.test(program) && after.some(word => isSaved(word) && CODE_FILE.test(word))) ||
+        (READER.test(program) && after.some(isSaved) && parts[i + 1] === '|' && (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next)))
+      ) {
+        return true
+      }
     }
 
-    if (FETCHES.test(stage)) {
+    // The download, and every stage it is piped through, names the files it writes.
+    isFetchChain = FETCHES.test(stage) || isFetchChain
+
+    if (isFetchChain) {
       for (const [, file, fromUrl] of stage.matchAll(SAVED)) {
         saved.add(baseName(file ?? fromUrl ?? ''))
       }
@@ -1118,8 +1154,10 @@ const runsSavedDownload = (text: string) => {
       saved.delete('')
     }
 
-    return false
-  })
+    isFetchChain &&= parts[i + 1] === '|'
+  }
+
+  return false
 }
 
 const runsDownload = (text: string) => {
@@ -1138,7 +1176,7 @@ const runsDownload = (text: string) => {
   // Each stage, with the separator after it: a | that is not ||.
   return (
     SUBSTITUTED.test(joinedLines) ||
-    EVAL_OF_FETCH.test(joinedLines) ||
+    evalsFetch(joinedLines) ||
     runsSavedDownload(joinedLines) ||
     [joinedLines.split(/(\|\||[;&|\n])/), groupedStages(joinedLines)].some(stages => {
       // The download flows on through every stage it is piped to: curl x | tee f | sh, irm x | Out-String | iex. One pass: the last
@@ -1331,15 +1369,15 @@ const configWrite = (file: string, text: string) =>
       /[{,][ \t]*["']?(lockfile["']?[ \t]*:(?![ \t]*["']?true["']?[ \t]*[,}])|force["']?[ \t]*:(?![ \t]*["']?false["']?[ \t]*[,}]))/i.test(text))) ||
   // pnpm 10's dangerouslyAllowAllBuilds runs every dependency's install scripts.
   (PNPM_CONF.test(file) && /(^|[{,])[ \t]*["']?dangerouslyAllowAllBuilds["']?[ \t]*:(?![ \t]*["']?false\b)/im.test(text)) ||
-  (YARNRC.test(file) && /no-lockfile/i.test(text)) ||
+  (YARNRC.test(file) && (/no-lockfile/i.test(text) || /^[ \t]*["']?registry["']?[ \t]+(?!["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*\r?$)/im.test(text))) ||
   // yarn berry's .yarnrc.yml: a registry other than the default serves whatever it likes under an exact version.
-  (YARNRC_YML.test(file) && /^[ \t]*["']?npmRegistryServer["']?[ \t]*:(?![ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*(#.*)?\r?$)/im.test(text)) ||
+  (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?npmRegistryServer["']?[ \t]*:(?![ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*(#.*)?\r?$|[ \t]*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*[,}])/im.test(text)) ||
   (NPMRC.test(file) &&
-    /^[ \t]*["']?((package[-_]lock|lockfile|shrinkwrap)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
+    /^[ \t]*["']?((package[-_]lock|lockfile|shrinkwrap)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
   (PIP_CONF.test(file) &&
     (/^[ \t]*["']?(require[-_]hashes["']?[ \t]*[=:][ \t]*["']?(false|no|off|0)\b|(requirement|editable)["']?[ \t]*[=:])/im.test(text) ||
       // An index serves whatever it likes, unless the same file makes every install check hashes.
-      (/^[ \t]*["']?(index-url|extra-index-url|find-links|index)["']?[ \t]*[=:](?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*\r?$)/im.test(text) &&
+      (/^[ \t]*["']?(index[-_]url|extra[-_]index[-_]url|find[-_]links|index)["']?[ \t]*[=:](?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*\r?$)/im.test(text) &&
         !/^[ \t]*["']?require[-_]hashes["']?[ \t]*[=:][ \t]*["']?(true|yes|on|1)\b/im.test(text))))
 
 // The same in a command: a config file named beside a key it would set (echo force=true >> .npmrc), or edited in place, copied or
@@ -1347,7 +1385,7 @@ const configWrite = (file: string, text: string) =>
 // Win32 drops a trailing dot or space from a file name: .npmrc. and ".npmrc " are .npmrc.
 const CONFIG_NAME = /(?<![\w.-])(\.?npmrc|pip\.(conf|ini))[. ]*(?![\w.-])/i
 const CONFIG_KEY =
-  /(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|shrinkwrap["']?\s*=(?!\s*["']?true\b)|(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable)["']?\s*[=:]))/i
+  /(?<![\w-])["']?(force["']?\s*=(?!\s*["']?false\b)|shrinkwrap["']?\s*=(?!\s*["']?true\b)|(require[-_]hashes["']?\s*[=:]\s*["']?(false|no|off|0)\b|(requirement|editable)["']?\s*[=:])|(dangerously-allow-all-builds)["']?\s*=(?!\s*["']?false\b)|(@[^=\s]*:)?registry["']?\s*=(?!\s*["']?https:\/\/registry\.(npmjs\.org|yarnpkg\.com)\b)|(index[-_]url|extra[-_]index[-_]url|find[-_]links)["']?\s*[=:](?!\s*["']?https:\/\/pypi\.org\/simple\b))/i
 // Every writer too, whatever the text: printf 'package-lock\075false' > .npmrc builds the key where no regex can read it.
 const COPIES =
   /^(.*[\\/])?(cp|mv|ln|install|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren|tee|tee-object|set-content|add-content|out-file|sc|ac|new-item|ni|dd)(\.exe)?$/i
@@ -1363,8 +1401,8 @@ const names = (args: Args) => args.some(arg => /(\.?npmrc|pip\.(conf|ini))[. ]*(
 const calls = (command: string, binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
 // pnpm's and yarn's files only beside a key that turns the lockfile off or force on: echo 'lockfile: false' >> pnpm-workspace.yaml.
 // shortcut: a copy onto one, or a key the text builds, is not read; pnpm-workspace.yaml is written in ordinary work. Upgrade if one is seen.
-const LOCK_CONFIG = /(?<![\w.-])(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config\.yaml|\.yarnrc)[. ]*(?![\w.-])/i
-const LOCK_CONFIG_KEY = /(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile)/i
+const LOCK_CONFIG = /(?<![\w.-])(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config\.yaml|\.yarnrc(\.ya?ml)?)[. ]*(?![\w.-])/i
+const LOCK_CONFIG_KEY = /(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\b))/i
 const shellConfigWrite = (command: string, unquoted: string) =>
   [command, unquoted].some(text => LOCK_CONFIG.test(text) && LOCK_CONFIG_KEY.test(text)) ||
   ([command, unquoted].some(text => CONFIG_NAME.test(text)) &&
