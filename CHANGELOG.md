@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- supply-chain-guard (pass 5): also denies fetch-and-eval through node's
+  http/https, undici and node-fetch, Python's `__import__`, `import_module` and
+  `http.client`, and `perl -M` fetch modules; PowerShell `-EncodedCommand`,
+  judged as its decoded command wherever it sits; a download onto a watched
+  config, manifest, lockfile, `Makefile` or auto-run file (shell profiles,
+  `$PROFILE`, git and husky hooks, `.envrc`, `.vscode/tasks.json`) by any
+  output flag, certutil or bitsadmin, the URL's name, `dd of=`, `sponge` or a
+  later `mv`/`cp`; `java -jar` of a download; hg, svn and fossil clones; an
+  unpacked download run in the same command; cargo `rustc`, `rustdoc`,
+  rustflags linkers, `[env]` preloads and credential providers; pyproject URL
+  and unpinned git dependencies; `nuget.config` and `pdm.toml` sources; conda
+  `safety_checks`, pip `constraint` and uv `verify-hashes`/`require-hashes`.
+- destructive-guard (pass 5): also denies, on `.git` history, a `cd` past
+  `--`, `-P` or `-L`, `Push-Location`, `env -C`, chained cds (`..` included),
+  `./objects`, `../objects`, quoted, bracket and brace names and the working
+  folder in any spelling after a cd into `.git`; globs over history files
+  (`.git/o*`) and paths with `./` or `..` in them; `fd -x`/`-X` and `fd |
+  xargs rm` read as `find`; psql and mysql shell escapes (`\!`, `system`,
+  `\o |`, `\g |`, `TO PROGRAM`, `pager`), attached to `-c`/`-e` too;
+  `Remove-Volume`, `Remove-VirtualDisk`, `Remove-StoragePool`,
+  `Remove-ComputerRestorePoint`, `wsl --unregister`, `wslconfig /unregister`;
+  `pg_restore --clean` and its prefixes, with or without `-d`; `DROP
+  EXTENSION|TYPE|FUNCTION|DOMAIN|VIEW|INDEX ... CASCADE`; `MERGE ... WHEN
+  MATCHED THEN DELETE`; and `git submodule deinit --force` with `--all`, `.`
+  or `:/`.
 - supply-chain-guard 0.15.0: also denies `npm pkg set` of a dependency,
   override or resolution that is not `x.y.z` or a `file:` path; a conda, mamba
   or micromamba env or spec file from a URL; `uv self update` without a

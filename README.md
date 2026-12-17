@@ -654,7 +654,24 @@ when it would be worth lifting.
   EXTENSION`/`TYPE`/`FUNCTION`/`DOMAIN`/`VIEW` with `CASCADE`, `MERGE … WHEN
   MATCHED THEN DELETE` with no `AND` on the match, `Remove-Volume`,
   `Remove-ComputerRestorePoint`, `wsl --unregister` and `git submodule deinit
-  --force --all`. Code that deletes,
+  --force --all`. After a cd into or under `.git` (also `env -C .git`, or a cd
+  word built from quoted and bare parts such as
+  `"$(git rev-parse --show-toplevel)"/.git`), a relative `../objects`, a quoted,
+  bracket or brace word that may match a history name (`"obj"ects`,
+  `[o]bjects`, `ob{j,}ects`), and the working folder in any spelling (`$PWD`,
+  `$(pwd -P)`, `` `pwd` ``, `$PWD.Path`, `(Get-Location).Path`) are read as that
+  folder's. Paths are read with `./` and `..` resolved (`.git/hooks/../o*`).
+  fd's `^` anchors at the start of a file's name. psql's `\o |cmd`, `\g |cmd` and
+  `COPY ... TO PROGRAM`, and mysql's `pager` and `\P`, run their command through
+  the same checks as `\!`. Also denied: `git submodule deinit -f .` (or `:/`),
+  `pg_restore --cl` and other prefixes of `--clean` (so a plain `pg_restore -c
+  x.dump` that only prints is denied too), `wslconfig /unregister`,
+  `Remove-VirtualDisk`, `Remove-StoragePool`, a MERGE `WHEN MATCHED AND <always
+  true> THEN DELETE`, and `DROP INDEX ... CASCADE`. A command that these
+  rewrites grow past 64 KB is denied as unreadable. Harmless commands denied
+  by this reading: `cd .git && cd objects && cd ../.. && rm build` (a `cd` back
+  out of a history folder is not followed) and `rm -rf "$PWD/objects" && cd
+  .git && ls`. Code that deletes,
   writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
   `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
   also names a history file or `.git` is denied, even in another statement
@@ -977,7 +994,23 @@ when it would be worth lifting.
   nuget.org; a `pdm.toml` `pypi.url` other than PyPI or `verify_ssl = false`;
   `.condarc` `safety_checks: disabled|warn`; pip.conf `constraint`; and
   uv.toml `verify-hashes = false`. A source in its own
-  `[tool.uv.sources.foo]` table is not read. In
+  `[tool.uv.sources.foo]` table is not read. PowerShell's `-EncodedCommand` is
+  decoded wherever it sits before `-Command` or `-File`, `--enc` and
+  `-enc:<base64>` included. A download written onto a watched file is denied
+  however it gets there: an attached `-o` or `-OutFile:` value, certutil's or
+  bitsadmin's output argument, the URL's own name (wget, `curl -O`), `dd of=` or
+  `sponge` in its pipe, or a later `mv`/`cp`/`Move-Item`/`Copy-Item` of the saved
+  file. Code that fetches with undici, node-fetch, requests via
+  `import_module`, `http.client` or a `perl -M` user-agent, HTTP or socket
+  module and evaluates the result is denied. `java -jar` of any saved download,
+  `make` after an unpack (`python -m zipfile` and `cmake -E tar` count as
+  unpacks), and a script run after `fossil open` are denied. A `nuget.config`
+  feed on a share or spelled with XML character references, cargo `[env]`
+  `LD_*`/`DYLD_*` keys, credential providers (cargo's own `cargo:token` too) and
+  `-fuse-ld`, and uv's `require-hashes = false` are denied. Harmless but
+  denied: `tar tf` (a listing) after a download and before a local script, and
+  any inline `url =` table in `pyproject.toml`, even under another tool's
+  settings. In
   `pyproject.toml` only uv's, poetry's and pdm's index and source keys are
   read: a file that already has a private index is denied on every Edit. A
   `.cargo/config` with any `runner`, `linker` or `rustc-wrapper`, or a quoted
