@@ -303,3 +303,33 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
     })
   }
 }
+
+// run_in_terminal's cwd is the folder a whole-folder delete empties; a reused tab's folder is unknown.
+const TERMINAL: readonly (readonly [Record<string, unknown>, boolean])[] = [
+  [{ command: 'rm -rf *', cwd: '/' }, false],
+  [{ command: 'rm -rf *', cwd: 'C:\\' }, false],
+  [{ command: 'rm -rf ./*', cwd: '~' }, false],
+  [{ command: "rm -rf *", cwd: "/home/o'brien" }, false],
+  [{ command: 'rm -rf *', cwd: '/home/me/project/build' }, true],
+  [{ command: 'rm -rf *', tab_id: '2' }, false],
+  [{ command: 'rm -rf *', tab_id: '2', cwd: '/home/me/project/build' }, false],
+  [{ command: 'rm -rf *' }, false],
+  [{ command: 'git status', cwd: '/' }, true],
+]
+
+for (const [input, isAllowed] of TERMINAL) {
+  test(`run_in_terminal ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(input)}`, async ($, on) => {
+    let hasRun = false
+
+    on('tool.call', { tool: ['mcp__terminal__run_in_terminal'] }, () => {
+      hasRun = true
+
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+
+    const ran = await $.tool.call({ tool: 'mcp__terminal__run_in_terminal', ...input } as never)
+
+    expect(hasRun).toBe(isAllowed)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}

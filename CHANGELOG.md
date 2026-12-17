@@ -19,7 +19,9 @@
   Code, aliases of aliases, `git rebase --exe`/`-ix`, `\\?\UNC\` paths, piped
   SQL through more stages or inside `( ...; )`, Mongo `delete` commands, and
   `DEL` piped into `redis-cli`. Listing deletes no longer match `docker ... ls
-  | xargs docker rm`, and long glob and comment scans are linear.
+  | xargs docker rm`, and long glob and comment scans are linear. A
+  whole-folder delete through the desktop terminal is read against its `cwd`,
+  and denied in a reused tab whose folder is unknown.
 - supply-chain-guard 0.10.0: config files are read after removing a BOM,
   odd spaces, YAML escapes and `? key` forms; also denies unpinned
   `yarn set version`, `corepack use`/`prepare`, `pnpm self-update`,

@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
 
@@ -1204,8 +1204,11 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, why] = refusal(command) ?? ['allow', '']
+    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
+    const command = String(input.command ?? '')
+    // run_in_terminal's cwd is read as a cd before the command; a reused tab (tab_id) runs in a folder nobody can see, so a
+    // whole-folder delete there is read with no cd at all.
+    const [rule, why] = refusal(inUnknownFolder(input) ? command : commandOf({ ...input, command })) ?? ['allow', '']
 
     await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
 
