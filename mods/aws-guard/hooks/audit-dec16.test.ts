@@ -220,6 +220,19 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['New-EC2Instance -ImageId ami-1 -UserData IyEvYmluL2Jhc2gK -IamInstanceProfile_Name admin', false],
   ["$p = @{ ImageId='ami-1'; IamInstanceProfile_Name='admin'; UserData='IyEvYmluL2Jhc2gK' }; New-EC2Instance @p", false],
   [`aws ec2 create-launch-template --launch-template-name UserDataTest --launch-template-data '{"ImageId":"ami-1"}'`, true],
+  // Reviewer, pass 5: the alias file behind a quoted cd -, split quotes, a wildcard, a short name, the folder stack, a copy into cli/.
+  ["cd '-' && echo x >> cli/alias", false],
+  ['echo x >> ~/.aws/cli/ali""as', false],
+  ['echo x >> ~/.a?s/cli/alias', false],
+  ['echo x >> ~/AWS~1/cli/alias', false],
+  ['cd ~- && echo x >> cli/alias', false],
+  ['cp /tmp/alias ~/.aws/cli/', false],
+  ["cd 'src' && git log -- cli/alias", true],
+  ['git log -- cli/alias', true],
+  // Codex, pass 5: a bare alias written from inside the cli folder.
+  ['Set-Location ~/.aws/cli; Out-File -FilePath alias -InputObject x', false],
+  ['cd ~/.aws/cli && cp /tmp/source alias', false],
+  ['rm -rf ~/.aws/cli/cache', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
