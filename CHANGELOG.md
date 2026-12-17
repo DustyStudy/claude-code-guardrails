@@ -14,7 +14,6 @@
   the checkout a mod folder sits in, git that changes a worktree of that
   checkout, an agent, skill or command that turns permission checks or
   hooks off, and `claude --safe-mode`.
-
 - egress-guard 0.2.0: after taint also denies a copy or write to a network
   share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
   path), `gh api` writes that open the session's own repository to someone
