@@ -409,10 +409,27 @@ const isFilledIn = (word: string) => isUnread(word) || HIDDEN.test(word)
 // State changes no plan shows: state rm forgets resources (the next apply makes them again), state push overwrites the stored
 // state, workspace delete -force drops a workspace's state with its resources still running, and force-unlock breaks another
 // run's lock (its prompt can be answered from a pipe). A word the shell fills in where the verb or -force stands counts as one.
+// A plan made earlier in the same command (terraform plan -out=p && terraform apply p, make plan, terragrunt --flag plan, plan-all):
+// a terraform call with the word plan or a -out, or a make, just or task target named for a plan, and that word before the last
+// apply in the text. shortcut: a plan of another file before an apply is denied too; run them apart.
+const PLAN_WORD = /(?<![\w.-])plan(-all)?(?![\w.-])|(?<![\w-])-out(=|\s)/i
+const APPLY_WORD = /(?<![\w.-])apply(?![\w.-])/gi
+const TASK_RUNNER = /^(.*[\\/])?(g?make|just|task|mage)(\.exe)?$/i
+const plansFirst = (command: string) => {
+  const hasPlan =
+    calls(command).some(args => args.some(word => /^plan(-all)?$/.test(word) || /^--?out(=|$)/.test(word))) ||
+    invocations(command, TASK_RUNNER).some(args => args.some(word => /plan/i.test(word)))
+  const planAt = command.search(PLAN_WORD)
+  const applyAt = Math.max(-1, ...[...command.matchAll(APPLY_WORD)].map(({ index = -1 }) => index))
+
+  return hasPlan && planAt >= 0 && planAt < applyAt
+}
+// The subcommand a call runs: its first positional word, past terragrunt's run, run-all and --.
+const subcommand = (args: readonly string[]) => positional(args.filter(word => word !== '--')).find(word => !/^(run|run-all)$/.test(word)) ?? ''
 const stateSurgery = (args: readonly string[]): string | undefined => {
   // terragrunt run -- state rm x and run-all state rm x run terraform's own state rm.
   // A -- is no flag that takes the next word as its value.
-  const first = positional(args.filter(word => word !== '--')).find(word => !/^(run|run-all)$/.test(word)) ?? ''
+  const first = subcommand(args)
   const rest = args.slice(args.indexOf(first) + 1)
   const second = rest.find(word => !word.startsWith('-') || isFilledIn(word)) ?? ''
   const isForced = args.some(word => (/^--?force(=.*)?$/.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))
@@ -424,6 +441,11 @@ const stateSurgery = (args: readonly string[]): string | undefined => {
   // state mv -state-out moves a resource out of the state, as state rm does.
   if (first === 'state' && second === 'mv' && args.some(word => /^--?state-out(=|$)/.test(word))) {
     return 'state mv -state-out'
+  }
+
+  // replace-provider -auto-approve points the state's resources at another provider source, unasked.
+  if (first === 'state' && second === 'replace-provider' && args.some(word => (/^--?auto-approve(=.*)?$/i.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))) {
+    return 'state replace-provider -auto-approve'
   }
 
   if (first === 'workspace' && (second === 'delete' || isFilledIn(second)) && isForced) {
@@ -572,6 +594,11 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
     if (verb === 'apply' && positional(rest).length === 0) {
       return ['apply-without-plan', `apply needs a saved plan file. ${HOW}`]
     }
+
+    // A plan made in the same command (terraform plan -destroy -out=p && terraform apply p) is applied before anyone reads it.
+    if (verb === 'apply' && plansFirst(command)) {
+      return ['plan-and-apply', `the plan is applied in the same command that makes it, so no one reviews it. Run the plan, show it to the user, then apply it in a later command.`]
+    }
   }
 
   return undefined
@@ -624,7 +651,7 @@ const commandLines = (input: unknown): string[] | undefined => {
 
   return isDeep || lines.length > MOST_LINES ? undefined : lines
 }
-const mcpRefusal = (server: string, input: unknown, env: Inherited): [rule: string, why: string] | undefined => {
+const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): [rule: string, why: string] | undefined => {
   const isTerraform = /terraform|tfe|hcp|tofu/i.test(server)
   const lines = commandLines(input)
 
@@ -642,8 +669,11 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited): [rule: stri
 
   // auto_apply, autoApply, or HCP Terraform's JSON:API auto-apply, set true in any spelling.
   const values: [string, unknown][] = []
+  let isDeep = false
   const walk = (node: unknown, key: string, depth: number): void => {
-    if (depth < 8 && node !== null && typeof node === 'object') {
+    if (depth >= 8 && node !== null && typeof node === 'object') {
+      isDeep = true
+    } else if (node !== null && typeof node === 'object') {
       for (const [child, value] of Object.entries(node)) {
         walk(value, Array.isArray(node) ? key : child, depth + 1)
       }
@@ -654,8 +684,22 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited): [rule: stri
 
   walk(input, '', 0)
 
-  return isTerraform && values.some(([key, value]) => /^auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value))))
-    ? ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
+  if (isTerraform && isDeep) {
+    return ['mcp-unreadable', `the tool's input is nested too deep to read for auto-apply. ${HOW}`]
+  }
+
+  if (isTerraform && values.some(([key, value]) => /^auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value).trim())))) {
+    return ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
+  }
+
+  // A run's apply confirmed by a tool (the Terraform MCP server's action_run with action apply) is the user's yes, given unasked.
+  const name = tool.replace(/^mcp__.+?__/, '')
+  const isRunTool = /run/i.test(name) && !/^(list|get|read|show|describe|search)_?/i.test(name)
+
+  return isTerraform &&
+    ((isRunTool && values.some(([key, value]) => /^action$/i.test(key) && /^\s*(apply|confirm)\s*$/i.test(String(value)))) ||
+      /(^|_)(apply|confirm)_?runs?($|_)|(^|_)runs?_?(apply|confirm)($|_)/i.test(name))
+    ? ['mcp-apply-run', `confirming a run's apply is the user's call. Show them the plan and let them apply it. ${HOW}`]
     : undefined
 }
 
@@ -692,13 +736,18 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const [rule, why] = mcpRefusal(server, input, {
-      all: await $.env.get('TF_CLI_ARGS'),
-      apply: await $.env.get('TF_CLI_ARGS_apply'),
-      destroy: await $.env.get('TF_CLI_ARGS_destroy'),
-      tgAll: await $.env.get('TG_ALL'),
-      tgGraph: await $.env.get('TG_GRAPH'),
-    }) ?? ['allow', '']
+    const [rule, why] = mcpRefusal(
+      server,
+      input,
+      {
+        all: await $.env.get('TF_CLI_ARGS'),
+        apply: await $.env.get('TF_CLI_ARGS_apply'),
+        destroy: await $.env.get('TF_CLI_ARGS_destroy'),
+        tgAll: await $.env.get('TG_ALL'),
+        tgGraph: await $.env.get('TG_GRAPH'),
+      },
+      tool,
+    ) ?? ['allow', '']
 
     if (!why) {
       return next(e)

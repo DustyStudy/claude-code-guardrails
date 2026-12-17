@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- commit-secret-guard 0.3.0: Dec 16 review, pass 3. Reads a git host's API
+- commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
   httpie or `Invoke-RestMethod`): its words with JSON escapes undone and
@@ -14,11 +14,37 @@
   and `-u :key`, `--auth <key>`, `?auth=` and `?sig=` in a URL, an env or
   header named for a PAT, credentials, auth or a cookie, and a helper command
   that only echoes a literal key.
-- secret-read-guard 0.11.0: Dec 16 review, pass 2. Denies more CLIs that
+- secret-read-guard 0.13.0: Dec 16 review, pass 2. Denies more CLIs that
   print a stored secret: `chamber read`, `teller sh`, `gopass show`,
   `passage`, `lpass show` and `export`, `keyring get`, `secret-tool lookup`,
   `netlify env:get`, `railway variables` (`vars`), `npm config get` of a token,
   `glab auth status -t` and `firebase functions:config:get`.
+- shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
+  done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
+  0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:
+  a group, subshell or compound piped or written to a shell (`{ echo ...; } 2>&1 |
+  bash`, `for ...; done | sh`, `( ... ) > >(bash)`), a here-string or pipe
+  handed to `make -f -` (any spelling, recipe prefixes and `$(shell ...)` too)
+  and `hash -p PATH NAME` are read; new exports
+  `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
+  `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
+  path by the folder it runs in.
+- aws-guard 0.14.0: denies a request signed by hand (`curl --aws-sigv4`,
+  `awscurl`) unless it is plainly a read; reads the call after
+  `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line
+  set in the same command; and denies deleting EKS clusters, ECR
+  repositories and images, Glacier vaults, Lightsail instances, disks and
+  buckets, S3 Tables and S3 Vectors buckets, Cognito user pools and SSM
+  parameters, and removing a WAF web ACL, a Network Firewall or Shield
+  protection.
+- terraform-guard 0.12.0: denies an apply in the same command as the plan it
+  applies (`terraform plan -out=p && terraform apply p`), `state
+  replace-provider -auto-approve`, and an MCP tool confirming a run's apply
+  (`action_run` with `action: apply`).
+- tf-lint 0.15.0: reads a port, partition, region or setting named by a local
+  or a variable's default in the same file (`from_port = local.ssh`,
+  `arn:${local.part}:`, `region = var.region`), and finds a public access
+  block with a setting left out.
 - egress-guard 0.3.0: after taint also denies a `gh issue`/`pr` write aimed
   at another repository by its URL (`gh issue comment
   https://github.com/x/y/issues/1`), `gh project` writes, a push that

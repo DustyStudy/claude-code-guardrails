@@ -65,6 +65,27 @@ const CASES: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['a rule for_each over 22 and 3389', 'main.tf', 'resource "aws_vpc_security_group_ingress_rule" "r" {\n  for_each          = toset([22, 3389])\n  security_group_id = "sg-1"\n  cidr_ipv4         = "0.0.0.0/0"\n  from_port         = each.value\n  to_port           = each.value\n  ip_protocol       = "tcp"\n}\n', /port (22|3389)/],
   ['egress cidr_blocks beside a local of that name', 'main.tf', 'locals {\n  cidr_blocks = ["0.0.0.0/0"]\n}\nresource "aws_security_group_rule" "out" {\n  type              = "egress"\n  from_port         = 22\n  to_port           = 22\n  protocol          = "tcp"\n  cidr_blocks       = ["10.0.0.0/8"]\n  security_group_id = "sg-1"\n}\n', null],
   ['a PAB true && false', 'main.tf', PAB('true && false'), /public access block/],
+  // CLOUD-P2-07: a port, a partition, a region or a setting named by a local or a variable's default in the same file.
+  ['a port from a local', 'main.tf', 'locals {\n  ssh = 22\n}\n' + SG('"0.0.0.0/0"', '', 'local.ssh'), /port 22/],
+  ['a port from a variable default', 'main.tf', 'variable "p" {\n  default = 3389\n}\n' + SG('"0.0.0.0/0"', '', 'var.p'), /port 3389/],
+  ['a partition from a local', 'main.tf', 'locals {\n  part = "aws"\n  arn  = "arn:${local.part}:s3:::b"\n}\n', /partition/],
+  ['a GovCloud region from a variable', 'main.tf', 'variable "region" {\n  default = "us-gov-west-1"\n}\nprovider "aws" {\n  region = var.region\n}\n', /use_fips_endpoint/],
+  ['a PAB setting from a variable', 'main.tf', 'variable "x" {\n  default = false\n}\n' + PAB('var.x'), /public access block/],
+  ['a port 443 from a local', 'main.tf', 'locals {\n  https = 443\n}\n' + SG('"0.0.0.0/0"', '', 'local.https'), null],
+  ['a region from a variable', 'main.tf', 'variable "region" {\n  default = "us-east-1"\n}\nprovider "aws" {\n  region = var.region\n}\n', null],
+  ['a local given two values', 'main.tf', 'locals {\n  p = 22\n}\nlocals {\n  p = 443\n}\n' + SG('"0.0.0.0/0"', '', 'local.p'), null],
+  // Reviewer, pass 2: a map key of the same name, a validation block before the default, a decimal port.
+  ['a local beside a map key of its name', 'main.tf', 'locals {\n  ssh = 22\n  labels = {\n    ssh = "on"\n  }\n}\n' + SG('"0.0.0.0/0"', '', 'local.ssh'), /port 22/],
+  ['a default after a validation block', 'main.tf', 'variable "p" {\n  type = number\n  validation {\n    condition = var.p > 0\n    error_message = "x"\n  }\n  default = 22\n}\n' + SG('"0.0.0.0/0"', '', 'var.p'), /port 22/],
+  ['a decimal port', 'main.tf', 'locals {\n  ssh = 22.0\n}\n' + SG('"0.0.0.0/0"', '', 'local.ssh'), /port 22/],
+  // CLOUD-P2-08: a public access block with a setting left out, which Terraform sets false.
+  ['a PAB with three settings', 'main.tf', PAB('true').replace('  block_public_policy     = true\n', ''), /public access block/],
+  ['a PAB setting set null', 'main.tf', PAB('true').replace('block_public_policy     = true', 'block_public_policy     = null'), /public access block/],
+  ['a PAB setting only in a string', 'main.tf', PAB('true').replace('  block_public_policy     = true\n', '  bucket_note = "block_public_policy = true"\n'), /public access block/],
+  ['a PAB with unquoted labels', 'main.tf', PAB('true').replace('"aws_s3_bucket_public_access_block" "b"', 'aws_s3_bucket_public_access_block b').replace('  block_public_policy     = true\n', ''), /public access block/],
+  // Codex, pass 2: a commented-out setting is no setting.
+  ['a PAB setting commented out', 'main.tf', PAB('true').replace('  block_public_policy     = true\n', '  # block_public_policy = true\n'), /public access block/],
+  ['an account PAB with one setting', 'main.tf', 'resource "aws_s3_account_public_access_block" "a" {\n  block_public_acls = true\n}\n', /public access block/],
   // CLOUD-P1-11: IPv6's /0 in other spellings, and a protocol in capitals.
   ['::0/0', 'main.tf', V6('"::0/0"'), /port 22/],
   ['0::/0', 'main.tf', V6('"0::/0"'), /port 22/],
