@@ -2216,11 +2216,11 @@ const withoutText = (command: string) => {
 const TERMINAL = 'mcp__terminal__run_in_terminal'
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
 // and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
-const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', TERMINAL, 'mcp__workspace__bash', 'mcp__Claude_Browser__preview_start']
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', TERMINAL, 'mcp__workspace__bash', 'mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 
 // The built-in browser's preview_start runs the command its .claude/launch.json configuration names; a url alone runs
 // nothing. A configuration that cannot be read throws, and the guard denies.
-const PREVIEW = 'mcp__Claude_Browser__preview_start'
+const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
 
 // The folders a cd, Set-Location, pushd or chdir in the command leads to: a name after it is read in each, since which
@@ -2468,7 +2468,7 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command.
     // run_in_terminal runs in its cwd, or in a reused tab (tab_id) whose folder an earlier command may have changed: read
     // as a cd there first, an unknown folder as one the shell fills in.
-    const written = e.tool === PREVIEW
+    const written = PREVIEWS.includes(e.tool)
       ? launchCommandOf(e as never, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
       : `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
 

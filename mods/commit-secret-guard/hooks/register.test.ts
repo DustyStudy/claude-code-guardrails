@@ -599,7 +599,7 @@ test('secretsIn names formats, and passes fakes', () => {
 })
 
 // The built-in browser's preview_start runs the command its .claude/launch.json configuration names.
-const PREVIEW = 'mcp__Claude_Browser__preview_start'
+const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 const launching = (repo: Record<string, Repo>, configuration: Record<string, unknown>): Record<string, Repo> => ({
   '/repo': { ...repo['/repo'], ignored: { '.claude/launch.json': JSON.stringify({ version: '0.0.1', configurations: [{ name: 'dev', ...configuration }] }) } },
 })
@@ -612,8 +612,8 @@ const PREVIEW_CASES: readonly (readonly [Record<string, unknown>, Record<string,
   [{ url: 'http://localhost:3000' }, staged(AWS), undefined],
 ]
 
-for (const [extra, repos, denial] of PREVIEW_CASES) {
-  test(`preview_start ${denial === undefined ? 'runs' : 'is denied'}: ${JSON.stringify(extra)}`, async ($, on) => {
+for (const PREVIEW of PREVIEWS) for (const [extra, repos, denial] of PREVIEW_CASES) {
+  test(`${PREVIEW} ${denial === undefined ? 'runs' : 'is denied'}: ${JSON.stringify(extra)}`, async ($, on) => {
     const { deny, hasRun } = await run($, on, PREVIEW, '', { repos, calls: [] }, extra)
 
     if (denial === undefined) {

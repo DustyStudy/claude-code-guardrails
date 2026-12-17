@@ -266,7 +266,7 @@ for (const call of TERMINAL_ALLOWED) {
 }
 
 // The built-in browser's preview_start runs the command its .claude/launch.json configuration names.
-const PREVIEW = 'mcp__Claude_Browser__preview_start'
+const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 const launch = (configuration: Record<string, unknown>) => JSON.stringify({ version: '0.0.1', configurations: [{ name: 'dev', ...configuration }] })
 const PREVIEW_DENIED: readonly (readonly [Record<string, unknown>, string | undefined])[] = [
   [{ name: 'dev' }, launch({ runtimeExecutable: 'cat', runtimeArgs: ['~/.aws/credentials'] })],
@@ -276,8 +276,8 @@ const PREVIEW_DENIED: readonly (readonly [Record<string, unknown>, string | unde
   [{ name: 'dev' }, 'not json'],
   [{ name: 'other' }, launch({ runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] })],
 ]
-for (const [input, text] of PREVIEW_DENIED) {
-  test(`denies preview_start ${JSON.stringify(input)} with ${text ?? 'no launch.json'}`, async ($, on) => {
+for (const PREVIEW of PREVIEWS) for (const [input, text] of PREVIEW_DENIED) {
+  test(`denies ${PREVIEW} ${JSON.stringify(input)} with ${text ?? 'no launch.json'}`, async ($, on) => {
     world(on, NESTED)
     on('fs.read', (_, e) => {
       if (text !== undefined && String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').endsWith('/.claude/launch.json')) {
@@ -295,8 +295,8 @@ const PREVIEW_ALLOWED: readonly (readonly [Record<string, unknown>, string | und
   [{ url: 'http://localhost:3000' }, undefined],
   [{ name: 'dev' }, launch({ url: 'http://localhost:3000' })],
 ]
-for (const [input, text] of PREVIEW_ALLOWED) {
-  test(`runs preview_start ${JSON.stringify(input)}`, async ($, on) => {
+for (const PREVIEW of PREVIEWS) for (const [input, text] of PREVIEW_ALLOWED) {
+  test(`runs ${PREVIEW} ${JSON.stringify(input)}`, async ($, on) => {
     world(on, NESTED)
     on('fs.read', (_, e) => {
       if (text !== undefined && String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').endsWith('/.claude/launch.json')) {
