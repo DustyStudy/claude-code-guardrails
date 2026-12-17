@@ -1080,6 +1080,31 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ['hash -p /usr/bin/terraform tf; tf destroy -auto-approve', false],
   ['{ echo hi; } | cat; terraform plan', true],
   ['hash -r; terraform plan', true],
+  // Pass 2 review: groups inside the group, a redirection after its close, a process substitution, compounds, more make
+  // spellings and recipe prefixes, and hash -p's other forms; || is no pipe.
+  ['{ echo terraform destroy -auto-approve; { echo hi; }; } | bash', false],
+  ['( echo terraform destroy -auto-approve; (true) ) | sh', false],
+  ['{ echo terraform destroy -auto-approve; } 2>/dev/null | bash', false],
+  ['{ echo terraform destroy -auto-approve; } < /dev/null | bash', false],
+  ['{ echo terraform destroy -auto-approve; } > >(bash)', false],
+  ['for x in 1; do echo terraform destroy -auto-approve; done | bash', false],
+  ['if true; then echo terraform destroy -auto-approve; fi | bash', false],
+  ['case a in a) echo terraform destroy -auto-approve;; esac | bash', false],
+  ["make --file=- <<< $'x:\\n\\tterraform destroy -auto-approve'", false],
+  ["make -sf - <<< $'x:\\n\\tterraform destroy -auto-approve'", false],
+  ["make -f /dev/fd/0 <<< $'x:\\n\\tterraform destroy -auto-approve'", false],
+  ["bmake -f - <<< $'x:\\n\\tterraform destroy -auto-approve'", false],
+  ["printf 'x:\\n\\tterraform destroy -auto-approve\\n' | make -f -", false],
+  ["make -f - <<< $'x:\\n\\t@terraform destroy -auto-approve'", false],
+  ["make -f - <<< $'x:\\n\\t-terraform destroy -auto-approve'", false],
+  ["make -f - <<< '$(shell terraform destroy -auto-approve)'", false],
+  ["cat > Makefile <<'EOF'\nx:\n\t@terraform destroy -auto-approve\nEOF\nmake x", false],
+  ['hash -p /usr/bin/terraform a tf; tf destroy -auto-approve', false],
+  ["hash -lp /usr/bin/terraform 'tf'; tf destroy -auto-approve", false],
+  ['hash -p /usr/bin/terraform t+; t+ destroy -auto-approve', false],
+  ["grep -q 'terraform destroy -auto-approve' notes.md || sh setup.sh", true],
+  ["echo 'terraform destroy -auto-approve' > notes.txt || sh -c true", true],
+  ["{ echo 'terraform destroy -auto-approve is banned'; } | tee note.txt", true],
 ]
 
 test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {
@@ -1089,7 +1114,10 @@ test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {
   expect(commandOf({ command: 'ls', cwd: '~/x y' })).toBe("cd ~/'x y' && ls")
   expect(commandOf({ command: 'ls', cwd: 'C:\\a b' })).toBe("cd 'C:\\a b' && ls")
   expect(commandOf({ command: 'ls', cwd: "C:\\it's" })).toBe('cd "$TERMINAL_CWD" && ls')
-  expect(commandOf({ command: 'ls', cwd: 'C:\\Users\\me\\.claude' })).toBe('cd C:\\Users\\me\\.claude && ls')
+  expect(commandOf({ command: 'ls', cwd: 'C:\\Users\\me\\.claude' })).toBe("cd 'C:\\Users\\me\\.claude' && ls")
+  expect(commandOf({ command: 'ls', cwd: 'C:/Users/me/.claude' })).toBe('cd C:/Users/me/.claude && ls')
+  expect(commandOf({ command: 'ls', cwd: '~\\a b' })).toBe("cd ~/'a b' && ls")
+  expect(commandOf({ command: 'ls', cwd: '-P' })).toBe("cd '-P' && ls")
 })
 
 test('inUnknownFolder is true for a reused terminal tab', () => {

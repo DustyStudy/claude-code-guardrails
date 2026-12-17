@@ -463,7 +463,9 @@ when it would be worth lifting.
   writes the file (`python -c "open(...)"`, `sed -n 'w x'`), a file
   changed after it is written (`sed -i`), a value that reaches it through a
   PowerShell variable, and a config file a task runner reads (`package.json`
-  then `npm run`, `Taskfile.yml`, `go run`). Where a variable or
+  then `npm run`, `Taskfile.yml`, `go run`). Text joined from several writes
+  (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile made by a
+  process substitution (`make -f <(...)`) are not followed either. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.

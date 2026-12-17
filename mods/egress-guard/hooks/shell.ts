@@ -40,13 +40,17 @@ const OPENER = /<<(?!<)(-?)[ \t]*((?:[^\s;&|()<>'"\\]|\\[^\n]|'[^'\n]*'|"[^"\n]*
 // their flags, at the line's start or after ; | & ( ) or { (case x in x) source, f() { source, coproc JOB { source). Matched against the line as
 // written and with its quotes and backslashes gone, as the shell drops them from a name (sou""rce, b\ash).
 const SHELL = /(^|[\s;|&(\\/"'])(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|pwsh|powershell|cmd|nu)(\.exe)?(?=[\s;|&)"']|$)/i
-const MAKE_STDIN = /(^|[\s;|&(\\/"'])g?make(\.exe)?\s[^;|&\n]{0,200}?-f\s*(-|\/dev\/stdin)(?=[\s;|&)]|$)/i
+const MAKE_STDIN = /(^|[\s;|&(\\/"'])[bgp]?make(\.exe)?\s[^;|&\n]{0,200}?(-[a-z]*f\s*|--(make)?file(=|\s+))["']?(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)["']?(?=[\s;|&)]|$)/i
 // A redirection is one word (2>/dev/null, <<<x) or a bare one and its target (2> /dev/null); the target is never a redirection
 // itself (2> 2>). Each word is taken once, by the first way that reads it ((?=(...))\2 does not backtrack): a target that also
 // reads as a word of its own (2> -x, 2> time) would otherwise double the work for each one.
 const SOURCE_LINE = new RegExp(
   String.raw`(^|[;|&(){])\s*(?:(?=((?:\w+(?:\[[^\]\s]*\])?\+?=\S*|\d*[<>]+&?[ \t]+(?!\d*[<>])[^\s;|&]+|\d*[<>][^\s;|&]*|builtin|${WRAPPER.source.slice(1, -1)}|!|\{|if|then|else|elif|do|while|until|-[\w-]*)\s+))\2)*(source|\.)(?=\s)`,
 )
+// A line that runs make or just: text it reads as a script is read as recipes too, their @, - and + prefixes and line continuations
+// gone and $(shell ...) taken as $(...).
+const MAKES = /(^|[\s;&|(\\/"'])([bgp]?make|just)(\.exe)?(?=[\s;&|)"']|$)/i
+const asRecipes = (text: string) => text.replace(/\\\r?\n[ \t]*/g, '').replace(/^([ \t]*)>?[@+-]*/gm, '$1').replace(/\$\(shell[ \t]/g, '$(').replace(/^\s*shell\s+/, '')
 const readsHeredoc = (line: string) => [line, line.replace(/\$?["']|\\/g, '')].some(one => SHELL.test(one) || SOURCE_LINE.test(one) || MAKE_STDIN.test(one))
 // A function or alias defined anywhere in the command (f() { source /dev/stdin; }, function f { . x; }, alias s='bash') whose
 // call can read its input as a script: then every heredoc, here-string and pipe in the command is read as one. A guess toward
@@ -446,7 +450,8 @@ type State = {
   isJoined: boolean
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
-// isGroup: a { or ( opened before its first word (| { true; bash; }); isCalled: PowerShell's & or . calls its first ( ).
+// isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
+// isCalled: PowerShell's & or . calls its first ( ).
 // glued: the words a substitution is glued to with no blank between (aw$(x), $(x)s); joins: each glued word that goes on in the
 // next one, both pieces of one word (a$(x)w).
 type Command = {
@@ -456,6 +461,7 @@ type Command = {
   isPiped: boolean
   stdin: string[]
   isGroup: boolean
+  isClosing: boolean
   isCalled: boolean
   glued: number[]
   joins: number[]
@@ -981,7 +987,7 @@ const expand = (word: string, state: State, out: string[] = []): string[] => {
 // on, quotes and escapes gone. ; | & and a newline end a command, and so do ( ) ` and a brace that is no list: a group, or a
 // PowerShell script block.
 const lex = (text: string, shell: Shell, state: State): Command[] => {
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isCalled: false, glued: [], joins: [] })
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
@@ -1050,6 +1056,7 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
         if (part === OPEN || part === CLOSE) {
           command.isGroup ||= part === OPEN && command.raw.length === 0
           endCommand(false)
+          command.isClosing = part === CLOSE && cooked === CLOSE
         } else if (part !== '') {
           command.raw.push(part)
           command.words.push(part)
@@ -1116,6 +1123,7 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
       if (shell !== 'powershell') {
         command.isGroup ||= char === '(' && command.raw.length === 0
         endCommand(false)
+        command.isClosing = char === ')'
       } else if (char === '(') {
         command.isCalled ||=
           command.words.every(one => one === '.') &&
@@ -1253,7 +1261,7 @@ const USES = new RegExp(
 const SET_ARGS = /\bset\s+--\s+([^;\n|&]*)/g
 const BASH_ALIAS = /\balias\s+(?:-\S*\s+)*([\w.-]+)=('[^']*'|"[^"]*"|[^\s;&|]*)/gi
 // bash's hash -p PATH NAME: NAME runs PATH, as an alias would (hash -p /usr/bin/prog ls; ls verb).
-const BASH_HASH = /\bhash\s+(?:-[a-oq-z]+\s+)*-p\s*('[^']*'|"[^"]*"|[^\s;&|]+)\s+([\w.-]+)/gi
+const BASH_HASH = /\bhash['"]?\s+(?:-[a-oq-z]+\s+)*-[a-z]*p\s*('[^']*'|"[^"]*"|[^\s;&|]+)([^;&|\n]*)/gi
 // Set-Alias, Set-Variable and an item on the Alias: drive (New-Item -Path Alias:n -Value npm).
 // PowerShell's function: and alias: drives: $function:n = 'npm ...', ${function:n} = { npm ... }, $alias:n = 'npm'.
 const PS_FUNCTION = new RegExp(String.raw`\$\{?(?:function|alias):([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE})`, 'gi')
@@ -1338,8 +1346,15 @@ const withNamesSet = (source: string, state: State): string => {
     put(commands, name, unquoted(value))
   }
 
-  for (const [, path = '', name = ''] of looked.matchAll(BASH_HASH)) {
-    put(commands, name, unquoted(path))
+  for (const [, path = '', names = ''] of looked.matchAll(BASH_HASH)) {
+    for (const name of names.split(/\s+/).map(unquoted).filter(one => one !== '' && one !== '--')) {
+      // A name a command word is not matched by (t+, t:f, é) could not be followed where it runs.
+      if (!/^[\w.-]+$/.test(name)) {
+        throw new Unreadable('hash -p names a program by a name the guard cannot follow')
+      }
+
+      put(commands, name, unquoted(path))
+    }
   }
 
   // -Name (-Path for an item) and -Value in any order, by any prefix, the value next or after a colon.
@@ -1485,13 +1500,16 @@ const read = (source: string, depth: number, state: State): string[][] => {
   // reading marks each word holding a string they replace, the program's name too (xargs -Ici sh -c 'npm ci evil').
   const nested = (body: string, isFed = false, replaced: readonly string[] = []) => {
     const { isAnsi } = state
+    const recipes = MAKES.test(source) ? asRecipes(body) : body
 
-    for (const words of read(body, depth + 1, state)) {
-      add(isFed ? [...words, DYNAMIC] : words)
+    for (const one of recipes === body ? [body] : [body, recipes]) {
+      for (const words of read(one, depth + 1, state)) {
+        add(isFed ? [...words, DYNAMIC] : words)
 
-      if (isFed && replaced.length > 0) {
-        spend(state, words.length * Math.min(replaced.length, MOST_REPLACED))
-        add([...marked(words, replaced, 0), DYNAMIC])
+        if (isFed && replaced.length > 0) {
+          spend(state, words.length * Math.min(replaced.length, MOST_REPLACED))
+          add([...marked(words, replaced, 0), DYNAMIC])
+        }
       }
     }
 
@@ -1633,9 +1651,10 @@ const read = (source: string, depth: number, state: State): string[][] => {
     // A coproc that runs a shell reads what any command writes to it (coproc bash; echo "prog ..." >&"${COPROC[1]}").
     const coprocReads = /\bcoproc\b/.test(source) && SHELL.test(source)
 
-    // A group or subshell piped to a shell ({ echo "prog ..."; } | bash): the pipe stands on the empty command after its closing } or
-    // ), so every command back to the group's opening is fed too. A guess toward reading: nested groups end it at the inner opening.
+    // A group or subshell piped or written to a shell ({ echo "prog ..."; } 2>&1 | bash, ( ... ) > >(sh)): the pipe stands on the
+    // command after its closing } or ), so every command back to the group's opening is fed too, groups inside it counted.
     let isGroupFed = false
+    let groupDepth = 0
 
     for (let i = commands.length - 1; i >= 0; i--) {
       const { raw = [], words = [], dynamic = [], isPiped = false, isCalled = false } = commands[i] ?? {}
@@ -1652,14 +1671,22 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // compound piped into (| { true; bash; }, | if :; then bash; fi): every command up to the line's end is taken as inside it.
       feeds =
         (isWritten &&
-          ([next, body].some(list => list.some(word => READER.test(word)) || sources(list) || opensShell(list)) ||
+          ([next, body].some(list => list.some(word => READER.test(word)) || sources(list) || opensShell(list) || MAKE_STDIN.test(list.join(' '))) ||
             isNamedNext ||
             ((feeds || state.pipesRead || next.some(word => state.written?.includes(nameOf(word)))) && next.length > 0) ||
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
       readerAfter ||= words.some(word => READER.test(word)) || sources(words)
       feeds ||= isGroupFed
-      isGroupFed = (isGroupFed || (feeds && isWritten && raw.length === 0)) && commands[i]?.isGroup !== true
+
+      if ((commands[i]?.isClosing === true || /^(done|fi|esac)$/.test(words[0] ?? '')) && (isGroupFed || (feeds && isWritten))) {
+        isGroupFed = true
+        groupDepth++
+      }
+
+      if (isGroupFed && (commands[i]?.isGroup === true || /^(if|while|until|for|case|select)$/.test(words[0] ?? '')) && --groupDepth <= 0) {
+        isGroupFed = false
+      }
 
       let from = 0
 
@@ -2055,7 +2082,7 @@ export const commandOf = (input: ShellInput): string => {
     return command
   }
 
-  return `cd ${/^[\w~:.\\/-]+$/.test(cwd) ? cwd : cwd.includes("'") ? '"$TERMINAL_CWD"' : /^~[\\/]/.test(cwd) ? `~${cwd[1]}'${cwd.slice(2)}'` : `'${cwd}'`} && ${command}`
+  return `cd ${/^[\w~:./][\w~:./-]*$/.test(cwd) ? cwd : cwd.includes("'") ? '"$TERMINAL_CWD"' : /^~[\\/]/.test(cwd) ? `~/'${cwd.slice(2)}'` : `'${cwd}'`} && ${command}`
 }
 
 /**

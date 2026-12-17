@@ -5,8 +5,10 @@
 - shared parser (aws-guard 0.14.0, commit-secret-guard, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.11.0, supply-chain-guard 0.11.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
-  a group or subshell piped to a shell (`{ echo ...; } | bash`), a here-string
-  handed to `make -f -` and `hash -p PATH NAME` are read; new exports
+  a group, subshell or compound piped or written to a shell (`{ echo ...; } 2>&1 |
+  bash`, `for ...; done | sh`, `( ... ) > >(bash)`), a here-string or pipe
+  handed to `make -f -` (any spelling, recipe prefixes and `$(shell ...)` too)
+  and `hash -p PATH NAME` are read; new exports
   `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
   `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
   path by the folder it runs in.
