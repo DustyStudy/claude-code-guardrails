@@ -1108,6 +1108,12 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["grep -q 'terraform destroy -auto-approve' notes.md || sh setup.sh", true],
   ["echo 'terraform destroy -auto-approve' > notes.txt || sh -c true", true],
   ["{ echo 'terraform destroy -auto-approve is banned'; } | tee note.txt", true],
+  // Pass 3: bash's builtin before a wrapper, and .NET's Process.Start.
+  ['builtin exec terraform destroy -auto-approve', false],
+  ['builtin command terraform destroy -auto-approve', false],
+  ["[Diagnostics.Process]::Start('terraform', 'destroy -auto-approve')", false],
+  ['[System.Diagnostics.Process]::Start("terraform.exe","destroy -auto-approve")', false],
+  ["[Diagnostics.Process]::Start('notepad.exe')", true],
 ]
 
 test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {

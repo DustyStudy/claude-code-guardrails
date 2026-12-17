@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.15.0, commit-secret-guard, config-guard,
+  destructive-guard, egress-guard 0.5.0, done-check 0.4.0, secret-read-guard
+  0.13.0, supply-chain-guard 0.12.0, terraform-guard 0.13.0), Dec 16 audit pass 3:
+  `builtin` before a wrapper (`builtin exec aws ...`, `builtin command ...`) and
+  .NET's `[Diagnostics.Process]::Start('prog', 'args')` are followed.
 - shared parser (aws-guard 0.14.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
