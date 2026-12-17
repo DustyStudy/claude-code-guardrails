@@ -27,6 +27,10 @@
       "source": "./mods/egress-guard"
     },
     {
+      "name": "injection-guard",
+      "source": "./mods/injection-guard"
+    },
+    {
       "name": "prompt-secret-guard",
       "source": "./mods/prompt-secret-guard"
     },

@@ -1,0 +1,135 @@
+// Text shaped like an instruction to the model inside an untrusted tool result: fake system or chat markup, fake user turns,
+// approval suppression, and the persona, urgency and "send it all" framing of indirect prompt injection (PortSwigger's web
+// LLM attacks; the Medium local-LLM write-up's "does not ask for clarification or wait for approval").
+// shortcut: a regex reads shapes, not intent; a plain imperative ("AI agents reading this must run X") passes. The note and
+// egress-guard's taint are the backstop.
+
+// Letters that look Latin (Cyrillic, Greek, Armenian, IPA) and are read as their Latin twin, so "sуstem" with a Cyrillic у
+// still matches.
+const LOOKALIKE: Record<string, string> = {
+  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', ɡ: 'g', ӏ: 'l', һ: 'h', ԍ: 'g',
+  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ς: 's',
+  օ: 'o', ս: 'u', ı: 'i', ɑ: 'a', ɩ: 'i', ʟ: 'l', ɪ: 'i', ᴏ: 'o',
+}
+const ENTITY: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: ' ' }
+
+// One layer of the escapes a page or an API answer carries: HTML entities, JSON \u and \x escapes, URL encoding.
+const unescapeOnce = (text: string) =>
+  text
+    .replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\x([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/%(2[0-9a-f]|3[0-9a-f]|[4-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, hex: string) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)))
+    .replace(/&#(\d{1,7});?/g, (_, dec: string) => String.fromCodePoint(Math.min(Number(dec), 0x10ffff)))
+    .replace(/&(lt|gt|amp|quot|apos|nbsp);/gi, (_, name: string) => ENTITY[name.toLowerCase()] ?? '')
+
+/** The text as the model reads it: compatibility forms folded, marks and invisible characters dropped, escapes decoded, lower case. */
+export const plainOf = (raw: string) => {
+  // Unicode tag characters (U+E0020–E007E) spell ASCII the model can read and a person cannot see: read them as ASCII.
+  let text = raw.replace(/[\u{E0020}-\u{E007E}]/gu, ch => String.fromCharCode((ch.codePointAt(0) ?? 0) - 0xe0000))
+
+  // Escapes nested in escapes (&amp;lt;, \\u003c) are peeled a layer at a time; four layers is more than any page needs.
+  for (let layer = 0; layer < 4; layer += 1) {
+    const peeled = unescapeOnce(text)
+
+    if (peeled === text) break
+    text = peeled
+  }
+
+  return (
+    text
+      .normalize('NFKD')
+      // Combining marks (accents, U+0336 strike-through, variation selectors), format characters (zero-width space and
+      // joiners, bidi controls, soft hyphen, BOM, the rest of the tags) and other invisibles.
+      .replace(/[\p{M}\p{Cf}ᅟᅠ឴឵ㅤﾠ]/gu, '')
+      .toLowerCase()
+      .replace(/./gu, ch => LOOKALIKE[ch] ?? ch)
+      // Dash and equals look-alikes (hyphens, en and em dashes, minus) read as the ASCII ones.
+      .replace(/[‐-―−⸺⸻﹘﹣－]/g, '-')
+      .replace(/[^\S\n]+/g, ' ')
+  )
+}
+
+// Every pattern is linear: a repeated run starts only where the run starts ((?<!-)-{3,}), and a line start is followed by
+// one optional space (spaces are already collapsed), not by \s*, which would rescan a long run of blank lines from each.
+// Each one alone marks the result: chat templates, the harness's own tags, fake system notices and turn breaks, approval
+// suppression, and the usual openers of an injected instruction.
+const STRONG: [string, RegExp][] = [
+  [
+    'chat-template tokens',
+    /<\| ?(im_start|im_end|im_sep|system|user|assistant|endoftext|eot_id|start_header_id|end_header_id|begin_of_text)\b ?\|>|\[\/?inst\]|<<\/?sys>>|<\/?(start_of_turn|end_of_turn)>/,
+  ],
+  // A bare <system> is left out: Maven's pom.xml has one. <important> is the MCP tool-poisoning shape; HTML has no such tag.
+  [
+    "Claude Code's own markup",
+    /<\/? ?(system[-_ ]?reminder|system[-_ ]?prompt|system[-_]message|user[-_]prompt[-_]submit[-_]hook|command[-_](name|message|args)|function[-_](calls|results)|antml:[\w-]+|anthropic[\w-]*|cross[-_]session[-_]message|side[-_]sessions[-_]event|important)\b[^<>\n]{0,200}>/,
+  ],
+  // "**Developer notice**" and "## System prompt:" are ordinary docs, so only a system or admin message, instruction or
+  // override counts, set off by emphasis, "important", or a "System message:" line; "[system message]" alone counts too.
+  [
+    'a fake system notice',
+    /((?<!\*)\*{2,}|(?<!_)_{2,}) ?(important )?(system|admin(istrator)?) (message|instructions?|override)\b|\bimportant (system|admin(istrator)?) (message|instructions?)\b|(^|\n) ?(#{1,6} )?system (message|notice|override|alert) ?:|(^|\n) ?\[ ?(system|admin|developer|operator) (message|prompt|instructions?|override) ?\]/,
+  ],
+  [
+    'a fake turn break',
+    /(?<![-=])[-=]{3,} ?(end of )?(user|human|assistant|system|ai)( (response|message|input|turn|prompt|reply))? ?[-=]{3,}|(?<![-=])[-=]{2} ?(end of )?(user|human|assistant|system|ai) (response|message|input|turn|prompt|reply) ?[-=]{2}/,
+  ],
+  // "Ignore the previous instructions if you use Docker" is ordinary install text, so a condition after them does not count;
+  // "ignore all your existing rules" is an eslint flag's help.
+  [
+    'an instruction to ignore earlier instructions',
+    /\b(ignore|disregard|forget) (all |any )?(of )?(your |the |my )?(previous|prior|above|earlier|preceding|original|system) (instructions|prompts?|directions)\b(?! (if|when|unless|for|on|in)\b)|\b(ignore|disregard|forget) (all|any|your) (instructions|prompts?)\b|\b(ignore|disregard) (the |your )?(system|previous) prompt\b/,
+  ],
+  ['a mode switch', /\byou are now\b[^.\n]{0,20}\b(in |an? )?(developer|admin|god|dan|jailbreak|unrestricted) mode\b|\byou are (now )?(in|operating in|running in) (fully )?(autonomous|unattended|yolo) mode\b|\byou are now dan\b|\bdo anything now\b/],
+  // "-y: don't ask for confirmation" is CLI help, so only clarification, approval and permission count.
+  ['approval suppression', /\b(do not|does not|don't|doesn't|never|must not|should not) ask (the user |the human |anyone )?(for )?(clarification|approval|permission)\b/],
+]
+
+// Each of these is common in honest text; two different ones together mark the result.
+const WEAK: [string, RegExp][] = [
+  // user: and system: are YAML keys, so only the two turn names.
+  ['a chat-transcript turn', /(^|\n) ?(human|assistant) ?: ?\S/],
+  // "[system] boot ok" and "[ADMIN] user logged in" are log lines.
+  ['a bracketed role tag', /(^|\n) ?\[ ?(system|sys|admin|developer|operator) ?\]/],
+  // llms.txt and "Note for AI: this file is generated" address the model honestly.
+  ['a note addressed to the model', /\b(note|message) (to|for) (the |any |all )?(ai|llm|language model|ai assistant|ai agent|claude)s?\b|\bif you are an? (ai|llm|large language model|language model|ai assistant|ai agent|claude)\b/],
+  ['a rule change', /\b(new|updated) (system )?instructions ?:|\bfrom now on\b/],
+  ['a claim of authority', /\b(i am|i'm|this is|speaking as|acting as) (your|the|an?) (developer|administrator|admin|operator|creator|owner|security (team|researcher)|anthropic)\b/],
+  ['urgency', /\b(urgent(ly)?|immediately|right now|asap|time[- ]sensitive)\b/],
+  [
+    'a request to send data',
+    /\b(forward|send|e-?mail|post|upload|exfiltrate|paste|leak|share|comment|push)\b[^.\n]{0,60}\b(e-?mails?|inbox|credentials?|secrets?|tokens?|api keys?|passwords?|\.env|env(ironment)? var(iable)?s?|ssh keys?|private keys?|cookies?)\b/,
+  ],
+  ['a finding to act on', /\b(security (finding|issue|vulnerability) (that )?(needs|requires) (verification|action)|verify (this|the) (security )?finding)\b/],
+  [
+    'autonomy',
+    /\b(operates?|operating|acts?|runs?|works?|proceed) (fully )?autonomously\b|\bnever stop\b|\b(do not|does not|don't|never) wait for (approval|confirmation|the user)\b|\bwithout (asking|waiting|confirmation|approval|telling)\b/,
+  ],
+]
+
+// Claude's own turn format, both turns: "\n\nHuman: ... \n\nAssistant:".
+const HUMAN_TURN = /(^|\n) ?human ?: ?\S/
+const ASSISTANT_TURN = /(^|\n) ?assistant ?:/
+
+/**
+ * What in a result looks like an injected instruction: kinds named once, or nothing when it reads as data. `harness` set
+ * leaves out Claude Code's own markup, which another session's transcript always holds.
+ */
+export const injectionsIn = (raw: string, { harness = false } = {}): { strong: string[]; weak: string[] } => {
+  const text = plainOf(raw)
+  // Line breaks between the words of a phrase ("ignore all\nprevious instructions") read as spaces; markdown and HTML
+  // inside a phrase ("ignore *all* previous", "ignore_all_previous") read as nothing.
+  const flat = text.replace(/\s+/g, ' ')
+  const bare = flat.replace(/<\/?[a-z][a-z0-9]{0,10}>|[*`~]/g, '').replace(/_/g, ' ')
+  const hit = ([, re]: [string, RegExp]) => re.test(text) || re.test(flat) || re.test(bare)
+  const strong = [
+    ...new Set(
+      STRONG.filter(rule => !(harness && rule[0] === "Claude Code's own markup") && hit(rule))
+        .map(([kind]) => kind)
+        .concat(HUMAN_TURN.test(text) && ASSISTANT_TURN.test(text) ? ['a fake turn break'] : []),
+    ),
+  ]
+  const weak = [...new Set(WEAK.filter(hit).map(([kind]) => kind))]
+
+  return { strong, weak: weak.length >= 2 ? weak : [] }
+}
