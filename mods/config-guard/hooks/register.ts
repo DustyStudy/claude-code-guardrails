@@ -89,7 +89,7 @@ const pluginDirsOf = (pluginDirs: string) => {
 }
 
 // The guard decision log (GUARDRAILS_LOG): ~/.claude/guardrails-log by default, named above; a folder it names is guarded too.
-const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined, logDir: string | undefined): Guarded => ({
+const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined, logDir: string | undefined, shared: readonly string[] = []): Guarded => ({
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
@@ -98,6 +98,8 @@ const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], conf
     ...pluginDirs.map(norm),
     // The .git of the checkout a mod folder sits in: a hook or config written there runs on the person's next git pull.
     ...pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean).map(parent => `${parent}/.git`)),
+    // A mod folder in a worktree shares hooks and config with the checkout its .git file names.
+    ...shared.map(repo => `${norm(repo)}/.git`),
     ...SYSTEM,
   ],
   plugins: pluginDirs.map(norm),
@@ -417,6 +419,7 @@ const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claud
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
 const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
 const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
+const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
 const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
@@ -526,14 +529,19 @@ const MOST_ASSIGNMENTS = 64
 // The environment a session runs with, as each handler reads it: $.env.get takes a literal name.
 type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string; logDir?: string }
 
-const setup = async (env: Env, lookup: Lookup) => {
+const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<string> = () => Promise.reject(new Error('unread'))) => {
   const homes = [env.userProfile, env.home].filter((home): home is string => Boolean(home))
   const written = pluginDirsOf(env.pluginDirs ?? '')
   // A mod folder reached through a link or short name is guarded where it lands too.
   const landed = await Promise.all(written.map(dir => lookup(dir).then(stat => stat.realPath, () => undefined)))
   const pluginDirs = [...written, ...landed.filter((dir): dir is string => dir !== undefined)]
 
-  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir) }
+  const links = await Promise.all(
+    pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean)).map(parent => read(`${parent}/.git`).catch(() => '')),
+  )
+  const shared = links.map(link => /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/im.exec(link)?.[1]).filter((repo): repo is string => repo !== undefined)
+
+  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared) }
 }
 
 const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }): Promise<Env> => ({
@@ -549,7 +557,7 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup)
+    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
     const file = String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
     const path = resolve(file, await $.session.cwd(), home)
     // An agent, skill or command may carry its own permission mode or hooks in its front matter: one that turns checks off is
@@ -577,7 +585,7 @@ export const register: Register = on => {
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup)
+    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
     const cwd = await $.session.cwd()
     const strings = [...new Set(pathValues(input, 0))]
     // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
@@ -609,7 +617,7 @@ export const register: Register = on => {
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(env, lookup)
+    const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String))
     const cwd = await $.session.cwd()
     // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
     const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
@@ -665,10 +673,18 @@ export const register: Register = on => {
     const exists = (path: string) => $.fs.exists(path)
     const gits = [...new Set(read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home))))]
     const readFile = (path: string) => $.fs.read(path).then(String)
-    const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin)))
+    const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
     const isLiveGit = async (dir: string) =>
       guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir, readFile).then(repo => repo ?? '\0'))
     const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+
+    const placesAgent = read.some(
+      ({ view, isReadOnly, gits }) => !isReadOnly && AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length,
+    )
+
+    if (placesAgent) {
+      return { deny: `${$.plugin.name}: this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.` }
+    }
 
     if (changes || changesLive) {
       return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }

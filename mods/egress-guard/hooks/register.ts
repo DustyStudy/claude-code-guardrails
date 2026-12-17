@@ -293,7 +293,7 @@ const gitSinks = (args: string[]): Sink[] => {
 }
 
 // gh's flags that take a value, and its subcommands that read text other people wrote (issues, PRs, gists, search, the API).
-const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo)$/
+const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo|-b|--body|--title|--subject|-n|--notes)$/
 const GH_READS = /^(view|list|diff|status|checks|clone|browse)$/
 // A flag and its value, glued (-XPOST, -Racme/app, --repo=acme/app) or as the next word.
 const flagValue = (args: string[], short: string, long: RegExp) => {
