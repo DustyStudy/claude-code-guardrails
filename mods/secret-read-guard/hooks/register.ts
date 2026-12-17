@@ -151,6 +151,9 @@ const HOME_DIRS = [
   '/appdata/roaming/github cli',
 ]
 
+// The folders a reused terminal tab is read as being in.
+const TAB_DIRS = ['', '/.ssh', '/.aws/sso/cache', '/.aws/cli/cache', '/.aws/login/cache', '/.kube']
+
 // What a wildcard is tried against. Under the home folder:
 const HOME_NAMES = [
   ...'.netrc _netrc .npmrc .pypirc .pgpass .git-credentials .terraformrc .vault-token .claude.json .databrickscfg .s3cfg .boto'.split(' '),
@@ -2440,6 +2443,21 @@ export const register: Register = on => {
     const cwd = await $.session.cwd()
     const world = worldOf(cwd, (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
     let found = denial(e.tool, written, world)
+
+    // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
+    // folder whose every file is guarded, and a recursive search as from the home folder. Accepted false positive: type README.md
+    // through a reused tab is denied; pass cwd instead.
+    if (found === undefined && inUnknownFolder(e as never)) {
+      const command = String((e as { command?: unknown }).command ?? '')
+
+      for (const dir of TAB_DIRS) {
+        found ??= denial(e.tool, `cd "${world.home}${dir}" && ${command}`, world)
+      }
+
+      if (found !== undefined) {
+        found = [found[0], `${found[1]} A reused terminal tab's folder is unknown: run it with cwd instead of tab_id.`]
+      }
+    }
 
     if (found === undefined && world.asked.size > MAX_LISTED) {
       found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']

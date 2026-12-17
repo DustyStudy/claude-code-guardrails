@@ -6,7 +6,10 @@
   A `run_in_terminal` call is read in its `cwd` (`type credentials` with
   `cwd: ~/.aws` is denied, `git commit` reads the repo `cwd` names), and a
   reused tab (`tab_id`) as a folder the shell fills in, so a relative path to a
-  credential file or a commit there is denied.
+  credential file or a commit there is denied. A file read or recursive search
+  through a reused tab is also read as in the home folder, `~/.ssh`, `~/.kube`
+  and the AWS token caches (an earlier call may have moved the tab there), so
+  `type README.md` with a `tab_id` is denied: pass `cwd` instead.
 - commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,

@@ -219,6 +219,12 @@ const TERMINAL_DENIED: Record<string, unknown>[] = [
   { tool: TERMINAL, command: 'type credentials', tab_id: '3' },
   { tool: TERMINAL, command: 'Get-Content id_rsa', tab_id: '3' },
   { tool: TERMINAL, command: 'type credentials', cwd: 'C:\\Users\\me\\$x' },
+  // A tab an earlier call moved into a guarded folder (cd ~/.ssh): any name there.
+  { tool: TERMINAL, command: 'type deploy_key', tab_id: '3' },
+  { tool: TERMINAL, command: 'type 0123abcd.json', tab_id: '3' },
+  { tool: TERMINAL, command: 'cat prod-cluster', tab_id: '3' },
+  { tool: TERMINAL, command: 'grep -r token .', tab_id: '3' },
+  { tool: TERMINAL, command: 'type deploy_key', cwd: 'C:\\Users\\me\\.ssh' },
 ]
 for (const call of TERMINAL_DENIED) {
   test(`denies the terminal's ${JSON.stringify(call)}`, async ($, on) => {
