@@ -27,7 +27,8 @@ const VALUED = /^(?:--prefix|-C|--dir|--cwd|--filter|-F|--workspace|-w)$/
 const verbs = (args: string[]) => args.filter((word, i) => word !== DYNAMIC && !word.startsWith('-') && !VALUED.test(args[i - 1] ?? ''))
 // Each program and when a call to it is a check, read from its words that are not options.
 const CHECKS: [RegExp, (args: string[]) => boolean][] = [
-  [TOOL, () => true],
+  // Also reached through npx, bunx and pnpx, which run what follows them: playwright install, vitest list, cypress open are no check.
+  [TOOL, args => !/^(?:install(?:-deps)?|init|list|open)$/i.test(verbs(args)[0] ?? '')],
   [
     bin('npm|pnpm|yarn|bun'),
     args => {

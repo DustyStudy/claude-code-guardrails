@@ -12,7 +12,8 @@
   not on the line); `launchCommandOf` also gives `cmd /c` and the words joined as
   they are, with the config's env in `%NAME%`, so an argument holding `&` is read,
   and matches a configuration's name without case (two that differ only in case
-  are refused).
+  are refused). done-check: a test tool's `install`, `init`, `list` or `open`
+  is no check also when reached through `npx`, which now runs what follows it.
 - config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
   denies a nested `claude` run whose home folder is moved (`HOME=`,
   `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any
