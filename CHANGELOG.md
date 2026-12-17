@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- supply-chain-guard 0.15.0: also denies `npm pkg set` of a dependency,
+  override or resolution that is not `x.y.z` or a `file:` path; a conda, mamba
+  or micromamba env or spec file from a URL; `uv self update` without a
+  version; npm, pnpm and yarn config that runs a program (`script-shell`,
+  `node-options`, `git`, `shell`, `onload-script`, `init-module`, a pnpmfile,
+  `.yarnrc.yml` `plugins`); in `pnpm-workspace.yaml` a pnpmfile, `registry`,
+  `registries`, `strictSsl` or `verifyStoreIntegrity` off and an override that
+  is not exact, and `verify-store-integrity=false` in `.npmrc`; `CONDARC`,
+  `MAMBARC`, `GEMRC`, `BUNDLE_APP_CONFIG` and `npm_config_script_shell` in the
+  command; `UV_INSECURE_HOST` and `--allow-insecure-host`.
 - destructive-guard 0.8.0: also denies a delete of history files in `.git`, a
   bare `repo.git` or `$GIT_DIR` (`objects`, `refs`, `packed-refs`, `HEAD`),
   recursive or not, by `rm`, `unlink` or code (`[IO.File]::Delete`,
