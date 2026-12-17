@@ -37,6 +37,20 @@
   files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
   downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
   and a bare install or `uv sync` from another registry.
+- aws-guard 0.16.0: reads the command line a job runs with its service's role
+  (a Batch job's command, an EMR step's arguments, a SageMaker entrypoint, an
+  ECS task definition's or override's command, a CodeBuild project's
+  buildspec), including comma lists (`command=aws,iam,delete-role`), `sh -c`
+  inside one and a list run by an image whose entrypoint is `aws`, and their
+  AWS Tools cmdlets; reads a Step Functions state machine's SDK tasks
+  (`aws-sdk:iam:deleteRole`), an EventBridge Scheduler universal target, an
+  EventBridge target's input and EC2 user-data; and denies any CodeBuild
+  `--buildspec-override`, a job's overrides or steps read from a file, and
+  user-data read from a file for an instance given a role.
+- tf-lint 0.16.0: finds the 14 token formats commit-secret-guard added
+  (Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear,
+  Groq).
 - commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
