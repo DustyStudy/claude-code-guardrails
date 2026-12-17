@@ -287,7 +287,8 @@ const writes = (command: string) =>
     text => WRITES.test(text) || WRITE_PAIRS.some(([tool, flag]) => tool.test(text) && flag.test(text)),
   )
 // IPv6's /0 in any spelling: ::/0, ::0/0, 0::/0, 0:0:0:0:0:0:0:0/0.
-const WORLD = /0\.0\.0\.0\/0|(?<![\w:.])[0:]*:[0:]*\/0(?!\d)/
+// Read from a run's start only, so a long run of 0: is scanned once.
+const WORLD = /0\.0\.0\.0\/0|(?<![\w:.])(?=[0:]{0,64}:)[0:]+\/0(?!\d)/
 const MANAGEMENT_PORTS = [22, 3389]
 
 const port = (body: string, name: string) =>
@@ -766,7 +767,7 @@ const storageFindings = (text: string): string[] => {
 
   return [
     ...(isManaged ? ['uses the AWS-managed key alias/aws/s3 or alias/aws/ebs; use a customer-managed KMS key with rotation'] : []),
-    ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*(?:"?false\b|!)/.test(keys)
+    ...(/\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)"?\s*[=:]\s*(?:"?false\b|!|true\s*&&)/.test(keys)
       ? ['turns off an S3 public access block setting; keep all four true']
       : []),
     ...(/\bacl"?\s*[=:]\s*"(?:public-read(?:-write)?|authenticated-read)"/.test(keys) ? ['gives an S3 bucket a public canned ACL; keep it private'] : []),
@@ -804,14 +805,15 @@ const portFindings = (text: string): string[] => {
     const head = headOf(block)
     const parent = parents.get(block)
     // The numbers of a dynamic block's for_each list (for_each = [22, 3389]), which its content's ports can be (ingress.value).
-    const each = parent === undefined ? '' : (/\bfor_each\s*=\s*(?:toset\(\s*)?\[([^\]]{0,400})\]/.exec(ownText(rest, parent, ''))?.[1] ?? '')
+    const forEach = (one: Block) => /\bfor_each\s*=\s*(?:toset\(\s*)?\[([^\]]{0,400})\]/.exec(ownText(rest, one, ''))?.[1]
+    const listed = forEach(block) ?? (parent === undefined ? undefined : forEach(parent)) ?? ''
 
     // The content of dynamic "egress" is an egress block: it is read under its parent's head.
     return {
       head: parent !== undefined && /^\s*content\s*$/.test(head) && /^\s*dynamic\s/.test(headOf(parent)) ? headOf(parent) : head,
       list: listOf.get(block) ?? '',
       body: ownText(rest, block, ''),
-      ports: [...each.matchAll(/(?<![\w.])\d+(?![\w.])/g)].map(Number),
+      ports: [...listed.matchAll(/(?<![\w.])\d+(?![\w.])/g)].map(Number),
     }
   })
 
@@ -963,17 +965,39 @@ const unescaped = (source: string) =>
     .replace(/(?<!\$)\$\{\s*"([^"\\{}$\n]*)"\s*\}/g, '$1')
 // A name given the world (anywhere = "0.0.0.0/0" in locals, a variable's default, a .tf.json key) is the world where local.name or
 // var.name stands, so a rule that names it reads the address. shortcut: one set in another file is not followed.
-// Read with comments gone, so a commented-out assignment names nothing. Each blank run is matched one way only, so the scan stays linear.
-const WORLD_NAME = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?\s*[=:]\s*(?:\[\s*)?"(?:${WORLD.source})"`, 'g')
-const WORLD_DEFAULT = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault\s*=\s*(?:\[\s*)?"(?:${WORLD.source})"`, 'g')
+// Read with comments gone, so a commented-out assignment names nothing, and only in locals: a resource's own cidr_blocks names no
+// local. The world may stand anywhere in a list. Each blank run is matched one way only, so the scan stays linear.
+const IN_LIST = String.raw`(?:\[(?:\s*"[^"\n]{0,64}"\s*,){0,32}\s*)?`
+const WORLD_NAME = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?\s*[=:]\s*${IN_LIST}"(?:${WORLD.source})"`, 'g')
+const WORLD_DEFAULT = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault\s*=\s*${IN_LIST}"(?:${WORLD.source})"`, 'g')
+const localsText = (live: string) => {
+  try {
+    const doc: unknown = JSON.parse(live)
+
+    return JSON.stringify(each(doc).map(body => body.locals ?? null))
+  } catch {
+    const closed = blocksIn(live)
+
+    return [...live.matchAll(/\blocals\s*\{/g)]
+      .map(({ index = 0, 0: head }) => {
+        const block = closed.get(index + head.length - 1)
+
+        return block === undefined ? '' : live.slice(block.open, block.close + 1)
+      })
+      .join('\n')
+  }
+}
 const worldNamed = (source: string) => {
   const live = uncomment(source, HCL_COMMENT)
-  const locals = new Set([...live.matchAll(WORLD_NAME)].map(([, name = '']) => name))
+  const locals = new Set([...localsText(live).matchAll(WORLD_NAME)].map(([, name = '']) => name))
   const variables = new Set([...live.matchAll(WORLD_DEFAULT)].map(([, name = '']) => name))
 
+  // local.c.any names the world when any of its parts does (locals { c = { any = "0.0.0.0/0" } }).
   return locals.size === 0 && variables.size === 0
     ? source
-    : source.replace(/\b(local|var)\.([A-Za-z_][\w-]*)/g, (ref, kind: string, name: string) => ((kind === 'local' ? locals : variables).has(name) ? '0.0.0.0/0' : ref))
+    : source.replace(/\b(local|var)((?:\.[A-Za-z_][\w-]*)+)/g, (ref, kind: string, path: string) =>
+        path.slice(1).split('.').some(name => (kind === 'local' ? locals : variables).has(name)) ? '0.0.0.0/0' : ref,
+      )
 }
 
 const findings = (written: string): string[] => {

@@ -2,6 +2,9 @@ import { expect, test } from 'claude-code/testing'
 
 // The Dec 16 security review's bypasses (CLOUD-P1-*), each with the closest ordinary commands that must still run.
 const CASES: readonly (readonly [string, boolean])[] = [
+  // Parser lane: the CLI runs AWS_PAGER as a command line, like PAGER.
+  [`AWS_PAGER='sh -c "aws iam delete-role --role-name x"' aws sts get-caller-identity`, false],
+  ['AWS_PAGER="" aws sts get-caller-identity', true],
   // CLOUD-P1-01: Cloud Control writes any resource type, the guarded ones included.
   ['aws cloudcontrol delete-resource --type-name AWS::IAM::Role --identifier admin', false],
   [`aws cloudcontrol update-resource --type-name AWS::IAM::Role --identifier admin --patch-document '[{"op":"replace","path":"/AssumeRolePolicyDocument","value":"{}"}]'`, false],
@@ -43,6 +46,18 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws rds modify-db-instance --db-instance-identifier d --bac=0', false],
   ['aws rds modify-db-cluster --db-cluster-identifier c --backup 00', false],
   ['aws rds modify-db-instance --db-instance-identifier d --back 7', true],
+  // Reviewer: the value as int() reads it, cmdlet parameter prefixes, a [bool] given 0 or a variable.
+  ['aws rds modify-db-instance --db-instance-identifier d --backup-retention-period -0', false],
+  ['Edit-RDSDBCluster -DBClusterIdentifier c -Backup 0', false],
+  ['Update-DDBContinuousBackup -TableName t -PointInTimeRecoverySpecification_P $false', false],
+  ['Update-DDBContinuousBackup -TableName t -PointInTimeRecoverySpecification_PointInTimeRecoveryEnabled 0', false],
+  ['Update-DDBContinuousBackup -TableName t -PointInTimeRecoverySpecification $spec', false],
+  ['Update-DDBContinuousBackup -TableName t -PointInTimeRecoverySpecification_PointInTimeRecoveryEnabled $true', true],
+  // Reviewer: a document that terminates by changeInstanceState, and runbooks run by an association or maintenance window.
+  [`aws ssm create-document --name d --document-type Automation --content '{"schemaVersion":"0.3","mainSteps":[{"name":"a","action":"aws:changeInstanceState","inputs":{"InstanceIds":["i-1"],"DesiredState":"terminated"}}]}'`, false],
+  ['aws ssm create-association --name AWS-TerminateEC2Instance --automation-target-parameter-name InstanceId --targets Key=tag:x,Values=y', false],
+  ['aws ssm register-task-with-maintenance-window --window-id w --task-type AUTOMATION --task-arn AWS-TerminateEC2Instance', false],
+  ['aws ssm create-association --name AWS-UpdateSSMAgent --targets Key=tag:x,Values=y', true],
   ['aws rds modify-db-instance --db-instance-identifier d --backup-retention-period 7', true],
   ['aws rds modify-db-instance --db-instance-identifier d --db-instance-class db.t3.small', true],
   ['aws dynamodb update-continuous-backups --table-name t --point-in-time-recovery-specification PointInTimeRecoveryEnabled=true', true],
@@ -107,6 +122,21 @@ const MCP: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
   ['mcp__aws__invoke', { service: 'iam', operation: 'DeleteRole', parameters: { RoleName: 'x' } }, false],
   ['mcp__aws__invoke', { service: 'organizations', operation: 'LeaveOrganization' }, false],
   ['mcp__desktop-commander__start_process', { command: 'aws iam delete-role --role-name x' }, false],
+  // Reviewer: argv beside the command, other key names, padding, nesting, a script, the service's other spellings.
+  ['mcp__shell__run', { command: 'aws', args: ['iam', 'delete-role', '--role-name', 'x'] }, false],
+  ['mcp__shell__run', { command: ['aws', 'iam', 'delete-role', '--role-name', 'x'] }, false],
+  ['mcp__desktop-commander__interact_with_process', { pid: 1, input: 'aws iam delete-role --role-name x' }, false],
+  ['mcp__shell__run', { commands: ['aws s3 ls', 'aws iam delete-role --role-name x'] }, false],
+  ['mcp__shell__run', { shell_command: 'aws iam delete-role --role-name x' }, false],
+  ['mcp__shell__run', { ...Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`p${i}`, 'x'])), command: 'aws iam delete-role --role-name x' }, false],
+  ['mcp__shell__run', { a: { b: { c: { d: { command: 'aws iam delete-role --role-name x' } } } } }, false],
+  ['mcp__aws-mcp__aws___run_script', { script: "import boto3\nboto3.client('iam').delete_role(RoleName='x')" }, false],
+  ['mcp__aws__invoke', { service: 'SSO Admin', operation: 'CreateAccountAssignment' }, false],
+  ['mcp__aws__invoke', { service: 'IAM', operation: 'DeleteRole' }, false],
+  ['mcp__shell__run', { command: 'aws', args: ['s3', 'ls'] }, true],
+  ['mcp__aws-mcp__aws___run_script', { script: "import boto3\nprint(boto3.client('iam').list_roles())" }, true],
+  ['mcp__awslabs_iam-mcp-server__simulate_principal_policy', { policy_source_arn: 'arn', action: 'iam:DeleteRole' }, true],
+  ['mcp__claws__delete_note', { id: 1 }, true],
   ['mcp__aws-mcp__aws___call_aws', { cli_command: 'aws s3 ls' }, true],
   ['mcp__aws-mcp__aws___suggest_aws_commands', { query: 'how do I delete an IAM role' }, true],
   ['mcp__awslabs_ccapi-mcp-server__get_resource', { resource_type: 'AWS::IAM::Role', identifier: 'x' }, true],

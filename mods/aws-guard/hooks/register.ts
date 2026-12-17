@@ -281,7 +281,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
         [
           call,
           (args: readonly string[], valued: ReadonlySet<string>) =>
-            valueOf(BACKUP_DAYS, /^["']?0+["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
+            valueOf(BACKUP_DAYS, /^["']?[-+]?0+["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
         ] as const,
     ),
   [
@@ -302,6 +302,13 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
           unreadValue(/^--(doc|runb)/, true)(args, valued),
       ] as const,
   ),
+  // A runbook run by a State Manager association or a maintenance-window task, by its name.
+  ...['create-association', 'update-association'].map(
+    operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--name'), RUNBOOK)(args)] as const,
+  ),
+  ...['register-task-with-maintenance-window', 'update-maintenance-window-task'].map(
+    operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--task-arn'), RUNBOOK)(args)] as const,
+  ),
   // A document an Automation or Run Command later runs: its content is read for a denied call (an aws:executeAwsApi step's Api, a
   // script's SDK call, a command line), and content from a file or the shell is not read, so it is denied.
   ...['create-document', 'update-document'].map(
@@ -309,7 +316,10 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
       [
         `ssm ${operation}`,
         (args: readonly string[], valued: ReadonlySet<string>) =>
-          deniedIdentifier(args.join(' ')) !== undefined || has(/^--cli-input/)(args) || unreadValue(/^--con/, true)(args, valued),
+          deniedIdentifier(args.join(' ')) !== undefined ||
+          has(/DesiredState["']?\s*[=:]\s*["']?terminated/i)(args) ||
+          has(/^--cli-input/)(args) ||
+          unreadValue(/^--con/, true)(args, valued),
       ] as const,
   ),
 ])
@@ -395,9 +405,15 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
   [
     'Edit-(RDS|DOC|NPT)DB(Instance|Cluster)',
     'a database backup retention of 0',
-    args => args.some((word, i) => /^-BackupR\w*(:|$)/i.test(word) && /^["']?(0|\$|\()/.test(word.includes(':') ? word.slice(word.indexOf(':') + 1) : (args[i + 1] ?? ''))),
+    // Any prefix of -BackupRetentionPeriod (-Backup, -B), its value 0 or filled in.
+    args => args.some((word, i) => /^-B(a(c(k(u(p(R\w*)?)?)?)?)?)?(:|$)/i.test(word) && /^["']?([-+]?0|\$|\()/.test(word.includes(':') ? word.slice(word.indexOf(':') + 1) : (args[i + 1] ?? ''))),
   ],
-  ['Update-DDBContinuousBackup', 'point-in-time recovery turned off', (_, command) => /PointInTimeRecoveryEnabled[\w"']*\s*[:=]?\s*\$?false/i.test(command)],
+  // Any prefix of the parameter, given $false, 0, or a value the shell fills in.
+  [
+    'Update-DDBContinuousBackup',
+    'point-in-time recovery turned off',
+    (_, command) => /-PointInTimeRecovery\w*(?::|\s+)\s*(\$false\b|0\b|\$(?!true\b)\w|\()|PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?\$?false/i.test(command),
+  ],
   ['Start-SSMAutomationExecution|Start-SSMChangeRequestExecution', 'a destroying SSM runbook', has(RUNBOOK)],
   [
     '(New|Update)-SSMDocument',
@@ -931,7 +947,7 @@ const CODE_GLUE = /^[^\w-]|^\d|^\w+=$/
 // /tr), environment variables git, less, man or an editor's caller run (GIT_SSH_COMMAND='aws ...' git fetch), PowerShell's other
 // ways to run a string or start a process, scheduled tasks, git config from the environment, and tar's own commands.
 const SCHEDULER = /^(.*[\\/])?(at|batch|schtasks|crontab)(\.exe)?$/i
-const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
+const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|AWS_PAGER|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
 const RUNNER_TEXT =
   /\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
 // make or just reading its recipes from stdin (just --justfile - <<EOF), whose body the parser does not hand on.
@@ -1263,18 +1279,76 @@ const refusal = (command: string, cwd: string): [rule: string, reason: string] |
   return undefined
 }
 
-// MCP tools: any server's tool handed a command line (an AWS API server's call_aws cli_command, a shell server's command) is read
-// as a shell command; an AWS server's tool named for a denied operation (delete_user, delete_resource) or handed a service and an
-// operation (service iam, operation DeleteRole) is read as that call. Strings are read to a few levels of nesting.
-// shortcut: an AWS server is known by aws or amazon in its name; one under another name (a claude.ai connector's id) is only read
-// for command lines.
-const COMMAND_KEY = /^(cli_?)?(command|cmd)(_?line)?$/i
+// The command lines in an MCP tool's input: each string or list under a command-like key (command, cmd, commands, cli_command,
+// shell_command, script, code, input), with the arguments beside it (args, arguments, argv), and each item of a list alone too.
+// Read to 8 levels; past that, or past MOST_LINES lines, the input is too large to read (undefined).
+const COMMAND_KEY = /^(cli_?|shell_?)?(command|cmd|script|code|input)s?(_?line)?$/i
+const ARGS_KEY = /^(args|arguments|argv)$/i
+const MOST_LINES = 64
+const asText = (value: unknown): string =>
+  Array.isArray(value) ? value.map(asText).join(' ') : typeof value === 'string' ? value : value === null || typeof value === 'object' ? '' : String(value)
+const commandLines = (input: unknown): string[] | undefined => {
+  const lines: string[] = []
+  let isDeep = false
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null || typeof node !== 'object') {
+      return
+    }
+
+    if (depth > 8) {
+      isDeep = true
+
+      return
+    }
+
+    const entries = Object.entries(node)
+    const args = Array.isArray(node) ? undefined : entries.find(([key]) => ARGS_KEY.test(key))?.[1]
+
+    for (const [key, value] of entries) {
+      if (!Array.isArray(node) && COMMAND_KEY.test(key)) {
+        lines.push(`${asText(value)} ${asText(args ?? '')}`.trim(), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
+      }
+
+      walk(value, depth + 1)
+    }
+  }
+
+  walk(input, 0)
+
+  return isDeep || lines.length > MOST_LINES ? undefined : lines
+}
+
+// MCP tools: any server's tool handed a command line (an AWS API server's call_aws cli_command, a shell server's command and args,
+// a script) is read as a shell command and as SDK code; an AWS server's tool named for a denied operation (delete_user,
+// delete_resource) or handed a service and an operation (service iam or IAM, operation DeleteRole) is read as that call.
+// shortcut: an AWS server is known by aws or amazon at a word's start in its name; one under another name (a claude.ai connector's
+// id) is only read for command lines, and one too large to read is denied only on an AWS server.
 const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): [rule: string, reason: string] | undefined => {
+  const isAws = /(?<![a-z])(aws|amazon)/i.test(server)
+  const lines = commandLines(input)
+
+  if (lines === undefined) {
+    return isAws ? ['unreadable', `the tool's input is ${TOO_LONG}. ${ASK_USER}`] : undefined
+  }
+
+  for (const line of lines) {
+    const found = refusal(line, cwd)
+    const code = isSdk(line) ? (line.match(REMOVAL)?.[0] ?? deniedIdentifier(line)) : undefined
+
+    if (found !== undefined || code !== undefined) {
+      return found ?? ['mcp-call', `the AWS SDK's \`${code}\` ${ASK_USER}`]
+    }
+  }
+
+  if (!isAws) {
+    return undefined
+  }
+
   const strings: [string, string][] = []
   const walk = (node: unknown, key: string, depth: number): void => {
     if (typeof node === 'string') {
       strings.push([key, node])
-    } else if (depth < 4 && node !== null && typeof node === 'object') {
+    } else if (depth < 8 && node !== null && typeof node === 'object') {
       for (const [child, value] of Object.entries(node)) {
         walk(value, Array.isArray(node) ? key : child, depth + 1)
       }
@@ -1283,24 +1357,14 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 
   walk(input, '', 0)
 
-  for (const [key, value] of strings.slice(0, MOST)) {
-    const found = COMMAND_KEY.test(key) ? refusal(value, cwd) : undefined
-
-    if (found !== undefined) {
-      return found
-    }
-  }
-
-  if (!/aws|amazon/i.test(server)) {
-    return undefined
-  }
-
-  const service = strings.find(([key]) => /^service(_?name)?$/i.test(key))?.[1]
-  const operation = strings.find(([key]) => /^(operation|api|action|method)(_?name)?$/i.test(key))?.[1]
+  // A service in the SDK's or a person's spelling (IAM, SSOAdmin, SSO Admin) is the CLI's.
+  const written = strings.find(([key]) => /^service(_?name)?$/i.test(key))?.[1]
+  const flat = written?.toLowerCase().replace(/[\s_-]/g, '')
+  const service = [...GUARDED].find(one => one.replace(/-/g, '') === flat) ?? written?.toLowerCase()
+  const operation = strings.find(([key]) => /^(operation|api|method)(_?name)?$/i.test(key))?.[1]
   const call =
-    (service === undefined || operation === undefined ? undefined : mutation([service.toLowerCase(), asOperation(operation)], new Set(), 'code')) ??
-    deniedIdentifier(name.replace(/^.*___/, '')) ??
-    (operation === undefined ? undefined : deniedIdentifier(operation))
+    (service === undefined || operation === undefined ? undefined : mutation([service, asOperation(operation)], new Set(), 'code')) ??
+    deniedIdentifier(name.replace(/^.*___/, ''))
 
   return call === undefined ? undefined : ['mcp-call', `\`${call}\` ${ASK_USER}`]
 }

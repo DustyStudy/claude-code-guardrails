@@ -59,6 +59,12 @@ const CASES: readonly (readonly [string, string, string, RegExp | null])[] = [
   // Codex review: a commented-out assignment names nothing.
   ['a commented world CIDR', 'main.tf', SG('local.anywhere', 'locals {\n  anywhere = "10.0.0.0/8"\n}\n# anywhere = "0.0.0.0/0"\n'), null],
   ['a local world CIDR on 443','main.tf', SG('local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n', '443'), null],
+  // Reviewer: a world CIDR second in a list, in a map, behind a resource for_each, a name collision, a PAB `true && false`.
+  ['a world CIDR second in a list', 'main.tf', SG('"10.0.0.0/8", local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n'), /port 22/],
+  ['a map local world CIDR', 'main.tf', SG('local.c.any', 'locals {\n  c = {\n    any = "0.0.0.0/0"\n  }\n}\n'), /port 22/],
+  ['a rule for_each over 22 and 3389', 'main.tf', 'resource "aws_vpc_security_group_ingress_rule" "r" {\n  for_each          = toset([22, 3389])\n  security_group_id = "sg-1"\n  cidr_ipv4         = "0.0.0.0/0"\n  from_port         = each.value\n  to_port           = each.value\n  ip_protocol       = "tcp"\n}\n', /port (22|3389)/],
+  ['egress cidr_blocks beside a local of that name', 'main.tf', 'locals {\n  cidr_blocks = ["0.0.0.0/0"]\n}\nresource "aws_security_group_rule" "out" {\n  type              = "egress"\n  from_port         = 22\n  to_port           = 22\n  protocol          = "tcp"\n  cidr_blocks       = ["10.0.0.0/8"]\n  security_group_id = "sg-1"\n}\n', null],
+  ['a PAB true && false', 'main.tf', PAB('true && false'), /public access block/],
   // CLOUD-P1-11: IPv6's /0 in other spellings, and a protocol in capitals.
   ['::0/0', 'main.tf', V6('"::0/0"'), /port 22/],
   ['0::/0', 'main.tf', V6('"0::/0"'), /port 22/],
@@ -99,6 +105,16 @@ test('a long blank run after an assignment is read at once', async ($, on) => {
   const started = Date.now()
 
   await $.tool.call({ tool: 'Write', file_path: 'main.tf', content: `locals { x = ${' '.repeat(100_000)}x }` } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
+
+test('a long run of 0: is read at once', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repo' }))
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: 'main.tf', content: `locals {\n  x = "${'0:'.repeat(40_000)}"\n}\n` } as never)
 
   expect(Date.now() - started).toBeLessThan(2000)
 })

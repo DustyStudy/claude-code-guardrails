@@ -767,17 +767,28 @@ when it would be worth lifting.
   `update-stack` can still remove resources from a template, as a deploy.
   Services off the list (`autoscaling delete-auto-scaling-group
   --force-delete`, `s3api put-bucket-logging` with no target, lifecycle
-  expiry) still run.
+  expiry) still run. Runbooks are read by name: AWS's own remediation
+  runbooks that delete (`AWS-DeleteEbsVolumeSnapshots`) are denied, as the
+  IAM and EC2 denies are; a runbook that only weakens a setting (a public
+  access block, versioning) with no Delete, Disable, Remove or like verb in its name
+  runs, and so does an `executeScript` step whose names are built at run
+  time. A `cli_pager` set in the AWS config file is not read. On a server
+  that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
   asks); `pulumi up --yes` and other IaC tools are not read. `terraform
   refresh`, the same as `apply -refresh-only -auto-approve`, runs: it
   changes only the state to match what exists. `state mv` and `import` run.
+  `workspace delete "$WS"` is denied, as the workspace name could be
+  `-force`.
   An HCP Terraform server is known by `terraform`, `tfe`, `hcp` or `tofu` in
   its name.
 - **tf-lint.** A world CIDR named in another file (a `locals.tf`, a module's
   input, a tfvars value) is not followed, and a dynamic block's ports are read
   only from a literal list. A `/* */` comment inside a block's header line
   (`resource "aws_kms_key" /* x */ "k"`) hides the block from the KMS rule.
+  A CIDR built by a function or a non-literal interpolation
+  (`format("0.0.0.0/%d", 0)`, `"0.0.0.0/${0}"`) is not read. A Terraform file
+  named by its Windows 8.3 short name (`MAIN~1.TF`) is not read.
 
 ### Limits noted in the Dec 11 audit
 
