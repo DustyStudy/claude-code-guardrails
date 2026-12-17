@@ -14,6 +14,26 @@ const NPM = `${'npm'}_${'n0P1q2R3s'.repeat(4)}`
 const PEM = `-----BEGIN ${'RSA PRIVATE'} KEY-----\nMIIEowIBAAKCAQEA${'q'.repeat(40)}\n-----END RSA PRIVATE KEY-----`
 const SECRET_NAME = `aws_secret_access_${'key'}`
 
+// Dec 16 review: other vendors' fixed-prefix tokens, built at run time so no scanner reads a fixture as a real key.
+const vary = (n: number, from = 'Q7mZ2pL9xR4tB8vK1nW6cY3jH5gF0dS') => Array.from({ length: n }, (_, i) => from[(i * 7) % from.length]).join('')
+const HEX = '0123456789abcdef'
+const VENDORS: readonly (readonly [string, string])[] = [
+  ['Hugging Face token', `${'hf'}_${vary(34, 'QmZpLxRtBvKnWcYjHgFdSaeiouAEIOUrs')}`],
+  ['SendGrid key', `${'SG'}.${vary(22)}.${vary(43)}`],
+  ['PyPI token', `${'pypi'}-AgEIcHlwaS5vcmc${vary(60)}`],
+  ['Docker Hub token', `${'dckr'}_pat_${vary(27)}`],
+  ['DigitalOcean token', `${'dop'}_v1_${vary(64, HEX)}`],
+  ['Databricks token', `${'dapi'}${vary(32, HEX)}`],
+  ['Shopify token', `${'shpat'}_${vary(32, HEX)}`],
+  ['Azure client secret', `${vary(3)}8${'Q~'}${vary(34)}`],
+  ['HashiCorp Vault token', `${'hvs'}.${vary(95)}`],
+  ['Doppler token', `${'dp'}.st.${vary(43)}`],
+  ['Grafana token', `${'glsa'}_${vary(32)}_${vary(8, HEX)}`],
+  ['Postman key', `${'PMAK'}-${vary(24, HEX)}-${vary(34, HEX)}`],
+  ['Linear key', `${'lin'}_api_${vary(40)}`],
+  ['Groq key', `${'gsk'}_${vary(52)}`],
+]
+
 // name, prompt, and the kind and place the block names (undefined: the prompt is sent)
 const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   // Must block.
@@ -53,6 +73,8 @@ const PROMPTS: readonly (readonly [string, string, RegExp | undefined])[] = [
   ['an env var reference', 'run it with AWS_SECRET_ACCESS_KEY from the environment and $GITHUB_TOKEN', undefined],
   ['an obviously fake token', `GITHUB_TOKEN=${'ghp'}_${'x'.repeat(36)}`, undefined],
   ['a CSS class', 'the sk-fade-in-slow-and-then-out class flickers', undefined],
+  ...VENDORS.map(([name, value]) => [`a ${name}`, `use ${value} here`, new RegExp(name)] as const),
+  ['vendor prefixes in prose', 'the hf_hub cache, SG.version, dapi docs, shpat_ prefix and hvs. tokens', undefined],
 ]
 
 for (const [name, text, expected] of PROMPTS) {
