@@ -15,7 +15,11 @@
   command, listings piped through `ForEach-Object` or `xargs` into a delete,
   more code deletes (`(gi ~).Delete`, `DirectoryInfo`, Ruby `rm_rf`, Python
   raw strings), `sgdisk --zap-all`, `nvme format`, `zpool destroy`, a copy
-  onto a disk device, and `CLAUDE_CONFIG_DIR` set for a nested Claude Code.
+  onto a disk device, `CLAUDE_CONFIG_DIR` or `HOME` set for a nested Claude
+  Code, aliases of aliases, `git rebase --exe`/`-ix`, `\\?\UNC\` paths, piped
+  SQL through more stages or inside `( ...; )`, Mongo `delete` commands, and
+  `DEL` piped into `redis-cli`. Listing deletes no longer match `docker ... ls
+  | xargs docker rm`, and long glob and comment scans are linear.
 - destructive-guard 0.2.0: also denies a nested Claude Code that loads no
   guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
   `--setting-sources`, `--settings` that turn hooks or a mod off or name a
