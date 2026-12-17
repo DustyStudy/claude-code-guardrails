@@ -963,11 +963,13 @@ const unescaped = (source: string) =>
     .replace(/(?<!\$)\$\{\s*"([^"\\{}$\n]*)"\s*\}/g, '$1')
 // A name given the world (anywhere = "0.0.0.0/0" in locals, a variable's default, a .tf.json key) is the world where local.name or
 // var.name stands, so a rule that names it reads the address. shortcut: one set in another file is not followed.
-const WORLD_NAME = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?\s*[=:]\s*\[?\s*"(?:${WORLD.source})"`, 'g')
-const WORLD_DEFAULT = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault\s*=\s*\[?\s*"(?:${WORLD.source})"`, 'g')
+// Read with comments gone, so a commented-out assignment names nothing. Each blank run is matched one way only, so the scan stays linear.
+const WORLD_NAME = new RegExp(String.raw`(?<![\w.-])"?([A-Za-z_][\w-]{0,63})"?\s*[=:]\s*(?:\[\s*)?"(?:${WORLD.source})"`, 'g')
+const WORLD_DEFAULT = new RegExp(String.raw`\bvariable\s+"?([\w-]{1,64})"?\s*\{[^{}]{0,400}?\bdefault\s*=\s*(?:\[\s*)?"(?:${WORLD.source})"`, 'g')
 const worldNamed = (source: string) => {
-  const locals = new Set([...source.matchAll(WORLD_NAME)].map(([, name = '']) => name))
-  const variables = new Set([...source.matchAll(WORLD_DEFAULT)].map(([, name = '']) => name))
+  const live = uncomment(source, HCL_COMMENT)
+  const locals = new Set([...live.matchAll(WORLD_NAME)].map(([, name = '']) => name))
+  const variables = new Set([...live.matchAll(WORLD_DEFAULT)].map(([, name = '']) => name))
 
   return locals.size === 0 && variables.size === 0
     ? source

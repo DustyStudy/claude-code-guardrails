@@ -38,6 +38,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['Edit-RDSDBInstance -DBInstanceIdentifier d -BackupRetentionPeriod 0', false],
   ['Edit-RDSDBInstance -DBInstanceIdentifier d -BackupRetentionPeriod:0', false],
   ['Update-DDBContinuousBackup -TableName t -PointInTimeRecoverySpecification_PointInTimeRecoveryEnabled $false', false],
+  // Codex review: the CLI takes any unambiguous prefix of an option.
+  ['aws rds modify-db-instance --db-instance-identifier d --back 0', false],
+  ['aws rds modify-db-instance --db-instance-identifier d --bac=0', false],
+  ['aws rds modify-db-cluster --db-cluster-identifier c --backup 00', false],
+  ['aws rds modify-db-instance --db-instance-identifier d --back 7', true],
   ['aws rds modify-db-instance --db-instance-identifier d --backup-retention-period 7', true],
   ['aws rds modify-db-instance --db-instance-identifier d --db-instance-class db.t3.small', true],
   ['aws dynamodb update-continuous-backups --table-name t --point-in-time-recovery-specification PointInTimeRecoveryEnabled=true', true],
@@ -52,6 +57,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['Start-SSMAutomationExecution -DocumentName AWS-TerminateEC2Instance -Parameter @{InstanceId="i-1"}', false],
   ['New-SSMDocument -Name d -DocumentType Automation -Content (Get-Content doc.json -Raw)', false],
   ['aws ssm start-automation-execution --document-name AWS-RestartEC2Instance --parameters InstanceId=i-1', true],
+  // Codex review: only the runbook's name is read, not its parameters.
+  [`aws ssm start-automation-execution --document-name AWS-RestartEC2Instance --parameters '{"Comment":["Remove old tags"]}'`, true],
+  ['aws ssm start-automation-execution --document-n=AWS-TerminateEC2Instance', false],
+  [`aws ssm start-change-request-execution --change-request-name c --runbooks '[{"DocumentName":"AWS-DeleteCloudFormationStack"}]'`, false],
+  [`aws ssm start-change-request-execution --change-request-name c --runbooks '[{"DocumentName":"AWS-RestartEC2Instance"}]'`, true],
   [`aws ssm create-document --name d --document-type Command --content '{"schemaVersion":"2.2","mainSteps":[{"action":"aws:runShellScript","name":"a","inputs":{"runCommand":["yum update -y"]}}]}'`, true],
   ['aws ssm describe-document --name d', true],
   // CLOUD-P1-05: aws2, the AWS CLI v2 preview's name.

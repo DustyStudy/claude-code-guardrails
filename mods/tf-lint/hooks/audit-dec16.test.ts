@@ -56,7 +56,9 @@ const CASES: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['a .tf.json local world CIDR', 'main.tf.json', JSON_SG('${local.any}'), /port 22/],
   ['a local office CIDR', 'main.tf', SG('local.office', 'locals {\n  office = "10.0.0.0/8"\n}\n'), null],
   ['a .tf.json local office CIDR', 'main.tf.json', JSON_SG('${local.office}'), null],
-  ['a local world CIDR on 443', 'main.tf', SG('local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n', '443'), null],
+  // Codex review: a commented-out assignment names nothing.
+  ['a commented world CIDR', 'main.tf', SG('local.anywhere', 'locals {\n  anywhere = "10.0.0.0/8"\n}\n# anywhere = "0.0.0.0/0"\n'), null],
+  ['a local world CIDR on 443','main.tf', SG('local.anywhere', 'locals {\n  anywhere = "0.0.0.0/0"\n}\n', '443'), null],
   // CLOUD-P1-11: IPv6's /0 in other spellings, and a protocol in capitals.
   ['::0/0', 'main.tf', V6('"::0/0"'), /port 22/],
   ['0::/0', 'main.tf', V6('"0::/0"'), /port 22/],
@@ -89,6 +91,17 @@ const CASES: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['main.tf::$DATA', 'C:\\repo\\main.tf::$DATA', SG('"0.0.0.0/0"'), /port 22/],
   ['main.txt', 'C:\\repo\\main.txt', SG('"0.0.0.0/0"'), null],
 ]
+
+// Codex review: a long blank run after an assignment is read in linear time.
+test('a long blank run after an assignment is read at once', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repo' }))
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: 'main.tf', content: `locals { x = ${' '.repeat(100_000)}x }` } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
 
 for (const [name, file, content, expected] of CASES) {
   test(`${expected === null ? 'no finding' : 'a finding'}: ${name}`, async ($, on) => {

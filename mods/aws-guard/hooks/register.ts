@@ -224,6 +224,11 @@ const SHARE_OPTION = /^--(values-to-add|group-names|launch-permission|create-vol
 // Suppressing a finding hides it; marking one NOTIFIED or RESOLVED still runs. The V2 (OCSF) API sets a StatusId: 3 is Suppressed
 // and 5 Archived ("StatusId":3 in JSON, StatusId=3 in shorthand, -StatusId 3 for a cmdlet).
 const SUPPRESSED = /SUPPRESSED|^--cli-input|StatusId["']?\s*[=:\s]\s*["']?[35](?!\d)/i
+// An option written as any prefix of its name (--b, --back, --backup-retention-period=0), as the CLI takes it, from its third character.
+const prefixOf = (name: string) =>
+  new RegExp(`^${name.slice(0, 3)}${[...name.slice(3)].reduceRight((rest, one) => `(?:${one === '-' ? '\\-' : one}${rest})?`, '')}(?==|$)`)
+const BACKUP_DAYS = prefixOf('--backup-retention-period')
+const DOCUMENT = prefixOf('--document-name')
 // An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
 const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
 // An option's value, written after it or joined with =.
@@ -276,7 +281,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
         [
           call,
           (args: readonly string[], valued: ReadonlySet<string>) =>
-            valueOf(/^--backup-r/, /^["']?0["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(/^--backup-r/)(args, valued),
+            valueOf(BACKUP_DAYS, /^["']?0+["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
         ] as const,
     ),
   [
@@ -284,12 +289,17 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
     (args, valued) => has(/PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?false|^--cli-input|^fileb?:\/\//i)(args) || unreadValue(/^--p/, true)(args, valued),
   ],
   // An Automation runbook that deletes, terminates or turns something off (AWS-TerminateEC2Instance, AWS-DeleteCloudFormationStack),
-  // or one named by the shell or a file.
+  // or one named by the shell or a file. Only the runbook's name is read (--document-name, a change request's DocumentName), not
+  // its parameters (Comment="Remove old tags").
   ...['start-automation-execution', 'start-change-request-execution'].map(
     operation =>
       [
         `ssm ${operation}`,
-        (args: readonly string[], valued: ReadonlySet<string>) => has(RUNBOOK)(args) || has(/^--cli-input/)(args) || unreadValue(/^--(doc|runb)/, true)(args, valued),
+        (args: readonly string[], valued: ReadonlySet<string>) =>
+          valueOf(DOCUMENT, RUNBOOK)(args) ||
+          has(new RegExp(String.raw`DocumentName["']?\s*[=:]\s*["']?[^"',}\]]*(${RUNBOOK.source})`, 'i'))(args) ||
+          has(/^--cli-input/)(args) ||
+          unreadValue(/^--(doc|runb)/, true)(args, valued),
       ] as const,
   ),
   // A document an Automation or Run Command later runs: its content is read for a denied call (an aws:executeAwsApi step's Api, a
