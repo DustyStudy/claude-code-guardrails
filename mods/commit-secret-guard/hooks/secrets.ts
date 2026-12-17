@@ -46,7 +46,7 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['an Azure storage account key', /AccountKey=[A-Za-z0-9+/]{86}==/g, true],
   ['a Supabase key', /\bsbp_[a-f0-9]{40}\b|\bsb_secret_[A-Za-z0-9_-]{20,}/g, true],
   // Dec 16 review: other vendors' fixed-prefix tokens.
-  ['a Hugging Face token', /\bhf_[A-Za-z]{34}(?![A-Za-z0-9])/g, true],
+  ['a Hugging Face token', /\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])/g, true],
   ['a SendGrid key', /\bSG\.[\w-]{22}\.[\w-]{43}(?![\w-])/g, true],
   ['a PyPI token', /\bpypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
   ['a Docker Hub token', /\bdckr_pat_[\w-]{27,}/g, true],

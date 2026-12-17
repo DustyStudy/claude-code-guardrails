@@ -1544,17 +1544,17 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   ],
   // python-dotenv's list and get, and dotenv-cli's -p NAME, print the file's values; dotenvx get prints them all, or one.
   [bin('dotenv'), args => says(args, / (list|get) /) || args.includes('-p')],
-  [bin('dotenvx'), args => says(args, /^ get /) || (says(args, /^ decrypt /) && args.includes('--stdout'))],
+  [bin('dotenvx'), args => says(args, / get /) || (says(args, / decrypt /) && args.includes('--stdout'))],
   // --show-secrets prints a stack's secrets in the clear; config get prints one decrypted.
   [bin('pulumi'), args => args.some(arg => /^--show-secrets(=(?!(false|0)$)|$)/.test(arg)) || (says(args, / config get /) && args.some(arg => SECRET_ONLY.test(arg)))],
   // view prints the decrypted file; decrypt only to stdout.
-  [bin('ansible-vault'), args => says(args, /^ view /) || (says(args, /^ decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))],
+  [bin('ansible-vault'), args => says(args, / view /) || (says(args, / decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))],
   [bin('age|rage'), args => args.some(arg => /^(-d|--decrypt)$/.test(arg)) && printsTo(outputsOf(args, /^(-o|--output)$/, /^(--output=|-o)./))],
   // infisical export and secrets (get) print the values; set and the example file do not.
   [
     bin('infisical'),
     args =>
-      (says(args, /^ export /) && !args.some(arg => /^--output-file(=|$)/.test(arg))) || says(args, /^ secrets (?!(set|delete|folders|generate-example-env) )/),
+      (says(args, / export /) && !args.some(arg => /^--output-file(=|$)/.test(arg))) || says(args, / secrets (?!(set|delete|folders|generate-example-env) )/),
   ],
 ]
 // SDK code that fetches the account's stored keys: boto3's get_credentials(), the JS SDK's fromIni() and its providers.

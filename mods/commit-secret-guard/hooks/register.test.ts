@@ -357,6 +357,10 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', `k = '${AWS}'`)}` } } }, /0001-add\.patch: an AWS access key id/],
   ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', 'k = 1')}` } } }, undefined],
   ['git am --abort', staged(AWS), undefined],
+  // Codex review: git am reading stdin, from a redirect or a pipe, and a Hugging Face token with digits.
+  ['git am < 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', `k = '${AWS}'`)}` } } }, /0001-add\.patch: an AWS access key id/],
+  ['cat 0001-add.patch | git am', clean, /pipe or stdin/],
+  ['git commit -m x', staged(`${'hf'}_${vary(30)}0123`), /a Hugging Face token/],
   ...VENDORS.map(([name, value]) => ['git commit -m x', staged(value), new RegExp(`src/app\\.ts: an? ${name}`)] as const),
 ]
 

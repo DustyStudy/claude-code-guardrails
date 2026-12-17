@@ -66,6 +66,11 @@ const SHELL_DENIED = [
   'terraform output db_password',
   'terraform output -no-color api_token',
   'infisical export',
+  // Codex review: an option before the verb.
+  'dotenvx -f .env.production get',
+  'ansible-vault --vault-id dev@prompt view vault.yml',
+  'infisical --env prod export',
+  'infisical --env=prod secrets',
   'infisical secrets',
   'age -d secrets.age',
   'age --decrypt -i key.txt secrets.age',

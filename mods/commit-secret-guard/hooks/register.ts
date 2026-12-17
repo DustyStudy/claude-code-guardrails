@@ -369,7 +369,15 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         // git am commits each patch it is handed, its message too: the patches are read whole.
         isCommit = true
         globals.push(call.globals)
-        scope = merge(scope, { read: call.rest.filter(word => !word.startsWith('-')) })
+        // With no file named it reads stdin: a redirected file (git am < x.patch) is read; a pipe cannot be (Codex review).
+        const named = call.rest.filter(word => !word.startsWith('-'))
+        const redirected = named.length > 0 ? [] : [...command.matchAll(/(?<!<)<\s*([^\s<>|;&()]+)/g)].map(([, file = '']) => file)
+
+        if (named.length === 0 && redirected.length === 0) {
+          throw new Refusal('git am reads its patch from a pipe or stdin, which this guard cannot read. Pass the patch file by name')
+        }
+
+        scope = merge(scope, { read: [...named, ...redirected] })
       } else if (call.command === 'add' || call.command === 'stage') {
         const added = addScope(call.rest)
         // An add in its own folder (git -C sub add key.txt) names paths from there, not from the commit's: every file counts.
