@@ -407,7 +407,7 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
     const [rule, why] =
-      (await check($, command).catch((error): Denial => {
+      (await apiCommit($, command).then(denial => denial ?? check($, command)).catch((error): Denial => {
         if (error instanceof Refusal) {
           return ['check-failed', `could not check the commit for secrets: ${error.message}.`]
         }
@@ -472,6 +472,58 @@ const stringsOf = (value: unknown): string[] =>
 
 // The rule a deny is logged under, and the text the model is shown.
 type Denial = [rule: string, why: string]
+
+// GitHub's API commits what it is handed, without git: PUT .../contents/<path>, the git data API (blobs, trees, commits) and
+// GraphQL's createCommitOnBranch, run by gh api, curl and the like. The content is base64, so each long base64 run is read
+// decoded too; a body file (-F content=@f, --input f, -d @f, -InFile f) is read; one the shell fills in or stdin cannot be.
+const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|createCommitOnBranch/i
+const API_CLIENT = /^(.*[\\/])?(gh|curl|wget|http|https|xh|Invoke-RestMethod|irm|Invoke-WebRequest|iwr)(\.exe)?$/i
+const API_WRITE = /(?:^|\s)(?:(?:-X|--method|--request|-Method)(?:\s+|=)?["']?(?:PUT|POST|PATCH)\b|(?:-[fFd]|--field|--raw-field|--input|--data(?:-\w+)?|-T|--upload-file|-Body|-InFile)(?=[\s=@]|$))|createCommitOnBranch/i
+const BODY_FILE = /(?:=@|\s-d\s*@|--data(?:-\w+)?[=\s]+@|(?:--input|-InFile|-T|--upload-file)\s+)["']?([^\s"';|&)]+)/gi
+const decoded = (text: string): string =>
+  [...text.matchAll(/[A-Za-z0-9+/]{24,}={0,2}/g)]
+    .map(([run]) => {
+      try {
+        return atob(run.slice(0, run.length - (run.replace(/=+$/, '').length % 4 === 1 ? 1 : 0)))
+      } catch {
+        return ''
+      }
+    })
+    .join('\n')
+
+async function apiCommit($: Engine, command: string): Promise<Denial | undefined> {
+  if (!API_COMMIT.test(command) || !API_WRITE.test(command) || invocations(command, API_CLIENT).length === 0) {
+    return undefined
+  }
+
+  const files = [...command.matchAll(BODY_FILE)].map(([, file = '']) => file)
+
+  // A body held in a variable (-f content=$B64, -Body $json) cannot be read either.
+  const isVariable = /(?:-Body|-d|--data(?:-\w+)?|-[fF]|--field|--raw-field)(?:\s+|=)["']?[^\s"']*\$[A-Za-z_{]/i.test(command)
+
+  if (isVariable || /\$\(|`|<\(/.test(command) || files.some(file => file === '-' || filled(file))) {
+    return ['check-failed', 'could not check the commit for secrets: this GitHub API call commits content the shell fills in or reads from stdin, which this guard cannot read. Write the body to a file and pass it by name (--input body.json).']
+  }
+
+  const cwd = await $.session.cwd()
+  const texts = [command]
+
+  for (const file of files) {
+    const text = await $.fs.read(/^([A-Za-z]:)?[\\/]|^~/.test(file) ? file : `${cwd}/${file}`).then(String, () => undefined)
+
+    if (text === undefined) {
+      return ['check-failed', `could not check the commit for secrets: could not read ${secretsIn(file).length > 0 ? 'its body file' : file}.`]
+    }
+
+    texts.push(asText(text))
+  }
+
+  const names = [...new Set(texts.flatMap(text => [...secretsIn(text), ...secretsIn(decoded(text))]))]
+
+  return names.length === 0
+    ? undefined
+    : ['secret-in-api-commit', `this GitHub API call would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`]
+}
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
 async function check($: Engine, command: string): Promise<Denial | undefined> {

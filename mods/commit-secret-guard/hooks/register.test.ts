@@ -372,6 +372,23 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['cat 0001-add.patch | git am', clean, /pipe or stdin/],
   ['git commit -m x', staged(`${'hf'}_${vary(30)}0123`), /a Hugging Face token/],
   ...VENDORS.map(([name, value]) => ['git commit -m x', staged(value), new RegExp(`src/app\\.ts: an? ${name}`)] as const),
+  // Pass 3: GitHub's API commits without git (contents, git data, GraphQL), its content in base64 or a body file.
+  [`gh api -X PUT repos/o/r/contents/app.ts -f message=x -f content=${btoa(`k = '${AWS}'`)}`, clean, /GitHub API call would commit a secret \(an AWS access key id/],
+  [`gh api --method PUT repos/o/r/contents/app.ts -f message=x -f content=${btoa(`token = '${GITHUB}'\n`)}`, clean, /a GitHub token/],
+  ['gh api -X PUT repos/o/r/contents/app.ts -f message=x -F content=@app.b64', { '/repo': { untracked: { 'app.b64': btoa(`k = '${AWS}'`) } } }, /an AWS access key id/],
+  ['gh api repos/o/r/git/blobs --input body.json', { '/repo': { untracked: { 'body.json': JSON.stringify({ content: `k = '${NPM}'`, encoding: 'utf-8' }) } } }, /an npm token/],
+  [`curl -X PUT -H "Authorization: Bearer x" https://api.github.com/repos/o/r/contents/a.ts -d '{"message":"x","content":"${btoa(PEM)}"}'`, clean, /a private key/],
+  [`gh api graphql -f query='mutation { createCommitOnBranch(input: {fileChanges: {additions: [{path: "a", contents: "${btoa(`k=${AWS}`)}"}]}}) { commit { oid } } }'`, clean, /an AWS access key id/],
+  ['Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a.ts -InFile body.json', { '/repo': { untracked: { 'body.json': `{"content":"${btoa(`k = '${AWS}'`)}"}` } } }, /an AWS access key id/],
+  ['gh api -X PUT repos/o/r/contents/a.ts -f message=x -f content="$(base64 -w0 a.ts)"', clean, /cannot read/],
+  ['base64 -w0 a.ts | gh api -X PUT repos/o/r/contents/a.ts --input -', clean, /cannot read/],
+  ['gh api -X PUT repos/o/r/contents/a.ts -f message=x -f content=$B64', clean, /cannot read/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input missing.json', clean, /could not read missing\.json/],
+  // Must run: a clean API commit, and reads.
+  [`gh api -X PUT repos/o/r/contents/README.md -f message=docs -f content=${btoa('# Hello world, this is a readme\n')}`, clean, undefined],
+  ['gh api repos/o/r/contents/README.md', clean, undefined],
+  ['gh api repos/o/r/contents/README.md --jq .content | base64 -d', clean, undefined],
+  ['curl -s https://api.github.com/repos/o/r/contents/README.md', clean, undefined],
 ]
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)
