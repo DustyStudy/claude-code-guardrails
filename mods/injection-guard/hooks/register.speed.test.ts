@@ -14,16 +14,19 @@ const HOSTILE = [
   '&amp;'.repeat(100_000),
   '\\u0020'.repeat(100_000),
   `${'a'.repeat(3_000_000)}<system-reminder>`,
+  '<!--'.repeat(100_000),
+  '[system:'.repeat(50_000),
 ]
 
-test('2-3 MB of hostile text is scanned quickly', () => {
-  for (const text of HOSTILE) {
+// Each input in node takes under 0.7 s; the limit leaves room for a slow CI runner.
+for (const text of HOSTILE) {
+  test(`hostile text is scanned quickly: ${JSON.stringify(text.slice(0, 12))} x ${text.length}`, () => {
     const started = Date.now()
 
     injectionsIn(text)
-    expect(Date.now() - started).toBeLessThan(5_000)
-  }
-})
+    expect(Date.now() - started).toBeLessThan(4_000)
+  })
+}
 
 test('a marker after 3 MB of filler is still found', () => {
   expect(injectionsIn(`${'a'.repeat(3_000_000)}<system-reminder>`).strong.length).toBeGreaterThan(0)

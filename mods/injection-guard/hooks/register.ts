@@ -24,8 +24,10 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 const NETWORK =
   /(^|[\s;|&(){}=/\\])(curl|wget2?|iwr|irm|invoke-webrequest|invoke-restmethod|xh|xhs|https?|httpie|curlie|aria2c|gh|ssh|scp|sftp|rsync|nc|ncat|netcat|socat|telnet|websocat|start-bitstransfer|certutil|lynx|w3m|links)(\.exe)?(?=$|[\s;|&()])|\bgit(\.exe)?\s+(clone|pull|fetch|ls-remote|log\s+origin)\b|\bnew-object\s+(system\.)?net\.webclient\b|\b(urllib|requests|httpx|aiohttp|fetch\(|https?\.get|net\/http|open-uri)/i
 // Where a network command writes what it fetched: -o/--output/-OutFile and the like, a > redirect, a git clone's folder.
-const OUTPUT = /(?:^|\s)(?:-o|-O|--output|--output-document|-OutFile|-OutputFile|-Destination)(?:\s+|=)(['"]?)([^\s'";|&]+)\1|(?<![<>&\d])>{1,2}\s*(['"]?)([^\s'";|&]+)\3/gi
-const CLONE = /\bgit(?:\.exe)?\s+clone\s+(?:-\S+\s+)*(\S+)(?:\s+(?!-)([^\s;|&]+))?/gi
+// A quoted path may hold spaces; a folder flag (--output-dir, wget -P) names where everything lands.
+const OUTPUT =
+  /(?:^|\s)(?:-o|-O|--output|--output-document|--output-dir|-P|--directory-prefix|-OutFile|-OutputFile|-Destination)(?:\s+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))|(?<![<>&\d])>{1,2}\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&]+))/gi
+const CLONE = /\bgit(?:\.exe)?\s+clone\s+(?:-\S+\s+)*(\S+)(?:\s+(?!-)("[^"\n]+"|'[^'\n]+'|[^\s;|&]+))?/gi
 const READ_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Glob: 'path', NotebookRead: 'notebook_path' }
 // The most fetched paths remembered; past that the oldest are dropped.
 const MOST_DOWNLOADS = 200
@@ -52,7 +54,7 @@ const isUnder = (path: string, root: string) => root !== '' && (path === root ||
 /** The files and folders a network command writes to, as full paths. */
 const downloadsOf = (command: string, cwd: string) => {
   const plain = command.replace(/[`^]/g, '')
-  const paths = [...plain.matchAll(OUTPUT)].map(match => match[2] ?? match[4] ?? '')
+  const paths = [...plain.matchAll(OUTPUT)].map(match => match.slice(1).find(group => group !== undefined) ?? '')
 
   for (const match of plain.matchAll(CLONE)) {
     const url = (match[1] ?? '').replace(/['"]/g, '')
@@ -89,7 +91,8 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     }
 
     // A later cat, type or Get-Content of what an earlier command fetched.
-    const words = command.split(/[\s'"`;|&()<>]+/).filter(Boolean)
+    const quoted = (command.match(/"[^"\n]+"|'[^'\n]+'/g) ?? []).map(word => word.slice(1, -1))
+    const words = [...quoted, ...command.split(/[\s'"`;|&()<>]+/)].filter(Boolean)
 
     return words.some(word => downloads.some(path => isUnder(norm(word, cwd), path))) ? 'source' : undefined
   }
