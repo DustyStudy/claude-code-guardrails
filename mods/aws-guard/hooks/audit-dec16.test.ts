@@ -196,6 +196,25 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 day)' --flexible-time-window Mode=OFF --target '{"Arn":"arn:aws:scheduler:::aws-sdk:s3:listBuckets","RoleArn":"r"}'`, true],
   ['aws ec2 run-instances --image-id ami-1 --instance-type t3.micro', true],
   [`aws ec2 run-instances --image-id ami-1 --user-data '#!/bin/bash\nyum install -y nginx'`, true],
+  // Reviewer, pass 4: unread targets, quote-split SDK names, a role from a prefix or a launch template, base64 and stored user-data.
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --target file://t.json`, false],
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --cli-input-json file://s.json`, false],
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --target Arn=arn:aws:scheduler:::aws-sdk:iam:delete"Role",RoleArn=r`, false],
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 minute)' --flexible-time-window Mode=OFF --target Arn=arn:aws:scheduler:::aws-sdk:"iam":deleteRole,RoleArn=r`, false],
+  ['aws events put-targets --rule r --targets file://t.json', false],
+  ['aws ec2 run-instances --image-id ami-1 --ia Name=admin --user-data file://boot.sh', false],
+  ['aws ec2 run-instances --launch-template LaunchTemplateName=admin-lt --user-data file://boot.sh', false],
+  ['New-EC2Instance -ImageId ami-1 -IamInstanceProfile_Name admin -UserData IyEvYmluL2Jhc2gKYXdzIGlhbQ==', false],
+  ['New-EC2Instance -ImageId ami-1 -IamInstanceProfile_Name admin -UserData (Get-Content boot.sh -Raw) -EncodeUserData', false],
+  [`aws ec2 create-launch-template --launch-template-name t --launch-template-data '{"IamInstanceProfile":{"Name":"admin"},"UserData":"IyEvYmluL2Jhc2gK"}'`, false],
+  ['aws ec2 modify-instance-attribute --instance-id i-1 --user-data Value=IyEvYmluL2Jhc2gK', false],
+  [`aws autoscaling create-launch-configuration --launch-configuration-name l --image-id ami-1 --instance-type t3.micro --iam-instance-profile admin --user-data 'aws iam delete-role --role-name x'`, false],
+  [`aws ec2 run-instances --image-id ami-1 --iam-instance-profile Name=admin --user-data '#include https://example.com/boot.sh'`, false],
+  ['aws ec2 run-instances --image-id ami-1 --instance-type t3.micro --user-data file://bootstrap.sh', true],
+  [`aws ec2 create-launch-template --launch-template-name t --launch-template-data '{"ImageId":"ami-1","InstanceType":"t3.micro"}'`, true],
+  ['aws ec2 modify-instance-attribute --instance-id i-1 --instance-type t3.large', true],
+  ['New-EC2Instance -ImageId ami-1 -InstanceType t3.micro -UserData IyEvYmluL2Jhc2gK -EncodeUserData', true],
+  [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 day)' --flexible-time-window Mode=OFF --target '{"Arn":"arn:aws:lambda:us-east-1:1:function:f","RoleArn":"r"}'`, true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

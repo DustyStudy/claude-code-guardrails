@@ -256,6 +256,14 @@ const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
 // Calls denied only with the option that makes them destroy or expose: one `s3 rm`, a secret deleted with its recovery window and
 // a private upload still run. The CLI takes an option by any unambiguous prefix, so the shortest one is matched. A row that reads
 // an option's value denies when the shell fills that value in; a substitution elsewhere (--bucket $(terraform output ...)) runs.
+// An instance (or launch configuration) given a role, by a profile or a launch template, runs its user-data with that role: user-data
+// from a file or the shell, or one cloud-init fetches (#include, a URL), is not read.
+const bootScript = (args: readonly string[], valued: ReadonlySet<string>) =>
+  has(new RegExp(`${prefixOf('--iam-instance-profile').source}|${prefixOf('--launch-template').source}`))(args) &&
+  (has(/^--cli-input/)(args) || unreadValue(USER_DATA)(args, valued) || valueOf(USER_DATA, /#include|:\/\//)(args))
+// User-data stored in a template or an attribute is base64, which the guard does not decode.
+const storedBoot = (option: RegExp) => (args: readonly string[], valued: ReadonlySet<string>) =>
+  has(/UserData|^--cli-input/i)(args) || unreadValue(option)(args, valued)
 const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>) => boolean>([
   // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
   // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
@@ -264,7 +272,15 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   // A job's overrides or steps from a file or the shell are not read.
   ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(CONTAINER_OVERRIDES)(args, valued)],
   // A boot script from a file or the shell runs unread with the instance's role.
-  ['ec2 run-instances', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--iam/)(args) && (has(/^--cli-input/)(args) || unreadValue(USER_DATA)(args, valued))],
+  ['ec2 run-instances', bootScript],
+  ['autoscaling create-launch-configuration', bootScript],
+  ['ec2 create-launch-template', storedBoot(prefixOf('--launch-template-data'))],
+  ['ec2 create-launch-template-version', storedBoot(prefixOf('--launch-template-data'))],
+  ['ec2 request-spot-instances', storedBoot(prefixOf('--launch-specification'))],
+  ['ec2 modify-instance-attribute', orDynamic(has(/^--u|^userData$|^--cli-input/i))],
+  // A schedule's or a rule's targets from a file or the shell are not read.
+  ...['scheduler create-schedule', 'scheduler update-schedule'].map(call => [call, (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(prefixOf('--target'))(args, valued)] as const),
+  ['events put-targets', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(prefixOf('--targets'))(args, valued)],
   ['emr add-steps', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(STEPS)(args, valued)],
   ['s3 rm', orDynamic(has(/^--rec/))],
   // Its JSON input can carry ForceDeleteWithoutRecovery, and is not read.
@@ -953,7 +969,7 @@ const isDotnet = (command: string) =>
 // universal target (Arn=arn:aws:scheduler:::aws-sdk:...), an EventBridge target's input, and EC2 user-data (Dec 16 pass 4).
 // shortcut: --parameters file://x is not read.
 const RUN_COMMAND =
-  /\b(scheduler\b[^;|&\n]{0,200}?\b(create|update)-schedule|events\b[^;|&\n]{0,200}?\bput-targets|ec2\b[^;|&\n]{0,200}?\brun-instances|(New|Update)-SCHDSchedule|Write-EVBTarget|New-EC2Instance|codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
+  /\b(scheduler\b[^;|&\n]{0,200}?\b(create|update)-schedule|events\b[^;|&\n]{0,200}?\bput-targets|ec2\b[^;|&\n]{0,200}?\brun-instances|autoscaling\b[^;|&\n]{0,200}?\bcreate-launch-configuration|New-ASLaunchConfiguration|New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance|(New|Update)-SCHDSchedule|Write-EVBTarget|New-EC2Instance|codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
 // Programs that run code: the code they are handed (an inline-code flag's value, a script's arguments, and the stdin the shell
 // parser hands over as their last words) is read for aws calls. Also the Tcl and AppleScript runners, make and just (a recipe from
 // --eval or stdin), vim's -c and + commands (!cmd), and npm/pnpm/yarn (exec -c).
@@ -1210,10 +1226,19 @@ const cliInCode = (command: string): string | undefined => {
   // A remote shell runs AWS Tools cmdlets too (AWS-RunPowerShellScript), as a scheduled task or a carried command line can: each
   // quoted command is read as a command line.
   if (RUN_COMMAND.test(command) || carries(command)) {
+    // The cmdlets take user-data as base64 (or a value computed in the shell), which is not read: denied with a role, or when stored.
+    const cmdletBoot = command.match(
+      /\b(New-EC2Instance|New-ASLaunchConfiguration)\b(?=[^;|&\n]{0,2000}?-(IamInstanceProfile|LaunchTemplate))[^;|&\n]{0,2000}?-UserData\b|\b(New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance)\b[^;|&\n]{0,2000}?UserData/i,
+    )
+
+    if (cmdletBoot) {
+      return `${cmdletBoot[1] ?? cmdletBoot[3]} with user-data the guard does not read`
+    }
+
     // A Step Functions SDK task names its call: a Task's Resource aws-sdk:iam:deleteRole is iam delete-role. JSON's \u escapes are
     // read decoded (delete\u0052ole); a Pass state's data that names one is no call.
     const decoded = command.replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    const sdkTask = [...decoded.matchAll(/(Resource|Arn)["']?\s*[:=]\s*["']?[^"'\s,}]{0,200}?aws-sdk:([\w-]+):(\w+)/gi)]
+    const sdkTask = [...decoded.replace(/["'`]/g, '').matchAll(/(Resource|Arn)["']?\s*[:=]\s*["']?[^"'\s,}]{0,200}?aws-sdk:([\w-]+):(\w+)/gi)]
       .map(([, , service = '', operation = '']) =>
         mutation([service.toLowerCase(), operation.replace(/[A-Z]/g, one => `-${one.toLowerCase()}`).replace(/^-/, '')], new Set(), 'code'),
       )
