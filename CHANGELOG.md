@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.12.0, commit-secret-guard, config-guard,
-  destructive-guard, done-check, egress-guard 0.2.0, secret-read-guard 0.10.0,
-  supply-chain-guard 0.9.0, terraform-guard 0.10.0), Dec 16 audit: a command
+- shared parser (aws-guard 0.13.0, commit-secret-guard, destructive-guard,
+  done-check 0.2.0, config-guard, egress-guard 0.3.0, secret-read-guard 0.10.0,
+  supply-chain-guard 0.9.0, terraform-guard 0.11.0), Dec 16 audit: a command
   that writes a file and names it again to run it (`cat > x.sh <<EOF ... EOF; bash x.sh`,
   `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
   a Makefile then `make`) now reads what it writes as a script, and hands its
@@ -16,6 +16,60 @@
   `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
   printf's `%c` prints one character, and a printf that loops its format over
   many values is denied past 64 KB of work.
+- aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
+  create/update/delete-resource`, which reach every guarded resource type),
+  turning off Inspector, Macie, Access Analyzer and Detective or archiving
+  their findings, `configservice put-configuration-recorder`, a database
+  backup retention of 0 and DynamoDB point-in-time recovery turned off, SSM
+  runbooks named for deleting or terminating (run as Automation, by an
+  association or by a maintenance window), and SSM documents whose content
+  holds a denied call or comes from a file; reads `aws2`, an SDK script
+  written and run in the same command, and
+  MCP tools: a `cli_command` or `command` line any server is handed, and an
+  AWS server's tool named for a denied operation (`delete_user`,
+  `delete_resource`) or given a service and operation.
+- terraform-guard 0.10.0: denies `cdktf deploy`/`destroy`/`watch` with
+  `--auto-approve`, `terraform-bin`/`tofu-bin` (the real binaries under
+  setup-terraform's wrapper), state changes no plan shows (`state rm`
+  without `-dry-run`, `state push`, `state mv -state-out`, `workspace delete
+  -force`, `force-unlock`, also through terragrunt `run`), and MCP tools handed a terraform command line or set to
+  auto-apply on an HCP Terraform server.
+- tf-lint 0.14.0: open SSH/RDP is found through a world CIDR named by a local
+  or a variable's default in the same file, IPv6's `/0` in any spelling, a
+  `\u` escape, a dynamic block's `for_each` ports and a protocol in capitals;
+  a partition hardcoded through `${"aws"}` or an escape; rotation that is not
+  plainly `true`; a negated public access block; an S3 grant to AllUsers or
+  AuthenticatedUsers; and a file written as `main.tf.`, `main.tf ` or
+  `main.tf::$DATA`.
+- egress-guard 0.2.0: after taint also denies a copy or write to a network
+  share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
+  path), `gh api` writes that open the session's own repository to someone
+  else (made public, a collaborator, deploy key, webhook, transfer, runner),
+  `gh repo deploy-key`, `gh ssh-key`/`gpg-key add`, `gh api` with a whole URL,
+  a URL the shell fills in handed to any program (`git clone`, `pip install`,
+  `Start-Process`, `xdg-open`), `HOME`/`XDG_CONFIG_HOME`/`GH_CONFIG_DIR`/
+  `CURL_HOME`, `${env:GIT_DIR}`, `Set-Item Env:`, `SetEnvironmentVariable`,
+  `+=` and `$PSDefaultParameterValues`, writes to `~/.curlrc`, `~/.wgetrc`,
+  `~/.ssh/config` and gh's config, `curl -H@file`, `whois`, `sshfs`,
+  `Test-Connection` and `[Net.Dns]` of a built name, and inline code with a
+  URL, `eval`/`__import__`, PHP's `file_get_contents` or Ruby's `open-uri`.
+  `RemoteTrigger`, `SendToProject` and an `Agent` with `isolation: remote` are
+  denied after taint; MCP resource reads, `ReadNotifications` and
+  `FetchInboxMessage` now taint. Also denies after taint: mail clients,
+  `getent`, `websocat`, `curlie`, `gpg --send-keys`, tunnels (`ngrok`,
+  `cloudflared`, `tailscale funnel`), `gh codespace ssh`/`cp`, a GraphQL
+  query the shell fills in, `eval`/`iex` of built code, `net use` and
+  `New-PSDrive`, and every `GIT_*` variable but editor, pager, author and trace.
+- config-guard 0.2.0: also denies `claude --bare`, `--settings`,
+  `--setting-sources`, `--dangerously-skip-permissions` and
+  `--permission-mode bypassPermissions` (a nested run without the mods), the
+  desktop app's `claude_desktop_config.json`, a path spelled
+  `$CLAUDE_CONFIG_DIR` (any spelling), an MCP tool that writes a guarded
+  path (under any key, read verbs with a write word count as writes), a
+  session's permission mode set to bypass, `node .../claude-code/cli.js
+  --bare`, and setting
+  `CLAUDE_CODE_SIMPLE`, `DONE_CHECK_WARN` or `DONE_CHECK_COMMANDS`.
+
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
   (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
   a file read outside the project), it denies sending data out (HTTP sends,
