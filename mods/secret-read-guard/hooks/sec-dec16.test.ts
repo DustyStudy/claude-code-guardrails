@@ -264,3 +264,47 @@ for (const call of TERMINAL_ALLOWED) {
     await ranOnce($, on, call)
   })
 }
+
+// The built-in browser's preview_start runs the command its .claude/launch.json configuration names.
+const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
+const launch = (configuration: Record<string, unknown>) => JSON.stringify({ version: '0.0.1', configurations: [{ name: 'dev', ...configuration }] })
+const PREVIEW_DENIED: readonly (readonly [Record<string, unknown>, string | undefined])[] = [
+  [{ name: 'dev' }, launch({ runtimeExecutable: 'cat', runtimeArgs: ['~/.aws/credentials'] })],
+  [{ name: 'dev' }, launch({ runtimeExecutable: 'sh', runtimeArgs: ['-c', 'cat ~/.ssh/id_ed25519'] })],
+  [{ name: 'dev' }, launch({ runtimeExecutable: 'cat', runtimeArgs: ['credentials'], cwd: '~/.aws' })],
+  [{ name: 'dev' }, undefined],
+  [{ name: 'dev' }, 'not json'],
+  [{ name: 'other' }, launch({ runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] })],
+]
+for (const PREVIEW of PREVIEWS) for (const [input, text] of PREVIEW_DENIED) {
+  test(`denies ${PREVIEW} ${JSON.stringify(input)} with ${text ?? 'no launch.json'}`, async ($, on) => {
+    world(on, NESTED)
+    on('fs.read', (_, e) => {
+      if (text !== undefined && String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').endsWith('/.claude/launch.json')) {
+        return { value: text }
+      }
+
+      throw new Error('ENOENT')
+    })
+    const result = JSON.stringify(await $.tool.call({ tool: PREVIEW, ...input } as never))
+    expect(result).toContain('secret-read-guard: ')
+  })
+}
+const PREVIEW_ALLOWED: readonly (readonly [Record<string, unknown>, string | undefined])[] = [
+  [{ name: 'dev' }, launch({ runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'], port: 3000 })],
+  [{ url: 'http://localhost:3000' }, undefined],
+  [{ name: 'dev' }, launch({ url: 'http://localhost:3000' })],
+]
+for (const PREVIEW of PREVIEWS) for (const [input, text] of PREVIEW_ALLOWED) {
+  test(`runs ${PREVIEW} ${JSON.stringify(input)}`, async ($, on) => {
+    world(on, NESTED)
+    on('fs.read', (_, e) => {
+      if (text !== undefined && String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').endsWith('/.claude/launch.json')) {
+        return { value: text }
+      }
+
+      throw new Error('ENOENT')
+    })
+    await ranOnce($, on, { tool: PREVIEW, ...input })
+  })
+}

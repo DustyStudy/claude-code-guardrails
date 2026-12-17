@@ -1,6 +1,6 @@
 {
   "name": "commit-secret-guard",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Denies a git commit (git -C, cd, bash -c, aliases, commit -a and commit <paths>, git add in the same command, merge and --continue) whose added lines hold an AWS access key, a private key or an API token (tf-lint's formats); names the file and the format, never the value, and fails closed when it cannot check",
   "author": {
     "name": "Dustin Arrington",
