@@ -1,0 +1,430 @@
+import type { EngineInterface, On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+import { secretsIn } from './secrets'
+
+// Fake values built at run time, so no fixture reads as a real key to a scanner. mix gives varied characters, as a real key has.
+const mix = (n: number, from = 'Q7mZ2pL9xR4tB8vK1nW6cY3jH5gF0dS') => Array.from({ length: n }, (_, i) => from[(i * 7) % from.length]).join('')
+const AWS = `AKIA${mix(16).toUpperCase()}`
+const GITHUB = `ghp_${mix(36)}`
+const NPM = `npm_${mix(36)}`
+const PEM = ['-----BEGIN RSA ', 'PRIVATE KEY-----'].join('')
+const ANTHROPIC = `sk-ant-api03-${mix(40)}`
+
+// A repo's diffs and files, as the fake git below answers for it.
+type Repo = {
+  staged?: string
+  // The index against a pushed MERGE_HEAD, when a merge is in progress.
+  stagedAgainstMerge?: string
+  unstaged?: string
+  untracked?: Record<string, string>
+  ignored?: Record<string, string>
+  merge?: { head: string; isPushed: boolean }
+  aliases?: Record<string, string>
+  // What git diff hides without a flag: a -diff attribute without --text, a subfolder with diff.relative without --no-relative.
+  hides?: 'binary' | 'relative'
+  // An untracked entry that is not a plain file, or whose real size is bigger than its text here.
+  stats?: Record<string, { kind?: 'file' | 'dir' | 'other'; isLink?: boolean; size?: number }>
+}
+
+const diff = (file: string, ...lines: string[]) =>
+  `diff --git a/${file} b/${file}\nindex 1111111..2222222 100644\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n`
+
+const normal = (path: string) =>
+  path
+    .replace(/\\/g, '/')
+    .split('/')
+    .reduce<string[]>((parts, part) => (part === '..' ? parts.slice(0, -1) : part === '.' ? parts : [...parts, part]), [])
+    .join('/')
+    .replace(/(.)\/+$/, '$1')
+const join = (dir: string, more: string) => (/^([A-Za-z]:)?[\\/]/.test(more) ? normal(more) : normal(`${dir}/${more}`))
+
+type Git = { repos: Record<string, Repo>; calls: string[][]; fail?: 'spawn' | 'truncated' | 'odd' }
+
+// git as the guard runs it: -C chain, -c pairs, then the command.
+const fakeGit = (git: Git, argv: readonly string[]) => {
+  const result = (stdout = '', exitCode = 0, stderr = '') => ({ exitCode, stdout, stderr, isStdoutTruncated: git.fail === 'truncated', isStderrTruncated: false })
+  let dir = '/repo'
+  let i = 1
+
+  for (; i < argv.length; i++) {
+    const word = argv[i] ?? ''
+
+    if (word === '-C') {
+      dir = join(dir, argv[++i] ?? '')
+    } else if (/^(-c|--git-dir|--work-tree)$/.test(word)) {
+      i++
+    } else {
+      break
+    }
+  }
+
+  const [command, ...args] = argv.slice(i)
+  git.calls.push([dir, command ?? '', ...args])
+
+  if (git.fail === 'spawn') {
+    throw new Error('spawn git ENOENT')
+  }
+
+  const top = Object.keys(git.repos)
+    .filter(key => dir === key || dir.startsWith(`${key}/`))
+    .sort((a, b) => b.length - a.length)[0]
+  const repo = top === undefined ? undefined : git.repos[top]
+
+  if (command === 'config') {
+    const name = (args[1] ?? '').replace(/^alias\./, '')
+    const value = repo?.aliases?.[name]
+
+    return value === undefined ? result('', 1) : result(`${value}\n`)
+  }
+
+  if (repo === undefined || top === undefined) {
+    return result('', 128, `fatal: not a git repository (or any of the parent directories): .git`)
+  }
+
+  if (git.fail === 'odd') {
+    return result('', 128, 'fatal: index file corrupt')
+  }
+
+  switch (command) {
+    case 'rev-parse':
+      return result(args.includes('--show-toplevel') ? `${top}\n` : `${top}/.git\n`)
+    case 'for-each-ref':
+      return result(repo.merge?.isPushed ? 'x\n' : '')
+    case 'diff':
+      // An untracked symlink, read as git stores it: its target path.
+      if (args.includes('--no-index')) {
+        const file = Object.keys(repo.untracked ?? {}).find(one => normal(args.at(-1) ?? '').endsWith(`${top}/${one}`)) ?? ''
+
+        return result(diff(file, repo.untracked?.[file] ?? ''), 1)
+      }
+
+      if (repo.hides === 'binary' && !args.includes('--text')) {
+        return result('diff --git a/conf.cfg b/conf.cfg\nBinary files a/conf.cfg and b/conf.cfg differ\n')
+      }
+
+      if (repo.hides === 'relative' && !args.includes('--no-relative') && dir !== top) {
+        return result('')
+      }
+
+      if (args.includes('--cached')) {
+        return result(repo.merge !== undefined && args.includes(repo.merge.head) ? (repo.stagedAgainstMerge ?? '') : (repo.staged ?? ''))
+      }
+
+      return result(repo.unstaged ?? '')
+    case 'ls-files': {
+      const files = { ...repo.untracked, ...(args.includes('--exclude-standard') ? {} : repo.ignored) }
+      const at = args.indexOf('--')
+      const wanted = at < 0 ? undefined : args.slice(at + 1)
+
+      return result(Object.keys(files).filter(file => wanted === undefined || wanted.includes(file)).map(file => `${file}\0`).join(''))
+    }
+    default:
+      return result('', 129, `unknown command ${command}`)
+  }
+}
+
+// Runs `command` through `tool` against the fake repos; the session sits in /repo.
+const run = async ($: EngineInterface, on: On, tool: string, command: string, git: Git) => {
+  let hasRun = false
+  mock.env(on, { USERPROFILE: '/home/me' })
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('process.run', (_, e) => ({ value: fakeGit(git, e.argv) }))
+  on('fs.stat', (_, e) => {
+    const path = normal(e.path)
+
+    for (const [top, repo] of Object.entries(git.repos)) {
+      for (const [file, text] of Object.entries({ ...repo.untracked, ...repo.ignored })) {
+        if (path.endsWith(`${top}/${file}`)) {
+          return { value: { kind: 'file' as const, size: new TextEncoder().encode(text).length, mtimeMs: 0, isLink: false, ...repo.stats?.[file] } }
+        }
+      }
+    }
+
+    throw new Error('ENOENT')
+  })
+  on('fs.read', (_, e) => {
+    const path = normal(e.path)
+
+    for (const repo of Object.values(git.repos)) {
+      // A FIFO or device blocks on read: the guard must never open one.
+      if (Object.entries(repo.stats ?? {}).some(([file, stat]) => path.endsWith(file) && (stat.kind === 'other' || stat.isLink))) {
+        throw new Error('read a special file')
+      }
+    }
+
+    for (const [top, repo] of Object.entries(git.repos)) {
+      if (repo.merge !== undefined && path.endsWith(`${top}/.git/MERGE_HEAD`)) {
+        return { value: `${repo.merge.head}\n` }
+      }
+
+      for (const [file, text] of Object.entries({ ...repo.untracked, ...repo.ignored })) {
+        if (path.endsWith(`${top}/${file}`)) {
+          return { value: text }
+        }
+      }
+    }
+
+    throw new Error('ENOENT')
+  })
+  on('tool.call', { tool: [tool] }, () => {
+    hasRun = true
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const ran = await $.tool.call({ tool, command } as never)
+
+  return { deny: (ran as { deny?: string }).deny, hasRun }
+}
+
+const clean = { '/repo': { staged: diff('src/app.ts', 'const x = 1') } }
+const staged = (secret: string, file = 'src/app.ts') => ({ '/repo': { staged: diff(file, `const key = '${secret}'`) } })
+
+// command, repos, and the deny it must give (a pattern) or undefined when it must run.
+const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefined])[] = [
+  // Must deny: a staged secret, in each format family.
+  ['git commit -m "add app"', staged(AWS), /src\/app\.ts: an AWS access key id/],
+  ['git commit -m "add app"', staged(GITHUB), /a GitHub token/],
+  ['git commit -m "add app"', staged(ANTHROPIC), /an Anthropic or OpenAI key/],
+  ['git commit -m "add key"', { '/repo': { staged: diff('deploy/id_rsa', PEM, mix(64)) } }, /deploy\/id_rsa: a private key/],
+  ['git commit --amend --no-edit', staged(AWS), /an AWS access key id/],
+  ['git commit', { '/repo': { staged: diff('config.yml', `aws_secret_access_key: ${mix(40)}`) } }, /an AWS secret access key/],
+  // Must allow: the nearest clean commits, and git commands that commit nothing.
+  ['git commit -m "add app"', clean, undefined],
+  ['git status', staged(AWS), undefined],
+  ['git diff --cached', staged(AWS), undefined],
+  ['echo git commit -m x', staged(AWS), undefined],
+  ['git commit-tree HEAD^{tree} -m x', staged(AWS), undefined],
+  ['git log --grep commit', staged(AWS), undefined],
+  // Wrappers and the shell's own forms, found by the shared parser.
+  ['bash -c "git commit -m x"', staged(AWS), /an AWS access key id/],
+  ['sh -c \'cd /repo && git commit -m x\'', staged(AWS), /an AWS access key id/],
+  ['/usr/bin/git commit -m x', staged(AWS), /an AWS access key id/],
+  ['git.exe commit -m x', staged(AWS), /an AWS access key id/],
+  ['g\\it commit -m x', staged(AWS), /an AWS access key id/],
+  ['git --no-pager -c user.name=x commit -m x', staged(AWS), /an AWS access key id/],
+  ['GIT=git; $GIT commit -m x', staged(AWS), /an AWS access key id/],
+  ['git $(echo commit) -m x', staged(AWS), /an AWS access key id/],
+  // Claude's usual commit message from a heredoc reads the message, not the tree: clean passes.
+  ["git commit -m \"$(cat <<'EOF'\nAdd app\nEOF\n)\"", clean, undefined],
+  ["git commit -m \"$(cat <<'EOF'\nAdd app\nEOF\n)\"", staged(AWS), /an AWS access key id/],
+  // Other repos: git -C, cd, and several of each; the session's own repo clean.
+  ['git -C /other commit -m x', { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['git -C ../other commit -m x', { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['cd /other && git commit -m x', { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['cd /a && git commit -m a && cd /b && git commit -m b', { '/a': clean['/repo'], '/b': staged(GITHUB)['/repo'] }, /a GitHub token/],
+  ['cd /a && git commit -m a && cd ../b && git commit -m b', { '/a': clean['/repo'], '/b': staged(GITHUB)['/repo'] }, /a GitHub token/],
+  ['cd /a && git commit -m a && cd /b && git commit -m b', { '/a': clean['/repo'], '/b': clean['/repo'] }, undefined],
+  ['pushd /other; git commit -m x; popd', { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['cd ~/proj && git commit -m x', { ...clean, '/home/me/proj': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['cd /no/such/dir && git commit -m x', clean, undefined],
+  ['cd "$(mktemp -d)" && git commit -m x', clean, /cd whose folder the shell fills in/],
+  // Windows paths and PowerShell's cd.
+  ['Set-Location C:\\work\\app; git commit -m x', { ...clean, 'C:/work/app': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['Set-Location -Path C:\\work\\app; git commit -m x', { ...clean, 'C:/work/app': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['git -C C:\\work\\app commit -m x', { ...clean, 'C:/work/app': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['& git.exe -C "C:\\work\\app" commit -m x', { ...clean, 'C:/work/app': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['Set-Location C:\\work\\app; git status', { ...clean, 'C:/work/app': staged(AWS)['/repo'] }, undefined],
+  // -a and paths add the tracked changes; without them an unstaged secret is not committed.
+  ['git commit -am x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /a\.ts: an AWS access key id/],
+  ['git commit -a -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit --all -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit -qam x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit -m x a.ts', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit -m x -- a.ts', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit -i a.ts -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, undefined],
+  ['git commit -m all', { '/repo': { unstaged: diff('a.ts', AWS) } }, undefined],
+  ['git commit -F msg.txt', { '/repo': { unstaged: diff('a.ts', AWS) } }, undefined],
+  // git add in the same command stages before the commit: its files are read now.
+  ['git add . && git commit -m x', { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /new\.ts: an AWS access key id/],
+  ['git add -A; git commit -m x', { '/repo': { unstaged: diff('a.ts', GITHUB) } }, /a GitHub token/],
+  ['git add new.ts && git commit -m x', { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ['git add other.ts && git commit -m x', { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ['git commit -m x', { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ['git add -u && git commit -m x', { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ['git add . && git commit -m x', { '/repo': { ignored: { '.env': `KEY=${AWS}` } } }, undefined],
+  ['git add -f .env && git commit -m x', { '/repo': { ignored: { '.env': `KEY=${AWS}` } } }, /\.env: an AWS access key id/],
+  ['git add . && git commit -m x', { '/repo': { untracked: { 'logo.png': `\0PNG${AWS}` } } }, undefined],
+  // Aliases: the repo's, the call's own -c, a shell alias, and one set where it cannot be read.
+  ['git ci -m x', { '/repo': { ...staged(AWS)['/repo'], aliases: { ci: 'commit' } } }, /an AWS access key id/],
+  ['git ci -m x', { '/repo': { unstaged: diff('a.ts', AWS), aliases: { ci: 'commit -a' } } }, /an AWS access key id/],
+  ['git ci -m x', { '/repo': { unstaged: diff('a.ts', AWS), aliases: { ci: 'commit' } } }, undefined],
+  ['git save', { '/repo': { ...staged(AWS)['/repo'], aliases: { save: 'ci -m wip', ci: 'commit' } } }, /an AWS access key id/],
+  ['git yolo', { '/repo': { unstaged: diff('a.ts', AWS), aliases: { yolo: '!git add -A && git commit -am wip' } } }, /an AWS access key id/],
+  ['git st', { '/repo': { ...staged(AWS)['/repo'], aliases: { st: 'status' } } }, undefined],
+  ['git -c alias.c=commit c -m x', staged(AWS), /an AWS access key id/],
+  ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.c GIT_CONFIG_VALUE_0=commit git c -m x', staged(AWS), /an AWS access key id/],
+  ['git lfs status', staged(AWS), undefined],
+  // A merge: its commit is read against HEAD, the other side's lines included, even when a remote already holds that side
+  // (Codex review: a pushed feature branch is not a reviewed one).
+  ['git commit --no-edit', { '/repo': { staged: diff('a.ts', AWS), merge: { head: 'a'.repeat(40), isPushed: false } } }, /an AWS access key id/],
+  ['git merge --continue', { '/repo': { staged: diff('a.ts', AWS), merge: { head: 'a'.repeat(40), isPushed: false } } }, /an AWS access key id/],
+  ['git commit --no-edit', { '/repo': { staged: diff('a.ts', AWS), stagedAgainstMerge: diff('b.ts', 'ok'), merge: { head: 'a'.repeat(40), isPushed: true } } }, /a\.ts: an AWS access key id/],
+  ['git merge --no-commit origin/feature && git commit --no-edit', { '/repo': { staged: diff('a.ts', AWS), merge: { head: 'a'.repeat(40), isPushed: true } } }, /an AWS access key id/],
+  ['git commit --no-edit', { '/repo': { staged: diff('a.ts', 'merged'), merge: { head: 'a'.repeat(40), isPushed: true } } }, undefined],
+  // Codex review: -C with its folder glued on, and a token with padding glued to it.
+  ['git -C/other commit -m x', { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ['git commit -m x', staged(`ghp_${mix(20)}${'A'.repeat(16)}`), /a GitHub token/],
+  ['git commit -m x', staged(`${GITHUB}${'A'.repeat(16)}`), /a GitHub token/],
+  ['git cherry-pick --continue', staged(AWS), /an AWS access key id/],
+  ['git rebase --continue', staged(AWS), /an AWS access key id/],
+  ['git rebase main', staged(AWS), undefined],
+  // Obviously fake values, AWS's samples, an example env file and lockfile hashes pass; a real token in a lockfile does not.
+  ['git commit -m x', staged(`AKIA${'X'.repeat(16)}`), undefined],
+  ['git commit -m x', staged(`ghp_${'x'.repeat(36)}`), undefined],
+  ['git commit -m x', staged(`sk-ant-api03-${'0'.repeat(40)}`), undefined],
+  ['git commit -m x', staged(['AKIAIOSFODNN7', 'EXAMPLE'].join('')), undefined],
+  ['git commit -m x', staged(`ghp_${mix(30)}EXAMPLE`), undefined],
+  ['git commit -m x', { '/repo': { staged: diff('.env.example', 'OPENAI_API_KEY=sk-your-key-here', 'GITHUB_TOKEN=ghp_your_token_here', `AWS_ACCESS_KEY_ID=${['AKIAIOSFODNN7', 'EXAMPLE'].join('')}`) } }, undefined],
+  ['git commit -m x', { '/repo': { staged: diff('.env.example', `GITHUB_TOKEN=${GITHUB}`) } }, /\.env\.example: a GitHub token/],
+  ['git commit -m x', { '/repo': { staged: diff('package-lock.json', `"integrity": "sha512-${mix(86, 'Ab3+Cd9/Ef7Gh1Jk5Lm')}=="`, `"resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"`) } }, undefined],
+  ['git commit -m x', { '/repo': { staged: diff('Cargo.lock', `checksum = "${mix(64, '0123456789abcdef')}"`) } }, undefined],
+  ['git commit -m x', { '/repo': { staged: diff('yarn.lock', `resolved "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz#${mix(40, '0123456789abcdef')}"`) } }, undefined],
+  ['git commit -m x', { '/repo': { staged: diff('package-lock.json', `"resolved": "https://registry.npmjs.org/:_authToken=${NPM}"`) } }, /package-lock\.json: an npm token/],
+  // Found in self-review: variables that move git to another repo or index, folders and commands the shell fills in, a shell
+  // alias with no commit word, a git add's paths after a cd, and a long option by its prefix.
+  ['GIT_DIR=/other/.git GIT_WORK_TREE=/other git commit -m x', clean, /GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE/],
+  ['GIT_INDEX_FILE=/tmp/idx git commit -m x', clean, /GIT_INDEX_FILE/],
+  ["$env:GIT_DIR = 'C:\\other\\.git'; git commit -m x", clean, /GIT_DIR/],
+  ['export GIT_WORK_TREE=/other; git commit -m x', clean, /GIT_DIR/],
+  ['git commit -m "read GIT_DIR in setup"', clean, undefined],
+  ['GIT_DIR=/other/.git git log', clean, undefined],
+  ['git -C $D commit -m x', clean, /folder the shell fills in/],
+  ['git -C "$(git rev-parse --show-toplevel)" commit -m x', clean, /folder the shell fills in/],
+  ['git --git-dir=$G commit -m x', clean, /folder the shell fills in/],
+  ['git -C $D status', clean, undefined],
+  ['git -C "$(git rev-parse --show-toplevel)" log -1', clean, undefined],
+  ['cd $D && git commit -m x', clean, /cd whose folder the shell fills in/],
+  ['Set-Location $d; git commit -m x', clean, /cd whose folder the shell fills in/],
+  ['cd /re* && git commit -m x', clean, /cd whose folder the shell fills in/],
+  ['cd $D && git status', clean, undefined],
+  ['C=commit; git $C -m x', staged(AWS), /an AWS access key id/],
+  ['C=commit; git $C -m x', clean, undefined],
+  ['git yo', { '/repo': { unstaged: diff('a.ts', AWS), aliases: { yo: '!f() { git ci -am wip; }; f' } } }, /an AWS access key id/],
+  ['cd pkg && git add app.ts && git commit -m x', { '/repo': { untracked: { 'pkg/app.ts': `k = '${AWS}'` } } }, /pkg\/app\.ts: an AWS access key id/],
+  ['git commit --pathspec-from-file=list.txt -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  ['git commit --pathspec-f list.txt -m x', { '/repo': { unstaged: diff('a.ts', AWS) } }, /an AWS access key id/],
+  // PR review: a -diff or binary attribute, diff.relative in a subfolder, an alias only a cd reaches, an add in its own -C
+  // folder, and untracked files that are huge or not plain files.
+  ['git commit -m x', { '/repo': { ...staged(AWS)['/repo'], hides: 'binary' } }, /src\/app\.ts: an AWS access key id/],
+  ['git -C sub commit -m x', { '/repo': { ...staged(AWS)['/repo'], hides: 'relative' } }, /src\/app\.ts: an AWS access key id/],
+  ['cd /other && git ci -am x', { '/repo': {}, '/other': { unstaged: diff('a.ts', AWS), aliases: { ci: 'commit' } } }, /a\.ts: an AWS access key id/],
+  ['cd /other && git st', { '/repo': {}, '/other': { unstaged: diff('a.ts', AWS), aliases: { st: 'status' } } }, undefined],
+  ['git -C sub add key.txt && git commit -m x', { '/repo': { untracked: { 'sub/key.txt': `k = '${AWS}'` } } }, /sub\/key\.txt: an AWS access key id/],
+  ['git add big.log && git commit -m x', { '/repo': { untracked: { 'big.log': 'x' }, stats: { 'big.log': { size: 5_000_000 } } } }, /over 4 MB/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { pipe: '', 'a.ts': 'const x = 1' }, stats: { pipe: { kind: 'other' } } } }, undefined],
+  // A symlink is staged as its target path, which is read; what it leads to is not.
+  ['git add -A && git commit -m x', { '/repo': { untracked: { link: `../keys/${AWS}` }, stats: { link: { isLink: true } } } }, /link: an AWS access key id/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { link: '../shared/config.json' }, stats: { link: { isLink: true } } } }, undefined],
+  // A secret already committed is not on an added line.
+  ['git commit -m x', { '/repo': { staged: `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const k = '${AWS}'\n+const k = process.env.K\n` } }, undefined],
+]
+
+const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)
+
+for (const tool of ['Bash', 'PowerShell'] as const) {
+  for (const [command, repos, denial] of CASES) {
+    test(`${tool} ${denial === undefined ? 'runs' : 'is denied'}: ${short(command)} [${Object.keys(repos).join(' ')}]`, async ($, on) => {
+      const { deny, hasRun } = await run($, on, tool, command, { repos, calls: [] })
+
+      if (denial === undefined) {
+        expect(deny).toBeUndefined()
+        expect(hasRun).toBe(true)
+      } else {
+        expect(deny ?? '').toMatch(denial)
+        expect(hasRun).toBe(false)
+      }
+    })
+  }
+}
+
+for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']) {
+  test(`${tool} is checked too`, async ($, on) => {
+    expect((await run($, on, tool, 'git commit -m x', { repos: staged(AWS), calls: [] })).deny).toMatch(/an AWS access key id/)
+  })
+}
+
+test('names the file and the format, never the value', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: staged(GITHUB, 'deploy/ci.yml'), calls: [] })
+  expect(deny).toMatch(/deploy\/ci\.yml: a GitHub token/)
+  expect(deny).toMatch(/unstage/)
+  expect(deny?.includes(GITHUB)).toBe(false)
+  expect(deny?.includes(mix(36))).toBe(false)
+})
+
+test('does not show a file name that looks like a secret', async ($, on) => {
+  const named = await run($, on, 'Bash', 'git commit -m x', { repos: staged(AWS, `keys/${GITHUB}.txt`), calls: [] })
+  expect(named.deny).toMatch(/a file whose name looks like a secret: an AWS access key id/)
+  expect(named.deny?.includes(GITHUB)).toBe(false)
+})
+
+test('does not show git error text', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: clean, calls: [], fail: 'odd' })
+  expect(deny?.includes('index file corrupt')).toBe(false)
+})
+
+test('reads only the paths a commit names', async ($, on) => {
+  const git: Git = { repos: { '/repo': { unstaged: diff('a.ts', AWS) } }, calls: [] }
+  await run($, on, 'Bash', 'git commit -m x a.ts b.ts', git)
+  expect(git.calls.some(call => call[1] === 'diff' && !call.includes('--cached') && call.slice(-3).join(' ') === '-- a.ts b.ts')).toBe(true)
+})
+
+test('runs git with fsmonitor and diff drivers off', async ($, on) => {
+  const argvs: string[][] = []
+  mock.env(on, {})
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('process.run', (_, e) => {
+    argvs.push([...e.argv])
+
+    return { value: fakeGit({ repos: clean, calls: [] }, e.argv) }
+  })
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m x' })
+  const diffs = argvs.filter(argv => argv.includes('diff'))
+  expect(diffs.length).toBeGreaterThan(0)
+  expect(diffs.every(argv => argv.includes('core.fsmonitor=false') && argv.includes('--no-ext-diff') && argv.includes('--no-textconv'))).toBe(true)
+})
+
+// Fail closed: a check that cannot finish denies.
+const FAILS: readonly (readonly [string, Git['fail'], RegExp])[] = [
+  ['git that cannot start', 'spawn', /could not check the commit/],
+  ['a diff over 4 MB', 'truncated', /over 4 MB/],
+  ['a git error other than no repo', 'odd', /rev-parse failed/],
+]
+
+for (const [name, fail, denial] of FAILS) {
+  test(`denies a commit when it meets ${name}`, async ($, on) => {
+    const { deny, hasRun } = await run($, on, 'Bash', 'git commit -m x', { repos: clean, calls: [], fail })
+    expect(deny ?? '').toMatch(denial)
+    expect(hasRun).toBe(false)
+  })
+
+  test(`leaves a command alone that commits nothing, with ${name}`, async ($, on) => {
+    expect((await run($, on, 'Bash', 'git status && ls', { repos: clean, calls: [], fail })).deny).toBeUndefined()
+  })
+}
+
+test('denies a commit with too many folders to check', async ($, on) => {
+  const command = `${Array.from({ length: 20 }, (_, i) => `cd /d${i}`).join(' && ')} && git commit -m x`
+  expect((await run($, on, 'Bash', command, { repos: clean, calls: [] })).deny).toMatch(/too many folders/)
+})
+
+test('denies when the untracked files git add would stage are too many to read', async ($, on) => {
+  const untracked = Object.fromEntries(Array.from({ length: 1_001 }, (_, i) => [`f${i}.txt`, 'x']))
+  expect((await run($, on, 'Bash', 'git add . && git commit -m x', { repos: { '/repo': { untracked } }, calls: [] })).deny).toMatch(/1001 new files/)
+})
+
+test('denies a command the shared parser cannot read', async ($, on) => {
+  expect((await run($, on, 'Bash', `git commit -m x ${'a '.repeat(40_000)}`, { repos: clean, calls: [] })).deny).toMatch(/commit-secret-guard/)
+})
+
+test('secretsIn names formats, and passes fakes', () => {
+  expect(secretsIn(`a ${AWS} b ${GITHUB}`)).toEqual(['an AWS access key id', 'a GitHub token'])
+  expect(secretsIn(`AKIA${'X'.repeat(16)} ghp_${'a1'.repeat(18)}`)).toEqual([])
+  expect(secretsIn(PEM)).toEqual(['a private key'])
+})

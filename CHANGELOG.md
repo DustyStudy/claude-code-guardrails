@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- commit-secret-guard 0.1.0 (new mod): denies a git commit whose added lines
+  hold an AWS access key, a private key or an API token (tf-lint's formats, in
+  a shared `hooks/secrets.ts` whose copies `npm test` checks), in every repo a
+  `cd` or `git -C` in the command names, with `-a`, paths, a `git add` in the
+  same command, aliases and a merge in progress. Names the file and the
+  format, never the value, and fails closed when it cannot check.
 - prompt-secret-guard 0.1.0 (new mod): drops a submitted prompt that holds an
   AWS secret access key, a private key or a GitHub, GitLab, npm, Slack,
   Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token
