@@ -534,7 +534,11 @@ when it would be worth lifting.
   `filter-branch`, `worktree remove`/`move`, `submodule` changes) is denied. An agent, skill or command is written with
   `Write` or `Edit`, whose content is checked for `bypassPermissions`, `disableAllHooks` and its own `hooks:`; a shell
   command that writes into `.claude/agents`, `skills` or `commands` is denied, and `allowed-tools` in its front matter
-  is not checked (mods still run on a pre-approved tool). A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  is not checked (mods still run on a pre-approved tool). `claude --plugin-dir` runs (it adds a mod, as in this repo's own
+  development). The terminal tool is read in the folder its `cwd` names; from a reused tab with no `cwd`, a command that
+  would change a guarded folder if run there (a test run, any git that writes) is denied until `cwd` is given. A
+  `.claude/launch.json` written in the session and started by the browser pane's `preview_start` runs its command outside
+  every shell guard. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).
@@ -809,7 +813,13 @@ when it would be worth lifting.
   HEAD of a read, so a read sent as a POST (a JSON API's `Scan`) is denied
   too. Turning off
   deletion protection (`--no-deletion-protection`) runs: the delete it
-  allows is denied. On a server
+  allows is denied. Any CodeBuild `--buildspec-override` is denied, inline
+  too (the guard does not parse its YAML). Code a job fetches itself (a Glue
+  script, a Lambda zip, an App Runner image, a Step Functions definition from
+  a file) is not read. User-data given base64 (launch templates, the
+  cmdlets) is not decoded: it is denied when stored or when the instance gets
+  a role. A commit message that quotes these calls can be denied; pass it
+  with `-F` from a file. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
   asks); `pulumi up --yes` and other IaC tools are not read. `terraform
@@ -994,8 +1004,10 @@ the real limits on what a command can do.
   x`) is not read. A registry already set in `.npmrc`, `pip.conf`,
   `uv.toml` or a cargo config file is not read (writing one, or `npm`/`pip
   config set`, is denied); only the command line and environment
-  assignments in the command are. `deno eval` with an `https:` import and
-  `deno --import-map` with a URL are not read. A download reaches a shell only
+  assignments in the command are. `deno --import-map` with a URL is not
+  read. Interpreter code is read by its words, so code that names both a
+  fetch call and `eval`, `exec` or `Function` is denied even when the two are
+  unrelated. A download reaches a shell only
   through a pipe or a substitution that is read, or as a file it saved run in
   the same command under the same name: a download kept in a variable, saved
   under one name and run under another (an archive unpacked first), or run in

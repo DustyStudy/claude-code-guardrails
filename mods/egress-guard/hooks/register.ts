@@ -2,7 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations, Unreadable } from './shell'
+import { commandOf, inUnknownFolder, DYNAMIC, invocations, Unreadable } from './shell'
 
 // The session's record, held by the host: only this mod can write it, and nothing of it is on disk for the model to edit.
 const HELD = { plugin: 'egress-guard', key: 'session' } as const
@@ -17,11 +17,14 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 const LOCAL_MCP = /^mcp__ccd_/
 // clear_session would start this session over clean (a SessionStart of source clear).
 const LOCAL_SINK = /^mcp__ccd_session(_mgmt)?__(start_session|hand_off_to_session|move_to_cloud|send_message|clear_session)$/
-const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript)$/
+const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript|get_session|list_sessions)$/
 // An MCP tool whose name starts with a read verb (get_x, list_x, query-docs) only reads; any other may write or send.
 // shortcut: an MCP tool that writes under a read name (get_or_create, fetch with a URL) passes; deny it by name in managed settings if one bites.
 const READ_VERB = /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|whoami|balance)$/i
-const isReadName = (tool: string) => READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
+// These named tools of known servers only read (a screenshot, the browser's tab list); the same words elsewhere are not read.
+const isReadName = (tool: string) =>
+  /^mcp__(computer-use__(screenshot|zoom|cursor_position)|Claude_Browser__tabs_context|claude-in-chrome__tabs_context_mcp|claude-artifacts__guide)$/.test(tool) ||
+  READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
 
 // The tools whose result is text from outside: the web, and every MCP server's answer.
 // shortcut: WebFetch and an MCP fetch are sources, never sinks, so a GET that carries data in its URL passes; use the sandbox network allowlist.
@@ -51,7 +54,7 @@ const toShare = (text: string) => [text, plainOf(text)].some(view => SHARE.test(
 // HTTP clients: a call that sends data (or has a word the shell fills in) is a sink; any call is a source (it downloads).
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
 // Raw sockets and mail: any call sends.
-const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared')
+const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi')
 // Remote shells and copies (ssh, sftp, scp, rsync): they send to the host they name (rsync only when it names one).
 // ssh's flags that take a value, so the host is the first word after them.
 const SSH_VALUE = /^-[BbcDEeFIiJLlmOoPpQRSWw]$/
@@ -86,7 +89,7 @@ const CLOUD: [RegExp, RegExp][] = [
 const INTERPRETER = bin('python[\\d.]*|pythonw|py|node|ts-node|tsx|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua|rscript')
 const NET_API =
   /(requests\.|urlopen|urllib|http\.client|httpx|aiohttp|socket|fetch\s*\(|['"]https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
-const DOTNET_API = /\b(WebClient|Upload(String|File|Data)|HttpClient|Net\.Sockets|TcpClient|UdpClient|SmtpClient|WebRequest\]::Create|Net\.Dns\b|Dns\]::|Process\]::Start)/i
+const DOTNET_API = /\b(WebClient|Upload(String|File|Data)|HttpClient|Net\.Sockets|TcpClient|UdpClient|SmtpClient|WebRequest\]::Create|Net\.Dns\b|Dns\]::|Process\]::Start|ComObject|XMLHTTP|WinHttp|InternetExplorer\.Application|WebSockets|ClientWebSocket|NetworkInformation\.Ping|Ping\]::new)/i
 // Inline code read for its own words: a URL, code it builds and runs (eval of base64), or a language's own URL reader.
 const NET_CODE =
   /(:\/\/|\beval\b|__import__|importlib\.import_module|\bFunction\s*\(|\bimport\s*\(|\brequire\s*\([^)]*\+|\bfrom\s+(http|urllib|socket|ftplib|smtplib)\b|\bimport\s+(http|urllib|socket)\b|do shell script|file_get_contents|\bfopen\s*\(|open-uri|download\.file)/i
@@ -211,7 +214,7 @@ const httpSink = (program: string, args: string[]): Sink | undefined => {
 // git config keys that send elsewhere or run a program: a remote's URL, a URL rewrite, an alias (! runs a shell), ssh, hooks,
 // a credential helper, receive-pack.
 // push.* and submodule.* make a push recurse into a submodule's own remote.
-const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor)|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
+const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor|editor|pager)|sequence\.editor|filter\.|diff\.|merge\.|gpg\.|pager\.|interactive\.difffilter|trailer\.|difftool\.|mergetool\.|core\.alternaterefs|sendemail\.|browser\.|web\.browser|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
 
 const gitSinks = (args: string[]): Sink[] => {
   let at = 0
@@ -240,12 +243,12 @@ const gitSinks = (args: string[]): Sink[] => {
     return [{ what: `git remote ${rest[0]}` }]
   }
 
-  if (sub === 'config' && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
+  if (sub === 'config' && !rest.some(arg => /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|get|list)$/.test(arg)) && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
     return [{ what: 'git config of a remote, URL rewrite, alias, hook or helper' }]
   }
 
-  if (sub === 'send-email') {
-    return [{ what: 'git send-email' }]
+  if (sub === 'send-email' || sub === 'send-pack' || sub === 'http-push' || (sub === 'lfs' && /^(push|pre-push)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'svn' && /^(dcommit|commit-diff|set-tree|branch|tag)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'p4' && /^submit$/.test(nonFlags(rest)[0] ?? ''))) {
+    return [{ what: `git ${sub}` }]
   }
 
   // A URL or remote the shell fills in carries data in its name: git clone "https://x/$(cat f)", git ls-remote $u.
@@ -302,7 +305,7 @@ const gitSinks = (args: string[]): Sink[] => {
 
 // gh's flags that take a value, and its subcommands that read text other people wrote (issues, PRs, gists, search, the API).
 const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo|-b|--body|--title|--subject|-n|--notes)$/
-const GH_READS = /^(view|list|diff|status|checks|clone|browse)$/
+const GH_READS = /^(view|list|diff|status|checks|clone|browse|download|checkout)$/
 // A flag and its value, glued (-XPOST, -Racme/app, --repo=acme/app) or as the next word.
 const flagValue = (args: string[], short: string, long: RegExp) => {
   for (let i = 0; i < args.length; i += 1) {
@@ -503,6 +506,16 @@ export const scan = (command: string, tool: string): Scan => {
     }
   }
 
+  // certutil fetches with -urlcache, -verifyctl or a URL; a hash or a decode is local. BITS always moves a file.
+  const fetches = [
+    ...invocations(command, bin('certutil'), true).filter(args => args.some(arg => /^[-/](urlcache|verifyctl|syncwithwu|ping)/i.test(arg) || arg.includes('://'))),
+    ...invocations(command, bin('bitsadmin|start-bitstransfer'), true),
+  ]
+
+  if (fetches.length > 0) {
+    result.sources.push('a download by certutil or BITS')
+  }
+
   // Another session's transcript holds what that session read; its memory folder is the person's own notes.
   if (/\.claude[\\/]+projects\b(?![\\/]+[^\s\\/'"]+[\\/]+memory\b)/i.test(command)) {
     result.sources.push("another session's transcript")
@@ -511,7 +524,7 @@ export const scan = (command: string, tool: string): Scan => {
   for (const [program, verb] of CLOUD) {
     for (const args of invocations(command, program, true)) {
       // gpg's --send-keys is a flag, so the words are read whole.
-      verb.test(args.join(' ')) && result.sinks.push({ what: 'a cloud copy or upload' })
+      verb.test(args.join(' ')) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
     }
   }
 
@@ -738,7 +751,9 @@ export const register: Register = on => {
     }
 
     if (SHELL_TOOLS.includes(tool)) {
-      const command = String(input.command ?? '')
+      // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
+      const command = commandOf({ ...input, command: input.command ?? '' })
+      const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
       let found: Scan
 
       try {
@@ -757,7 +772,7 @@ export const register: Register = on => {
 
       if (reason) {
         for (const sink of found.sinks) {
-          const what = await blocked($, sink, allow, command)
+          const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, command)
 
           if (what !== undefined) {
             const text = denial(reason, what)
