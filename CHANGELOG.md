@@ -28,6 +28,31 @@
   `--dangerously-allow-all-builds` (flag, config, environment or
   `pnpm-workspace.yaml`), `bun pm trust --all`, and `MultiEdit` of a
   watched config file.
+- aws-guard 0.12.0: denies Cloud Control writes (`cloudcontrol
+  create/update/delete-resource`, which reach every guarded resource type),
+  turning off Inspector, Macie, Access Analyzer and Detective or archiving
+  their findings, `configservice put-configuration-recorder`, a database
+  backup retention of 0 and DynamoDB point-in-time recovery turned off, SSM
+  runbooks named for deleting or terminating (run as Automation, by an
+  association or by a maintenance window), and SSM documents whose content
+  holds a denied call or comes from a file; reads `aws2`, an SDK script
+  written and run in the same command, and
+  MCP tools: a `cli_command` or `command` line any server is handed, and an
+  AWS server's tool named for a denied operation (`delete_user`,
+  `delete_resource`) or given a service and operation.
+- terraform-guard 0.10.0: denies `cdktf deploy`/`destroy`/`watch` with
+  `--auto-approve`, `terraform-bin`/`tofu-bin` (the real binaries under
+  setup-terraform's wrapper), state changes no plan shows (`state rm`
+  without `-dry-run`, `state push`, `state mv -state-out`, `workspace delete
+  -force`, `force-unlock`, also through terragrunt `run`), and MCP tools handed a terraform command line or set to
+  auto-apply on an HCP Terraform server.
+- tf-lint 0.14.0: open SSH/RDP is found through a world CIDR named by a local
+  or a variable's default in the same file, IPv6's `/0` in any spelling, a
+  `\u` escape, a dynamic block's `for_each` ports and a protocol in capitals;
+  a partition hardcoded through `${"aws"}` or an escape; rotation that is not
+  plainly `true`; a negated public access block; an S3 grant to AllUsers or
+  AuthenticatedUsers; and a file written as `main.tf.`, `main.tf ` or
+  `main.tf::$DATA`.
 - egress-guard 0.2.0: after taint also denies a copy or write to a network
   share (`cp x //host/share`, `Copy-Item x \\host\share`, `Write` to a UNC
   path), `gh api` writes that open the session's own repository to someone

@@ -3,8 +3,8 @@ import type { Register } from 'claude-code'
 import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
-// awsv2 is the awscliv2 package's entry point.
-const BINARY = /^(.*[\\/])?aws(v2)?(\.exe|\.cmd)?$/i
+// awsv2 is the awscliv2 package's entry point, aws2 the v2 preview's.
+const BINARY = /^(.*[\\/])?aws(v?2)?(\.exe|\.cmd)?$/i
 // The AWS CLI's container image, which takes the call as the binary does: docker run amazon/aws-cli iam delete-role.
 const IMAGE = /(^|\/)aws-cli(:[\w.-]+)?(@sha256:\w+)?$/i
 // Programs that run aws from their own arguments and are not among the shared parser's wrappers: python (-m awscli is pip's AWS CLI),
@@ -100,7 +100,8 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
     '(create|update)-(filter|ip-set)',
     'archive-findings',
   ],
-  configservice: ['stop-configuration-recorder', r`delete-[\w-]+`, 'disassociate-resource-types'],
+  // A recorder put again can record nothing (allSupported=false, an exclusion list).
+  configservice: ['stop-configuration-recorder', r`delete-[\w-]+`, 'disassociate-resource-types', 'put-configuration-recorder'],
   securityhub: [
     r`(disable|delete|disassociate)-[\w-]+`,
     'batch-disable-standards',
@@ -111,6 +112,21 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
     'update-configuration-policy',
     'start-configuration-policy-(dis)?association',
   ],
+  // The other detection services: turned off, their findings archived as they arrive (a filter or archive rule), or an account
+  // let go from the administrator that watches it.
+  inspector2: ['disable', 'disable-delegated-admin-account', 'disassociate-member', '(create|update)-filter'],
+  macie2: [
+    'disable-(macie|organization-admin-account)',
+    'disassociate-(member|from-administrator-account|from-master-account)',
+    'delete-member',
+    'update-macie-session',
+    '(create|update)-findings-filter',
+  ],
+  accessanalyzer: ['delete-analyzer', '(create|update|apply)-archive-rule', 'update-findings'],
+  detective: ['delete-(graph|members)', 'disable-organization-admin-account', 'disassociate-membership'],
+  // Cloud Control creates, changes and deletes any resource type, the guarded ones too (AWS::IAM::Role, AWS::KMS::Key,
+  // AWS::S3::BucketPolicy), by a type name that may sit in a variable or a file: every write is denied.
+  cloudcontrol: ['(create|update|delete)-resource'],
   // A subscription or metric filter is what feeds a log group to a SIEM or an alarm; an account policy is an account-wide
   // subscription filter, and a destination is where one sends.
   logs: ['delete-log-(group|stream)', 'put-retention-policy', 'delete-(subscription|metric)-filter', 'delete-(account-policy|destination)'],
@@ -208,6 +224,13 @@ const SHARE_OPTION = /^--(values-to-add|group-names|launch-permission|create-vol
 // Suppressing a finding hides it; marking one NOTIFIED or RESOLVED still runs. The V2 (OCSF) API sets a StatusId: 3 is Suppressed
 // and 5 Archived ("StatusId":3 in JSON, StatusId=3 in shorthand, -StatusId 3 for a cmdlet).
 const SUPPRESSED = /SUPPRESSED|^--cli-input|StatusId["']?\s*[=:\s]\s*["']?[35](?!\d)/i
+// An option written as any prefix of its name (--b, --back, --backup-retention-period=0), as the CLI takes it, from its third character.
+const prefixOf = (name: string) =>
+  new RegExp(`^${name.slice(0, 3)}${[...name.slice(3)].reduceRight((rest, one) => `(?:${one === '-' ? '\\-' : one}${rest})?`, '')}(?==|$)`)
+const BACKUP_DAYS = prefixOf('--backup-retention-period')
+const DOCUMENT = prefixOf('--document-name')
+// An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
+const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
 // An option's value, written after it or joined with =.
 const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
   args.some((arg, i) => {
@@ -249,6 +272,55 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ...['create-automation-rule', 'batch-update-automation-rules', 'create-automation-rule-v2', 'update-automation-rule-v2'].map(
     operation =>
       [`securityhub ${operation}`, (args: readonly string[], valued: ReadonlySet<string>) => has(SUPPRESSED)(args) || unreadValue(/^--(ac|up)/, true)(args, valued)] as const,
+  ),
+  // A backup retention of 0 deletes a database's automated backups at once; turning point-in-time recovery off deletes a table's.
+  ...['rds', 'docdb', 'neptune']
+    .flatMap(service => [`${service} modify-db-instance`, `${service} modify-db-cluster`])
+    .map(
+      call =>
+        [
+          call,
+          (args: readonly string[], valued: ReadonlySet<string>) =>
+            valueOf(BACKUP_DAYS, /^["']?[-+]?0+["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
+        ] as const,
+    ),
+  [
+    'dynamodb update-continuous-backups',
+    (args, valued) => has(/PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?false|^--cli-input|^fileb?:\/\//i)(args) || unreadValue(/^--p/, true)(args, valued),
+  ],
+  // An Automation runbook that deletes, terminates or turns something off (AWS-TerminateEC2Instance, AWS-DeleteCloudFormationStack),
+  // or one named by the shell or a file. Only the runbook's name is read (--document-name, a change request's DocumentName), not
+  // its parameters (Comment="Remove old tags").
+  ...['start-automation-execution', 'start-change-request-execution'].map(
+    operation =>
+      [
+        `ssm ${operation}`,
+        (args: readonly string[], valued: ReadonlySet<string>) =>
+          valueOf(DOCUMENT, RUNBOOK)(args) ||
+          has(new RegExp(String.raw`DocumentName["']?\s*[=:]\s*["']?[^"',}\]]*(${RUNBOOK.source})`, 'i'))(args) ||
+          has(/^--cli-input/)(args) ||
+          unreadValue(/^--(doc|runb)/, true)(args, valued),
+      ] as const,
+  ),
+  // A runbook run by a State Manager association or a maintenance-window task, by its name.
+  ...['create-association', 'update-association'].map(
+    operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--name'), RUNBOOK)(args)] as const,
+  ),
+  ...['register-task-with-maintenance-window', 'update-maintenance-window-task'].map(
+    operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--task-arn'), RUNBOOK)(args)] as const,
+  ),
+  // A document an Automation or Run Command later runs: its content is read for a denied call (an aws:executeAwsApi step's Api, a
+  // script's SDK call, a command line), and content from a file or the shell is not read, so it is denied.
+  ...['create-document', 'update-document'].map(
+    operation =>
+      [
+        `ssm ${operation}`,
+        (args: readonly string[], valued: ReadonlySet<string>) =>
+          deniedIdentifier(args.join(' ')) !== undefined ||
+          has(/DesiredState["']?\s*[=:]\s*["']?terminated/i)(args) ||
+          has(/^--cli-input/)(args) ||
+          unreadValue(/^--con/, true)(args, valued),
+      ] as const,
   ),
 ])
 const GUARDED = new Set([...DENIED.keys(), ...[...DENIED_WITH.keys()].map(call => call.split(' ')[0] ?? '')])
@@ -295,6 +367,11 @@ const CMDLET_NAME = [
   r`Remove-LSRelationalDatabase(Snapshot)?|Remove-EC(ReplicationGroup|GlobalReplicationGroup|CacheCluster|ServerlessCache|Snapshot|ServerlessCacheSnapshot)`,
   r`Remove-(OS|ES)Domain|Remove-OSSCollection`,
   r`(Remove|Move)-R53DDomain\w*|Disable-R53DDomainTransferLock`,
+  // Cloud Control, Config's recorder, and the other detection services. shortcut: the noun prefixes are the modules' as known
+  // (CCA, INS2, MAC2, IAMAA, DTCT); correct one if a module uses another. Remove-IAMAAAnalyzer is a Remove-IAM cmdlet already.
+  r`(New|Update|Remove)-CCAResource|Write-CFGConfigurationRecorder`,
+  r`(Disable|Unregister|Remove)-INS2\w+|(New|Update)-INS2Filter|(Disable|Unregister|Remove)-MAC2\w+|Update-MAC2MacieSession|(New|Update)-MAC2FindingsFilter`,
+  r`(New|Update|Start)-IAMAAArchiveRule|Update-IAMAAFinding|(Remove|Disable|Unregister)-DTCT\w+`,
 ].join('|')
 const named = (name: string) => new RegExp(r`^([\w.]+\\)?(${name})$`, 'i')
 const CMDLET = named(CMDLET_NAME)
@@ -324,6 +401,25 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
   ],
   ['Update-SHUBFinding', 'Update-SHUBFinding -RecordState ARCHIVED', has(/ARCHIVED/i)],
   ['Write-S3BucketOwnershipControl', 'an S3 bucket with ACLs turned back on', (_, command) => /ObjectWriter|BucketOwnerPreferred/i.test(command)],
+  // The CLI rows' backups deleted, destroying runbooks and documents.
+  [
+    'Edit-(RDS|DOC|NPT)DB(Instance|Cluster)',
+    'a database backup retention of 0',
+    // Any prefix of -BackupRetentionPeriod (-Backup, -B), its value 0 or filled in.
+    args => args.some((word, i) => /^-B(a(c(k(u(p(R\w*)?)?)?)?)?)?(:|$)/i.test(word) && /^["']?([-+]?0|\$|\()/.test(word.includes(':') ? word.slice(word.indexOf(':') + 1) : (args[i + 1] ?? ''))),
+  ],
+  // Any prefix of the parameter, given $false, 0, or a value the shell fills in.
+  [
+    'Update-DDBContinuousBackup',
+    'point-in-time recovery turned off',
+    (_, command) => /-PointInTimeRecovery\w*(?::|\s+)\s*(\$false\b|0\b|\$(?!true\b)\w|\()|PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?\$?false/i.test(command),
+  ],
+  ['Start-SSMAutomationExecution|Start-SSMChangeRequestExecution', 'a destroying SSM runbook', has(RUNBOOK)],
+  [
+    '(New|Update)-SSMDocument',
+    'an SSM document with a denied call',
+    (_, command) => deniedIdentifier(command) !== undefined || /-Con\w*[\s:]+[$(]|Get-Content|\bgc\s/i.test(command),
+  ],
 ]
 
 // The command with UNQUOTED put in, quotes read as bash does.
@@ -557,7 +653,7 @@ const containerCalls = (text: string): string[][] =>
 // A copy or link of aws made in the same command (ln -s "$(command -v aws)" x; ./x iam delete-role): each other word the copy is
 // given may be its new name, and a program of that name is read as aws. shortcut: one made by an earlier command is not seen.
 const COPIER = /^(.*[\\/])?(ln|link|cp|mv|install|rsync|copy|Copy-Item|cpi|Move-Item|mi|New-Item|ni|mklink)(\.exe)?$/i
-const LOOKUP = /(?<![\w-])(command\s+-[vV]|which|whence|where(\.exe)?|type|Get-Command|gcm)(\s+-\w+)*\s+["']?aws(v2)?(\.exe|\.cmd)?(?![\w.-])/i
+const LOOKUP = /(?<![\w-])(command\s+-[vV]|which|whence|where(\.exe)?|type|Get-Command|gcm)(\s+-\w+)*\s+["']?aws(v?2)?(\.exe|\.cmd)?(?![\w.-])/i
 const copiedAs = (text: string): RegExp | undefined => {
   const isLookup = LOOKUP.test(text)
   const names = invocations(text, COPIER)
@@ -822,10 +918,11 @@ const isDotnet = (command: string) =>
   /\bAmazon\.[A-Z]/.test(command) ||
   /\[\s*amazon\.\w|New-Object\s+(-TypeName\s+)?["']?amazon\.\w|using\s+namespace\s+amazon\.\w|Diagnostics\.Process|ProcessStartInfo/i.test(command)
 // Commands an instance's or a container's shell is handed are read like inline code: SSM Run Command, State Manager associations
-// and maintenance-window tasks, Session Manager's interactive command, ECS Exec and an ECS task's command override.
+// and maintenance-window tasks, Session Manager's interactive command, ECS Exec and an ECS task's command override, and an SSM
+// document's content or an Automation's parameters.
 // shortcut: --parameters file://x is not read.
 const RUN_COMMAND =
-  /\b(send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask)\b/i
+  /\b(send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
 // Programs that run code: the code they are handed (an inline-code flag's value, a script's arguments, and the stdin the shell
 // parser hands over as their last words) is read for aws calls. Also the Tcl and AppleScript runners, make and just (a recipe from
 // --eval or stdin), vim's -c and + commands (!cmd), and npm/pnpm/yarn (exec -c).
@@ -840,7 +937,7 @@ const PIPED_RUNNER = /\|\s*(i?python[\d.]*w?|pypy[\d.]*|pyw?|node(js)?|deno|bun|
 // The aws CLI started from code: subprocess.run(['aws','iam','delete-role']), execSync('aws ...'), Process.Start('aws', '...') or
 // StartInfo.Arguments, and awscli's own entry points: clidriver's main(args=[...]), or sys.argv set for runpy or main().
 // A bare main() (from awscli.clidriver import main) reads the program's own arguments after the code.
-const CLI_IN_CODE = /(?<![\w.-])aws(v2)?(\.exe|\.cmd)?(?![\w.-])|\bArguments\s*=|\bmain\s*\(|(?<![\w.-])awscli(?![\w.-])|\bargv(?![\w.-])/gi
+const CLI_IN_CODE = /(?<![\w.-])aws(v?2)?(\.exe|\.cmd)?(?![\w.-])|\bArguments\s*=|\bmain\s*\(|(?<![\w.-])awscli(?![\w.-])|\bargv(?![\w.-])/gi
 const DRIVER = /clidriver|run_module/i
 const CODE_WORD = /[^\s'"`,()[\]{};]+/g
 // What stands between the aws word and the call's first word: args=, the [1:]= of sys.argv[1:] = [...].
@@ -850,7 +947,7 @@ const CODE_GLUE = /^[^\w-]|^\d|^\w+=$/
 // /tr), environment variables git, less, man or an editor's caller run (GIT_SSH_COMMAND='aws ...' git fetch), PowerShell's other
 // ways to run a string or start a process, scheduled tasks, git config from the environment, and tar's own commands.
 const SCHEDULER = /^(.*[\\/])?(at|batch|schtasks|crontab)(\.exe)?$/i
-const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
+const ENV_RUNNER = /\b(GIT_(SSH_COMMAND|SSH|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND)|SSH_ASKPASS|AWS_PAGER|PAGER|MANPAGER|SYSTEMD_PAGER|EDITOR|VISUAL|LESSOPEN|LESSCLOSE|BROWSER)\b/
 const RUNNER_TEXT =
   /\[Process\]|Win32_Process|scriptblock\]::Create|NewScriptBlock|InvokeScript|ScheduledTask|GIT_CONFIG_(VALUE_\d+|PARAMETERS)|--config-env|--checkpoint-action|--to-command|--use-compress-program|--info-script|--new-volume-script/i
 // make or just reading its recipes from stdin (just --justfile - <<EOF), whose body the parser does not hand on.
@@ -905,8 +1002,13 @@ const codeOf = (command: string): string[] => {
   ]
 }
 
+// A file written in the same command (a heredoc, a redirect, tee, Set-Content) can be the script an interpreter then runs
+// (cat > d.py <<EOF ... EOF; python d.py), so with one every interpreter call counts as running the command's code.
+const WRITES_FILE = /<<|(?<![\d&>])>(?!&)|(?<![\w-])(tee|Set-Content|Add-Content|Out-File|New-Item)(?![\w-])|WriteAll(Text|Lines|Bytes)/i
+
 const runsInlineCode = (command: string): boolean | undefined => {
   let seen = 0
+  const writes = WRITES_FILE.test(command)
 
   // Read as written, and again with the quotes the shell drops gone: "-cimport ...", -"c"..., py""thon. A backslash is dropped
   // per word only (\-c), since a Windows path keeps it (C:\Python\python.exe).
@@ -926,6 +1028,7 @@ const runsInlineCode = (command: string): boolean | undefined => {
       const isPhp = /^php/i.test(match[0])
 
       if (
+        writes ||
         isPiped ||
         /<<|<\(|(^|\s)=\(/.test(statement) ||
         statement.split(/\s+/).some(word => INLINE_FLAG.test(word.replace(/\\/g, '')) || (isPhp && /^-\w*r/.test(word)))
@@ -1005,13 +1108,26 @@ const sdkCall = (written: string): string | undefined => {
     return `the AWS SDK's ${removal}`
   }
 
+  const identifier = deniedIdentifier(command, dotnet)
+
+  return identifier === undefined ? undefined : `the AWS SDK's ${identifier}`
+}
+
+// An SDK's name for an operation in the CLI's spelling: DeleteRoleCommand, deleteRole and delete_role are delete-role.
+function asOperation(identifier: string): string {
+  return identifier
+    .replace(/(Command|Async|Request)$/, '')
+    .replace(/_/g, '-')
+    .replace(/([a-z\d])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
+    .toLowerCase()
+}
+
+// The first name in code that is a denied operation in an SDK's spelling (delete_role, deleteRole, DeleteRoleCommand), or with
+// `dotnet` in one case only (deleteroleasync). An SSM Automation step's Api (DeleteRole) is spelled the same way.
+function deniedIdentifier(command: string, dotnet = false): string | undefined {
   for (const [identifier] of command.matchAll(/[A-Za-z][\w]*/g)) {
-    const operation = identifier
-      .replace(/(Command|Async|Request)$/, '')
-      .replace(/_/g, '-')
-      .replace(/([a-z\d])([A-Z])/g, '$1-$2')
-      .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
-      .toLowerCase()
+    const operation = asOperation(identifier)
     const isDenied = (service: string, operations: RegExp) => !ANY_WRITE.has(service) && service !== 'configure' && operations.test(operation)
     const flat = identifier.replace(/(command|async|request)$/i, '').replace(/_/g, '')
 
@@ -1019,7 +1135,7 @@ const sdkCall = (written: string): string | undefined => {
       (operation.includes('-') && [...DENIED].some(([service, operations]) => isDenied(service, operations))) ||
       (dotnet && DENIED_FLAT.some(operations => operations.test(flat)))
     ) {
-      return `the AWS SDK's ${identifier}`
+      return identifier
     }
   }
 
@@ -1131,55 +1247,171 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
 
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
-// shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+const ASK_USER = "needs the user's explicit confirmation. Give them the exact command to run themselves with the `!` prefix."
+
+// Why a command line is denied: its rule id and the reason, or undefined when it runs.
+const refusal = (command: string, cwd: string): [rule: string, reason: string] | undefined => {
+  // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
+  const why = unreadable(command)
+
+  if (why !== undefined) {
+    return ['unreadable', `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  // Each check in turn, named by its rule id; the first that finds a call denies it.
+  const checks: [string, () => string | undefined][] = [
+    ['alias-file', () => aliasFile(command, cwd)],
+    ['denied-call', () => denied(command)],
+    ['through-variable', () => throughVariables(command)],
+    ['wildcard-lookup', () => wildcardLookup(command)],
+    ['sdk-call', () => sdkCall(command)],
+    ['cli-in-code', () => cliInCode(command)],
+  ]
+
+  for (const [id, check] of checks) {
+    const call = check()
+
+    if (call !== undefined) {
+      return [id, `\`${call}\` ${ASK_USER}`]
+    }
+  }
+
+  return undefined
+}
+
+// The command lines in an MCP tool's input: each string or list under a command-like key (command, cmd, commands, cli_command,
+// shell_command, script, code, input), with the arguments beside it (args, arguments, argv), and each item of a list alone too.
+// Read to 8 levels; past that, or past MOST_LINES lines, the input is too large to read (undefined).
+const COMMAND_KEY = /^(cli_?|shell_?)?(command|cmd|script|code|input)s?(_?line)?$/i
+const ARGS_KEY = /^(args|arguments|argv)$/i
+const MOST_LINES = 64
+const asText = (value: unknown): string =>
+  Array.isArray(value) ? value.map(asText).join(' ') : typeof value === 'string' ? value : value === null || typeof value === 'object' ? '' : String(value)
+const commandLines = (input: unknown): string[] | undefined => {
+  const lines: string[] = []
+  let isDeep = false
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null || typeof node !== 'object') {
+      return
+    }
+
+    if (depth > 8) {
+      isDeep = true
+
+      return
+    }
+
+    const entries = Object.entries(node)
+    const args = Array.isArray(node) ? undefined : entries.find(([key]) => ARGS_KEY.test(key))?.[1]
+
+    for (const [key, value] of entries) {
+      if (!Array.isArray(node) && COMMAND_KEY.test(key)) {
+        lines.push(`${asText(value)} ${asText(args ?? '')}`.trim(), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
+      }
+
+      walk(value, depth + 1)
+    }
+  }
+
+  walk(input, 0)
+
+  return isDeep || lines.length > MOST_LINES ? undefined : lines
+}
+
+// MCP tools: any server's tool handed a command line (an AWS API server's call_aws cli_command, a shell server's command and args,
+// a script) is read as a shell command and as SDK code; an AWS server's tool named for a denied operation (delete_user,
+// delete_resource) or handed a service and an operation (service iam or IAM, operation DeleteRole) is read as that call.
+// shortcut: an AWS server is known by aws or amazon at a word's start in its name; one under another name (a claude.ai connector's
+// id) is only read for command lines, and one too large to read is denied only on an AWS server.
+const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): [rule: string, reason: string] | undefined => {
+  const isAws = /(?<![a-z])(aws|amazon)/i.test(server)
+  const lines = commandLines(input)
+
+  if (lines === undefined) {
+    return isAws ? ['unreadable', `the tool's input is ${TOO_LONG}. ${ASK_USER}`] : undefined
+  }
+
+  for (const line of lines) {
+    const found = refusal(line, cwd)
+    const code = isSdk(line) ? (line.match(REMOVAL)?.[0] ?? deniedIdentifier(line)) : undefined
+
+    if (found !== undefined || code !== undefined) {
+      return found ?? ['mcp-call', `the AWS SDK's \`${code}\` ${ASK_USER}`]
+    }
+  }
+
+  if (!isAws) {
+    return undefined
+  }
+
+  const strings: [string, string][] = []
+  const walk = (node: unknown, key: string, depth: number): void => {
+    if (typeof node === 'string') {
+      strings.push([key, node])
+    } else if (depth < 8 && node !== null && typeof node === 'object') {
+      for (const [child, value] of Object.entries(node)) {
+        walk(value, Array.isArray(node) ? key : child, depth + 1)
+      }
+    }
+  }
+
+  walk(input, '', 0)
+
+  // A service in the SDK's or a person's spelling (IAM, SSOAdmin, SSO Admin) is the CLI's.
+  const written = strings.find(([key]) => /^service(_?name)?$/i.test(key))?.[1]
+  const flat = written?.toLowerCase().replace(/[\s_-]/g, '')
+  const service = [...GUARDED].find(one => one.replace(/-/g, '') === flat) ?? written?.toLowerCase()
+  const operation = strings.find(([key]) => /^(operation|api|method)(_?name)?$/i.test(key))?.[1]
+  const call =
+    (service === undefined || operation === undefined ? undefined : mutation([service, asOperation(operation)], new Set(), 'code')) ??
+    deniedIdentifier(name.replace(/^.*___/, ''))
+
+  return call === undefined ? undefined : ['mcp-call', `\`${call}\` ${ASK_USER}`]
+}
 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
-    const why = unreadable(command)
+    const [rule, reason] = refusal(command, await $.session.cwd()) ?? ['allow', '']
 
-    if (why !== undefined) {
-      const reason = `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`
-      await logDecision($, { tool: e.tool, rule: 'unreadable', decision: 'deny', reason, input: command })
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-      return { deny: `${$.plugin.name}: ${reason}` }
-    }
-
-    // Each check in turn, named by its rule id; the first that finds a call denies it.
-    const cwd = await $.session.cwd()
-    const checks: [string, () => string | undefined][] = [
-      ['alias-file', () => aliasFile(command, cwd)],
-      ['denied-call', () => denied(command)],
-      ['through-variable', () => throughVariables(command)],
-      ['wildcard-lookup', () => wildcardLookup(command)],
-      ['sdk-call', () => sdkCall(command)],
-      ['cli-in-code', () => cliInCode(command)],
-    ]
-    let rule = 'allow'
-    let call: string | undefined
-
-    for (const [id, check] of checks) {
-      call = check()
-
-      if (call !== undefined) {
-        rule = id
-        break
-      }
-    }
-
-    const reason = call === undefined ? '' : `\`${call}\` needs the user's explicit confirmation. Give them the exact command to run themselves with the \`!\` prefix.`
-    await logDecision($, { tool: e.tool, rule, decision: call === undefined ? 'allow' : 'deny', reason, input: command })
-
-    return call === undefined ? next(e) : { deny: `${$.plugin.name}: ${reason}` }
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const { tool, ...input } = e as unknown as { tool: string; [key: string]: unknown }
+    const [, server = '', name = ''] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? []
+
+    if (server === '' || SHELL_TOOLS.includes(tool)) {
+      return next(e)
+    }
+
+    const [rule, reason] = mcpRefusal(server, name, input, await $.session.cwd()) ?? ['allow', '']
+
+    if (!reason) {
+      return next(e)
+    }
+
+    await logDecision($, { tool, rule, decision: 'deny', reason, input: JSON.stringify(input) })
+
+    return { deny: `${$.plugin.name}: ${reason}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
