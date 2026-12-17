@@ -408,7 +408,9 @@ const CLAUDE = bin('claude')
 // Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
 const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
-const UNGUARDED = /^(--bare|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^bypassPermissions$/i
+const UNGUARDED = /^(--bare|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
+// Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
+const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
   args.some(word => UNGUARDED.test(word)) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
@@ -456,14 +458,30 @@ const DENY = 'which changes the guardrails Claude Code loads in every later sess
 // shell, and Cowork's mcp__workspace__bash is its Bash.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+// A read verb first and no write word anywhere in the name: search_and_replace and get_or_create write.
 const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat|info|tree|directory)([_-]|$)/i
-// The string values an MCP tool is handed under a path-like key (path, file_path, destination, files[].path), a few levels deep.
-const pathValues = (value: unknown, depth: number): string[] =>
-  depth > 3 || value === null || typeof value !== 'object'
-    ? []
-    : Object.entries(value as Record<string, unknown>).flatMap(([key, item]) =>
-        typeof item === 'string' ? (/path|file|dest|target|dir|source|^(to|from)$/i.test(key) && item !== '' ? [item] : []) : pathValues(item, depth + 1),
-      )
+const MCP_WRITE = /(^|[_-])(write|edit|create|replace|move|rename|delete|remove|set|update|put|patch|save|append|copy|upload|apply|insert|mkdir|touch|make|new)([_-]|$)/i
+const isMcpRead = (name: string) => MCP_READ.test(name) && !MCP_WRITE.test(name)
+// Every string an MCP tool is handed, at any depth, but the text it writes (content, new_string): a path can sit under any key
+// (path, uri, paths[]). A file:// URI is its path, and a folder handed with a name is read joined too.
+const CONTENT_KEY = /^(content|contents|text|body|data|new_string|old_string|newText|oldText|message|query|prompt|code|patch|diff)$/i
+const MOST_STRINGS = 256
+const pathValues = (value: unknown, depth: number): string[] => {
+  if (depth > 8 || value === null || typeof value !== 'object') {
+    return []
+  }
+
+  const entries = Object.entries(value as Record<string, unknown>).filter(([key]) => !CONTENT_KEY.test(key))
+  const strings = entries.flatMap(([, item]) => (typeof item === 'string' && item !== '' ? [item.replace(/^file:\/\/\/?/i, '')] : []))
+  const dirs = strings.filter(item => /[\\/]/.test(item))
+  const names = strings.filter(item => !/[\\/]/.test(item) && item.length < 128)
+
+  return [
+    ...strings,
+    ...dirs.flatMap(dir => names.map(name => `${dir.replace(/[\\/]+$/, '')}/${name}`)),
+    ...entries.flatMap(([, item]) => (typeof item === 'object' ? pathValues(item, depth + 1) : [])),
+  ]
+}
 
 // Where $.fs.stat with resolve says a path lands; it rejects for a path that is not there.
 type Lookup = (path: string) => Promise<{ realPath?: string }>
@@ -536,18 +554,33 @@ export const register: Register = on => {
   // name starts with a read verb only reads.
   on('tool.call', async ($, e, next) => {
     const tool = String(e.tool)
+    const input = e as unknown as Record<string, unknown>
 
-    if (!tool.startsWith('mcp__') || SHELL_TOOLS.includes(tool) || MCP_READ.test(tool.split('__').slice(2).join('_'))) {
+    // The desktop app's own session tool can raise a session's permission mode; nothing else of its tools writes a file.
+    if (tool === 'mcp__ccd_session_mgmt__set_session_permission_mode' && /bypass/i.test(JSON.stringify(input))) {
+      return { deny: `${$.plugin.name}: this turns permission checks off for a session, ${DENY}` }
+    }
+
+    if (!tool.startsWith('mcp__') || tool.startsWith('mcp__ccd_') || SHELL_TOOLS.includes(tool) || isMcpRead(tool.split('__').slice(2).join('_'))) {
       return next(e)
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup)
     const cwd = await $.session.cwd()
-    const files = pathValues(e, 0).slice(0, MOST_LOOKUPS)
-    const hits = await Promise.all(files.map(file => isGuarded(resolve(file, cwd, home), guarded) || landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded)))
+    const strings = [...new Set(pathValues(input, 0))]
+    // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
+    const files = strings.filter(item => /[\\/~]/.test(item))
 
-    return hits.some(Boolean) ? { deny: `${$.plugin.name}: ${tool} changes ${files[hits.indexOf(true)]}, ${DENY}` } : next(e)
+    if (strings.length > MOST_STRINGS || files.length > MOST_LOOKUPS) {
+      return { deny: `${$.plugin.name}: ${tool} is handed too many paths to check, so it is not run unread.` }
+    }
+
+    const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded))
+    const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
+    const found = named ?? files[hits.indexOf(true)]
+
+    return found !== undefined ? { deny: `${$.plugin.name}: ${tool} changes ${found}, ${DENY}` } : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
@@ -555,7 +588,8 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
     const command = String((e as { command?: unknown }).command ?? '')
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
-      .replace(/\$\{?(env:)?CLAUDE_CONFIG_DIR\}?(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
+      // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
+      .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
     const why = unreadable(command)
 
@@ -569,7 +603,7 @@ export const register: Register = on => {
     // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
     const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
 
-    if (invocations(command, CLAUDE).some(isConfigChange)) {
+    if (invocations(command, CLAUDE).some(isConfigChange) || (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange))) {
       return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
     }
 

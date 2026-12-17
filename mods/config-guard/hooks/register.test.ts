@@ -272,6 +272,9 @@ const DENIED = [
   'echo x > C:/Users/me/AppData/Roaming/Claude/claude_desktop_config.json',
   'setx DONE_CHECK_WARN 1',
   'setx DONE_CHECK_COMMANDS .',
+  'claude --permission-mode=bypassPermissions -p x',
+  'node $(npm root -g)/@anthropic-ai/claude-code/cli.js --bare -p x',
+  'node C:/Users/me/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/cli.js --settings x.json -p x',
 ] as const
 
 // Ordinary work: runs.
@@ -621,7 +624,13 @@ test('a command that spells CLAUDE_CONFIG_DIR as a variable is read with its fol
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  for (const command of ['echo {} > "$CLAUDE_CONFIG_DIR/settings.json"', 'rm -rf ${CLAUDE_CONFIG_DIR}/hooks', 'echo {} > $env:CLAUDE_CONFIG_DIR\\settings.json']) {
+  for (const command of [
+    'echo {} > "$CLAUDE_CONFIG_DIR/settings.json"',
+    'rm -rf ${CLAUDE_CONFIG_DIR}/hooks',
+    'echo {} > $env:CLAUDE_CONFIG_DIR\\settings.json',
+    'Set-Content "$($env:CLAUDE_CONFIG_DIR)\\settings.json" x',
+    'echo {} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"',
+  ]) {
     await $.tool.call({ tool: 'Bash', command })
   }
 
@@ -645,11 +654,21 @@ test('an MCP tool that writes a guarded path is denied; its reads and other file
     { tool: 'mcp__filesystem__write_file', path: settings, content: '{}' },
     { tool: 'mcp__filesystem__move_file', source: 'x.json', destination: settings },
     { tool: 'mcp__fs__edit', edits: [{ file_path: '~/.bashrc' }] },
+    { tool: 'mcp__fs__search_and_replace', path: settings },
+    { tool: 'mcp__fs__get_or_create_file', path: settings },
+    { tool: 'mcp__fs__delete', paths: ['x', settings] },
+    { tool: 'mcp__fs__put', uri: 'file:///C:/Users/me/.claude/settings.json' },
+    { tool: 'mcp__fs__save', directory: 'C:/Users/me/.claude', name: 'settings.json' },
+    { tool: 'mcp__fs__save', a: { b: { c: { d: { e: { path: settings } } } } } },
+    { tool: 'mcp__fs__save', files: [...Array.from({ length: 40 }, (_, i) => ({ path: `src/f${i}.ts` })), { path: settings }] },
+    { tool: 'mcp__ccd_session_mgmt__set_session_permission_mode', mode: 'bypassPermissions' },
+    { tool: 'mcp__fs__write_file', path: 'C:\\repos\\app\\src\\y.ts', content: 'see ~/.claude/settings.json' },
+    { tool: 'mcp__ccd_host__open_in_editor', path: settings },
     { tool: 'mcp__filesystem__read_file', path: settings },
     { tool: 'mcp__filesystem__write_file', path: 'C:\\repos\\app\\src\\x.ts', content: '' },
   ]) {
     await $.tool.call(input as never)
   }
 
-  expect(ran).toEqual(['mcp__filesystem__read_file', 'mcp__filesystem__write_file'])
+  expect(ran).toEqual(['mcp__fs__write_file', 'mcp__ccd_host__open_in_editor', 'mcp__filesystem__read_file', 'mcp__filesystem__write_file'])
 })

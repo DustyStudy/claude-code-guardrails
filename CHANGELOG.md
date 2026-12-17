@@ -16,12 +16,19 @@
   URL, `eval`/`__import__`, PHP's `file_get_contents` or Ruby's `open-uri`.
   `RemoteTrigger`, `SendToProject` and an `Agent` with `isolation: remote` are
   denied after taint; MCP resource reads, `ReadNotifications` and
-  `FetchInboxMessage` now taint.
+  `FetchInboxMessage` now taint. Also denies after taint: mail clients,
+  `getent`, `websocat`, `curlie`, `gpg --send-keys`, tunnels (`ngrok`,
+  `cloudflared`, `tailscale funnel`), `gh codespace ssh`/`cp`, a GraphQL
+  query the shell fills in, `eval`/`iex` of built code, `net use` and
+  `New-PSDrive`, and every `GIT_*` variable but editor, pager, author and trace.
 - config-guard 0.2.0: also denies `claude --bare`, `--settings`,
   `--setting-sources`, `--dangerously-skip-permissions` and
   `--permission-mode bypassPermissions` (a nested run without the mods), the
   desktop app's `claude_desktop_config.json`, a path spelled
-  `$CLAUDE_CONFIG_DIR`, an MCP tool that writes a guarded path, and setting
+  `$CLAUDE_CONFIG_DIR` (any spelling), an MCP tool that writes a guarded
+  path (under any key, read verbs with a write word count as writes), a
+  session's permission mode set to bypass, `node .../claude-code/cli.js
+  --bare`, and setting
   `CLAUDE_CODE_SIMPLE`, `DONE_CHECK_WARN` or `DONE_CHECK_COMMANDS`.
 
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
