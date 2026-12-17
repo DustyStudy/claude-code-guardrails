@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "destructive-guard",
+      "source": "./mods/destructive-guard"
+    },
+    {
       "name": "secret-allow-guard",
       "source": "./mods/secret-allow-guard"
     },
