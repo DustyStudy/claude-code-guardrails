@@ -860,6 +860,7 @@ const LAUNCH = JSON.stringify({
     { name: 'edit', runtimeExecutable: 'cp', runtimeArgs: ['x.json', 'C:/Users/me/.claude/settings.json'] },
     { name: 'bare', runtimeExecutable: 'claude', runtimeArgs: ['--settings', '{}', '-p', 'x'] },
     { name: 'test', runtimeExecutable: 'npm', runtimeArgs: ['test'] },
+    { name: 'wrap', runtimeExecutable: 'bash', runtimeArgs: ['-c', 'echo {} > ~/.claude/settings.json'] },
   ],
 })
 
@@ -872,15 +873,34 @@ test('preview_start reads its launch configuration as a shell line', async ($, o
   })
   const ran: string[] = []
 
-  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, (_, e) => {
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start'] }, (_, e) => {
     ran.push(String((e as { name?: unknown }).name))
 
     return { result: { ok: true } }
   })
 
-  for (const name of ['dev', 'site', 'test', 'edit', 'bare', 'nope']) {
+  for (const name of ['dev', 'site', 'test', 'edit', 'bare', 'wrap', 'nope']) {
     await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name } as never)
+    await $.tool.call({ tool: 'mcp__remote-devices__Claude_Browser__preview_start', name } as never)
   }
 
-  expect(ran).toEqual(['dev', 'site', 'test'])
+  expect(ran).toEqual(['dev', 'dev', 'site', 'site', 'test', 'test'])
+})
+
+test('preview_start with no launch.json: a name is denied, a url alone runs', async ($, on) => {
+  world(on)
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, (_, e) => {
+    ran.push(String((e as { name?: unknown; url?: unknown }).name ?? (e as { url?: unknown }).url))
+
+    return { result: { ok: true } }
+  })
+
+  await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'dev' } as never)
+  await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url: 'http://localhost:3000' } as never)
+  expect(ran).toEqual(['http://localhost:3000'])
 })

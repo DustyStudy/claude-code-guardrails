@@ -791,6 +791,7 @@ const LAUNCH = JSON.stringify({
     { name: 'edit', runtimeExecutable: 'cp', runtimeArgs: ['x.json', 'C:/Users/me/.claude/settings.json'] },
     { name: 'bare', runtimeExecutable: 'claude', runtimeArgs: ['--settings', '{}', '-p', 'x'] },
     { name: 'test', runtimeExecutable: 'npm', runtimeArgs: ['test'] },
+    { name: 'wrap', runtimeExecutable: 'bash', runtimeArgs: ['-c', 'echo {} > ~/.claude/settings.json'] },
   ],
 })
 
