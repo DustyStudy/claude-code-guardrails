@@ -473,18 +473,124 @@ const stringsOf = (value: unknown): string[] =>
 // The rule a deny is logged under, and the text the model is shown.
 type Denial = [rule: string, why: string]
 
-// GitHub's API commits what it is handed, without git: PUT .../contents/<path>, the git data API (blobs, trees, commits) and
-// GraphQL's createCommitOnBranch, run by gh api, curl and the like. The content is base64, so each long base64 run is read
-// decoded too; a body file (-F content=@f, --input f, -d @f, -InFile f) is read; one the shell fills in or stdin cannot be.
-const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|createCommitOnBranch/i
-const API_CLIENT = /^(.*[\\/])?(gh|curl|wget|http|https|xh|Invoke-RestMethod|irm|Invoke-WebRequest|iwr)(\.exe)?$/i
-const API_WRITE = /(?:^|\s)(?:(?:-X|--method|--request|-Method)(?:\s+|=)?["']?(?:PUT|POST|PATCH)\b|(?:-[fFd]|--field|--raw-field|--input|--data(?:-\w+)?|-T|--upload-file|-Body|-InFile)(?=[\s=@]|$))|createCommitOnBranch/i
-const BODY_FILE = /(?:=@|\s-d\s*@|--data(?:-\w+)?[=\s]+@|(?:--input|-InFile|-T|--upload-file)\s+)["']?([^\s"';|&)]+)/gi
+// A git host's API commits what it is handed, without git: GitHub's PUT .../contents/<path>, its git data API (blobs, trees,
+// commits) and GraphQL (createCommitOnBranch, whose mutation may sit in a file), GitLab's repository files and commits. Read
+// from the parsed words, so quoting does not hide the endpoint. The body is read: the words, each body file the call names
+// (size-capped), JSON escapes undone and base64 decoded (wrapped, URL-safe). A body or endpoint the shell fills in, stdin,
+// a pipe into Invoke-RestMethod, a splat or a curl config file cannot be read, so it denies.
+const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|graphql|\/repository\/(?:files|commits)\b|createCommitOnBranch/i
+const HOST_API = /^(.*[\\/])?(gh|hub|glab)(\.exe)?$/i
+const CLIENTS: readonly (readonly [string, RegExp])[] = [
+  ['host', HOST_API],
+  ['curl', /^(.*[\\/])?curl(\.exe)?$/i],
+  ['wget', /^(.*[\\/])?wget2?(\.exe)?$/i],
+  ['httpie', /^(.*[\\/])?(http|https|xh|xhs)(\.exe)?$/i],
+  ['ps', /^(Invoke-RestMethod|irm|Invoke-WebRequest|iwr)$/i],
+]
+const STDIN = /^(-|\/dev\/(stdin|fd\/\d+)|\/proc\/self\/fd\/\d+|con:?)$/i
+const isUnread = (word: string) => unread(word) || /[$`]/.test(word)
+
+// What one call sends: whether it writes, the inline values and the files of its body, and whether any of it is unreadable.
+const bodyOf = (kind: string, args: readonly string[]) => {
+  const values: string[] = []
+  const files: string[] = []
+  let isWrite = false
+  let isUnreadable = false
+  const value = (text: string) => {
+    isWrite = true
+    isUnreadable ||= isUnread(text)
+    values.push(text)
+  }
+  // A curl or gh body value: @file (or <file in a form) names a file; k=@file, k=<file too.
+  const valueOrFile = (text: string, inField: boolean) => {
+    const at = inField ? /^[^=]*=[@<](.*)$/.exec(text) : /^@(.*)$/.exec(text)
+    at === null ? value(text) : ((isWrite = true), files.push(at[1] ?? ''))
+  }
+
+  args.forEach((word, i) => {
+    const next = args[i + 1] ?? ''
+    const [flag = '', glued] = word.startsWith('--') ? (word.split(/=(.*)/s) as [string, string | undefined]) : [word, undefined]
+    const after = glued ?? next
+
+    if (/^(-X|--method|--request)$/.test(flag) || /^-Method$/i.test(word.split(':')[0] ?? '')) {
+      isWrite ||= /^(PUT|POST|PATCH)$/i.test(word.includes(':') && !word.startsWith('--') ? word.split(':')[1] ?? '' : after)
+    } else if (/^-X(PUT|POST|PATCH)$/i.test(word)) {
+      isWrite = true
+    }
+
+    if (kind === 'host') {
+      if (flag === '--input') {
+        isWrite = true
+        files.push(after)
+      } else if (/^(-f|-F|--field|--raw-field)$/.test(flag)) {
+        // A GraphQL query names its variables with $ ($owner): only a value the shell fills in is unread there.
+        if (/^query=[^@<]/.test(after)) {
+          isWrite = true
+          isUnreadable ||= unread(after)
+          values.push(after)
+        } else {
+          flag === '-f' || flag === '--raw-field' ? value(after) : valueOrFile(after, true)
+        }
+      }
+    } else if (kind === 'curl') {
+      if (/^(-d|--data|--data-binary|--data-ascii|--data-urlencode|--json)$/.test(flag)) {
+        valueOrFile(after.replace(/^[^@=]*=(?=@)/, ''), false)
+      } else if (/^-d./.test(word)) {
+        valueOrFile(word.slice(2), false)
+      } else if (flag === '--data-raw') {
+        value(after)
+      } else if (/^(-T|--upload-file)$/.test(flag)) {
+        isWrite = true
+        files.push(after)
+      } else if (/^(-F|--form)$/.test(flag)) {
+        valueOrFile(after, true)
+      } else if (/^(-K|--config)$/.test(flag)) {
+        isWrite = true
+        isUnreadable = true
+      }
+    } else if (kind === 'wget') {
+      if (/^--(body|post)-file$/.test(flag)) {
+        isWrite = true
+        files.push(after)
+      } else if (/^--(body|post)-data$/.test(flag)) {
+        value(after)
+      }
+    } else if (kind === 'httpie') {
+      const field = /^[^=:@]+:?=@(.*)$/.exec(word)
+      field !== null ? ((isWrite = true), files.push(field[1] ?? '')) : /^[^=:]+:?=/.test(word) && !/^-/.test(word) && value(word)
+    } else {
+      const [name = '', colon] = word.split(/:(.*)/s)
+      const given = colon ?? next
+
+      if (/^-InFile$/i.test(name)) {
+        isWrite = true
+        files.push(given)
+      } else if (/^-Body$/i.test(name)) {
+        // The parser leaves an expression's value out ((Get-Content f -Raw)): no value is no literal.
+        isUnreadable ||= given === '' || given.startsWith('-')
+        value(given)
+      } else if (/^@\w/.test(word)) {
+        isWrite = true
+        isUnreadable = true
+      }
+    }
+  })
+
+  return { isWrite, values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
+}
+
+const unescaped = (text: string) =>
+  text.replace(/\\(?:u([0-9a-fA-F]{4})|([^u]))/g, (_, hex: string | undefined, one: string) =>
+    hex === undefined ? (({ n: '\n', r: '\r', t: '\t' }) as Record<string, string>)[one] ?? one : String.fromCharCode(parseInt(hex, 16)),
+  )
+
+// Base64 runs, whitespace and \n escapes inside them taken out, the URL-safe alphabet read as the standard one.
 const decoded = (text: string): string =>
-  [...text.matchAll(/[A-Za-z0-9+/]{24,}={0,2}/g)]
+  [...text.replace(/\\[nr]|\s+/g, '').matchAll(/[A-Za-z0-9+/_-]{24,}={0,2}/g)]
     .map(([run]) => {
+      const body = run.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/')
       try {
-        return atob(run.slice(0, run.length - (run.replace(/=+$/, '').length % 4 === 1 ? 1 : 0)))
+        return atob(body.slice(0, body.length - (body.length % 4 === 1 ? 1 : 0)))
       } catch {
         return ''
       }
@@ -492,37 +598,78 @@ const decoded = (text: string): string =>
     .join('\n')
 
 async function apiCommit($: Engine, command: string): Promise<Denial | undefined> {
-  if (!API_COMMIT.test(command) || !API_WRITE.test(command) || invocations(command, API_CLIENT).length === 0) {
+  const calls = CLIENTS.flatMap(([kind, binary]) =>
+    invocations(command, binary).map(args => ({ kind, args: kind === 'host' ? args.slice(args.indexOf('api') + 1) : args, isApi: kind !== 'host' || args.includes('api') })),
+  )
+  const unreadable: Denial = ['check-failed', 'could not check the commit for secrets: this API call to a git host commits a body or endpoint the shell fills in, reads from stdin, a pipe, a splat or a config file, which this guard cannot read. Write the body to a file and pass it by name (--input body.json).']
+  const isPiped = /\|\s*(Invoke-RestMethod|irm|Invoke-WebRequest|iwr)\b/i.test(command)
+  // The parser puts a substitution's output apart from the word it fills, so a body value holding one is found in the text:
+  // a header's $(gh auth token) is no body.
+  const isSubstituted = /(?:\s-[fFd]|--field|--raw-field|--data[\w-]*|--json|--(?:body|post)-data|-Body)(?:\s+|[=:])[^\s]{0,200}?(?:\$\(|`|<\()|-Body\s*\(/i.test(command)
+  const texts = [command]
+  const files: string[] = []
+  let isInScope = false
+
+  for (const { kind, args, isApi } of calls) {
+    const body = bodyOf(kind, args)
+    const isPsPiped = kind === 'ps' && isPiped
+    // An endpoint word the shell fills in, for gh, hub or glab api, may be any of them.
+    // A PowerShell call whose words the shell fills in (a splat, @p) may hold the endpoint and body: the command text names it.
+    const isSplat = kind === 'ps' && API_COMMIT.test(command) && !args.some(word => API_COMMIT.test(word)) && args.some(word => unread(word) || /^@\w/.test(word))
+    const isEndpoint = isSplat || args.some(word => API_COMMIT.test(word)) || (kind === 'host' && args.some(word => !word.startsWith('-') && isUnread(word)))
+
+    if (!isApi || !isEndpoint || !(body.isWrite || isPsPiped || isSplat)) {
+      continue
+    }
+
+    isInScope = true
+
+    if (body.isUnreadable || isPsPiped || isSplat || isSubstituted) {
+      return unreadable
+    }
+
+    texts.push(...args, ...body.values)
+    files.push(...body.files)
+  }
+
+  if (!isInScope) {
     return undefined
   }
 
-  const files = [...command.matchAll(BODY_FILE)].map(([, file = '']) => file)
-
-  // A body held in a variable (-f content=$B64, -Body $json) cannot be read either.
-  const isVariable = /(?:-Body|-d|--data(?:-\w+)?|-[fF]|--field|--raw-field)(?:\s+|=)["']?[^\s"']*\$[A-Za-z_{]/i.test(command)
-
-  if (isVariable || /\$\(|`|<\(/.test(command) || files.some(file => file === '-' || filled(file))) {
-    return ['check-failed', 'could not check the commit for secrets: this GitHub API call commits content the shell fills in or reads from stdin, which this guard cannot read. Write the body to a file and pass it by name (--input body.json).']
-  }
-
+  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
   const cwd = await $.session.cwd()
-  const texts = [command]
+  const isMoved = invocations(command, CD, true).length > 0
 
   for (const file of files) {
-    const text = await $.fs.read(/^([A-Za-z]:)?[\\/]|^~/.test(file) ? file : `${cwd}/${file}`).then(String, () => undefined)
+    const isAbsolute = /^([A-Za-z]:)?[\\/]|^~(?=$|[\\/])/.test(file)
+
+    // A cd before the call moves a relative path from the folder read here.
+    if (isMoved && !isAbsolute) {
+      return unreadable
+    }
+
+    const path = isAbsolute ? file.replace(/^~/, home) : `${cwd}/${file}`
+    const stat = await $.fs.stat(path).catch(() => undefined)
+    const shown = secretsIn(file).length > 0 ? 'its body file' : file
+
+    if (stat === undefined || stat.kind !== 'file' || stat.isLink || stat.size > MOST_BYTES) {
+      return ['check-failed', `could not check the commit for secrets: could not read ${shown} (missing, not a plain file, or over 4 MB).`]
+    }
+
+    const text = await $.fs.read(path).then(String, () => undefined)
 
     if (text === undefined) {
-      return ['check-failed', `could not check the commit for secrets: could not read ${secretsIn(file).length > 0 ? 'its body file' : file}.`]
+      return ['check-failed', `could not check the commit for secrets: could not read ${shown}.`]
     }
 
     texts.push(asText(text))
   }
 
-  const names = [...new Set(texts.flatMap(text => [...secretsIn(text), ...secretsIn(decoded(text))]))]
+  const names = [...new Set(texts.flatMap(text => [text, unescaped(text)]).flatMap(text => [...secretsIn(text), ...secretsIn(decoded(text))]))]
 
   return names.length === 0
     ? undefined
-    : ['secret-in-api-commit', `this GitHub API call would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`]
+    : ['secret-in-api-commit', `this API call to a git host would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`]
 }
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.

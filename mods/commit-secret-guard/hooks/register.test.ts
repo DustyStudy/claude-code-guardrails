@@ -201,6 +201,9 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
 }
 
 const clean = { '/repo': { staged: diff('src/app.ts', 'const x = 1') } }
+// A body file beside a clean index, and a key in base64 as a git host's API takes a file's content.
+const body = (file: string, text: string) => ({ '/repo': { staged: diff('src/app.ts', 'const x = 1'), untracked: { [file]: text } } })
+const B64 = btoa(`k = '${AWS}'\n`)
 const staged = (secret: string, file = 'src/app.ts') => ({ '/repo': { staged: diff(file, `const key = '${secret}'`) } })
 
 // command, repos, and the deny it must give (a pattern) or undefined when it must run.
@@ -373,7 +376,7 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['git commit -m x', staged(`${'hf'}_${vary(30)}0123`), /a Hugging Face token/],
   ...VENDORS.map(([name, value]) => ['git commit -m x', staged(value), new RegExp(`src/app\\.ts: an? ${name}`)] as const),
   // Pass 3: GitHub's API commits without git (contents, git data, GraphQL), its content in base64 or a body file.
-  [`gh api -X PUT repos/o/r/contents/app.ts -f message=x -f content=${btoa(`k = '${AWS}'`)}`, clean, /GitHub API call would commit a secret \(an AWS access key id/],
+  [`gh api -X PUT repos/o/r/contents/app.ts -f message=x -f content=${btoa(`k = '${AWS}'`)}`, clean, /API call to a git host would commit a secret \(an AWS access key id/],
   [`gh api --method PUT repos/o/r/contents/app.ts -f message=x -f content=${btoa(`token = '${GITHUB}'\n`)}`, clean, /a GitHub token/],
   ['gh api -X PUT repos/o/r/contents/app.ts -f message=x -F content=@app.b64', { '/repo': { untracked: { 'app.b64': btoa(`k = '${AWS}'`) } } }, /an AWS access key id/],
   ['gh api repos/o/r/git/blobs --input body.json', { '/repo': { untracked: { 'body.json': JSON.stringify({ content: `k = '${NPM}'`, encoding: 'utf-8' }) } } }, /an npm token/],
@@ -389,6 +392,35 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['gh api repos/o/r/contents/README.md', clean, undefined],
   ['gh api repos/o/r/contents/README.md --jq .content | base64 -d', clean, undefined],
   ['curl -s https://api.github.com/repos/o/r/contents/README.md', clean, undefined],
+  // Pass 3 bypass review: the mutation in a file, quoting, other body spellings, PowerShell forms, escapes, wrapping, a cd,
+  // stdin by path, other hosts.
+  ['gh api graphql -F query=@commit.graphql', body('commit.graphql', `mutation { createCommitOnBranch(input: {fileChanges: {additions: [{path: "a", contents: "${B64}"}]}}) { commit { oid } } }`), /an AWS access key id/],
+  ['gh api graphql --input mutation.json', body('mutation.json', JSON.stringify({ query: 'mutation($c: String!) { x }', variables: { c: B64 } })), /an AWS access key id/],
+  ['curl -X PUT https://api.github.com/repos/o/r/con""tents/a.ts -d @body.json', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['P=con; gh api -X PUT repos/o/r/${P}tents/a.ts --input body.json', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input=body.json', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['curl -X PUT https://api.github.com/repos/o/r/contents/a.ts --json @body.json', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['wget --method=PUT --body-file=body.json https://api.github.com/repos/o/r/contents/a.ts', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a.ts -InFile:body.json', body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ['curl -X PUT https://api.github.com/repos/o/r/contents/a.ts -K req.cfg', clean, /cannot read/],
+  ['Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a.ts -Body (Get-Content body.json -Raw)', clean, /cannot read/],
+  ['Get-Content body.json -Raw | Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a.ts', clean, /cannot read/],
+  ['$j = Get-Content b.json -Raw; irm -Method Put -Uri https://api.github.com/repos/o/r/contents/a.ts -Body:$j', clean, /cannot read/],
+  ["$p = @{Method = 'Put'; Uri = 'https://api.github.com/repos/o/r/contents/a.ts'; InFile = 'b.json'}; irm @p", clean, /cannot read/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input body.json', body('body.json', `{"content":"\\u00${B64.charCodeAt(0).toString(16)}${B64.slice(1)}"}`), /an AWS access key id/],
+  ['gh api repos/o/r/git/blobs --input body.json', body('body.json', `{"encoding":"utf-8","content":"k = '\\u0041${AWS.slice(1)}'"}`), /an AWS access key id/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input body.json', body('body.json', `{"content":"${B64.match(/.{1,8}/g)?.join('\\n')}"}`), /an AWS access key id/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input body.json', body('body.json', `{"content":"${B64.replace(/\+/g, '-').replace(/\//g, '_')}"}`), /an AWS access key id/],
+  ['cd sub && gh api -X PUT repos/o/r/contents/a.ts --input body.json', body('body.json', '{}'), /cannot read/],
+  ['gh api -X PUT repos/o/r/contents/a.ts --input /dev/stdin < body.json', clean, /cannot read/],
+  ['curl -X PUT https://api.github.com/repos/o/r/contents/a.ts --data-binary @/dev/fd/0', clean, /cannot read/],
+  [`hub api -X PUT repos/o/r/contents/a.ts -f content=${B64}`, clean, /an AWS access key id/],
+  [`glab api -X POST projects/1/repository/files/a.ts -f content=${B64}`, clean, /an AWS access key id/],
+  // Must run: reads with a template or a token from gh, a GraphQL query with variables, a clean body after $(gh auth token).
+  ["gh api repos/o/r/contents/docs -t '{{range .}}{{.name}}{{end}}'", clean, undefined],
+  ['curl -D - -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/o/r/contents/README.md', clean, undefined],
+  ['curl -X PUT -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/o/r/contents/a.ts -d @body.json', body('body.json', `{"content":"${btoa('hello world, a readme line')}"}`), undefined],
+  ["gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }' -f o=me", clean, undefined],
 ]
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)

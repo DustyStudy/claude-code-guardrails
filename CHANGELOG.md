@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- commit-secret-guard 0.3.0: Dec 16 review, pass 3. Reads a GitHub API
-  commit run from a shell (`gh api -X PUT .../contents/<path>`, git blobs,
-  trees and commits, GraphQL `createCommitOnBranch`, by `gh api`, `curl` or
-  `Invoke-RestMethod`): its base64 content decoded and the body file it
-  names. Content from stdin, a variable or a substitution is denied.
+- commit-secret-guard 0.3.0: Dec 16 review, pass 3. Reads a git host's API
+  commit run from a shell (GitHub contents, git data and GraphQL, GitLab
+  repository files and commits; by `gh`/`hub`/`glab api`, `curl`, `wget`,
+  httpie or `Invoke-RestMethod`): its words with JSON escapes undone and
+  base64 decoded, and each body file it names. A body from stdin, a pipe, a
+  variable, a substitution, a splat or a curl config file is denied.
 - secret-allow-guard 0.10.0: Dec 16 review, pass 2. Warns of the other
   vendor tokens in the shared `hooks/secrets.ts` (Hugging Face, SendGrid,
   PyPI, Docker Hub, DigitalOcean and more), a Stripe test key, `curl -u key:`
