@@ -6,6 +6,58 @@
   (`run_in_terminal`'s `cwd`), and treats a reused terminal tab as a folder it
   has not seen, so a change to the AWS CLI alias file from inside `~/.aws` is
   denied there too.
+- shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
+  destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
+  0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
+  `builtin` before a wrapper (`builtin exec aws ...`, `builtin command ...`) and
+  .NET's `[Diagnostics.Process]::Start('prog', 'args')` and a `ProcessStartInfo`
+  (made from both, or given `FileName` and `Arguments` in either order; one
+  set to anything but a plain string denies) are followed. A script written and
+  run by an interpreter (`cat > x.cjs <<EOF ... EOF; node x.cjs`) is handed to it
+  as code and no longer also read as a shell script, unless a shell, `source`
+  or a runner on the line could run it too. `set_FileName`/`set_Arguments` count.
+  New export `launchCommandOf` gives the command a `preview_start` with a `name`
+  runs (its `.claude/launch.json` configuration; one that cannot be read denies),
+  and `inUnknownFolder` is also true for a `cwd` that is no string.
+- secret-read-guard 0.14.0, commit-secret-guard 0.6.0: Dec 16 review, pass 4.
+  A `run_in_terminal` call is read in its `cwd` (`type credentials` with
+  `cwd: ~/.aws` is denied, `git commit` reads the repo `cwd` names), and a
+  reused tab (`tab_id`) as a folder the shell fills in, so a relative path to a
+  credential file or a commit there is denied. A file read or recursive search
+  through a reused tab is also read as in the home folder, `~/.ssh`, `~/.kube`
+  and the AWS token caches (an earlier call may have moved the tab there), so
+  `type README.md` with a `tab_id` is denied: pass `cwd` instead.
+- prompt-secret-guard 0.3.0, commit-secret-guard 0.6.0, secret-allow-guard
+  0.11.0: Dec 16 review, pass 5. Shared `secrets.ts` knows OpenRouter, AWS
+  Bedrock, Terraform Cloud, Pulumi, Stripe webhook, Atlassian, xAI,
+  Perplexity, Replicate, Twilio, Telegram bot, New Relic and Sentry tokens,
+  Azure SAS URLs and a base64 PEM key (kubeconfig `client-key-data`), and an
+  AWS secret key labelled with spaces (`Secret access key:`, `aws configure`'s
+  `[None]:`) or in backticks. commit-secret-guard denies a `-F` message or
+  patch file whose path the shell fills in (`-F "$TMPDIR/msg.txt"`).
+  secret-read-guard 0.14.0 also guards sops' age keys, podman's and helm's
+  registry logins, `client_secret*.json`, `*.p8` keys, Copilot, Gemini and
+  Firebase CLI tokens, and NuGet, pip, Composer, fly and Stripe CLI configs.
+- egress-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and once tainted denies a push from a reused terminal tab whose
+  folder is not known; also denies `git send-pack`, `http-push`, `lfs push`
+  and `pre-push`, `svn dcommit`/`set-tree`, `p4 submit`, git config keys
+  that run a program (`core.editor`, `filter.*`, `diff.*`, `difftool.*`,
+  `trailer.*`, `interactive.diffFilter`, `gpg.*`), remote execution
+  (`Invoke-Command`, `Enter-PSSession`, `Invoke-WmiMethod`, `winrs`), and COM
+  HTTP objects, WebSockets and `Ping` with a payload; a cloud copy,
+  `gh release download`, `gh pr checkout`, a certutil or BITS download and
+  another session's details now taint; computer use's screenshot and zoom,
+  the browser's tab list and the artifact guide no longer count as sends.
+- config-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and from a reused tab whose folder is not known denies a command
+  that would change a guarded folder if run there, and any git that writes;
+  also denies `claude --permission-prompt-tool`, `--plugin-url` and
+  `--agents` that turn checks off or whose value the shell fills in, an agent's `hooks` as a quoted key or in
+  a flow mapping, and computer use that types or pastes a guarded path.
+- done-check 0.3.1: a `--version`, `--help`, `--collect-only` call or a lookup
+  (`command -v pytest`, `which eslint`) no longer counts as a check.
+
 - destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
   quotes, a git alias set in the same command (`git config alias.p push &&
   git p --force`), `git push -f -o x`, `git read-tree -u --reset`,

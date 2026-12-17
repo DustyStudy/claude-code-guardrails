@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { invocations, unreadable } from './shell'
+import { commandOf, inUnknownFolder, invocations, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
 
@@ -441,20 +441,27 @@ const CLAUDE = bin('claude')
 // Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
 const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
 // A claude run that loads without the mods or the person's settings (--bare skips every plugin hook), or with permission checks off.
-const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)(=|$)|^(--permission-mode=)?bypassPermissions$/i
+const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--permission-prompt-tool|--plugin-url)(=|$)|^(--permission-mode=)?bypassPermissions$/i
 const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
 // Front matter is YAML: a double-quoted value takes \u, \U and \x escapes and joins an escaped line break, so it is read decoded too.
 const unchecks = (text: string) => {
   const decoded = text.replace(/\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))/g, (_, braced, u, U, x) => String.fromCodePoint(parseInt(braced ?? u ?? U ?? x, 16)))
 
   // Its own hooks (hooks: in front matter) can answer a permission prompt for it.
-  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n)[ \t]*hooks[ \t]*:/.test(decoded)
+  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n|[{,])[ \t]*(\\?["'])?hooks(\\?["'])?(\s|\\[nrt])*:/.test(decoded)
 }
 const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
 const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
   args.some(word => UNGUARDED.test(word)) ||
+  // --agents '{"a":{"permissionMode":"bypassPermissions"}}' or with its own hooks.
+  // Only a JSON object written out is read: a value the shell fills in ($AGENTS, $(cat a.json)) is not.
+  args.some((word, at) => {
+    const value = word.includes('=') ? word.slice(word.indexOf('=') + 1) : (args[at + 1] ?? '')
+
+    return /^--agents(=|$)/.test(word) && (!value.trim().startsWith('{') || unchecks(value) || /[$`\0]/.test(value))
+  }) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
   args.some((word, at) => {
     const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
@@ -576,6 +583,10 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared) }
 }
 
+const unplacedBases = (home: string, guarded: Guarded, configDir: string | undefined) => [
+  ...new Set([home, `${home}/.claude`, ...(configDir ? [configDir] : []), ...guarded.plugins, ...guarded.roots.map(root => root.split('/').slice(0, -1).join('/'))].filter(Boolean).map(norm)),
+]
+
 const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }): Promise<Env> => ({
   userProfile: await $.env.get('USERPROFILE').catch(() => undefined),
   home: await $.env.get('HOME').catch(() => undefined),
@@ -619,7 +630,16 @@ export const register: Register = on => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
     const cwd = await $.session.cwd()
-    const strings = [...new Set(pathValues(input, 0))]
+    // Computer use types or pastes into whatever app is in front: each string it is handed is read whole and word by word.
+    const texts: string[] = []
+    const collect = (value: unknown, depth: number): void => {
+      if (typeof value === 'string') texts.push(value, ...value.split(/[\s"',]+/))
+      else if (value !== null && typeof value === 'object' && depth < 8) Object.values(value as Record<string, unknown>).forEach(item => collect(item, depth + 1))
+    }
+
+    tool.startsWith('mcp__computer-use__') && collect(input, 0)
+    const typed = texts.filter(word => /[\\/]/.test(word))
+    const strings = [...new Set([...pathValues(input, 0), ...typed])]
     // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
     const files = strings.filter(item => /[\\/~]/.test(item))
 
@@ -637,7 +657,13 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const env = await envOf($)
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
-    const command = String((e as { command?: unknown }).command ?? '')
+    // The terminal tool runs in the folder its cwd names: read as a cd before the command.
+    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
+    const placed = commandOf({ ...input, command: input.command ?? '' })
+    // A reused tab, no cwd, or one the guard cannot spell ($TERMINAL_CWD) is a folder not known here.
+    const unplaced =
+      inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
+    const command = placed
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
       // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
       .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
@@ -693,13 +719,25 @@ export const register: Register = on => {
     }))
 
     // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
-    const changes = read.some(({ view, bases, isReadOnly, removers, placers }) =>
-      bases.some(
-        base =>
-          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
-          removesAbove(removers, placers, base, home, guarded),
-      ),
-    )
+    const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
+      read.some(({ view, bases, isReadOnly, removers, placers }) =>
+        folders(bases).some(
+          base =>
+            (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
+            removesAbove(removers, placers, base, home, guarded),
+        ),
+      )
+    const changes = changesFrom(bases => bases)
+
+    // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
+    // denied until the folder is named.
+    if (
+      !changes &&
+      unplaced &&
+      (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
+    ) {
+      return { deny: `${$.plugin.name}: this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.` }
+    }
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
     const exists = (path: string) => $.fs.exists(path)

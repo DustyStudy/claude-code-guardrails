@@ -55,6 +55,7 @@ const FIRES: [string, (tool: string) => Step[]][] = [
   ['edit and no check', () => [edit()]],
   ['check then edit', tool => [shell(tool, 'npm test'), edit()]],
   ['edit then a failed test run', tool => [edit(), shell(tool, 'npm test', true)]],
+  ['edit then only a version, a lookup or a collection', tool => [edit(), shell(tool, 'tsc --version'), shell(tool, 'command -v pytest'), shell(tool, 'pytest --collect-only'), shell(tool, 'which eslint')]],
   ['edit, a pass, another edit', tool => [edit(), shell(tool, 'pytest -q'), { tool: 'Write', input: { file_path: `${CWD}\\src\\b.py`, content: 'x' } }]],
   ['a test run that reports a non-zero exit', tool => [edit(), { ...shell(tool, 'go test ./...'), text: 'Exit code 2\nFAIL' }]],
   ['MultiEdit with no check', () => [{ tool: 'MultiEdit', input: { file_path: 'src/a.ts', edits: [] } }]],
@@ -110,6 +111,7 @@ const PASSES: [string, (tool: string) => Step[]][] = [
       'npm --prefix web test',
       'pnpm --filter api run build',
       'yarn --cwd app lint',
+      'mvn -V test',
     ] as const
   ).map((command): [string, (tool: string) => Step[]] => [`edit then ${command}`, tool => [edit(), shell(tool, command)]]),
   ['a check that writes its log', tool => [edit(), shell(tool, 'npm test > out.log 2>&1')]],

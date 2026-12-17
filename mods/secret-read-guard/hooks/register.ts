@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { DYNAMIC, invocations as callsIn, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations as callsIn, namedByShell, unreadable } from './shell'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
 let calls: { source: string; found: Map<string, string[][]> } | undefined
@@ -96,7 +96,7 @@ const SECRET_FILE = new RegExp(
     String.raw`/\.aws/(credentials|(sso|cli|login)/cache/[^/]+)$`,
     // A private key in ~/.ssh can have any name; the files beside it that hold none are known.
     String.raw`(^|/)(\.ssh/(?!(config|known_hosts[^/]*|authorized_keys)$)[^/]+|id_(rsa|dsa|ecdsa|ed25519)[^/]*)$`,
-    String.raw`\.(pem|key|p12|pfx|ppk|jks|keystore)$`,
+    String.raw`\.(pem|key|p8|p12|pfx|ppk|jks|keystore)$`,
     String.raw`\.tfstate$`,
     String.raw`\.tfvars(\.json)?$`,
     String.raw`(^|/)(\.npmrc|\.netrc|_netrc|\.pypirc|\.pgpass|\.git-credentials|\.terraformrc|terraform\.rc|credentials\.tfrc\.json|\.vault-token)$`,
@@ -124,6 +124,11 @@ const SECRET_FILE = new RegExp(
     // Shell and REPL history, where `export TOKEN=...`, `$env:X = '...'` and AUTH lines are typed.
     String.raw`/psreadline/[^/]*_history\.txt$|(^|/)\.(bash|zsh|sh|ash|psql|mysql|python|node_repl|sqlite|rediscli|irb|pry)_history$|(^|/)\.(zhistory|histfile|history)$|/fish/fish_history$`,
     String.raw`/\.ipython/[^/]+/history\.sqlite$|/\.zsh_sessions/[^/]+$|/nushell/history\.(txt|sqlite3)$`,
+    // Dec 16 review, pass 5: sops' age keys, podman's and helm's registry logins, an OAuth client's secret, Copilot, Gemini and
+    // Firebase CLI tokens, NuGet, pip, Composer, fly and Stripe CLI configs.
+    String.raw`/sops/age/keys\.txt$|/containers/auth\.json$|/helm/registry/config\.json$|(^|/)client_secret[^/]*\.json$`,
+    String.raw`/github-copilot/(apps|hosts)\.json$|/\.gemini/oauth_creds\.json$|/configstore/firebase-tools\.json$`,
+    String.raw`/nuget/nuget\.config$|/\.?pip/pip\.(conf|ini)$|/\.?composer/auth\.json$|/\.fly/config\.yml$|/stripe/config\.toml$`,
   ].join('|'),
 )
 // Two more, read from the file's name alone so that a long path is read once: a state backup (x.tfstate.123.backup) and a
@@ -150,6 +155,9 @@ const HOME_DIRS = [
     .map(dir => `/${dir}`),
   '/appdata/roaming/github cli',
 ]
+
+// The folders a reused terminal tab is read as being in.
+const TAB_DIRS = ['', '/.ssh', '/.aws/sso/cache', '/.aws/cli/cache', '/.aws/login/cache', '/.kube']
 
 // What a wildcard is tried against. Under the home folder:
 const HOME_NAMES = [
@@ -194,6 +202,26 @@ const HOME_FILES = [
   '.wrangler/config/*',
   '.config/.wrangler/config/*',
   '.config/hub',
+  '.config/sops/age/keys.txt',
+  'appdata/roaming/sops/age/keys.txt',
+  '.config/containers/auth.json',
+  '.config/helm/registry/config.json',
+  'appdata/roaming/helm/registry/config.json',
+  '.config/github-copilot/apps.json',
+  '.config/github-copilot/hosts.json',
+  'appdata/local/github-copilot/apps.json',
+  '.gemini/oauth_creds.json',
+  '.config/configstore/firebase-tools.json',
+  '.nuget/nuget/nuget.config',
+  'appdata/roaming/nuget/nuget.config',
+  '.config/pip/pip.conf',
+  '.pip/pip.conf',
+  'appdata/roaming/pip/pip.ini',
+  '.composer/auth.json',
+  '.config/composer/auth.json',
+  'appdata/roaming/composer/auth.json',
+  '.fly/config.yml',
+  '.config/stripe/config.toml',
   '.config/glab-cli/config.yml',
   'appdata/roaming/microsoft/usersecrets/*/secrets.json',
   'appdata/roaming/microsoft/windows/powershell/psreadline/consolehost_history.txt',
@@ -214,7 +242,7 @@ const ANY_NAMES =
   )
 // Under any name: tried only against a wildcard that writes a dot (prod.tfvar*, *.p*), so that README* is not read as README.env.
 // shortcut: so `cat prod*` in a folder that holds prod.tfvars runs, as `cat *` does; the guard does not read the disk.
-const ANY_ENDINGS = '*.env *.tfstate *.tfstate.backup *.tfvars *.pem *.key *.p12 *.pfx *.ppk *.jks *.keystore'.split(' ')
+const ANY_ENDINGS = '*.env *.tfstate *.tfstate.backup *.tfvars *.pem *.key *.p8 *.p12 *.pfx *.ppk *.jks *.keystore'.split(' ')
 
 // SECRET_READ_ALLOW's wildcards: * and ? only.
 const globSource = (glob: string) =>
@@ -2434,10 +2462,27 @@ export const register: Register = on => {
 
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const written = String((e as { command?: unknown }).command ?? '')
+    // run_in_terminal runs in its cwd, or in a reused tab (tab_id) whose folder an earlier command may have changed: read
+    // as a cd there first, an unknown folder as one the shell fills in.
+    const written = `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
     const cwd = await $.session.cwd()
     const world = worldOf(cwd, (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
     let found = denial(e.tool, written, world)
+
+    // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
+    // folder whose every file is guarded, and a recursive search as from the home folder. Accepted false positive: type README.md
+    // through a reused tab is denied; pass cwd instead.
+    if (found === undefined && inUnknownFolder(e as never)) {
+      const command = String((e as { command?: unknown }).command ?? '')
+
+      for (const dir of TAB_DIRS) {
+        found ??= denial(e.tool, `cd "${world.home}${dir}" && ${command}`, world)
+      }
+
+      if (found !== undefined) {
+        found = [found[0], `${found[1]} A reused terminal tab's folder is unknown: run it with cwd instead of tab_id.`]
+      }
+    }
 
     if (found === undefined && world.asked.size > MAX_LISTED) {
       found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']

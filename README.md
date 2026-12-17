@@ -444,7 +444,7 @@ Each limit is also marked in the code with a `shortcut:` comment that says
 when it would be worth lifting.
 
 - **secret-allow-guard** reads a key by its format or by the name or flag it follows. A key with no known prefix handed to a short flag (`flyctl -t <key>`, an MCP server's `args: ["-k", "<key>"]`) or put in a URL's path (`https://mcp.example.com/<key>/sse`) is not flagged: a short flag's meaning differs per tool and a path segment is far more often an id or a UUID, so either check would warn on ordinary settings.
-- **commit-secret-guard** reads a UTF-16 file only when NULs make up a third or more of its first 4 KB: one whose start is mostly non-ASCII text is read as binary. `ansible-vault decrypt x && cat x` and `EDITOR=cat ansible-vault edit x` (secret-read-guard) print the decrypted file unchecked, as any read of a file whose name is not a credential's does. secret-read-guard reads `dotenv_values` and `boto3 ... get_credentials()` in inline code as printing them, even when the code prints only `ok`.
+- **commit-secret-guard** reads a UTF-16 file only when NULs make up a third or more of its first 4 KB: one whose start is mostly non-ASCII text is read as binary. `ansible-vault decrypt x && cat x` and `EDITOR=cat ansible-vault edit x` (secret-read-guard) print the decrypted file unchecked, as any read of a file whose name is not a credential's does. secret-read-guard reads `dotenv_values` and `boto3 ... get_credentials()` in inline code as printing them, even when the code prints only `ok`. commit-secret-guard does not read what `git revert`, `cherry-pick`, `merge` or `rebase` commit on their own (only their `--continue`): the content comes from a commit already in history. secret-read-guard leaves a project's `.yarnrc.yml` readable (projects commit it), so an `npmAuthToken` written there in full is not guarded, nor is a project's `NuGet.Config` (the user one is). The shared secret formats take any `SK` and 32 lower-case hex as a Twilio key.
 - **prompt-secret-guard** reads the prompt's text only. An image or other
   attachment (a screenshot of a console showing a key) is not read, nor is
   context another plugin attaches to the prompt. It knows the fixed-shape
@@ -534,7 +534,11 @@ when it would be worth lifting.
   `filter-branch`, `worktree remove`/`move`, `submodule` changes) is denied. An agent, skill or command is written with
   `Write` or `Edit`, whose content is checked for `bypassPermissions`, `disableAllHooks` and its own `hooks:`; a shell
   command that writes into `.claude/agents`, `skills` or `commands` is denied, and `allowed-tools` in its front matter
-  is not checked (mods still run on a pre-approved tool). A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  is not checked (mods still run on a pre-approved tool). `claude --plugin-dir` runs (it adds a mod, as in this repo's own
+  development). The terminal tool is read in the folder its `cwd` names; from a reused tab with no `cwd`, a command that
+  would change a guarded folder if run there (a test run, any git that writes) is denied until `cwd` is given. A
+  `.claude/launch.json` written in the session and started by the browser pane's `preview_start` runs its command outside
+  every shell guard. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).
