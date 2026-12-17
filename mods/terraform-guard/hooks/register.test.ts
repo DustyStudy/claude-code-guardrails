@@ -1087,6 +1087,9 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ['{ echo terraform destroy -auto-approve; } 2>/dev/null | bash', false],
   ['{ echo terraform destroy -auto-approve; } < /dev/null | bash', false],
   ['{ echo terraform destroy -auto-approve; } > >(bash)', false],
+  // Codex review: a close glued to its redirection, and a case pattern's ) is no close.
+  ['{ echo terraform destroy -auto-approve; }> >(bash)', false],
+  ['echo terraform destroy -auto-approve > note; case x in x) echo ok;; esac | bash', true],
   ['for x in 1; do echo terraform destroy -auto-approve; done | bash', false],
   ['if true; then echo terraform destroy -auto-approve; fi | bash', false],
   ['case a in a) echo terraform destroy -auto-approve;; esac | bash', false],
@@ -1113,7 +1116,9 @@ test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {
   expect(commandOf({ command: 'ls', cwd: '~' })).toBe('cd ~ && ls')
   expect(commandOf({ command: 'ls', cwd: '~/x y' })).toBe("cd ~/'x y' && ls")
   expect(commandOf({ command: 'ls', cwd: 'C:\\a b' })).toBe("cd 'C:\\a b' && ls")
-  expect(commandOf({ command: 'ls', cwd: "C:\\it's" })).toBe('cd "$TERMINAL_CWD" && ls')
+  expect(commandOf({ command: 'ls', cwd: "C:\\it's" })).toBe(`cd "C:\\it's" && ls`)
+  expect(commandOf({ command: 'ls', cwd: "a'b$c" })).toBe('cd "$TERMINAL_CWD" && ls')
+  expect(commandOf({ command: 'ls', cwd: "a'b\\" })).toBe('cd "$TERMINAL_CWD" && ls')
   expect(commandOf({ command: 'ls', cwd: 'C:\\Users\\me\\.claude' })).toBe("cd 'C:\\Users\\me\\.claude' && ls")
   expect(commandOf({ command: 'ls', cwd: 'C:/Users/me/.claude' })).toBe('cd C:/Users/me/.claude && ls')
   expect(commandOf({ command: 'ls', cwd: '~\\a b' })).toBe("cd ~/'a b' && ls")

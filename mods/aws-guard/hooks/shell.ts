@@ -995,6 +995,8 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
   let isOpen = false
   // Whether the last NUL was glued to text before it: a NUL right after it is too (a$(x)$(y)w).
   let isAfterText = false
+  // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
+  let parens = 0
 
   const endCommand = (isPiped: boolean) => {
     // Nothing between a pipe and a & or a line end (|& prog, a | at the end of a line): the pipe goes on to the next command.
@@ -1056,7 +1058,7 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
         if (part === OPEN || part === CLOSE) {
           command.isGroup ||= part === OPEN && command.raw.length === 0
           endCommand(false)
-          command.isClosing = part === CLOSE && cooked === CLOSE
+          command.isClosing = part === CLOSE && cooked.startsWith(CLOSE)
         } else if (part !== '') {
           command.raw.push(part)
           command.words.push(part)
@@ -1123,7 +1125,8 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
       if (shell !== 'powershell') {
         command.isGroup ||= char === '(' && command.raw.length === 0
         endCommand(false)
-        command.isClosing = char === ')'
+        command.isClosing = char === ')' && parens > 0
+        parens = Math.max(0, parens + (char === '(' ? 1 : -1))
       } else if (char === '(') {
         command.isCalled ||=
           command.words.every(one => one === '.') &&
@@ -2072,7 +2075,8 @@ type ShellInput = { command?: unknown; cwd?: unknown; tab_id?: unknown }
 
 /**
  * The command line a guard reads for a shell tool's input: a run_in_terminal `cwd` stands before it as a cd (cd 'C:\x' && ...),
- * so a relative path is judged where it runs. A cwd holding a ' is put in as a folder the shell fills in ($TERMINAL_CWD).
+ * so a relative path is judged where it runs. A cwd holding a ' goes in double quotes, or as a folder the shell fills in
+ * ($TERMINAL_CWD, unknown to a guard) when it also holds a character bash or PowerShell reads there.
  */
 export const commandOf = (input: ShellInput): string => {
   const command = String(input.command)
@@ -2082,7 +2086,7 @@ export const commandOf = (input: ShellInput): string => {
     return command
   }
 
-  return `cd ${/^[\w~:./][\w~:./-]*$/.test(cwd) ? cwd : cwd.includes("'") ? '"$TERMINAL_CWD"' : /^~[\\/]/.test(cwd) ? `~/'${cwd.slice(2)}'` : `'${cwd}'`} && ${command}`
+  return `cd ${/^[\w~:./][\w~:./-]*$/.test(cwd) ? cwd : cwd.includes("'") ? (/["$`]|\\(?=["$`\\]|$)/.test(cwd) ? '"$TERMINAL_CWD"' : `"${cwd}"`) : /^~[\\/]/.test(cwd) ? `~/'${cwd.slice(2)}'` : `'${cwd}'`} && ${command}`
 }
 
 /**
