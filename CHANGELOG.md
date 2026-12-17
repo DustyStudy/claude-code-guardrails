@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.19.0, commit-secret-guard 0.9.0, config-guard 0.8.0,
+  destructive-guard 0.7.0, egress-guard 0.8.0, done-check 0.6.0, secret-read-guard
+  0.17.0, supply-chain-guard 0.14.0, terraform-guard 0.16.0), Dec 16 audit pass 5: a
+  package runner's `--call` value (`npx --call='...'`, `npm exec --call ...`) and
+  npm's, pnpm's and yarn's `-c` value are read as a command line, and `npx`, `pnpx`
+  and `bunx` run what follows them; a `sed` script, read command by command as GNU
+  sed reads it, with an `e` command or an `s///e` flag is refused (what it runs is
+  not on the line); `launchCommandOf` also gives `cmd /c` and the words joined as
+  they are, with the config's env in `%NAME%`, so an argument holding `&` is read.
 - shared parser (aws-guard 0.18.0, commit-secret-guard 0.8.0, config-guard 0.7.0,
   destructive-guard 0.6.0, egress-guard 0.7.0, done-check 0.5.0, secret-read-guard
   0.16.0, supply-chain-guard 0.13.0, terraform-guard 0.15.0), Dec 16 audit pass 4: a
