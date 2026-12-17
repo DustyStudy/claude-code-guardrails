@@ -392,11 +392,55 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['git rm -rf --cached .', true],
   ['psql -c "DROP TABLE users"', false],
   ['git rm -rf .', false],
+  // 11: HOME or USERPROFILE set through Env: or SetEnvironmentVariable before a nested claude.
+  ['Set-Item Env:HOME C:\\tmp\\x; claude -p hi', false],
+  ['Set-Item -Path Env:USERPROFILE -Value C:\\tmp\\x; claude -p hi', false],
+  ["[Environment]::SetEnvironmentVariable('USERPROFILE', 'C:\\tmp\\x'); claude -p hi", false],
+  ['New-Item Env:HOME -Value C:\\tmp\\x; claude -p hi', false],
+  ['si Env:\\HOME C:\\tmp\\x; claude -p hi', false],
+  ['Set-Item Env:FOO 1; claude -p hi', true],
+  ['Get-Item Env:HOME; claude -p hi', true],
+  ['echo $env:HOME; claude -p hi', true],
+  ['cd ${env:HOME}; claude -p hi', true],
+  ["${env:HOME} = 'x'; claude -p hi", false],
+  ['Set-Item Env:HOME C:\\tmp\\x', true],
+  // 12: claude run as another user, whose config has no mods.
+  ['sudo -u nobody claude -p hi', false],
+  ["su - nobody -c 'claude -p hi'", false],
+  ['runuser -u nobody -- claude -p hi', false],
+  ['doas -u nobody claude', false],
+  ['sudo apt update && claude -p hi', true],
+  ['sudo apt update', true],
+  // 13: find printing .git into xargs rm.
+  ['find . -name .git | xargs rm -rf', false],
+  ['find . -name .git -print0 | xargs -0 rm -rf', false],
+  ["find . -name '*.pyc' | xargs rm -f", true],
+  // 14: updateMany with an empty filter.
+  ["mongosh --eval 'db.users.updateMany({}, {$unset: {email: 1}})'", false],
+  ["mongosh --eval 'db.users.updateMany({active: false}, {$unset: {email: 1}})'", true],
+  // 15: UPDATE with any words before SET and no WHERE.
+  ["mysql -e 'UPDATE users u JOIN orders o ON u.id=o.uid SET u.email=NULL'", false],
+  ["mysql -e 'UPDATE users u JOIN orders o ON u.id=o.uid SET u.email=NULL WHERE o.id = 3'", true],
+  // 16: sqlite3's .shell and .system run a command.
+  ["sqlite3 app.db '.shell rm -rf ~'", false],
+  ["sqlite3 app.db '.system rm -rf ~'", false],
+  ["sqlite3 app.db '.shell ls'", true],
+  // 17: a policy's or trigger's event, and a table taken out of a publication, are not a DELETE or a DROP.
+  ['psql -c "CREATE POLICY p ON docs FOR DELETE USING (owner = current_user)"', true],
+  ['psql -c "CREATE TRIGGER t BEFORE DELETE OR UPDATE ON docs FOR EACH ROW EXECUTE FUNCTION f()"', true],
+  ['psql -c "ALTER PUBLICATION p DROP TABLE users"', true],
+  ['psql -c "DELETE FROM users"', false],
   // Linear on 64 KB.
   ['find '.repeat(12800), true],
   ['git -c core.editor=x '.repeat(3000) + 'status', true],
   [`find . ${"-name '?*' ".repeat(5000)}-delete`, false],
-  [`find ${'/a '.repeat(5000)}${"-name x ".repeat(3000)}-delete`, false],
+  [`find ${'/a '.repeat(5000)}${"-name x ".repeat(3000)}-delete`, true],
+  ['(ls)'.repeat(16000), true],
+  ['(gi)'.repeat(16000), true],
+  [`mongosh --eval "${',delete:'.repeat(8000)}"`, true],
+  ['psql '.repeat(12800), true],
+  [Array(3000).fill('rm -rf "$(pwd)/x"').join(';'), true],
+  ['si '.repeat(20000) + 'claude', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

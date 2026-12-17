@@ -14,9 +14,17 @@
   cryptsetup luksFormat, LVM removes, mkdosfs/mkntfs/newfs, dcfldd, vssadmin
   delete shadows, `chmod -R 00777`, Perl's `$ENV{HOME}`, `find | while read`
   into rm, `gh api -X DELETE orgs/x` and a forced ref PATCH via `--input`, and a
-  claude binary under `claude/versions`. Now allows deletes of a named folder
-  joined to the home or working folder in code and `git rm -rf --cached .`;
-  find piped into rm and listings piped into a delete are read in linear time.
+  claude binary under `claude/versions`, a nested claude after HOME or
+  USERPROFILE is set through `Set-Item`/`New-Item Env:` or
+  `[Environment]::SetEnvironmentVariable`, claude run as another user (`sudo -u`,
+  `su -c`, `runuser`, `doas`), `find -name .git | xargs rm`, Mongo
+  `updateMany({}, ...)`, `UPDATE ... JOIN ... SET` with no WHERE, and sqlite3
+  `.shell`/`.system` running a guarded command. Now allows deletes of a named
+  folder joined to the home or working folder in code, `git rm -rf --cached .`,
+  `CREATE POLICY ... FOR DELETE`, trigger events (`BEFORE DELETE OR UPDATE`) and
+  `ALTER PUBLICATION ... DROP TABLE`; find piped into rm, listings piped into a
+  delete, SQL and Mongo heredocs, Mongo delete commands and a repeated find
+  starting point are read in linear time.
 - destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
   quotes, a git alias set in the same command (`git config alias.p push &&
   git p --force`), `git push -f -o x`, `git read-tree -u --reset`,

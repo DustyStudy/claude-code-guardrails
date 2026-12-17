@@ -655,13 +655,14 @@ const findDeletesGit = (expression: Args, starts: Args, isPipedToRm: boolean, is
     } else if (word === ')') {
       depth--
     } else if (/^(-o|-or|,)$/.test(word) && depth <= 0) {
-      if (isGit && isDelete) {
+      // With no action, find prints the branch's matches into xargs rm: find . -name .git | xargs rm -rf.
+      if (isGit && (isDelete || (isPipedToRm && isImplicitPrint))) {
         return true
       }
 
       isGit = false
       isDelete = false
-    } else if (word === '-delete' || isExecDeleting(i) || (isPipedToRm && (isImplicitPrint || FIND_PRINTS.test(word)))) {
+    } else if (word === '-delete' || isExecDeleting(i) || (isPipedToRm && FIND_PRINTS.test(word))) {
       isDelete = true
     } else if (PATTERN_TEST.test(word) && !/^(!|-not)$/.test(expression[i - 1] ?? '')) {
       const regex = findPattern(word, expression[i + 1] ?? '')
@@ -729,7 +730,8 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
   // few such starting points the command is not read further: deny.
   let checked = 0
 
-  for (const start of starts.length > 0 ? starts : ['.']) {
+  // A starting point named twice is read once: find /a /a /a ... is one folder.
+  for (const start of starts.length > 0 ? new Set(starts) : ['.']) {
     const why = placeRefusal(start, false) ?? folderRefusal(start, cwd) ?? gitDirRefusal(start)
 
     if (why !== undefined && (checked++ > 20 || !isNarrowed(expression, [start]))) {
@@ -1008,7 +1010,11 @@ const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?(${CLIENTS}|invoke-sqlcmd)(\
 const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
 const MONGO = /^(.*[\\/])?(mongosh|mongo)(\.exe)?$/i
 // Also the command forms: runCommand({drop: 'x'}), {dropDatabase: 1}, and bulkWrite's {deleteMany: {filter: {}}}.
-const MONGO_WIPE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove)\s*\(\s*\{\s*\}\s*[,)]|[{,]\s*["']?drop["']?\s*:|["']?deleteMany["']?\s*:\s*\{[^\]]{0,300}?["']?filter["']?\s*:\s*\{\s*\}|[{,]\s*["']?delete["']?\s*:[^\]]*["']?q["']?\s*:\s*\{\s*\}/i
+// updateMany({}, ...) rewrites every document. {delete: 'x', deletes: [{q: {}}]} is read as both parts anywhere in the text, so it stays linear.
+const MONGO_WIPE_ONE = /\bdropDatabase\b|\.\s*drop\s*\(|\.\s*(deleteMany|remove|updateMany)\s*\(\s*\{\s*\}\s*[,)]|[{,]\s*["']?drop["']?\s*:|["']?deleteMany["']?\s*:\s*\{[^\]]{0,300}?["']?filter["']?\s*:\s*\{\s*\}/i
+const MONGO_WIPE = {
+  test: (text: string) => MONGO_WIPE_ONE.test(text) || (/[{,]\s*["']?delete["']?\s*:/i.test(text) && /["']?\bq["']?\s*:\s*\{\s*\}/.test(text)),
+}
 // Programs that drop a database themselves: dropdb x, mysqladmin drop x.
 const DROPDB = /^(.*[\\/])?dropdb(\.exe)?$/i
 const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
@@ -1016,8 +1022,15 @@ const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc)(\.exe)?$/i
 // A client that reads SQL on stdin, from a pipe (echo ... | psql) or a heredoc or here-string on its line (psql <<EOF): the SQL is
 // then only in the command as written. Without either, the rest of the command (a commit message, a grep) is not read as SQL.
-const READS_STDIN = new RegExp(String.raw`\|[^|;&]*\b(${CLIENTS})\b|\b(${CLIENTS})\b[^\n|;&]*<<`, 'i')
-const READS_STDIN_OTHER = /\|[^|;&]*\b(redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b|\b(redis-cli|valkey-cli|keydb-cli|mongosh|mongo)\b[^\n|;&]*<</i
+// The heredoc is read per line part (split at | ; & and newlines), the client before its first <<, so psql psql psql ... stays linear.
+const readsStdin = (clients: string) => {
+  const piped = new RegExp(String.raw`\|[^|;&]*\b(${clients})\b`, 'i')
+  const client = new RegExp(String.raw`\b(${clients})\b`, 'i')
+
+  return { test: (command: string) => piped.test(command) || command.split(/[\n|;&]/).some(part => part.includes('<<') && client.test(part.slice(0, part.indexOf('<<')))) }
+}
+const READS_STDIN = readsStdin(CLIENTS)
+const READS_STDIN_OTHER = readsStdin('redis-cli|valkey-cli|keydb-cli|mongosh|mongo')
 // Comments can stand where a space does (DROP/**/TABLE, MySQL's /*! ... */); a WHERE inside one, or inside a string, is no WHERE.
 // What a client reads on stdin, as the command holds it: each heredoc's body (to its end line, or the command's end), each
 // here-string, and the command piped into the client. Not the rest of the command (a commit message after the heredoc).
@@ -1108,7 +1121,8 @@ const hasWhere = (statement: string) => {
 }
 const statementRefusal = (statement: string): string | undefined => {
   // MySQL's drop /*!32312 IF EXISTS*/ database x keeps its IF EXISTS before the noun.
-  if (/\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
+  // ALTER PUBLICATION or EXTENSION x DROP TABLE t takes the table out of it; the table stays.
+  if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED)\b/i.test(statement)) {
     return 'DROP DATABASE, TABLE, SCHEMA or OWNED'
   }
 
@@ -1123,16 +1137,17 @@ const statementRefusal = (statement: string): string | undefined => {
   }
 
   // DELETE FROM x, DELETE x FROM y, and T-SQL's DELETE x and DELETE TOP (n) FROM x. The WHERE is read after the DELETE or UPDATE:
-  // one in a WITH before it is not the statement's.
-  const deleted = /(?<!\bON\s+|,\s*|\bGRANT\s+)\bDELETE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.exec(statement)
+  // one in a WITH before it is not the statement's. Not a policy's or trigger's event either: FOR DELETE USING, BEFORE DELETE OR UPDATE.
+  const deleted = /(?<!\bON\s+|,\s*|\bGRANT\s+|\bFOR\s+)\bDELETE\s+(?!ON\b|OR\b|OF\b|CASCADE\b|RESTRICT\b|SET\s+(NULL|DEFAULT)\b|NO\s+ACTION\b)(TOP\s*\([^)]*\)\s*)?(FROM\s+)?[\w"`[]/i.exec(statement)
 
   if (deleted !== null && !hasWhere(statement.slice(deleted.index))) {
     return 'DELETE with no WHERE'
   }
 
-  const updated = /(?<!\bON\s+|,\s*|\bGRANT\s+)\bUPDATE\s+(?!ON\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S+\s+(\S+\s+){0,2}SET\b/i.exec(statement)
+  // Any words may stand between UPDATE and SET (UPDATE a JOIN b ON ... SET); a SET is looked for once after the first UPDATE, so it stays linear.
+  const updated = /(?<!\bON\s+|,\s*|\bGRANT\s+|\bFOR\s+)\bUPDATE\s+(?!ON\b|OR\b|OF\b|CASCADE\b|RESTRICT\b|SET\b|NO\s+ACTION\b)\S/i.exec(statement)
 
-  if (updated !== null && !hasWhere(statement.slice(updated.index))) {
+  if (updated !== null && /\bSET\b/i.test(statement.slice(updated.index)) && !hasWhere(statement.slice(updated.index))) {
     return 'UPDATE with no WHERE'
   }
 
@@ -1183,12 +1198,21 @@ const settingsTurnOff = (value: string) => {
     return true
   }
 }
-const claudeHooksRefusal = (args: Args, command: string) =>
+// A changed HOME or USERPROFILE points it at an empty ~/.claude too: HOME=x, $env:HOME = x, Set-Item or New-Item Env:HOME,
+// [Environment]::SetEnvironmentVariable('HOME', x). Env:HOME named by anything but a read is taken as set. Read once per command.
+const ENV_HOME = /(?<!\$)\benv:[\\/]?["']?(HOME|USERPROFILE)\b/i
+const ENV_READ = /^\s*(\S*[\\/])?(get-item|gi|get-childitem|gci|dir|ls|test-path|get-content|gc|cat|echo|write-output|write-host)\b/i
+const changesHome = (command: string) =>
+  /(^|[\s;&|(])(HOME|USERPROFILE)=|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
+  command.replace(/\$\{env:/gi, '$$env:').split(/[\n;&|(){}]/).some(part => ENV_HOME.test(part) && !ENV_READ.test(part))
+// Another user's Claude Code (sudo -u x claude, su x -c 'claude ...') loads that user's config, which has no mods. Also sudo grep claude.
+const AS_OTHER_USER = /^(.*[\\/])?(sudo|doas|su|runuser|pkexec)(\.exe)?$/i
+const RUNS_CLAUDE = /(^|[\s;&|'"(])(\S*[\\/])?claude(\.exe|\.cmd)?(?=[\s;&|'")]|$)/i
+const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean) =>
   // Set, not named: CLAUDE_CODE_SIMPLE=1, $env:CLAUDE_CODE_SIMPLE = 1, export CLAUDE_CODE_SIMPLE=1.
   // CLAUDE_CONFIG_DIR points it at a user config with no plugins in it.
   /CLAUDE_(CODE_SIMPLE|CONFIG_DIR)["'}]?\s*[=,]|env:CLAUDE_(CODE_SIMPLE|CONFIG_DIR)\b/i.test(command) ||
-  // A changed HOME or USERPROFILE points it at an empty ~/.claude too.
-  /(^|[\s;&|(])(HOME|USERPROFILE)=|\$env:(HOME|USERPROFILE)\s*=/i.test(command) ||
+  isHomeChanged ||
   args.some((word, i) => {
     const [, option = '', attached] = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(word) ?? []
     const value = attached ?? args[i + 1] ?? ''
@@ -1343,6 +1367,17 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   if (sqlCalls.length > 0) {
+    // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
+    for (const text of [...sqlCalls.flat(), ...(READS_STDIN.test(command) ? stdinTexts(command) : [])]) {
+      for (const [, , run = ''] of text.matchAll(/(?:^|[\s;])\.(shell|system)\s+([^\n]*)/gi)) {
+        const inner = refusal(run)
+
+        if (inner !== undefined) {
+          return inner
+        }
+      }
+    }
+
     // What the client reads on stdin (a heredoc, a pipe) is in the command as written, not in its arguments.
     const what = [
       ...(READS_STDIN.test(command) ? stdinTexts(command).flatMap(text => [withoutComments(text), withoutAnyComments(text)]) : []),
@@ -1405,18 +1440,25 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }
   }
 
-  for (const args of [
+  if (calls(AS_OTHER_USER).some(args => args.some(word => RUNS_CLAUDE.test(word)))) {
+    return ['claude-no-hooks', `Claude Code run as another user (sudo -u, su -c, runuser, doas) loads that user's config, which turns on no guard, so every later command runs unchecked. Run it as yourself, ${USER}`]
+  }
+
+  const claudes = [
     ...invocations(command, CLAUDE, true),
     ...named(/claude/i),
     ...invocations(command, RUNNER, true).filter(args => args.some(word => /@anthropic-ai\/claude-code/i.test(word))),
-  ]) {
+  ]
+  const isHomeChanged = claudes.length > 0 && changesHome(command)
+
+  for (const args of claudes) {
     const why = claudeRefusal(args)
 
     if (why !== undefined) {
       return ['claude-bypass', why]
     }
 
-    const hooks = claudeHooksRefusal(args, command)
+    const hooks = claudeHooksRefusal(args, command, isHomeChanged)
 
     if (hooks !== undefined) {
       return ['claude-no-hooks', hooks]
