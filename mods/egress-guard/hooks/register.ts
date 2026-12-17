@@ -738,7 +738,10 @@ export const register: Register = on => {
     }
 
     if (SHELL_TOOLS.includes(tool)) {
-      const command = String(input.command ?? '')
+      // The terminal tool runs in the folder its cwd names, or, without one, in a tab's folder that is not known here.
+      const folder = tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' ? input.cwd : undefined
+      const unplaced = tool === 'mcp__terminal__run_in_terminal' && folder === undefined
+      const command = (folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? '')
       let found: Scan
 
       try {
@@ -757,7 +760,7 @@ export const register: Register = on => {
 
       if (reason) {
         for (const sink of found.sinks) {
-          const what = await blocked($, sink, allow, command)
+          const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, command)
 
           if (what !== undefined) {
             const text = denial(reason, what)

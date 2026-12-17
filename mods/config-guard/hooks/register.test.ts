@@ -791,3 +791,28 @@ test('live mods in a worktree: the other worktrees of its repository stay usable
   await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\main\\.git\\hooks\\post-checkout', content: 'x' } as never)
   expect(ran).toEqual(allowed)
 })
+
+test('the terminal tool is read in the folder its cwd names, and a reused tab from every guarded folder', async ($, on) => {
+  world(on)
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['mcp__terminal__run_in_terminal'] }, (_, e) => {
+    ran.push(String((e as { command?: unknown }).command))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  const run = (command: string, cwd?: string) => $.tool.call({ tool: 'mcp__terminal__run_in_terminal', command, ...(cwd === undefined ? { tab_id: '2' } : { cwd }) } as never)
+
+  await run('echo {} > settings.json', 'C:/Users/me/.claude')
+  await run('echo {} > settings.json')
+  await run('echo x > register.ts')
+  await run('echo x > out.txt', 'C:/repos/app')
+  // Any folder: a test run there could write it.
+  await run('npm test')
+  await run('git pull')
+  await run('npm test', 'C:/repos/app')
+  await run('cat settings.json')
+  await run('git status')
+  expect(ran).toEqual(['echo x > out.txt', 'npm test', 'cat settings.json', 'git status'])
+})

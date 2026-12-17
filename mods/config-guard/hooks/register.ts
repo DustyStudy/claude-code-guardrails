@@ -576,6 +576,10 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared) }
 }
 
+const unplacedBases = (home: string, guarded: Guarded, configDir: string | undefined) => [
+  ...new Set([home, `${home}/.claude`, ...(configDir ? [configDir] : []), ...guarded.plugins, ...guarded.roots.map(root => root.split('/').slice(0, -1).join('/'))].filter(Boolean).map(norm)),
+]
+
 const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }): Promise<Env> => ({
   userProfile: await $.env.get('USERPROFILE').catch(() => undefined),
   home: await $.env.get('HOME').catch(() => undefined),
@@ -637,7 +641,11 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const env = await envOf($)
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
-    const command = String((e as { command?: unknown }).command ?? '')
+    // The terminal tool runs in the folder its cwd names: read as a cd before the command.
+    const input = e as { command?: unknown; cwd?: unknown }
+    const folder = e.tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' ? input.cwd : undefined
+    const unplaced = e.tool === 'mcp__terminal__run_in_terminal' && folder === undefined
+    const command = ((folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? ''))
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
       // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
       .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
@@ -693,13 +701,25 @@ export const register: Register = on => {
     }))
 
     // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
-    const changes = read.some(({ view, bases, isReadOnly, removers, placers }) =>
-      bases.some(
-        base =>
-          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
-          removesAbove(removers, placers, base, home, guarded),
-      ),
-    )
+    const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
+      read.some(({ view, bases, isReadOnly, removers, placers }) =>
+        folders(bases).some(
+          base =>
+            (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
+            removesAbove(removers, placers, base, home, guarded),
+        ),
+      )
+    const changes = changesFrom(bases => bases)
+
+    // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
+    // denied until the folder is named.
+    if (
+      !changes &&
+      unplaced &&
+      (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
+    ) {
+      return { deny: `${$.plugin.name}: this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.` }
+    }
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
     const exists = (path: string) => $.fs.exists(path)

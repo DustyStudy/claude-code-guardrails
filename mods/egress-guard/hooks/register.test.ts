@@ -723,3 +723,15 @@ test('Claude Code tools that start work elsewhere, and a write to a network shar
     expect(await call(input)).toBe(false)
   }
 })
+
+test('the terminal tool pushes from the folder its cwd names; from a reused tab, a push is not read once tainted', async ($, on) => {
+  const { call } = await session($, on)
+  const term = (command: string, cwd?: string) => call({ tool: 'mcp__terminal__run_in_terminal', command, ...(cwd === undefined ? { tab_id: '2' } : { cwd }) })
+
+  expect(await term('git push origin main')).toBe(true)
+  expect(await call(fetch)).toBe(true)
+  expect(await term('git push origin main', 'C:\\repos\\app')).toBe(true)
+  expect(await term('git push origin main', '/c')).toBe(false)
+  expect(await term('git push origin main')).toBe(false)
+  expect(await term('npm test')).toBe(true)
+})
