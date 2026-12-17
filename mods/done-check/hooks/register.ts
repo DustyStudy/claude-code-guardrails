@@ -17,6 +17,8 @@ const bin = (names: string) => new RegExp(String.raw`^(?:.*[\\/])?(?:${names})(?
 const TOOLS = 'tsc|vue-tsc|eslint|oxlint|biome|ruff|mypy|pyright|pytest|py\\.test|vitest|jest|mocha|ava|playwright|cypress|tox|nox|flake8|pylint|rubocop|rspec|phpunit|phpstan|shellcheck|tflint|golangci-lint|ctest|xcodebuild|stylelint|invoke-pester'
 const TOOL = bin(TOOLS)
 // A package script or make target that checks: test, build, lint, typecheck, check, verify (and test:unit, build-prod, ...).
+// A rake or rails task that checks: test, spec, test:models; not test:prepare or db:migrate.
+const RAKE = /^(?:test|spec|build|lint|check)(?::(?!prepare|setup)\w+)?$/
 const SCRIPT = /^(?:test|tests|build|lint|typecheck|type-check|types|tsc|check|verify)(?:[:_-]\S*)?$/i
 const words = (args: string[]) => args.filter(word => word !== DYNAMIC && !word.startsWith('-'))
 // A package manager's words without its options, an option that takes a value (--prefix web, -C dir, --filter x) dropping that
@@ -29,7 +31,14 @@ const CHECKS: [RegExp, (args: string[]) => boolean][] = [
   [
     bin('npm|pnpm|yarn|bun'),
     args => {
-      const [verb = '', next = ''] = verbs(args)
+      // yarn workspace web test: the verb follows the workspace's name; yarn workspaces foreach -A run test runs it in each.
+      const found = verbs(args)
+
+      if (/^workspaces$/i.test(found[0] ?? '')) {
+        return /^(?:foreach|run)$/i.test(found[1] ?? '') && found.slice(2).some(word => SCRIPT.test(word))
+      }
+
+      const [verb = '', next = ''] = /^workspace$/i.test(found[0] ?? '') ? found.slice(2) : found
 
       return (
         /^(?:t|tst|test)$/i.test(verb) ||
@@ -40,7 +49,15 @@ const CHECKS: [RegExp, (args: string[]) => boolean][] = [
       )
     },
   ],
-  [bin('npx|bunx|pnpx'), args => TOOL.test(verbs(args)[0] ?? '')],
+  // npx vitest, but not npx playwright install, npx jest --init or npx vitest list; npx turbo run test, npx nx test app.
+  [bin('npx|bunx|pnpx'), args => (TOOL.test(verbs(args)[0] ?? '') && !/^(?:install(?:-deps)?|init|list|open)$/i.test(verbs(args)[1] ?? '')) || (/^(?:turbo|nx)$/i.test(verbs(args)[0] ?? '') && verbs(args).slice(1).some(word => SCRIPT.test(word)))],
+  [bin('turbo|nx'), args => verbs(args).some(word => SCRIPT.test(word))],
+  [bin('php'), args => (args[args.indexOf('artisan') + 1] ?? '') === 'test' && args.includes('artisan')],
+  [bin('bundle'), args => verbs(args)[0] === 'exec' && (/^(?:rspec|rubocop)$/.test(verbs(args)[1] ?? '') || (/^(?:rake|rails)$/.test(verbs(args)[1] ?? '') && RAKE.test(verbs(args)[2] ?? '')))],
+  [bin('rake|rails'), args => words(args).some(word => RAKE.test(word))],
+  [bin('sbt'), args => words(args).some(word => /^(?:test|testOnly|testQuick|compile|Test\/compile)$/.test(word))],
+  [bin('dart|flutter'), args => /^(?:test|analyze|compile|build)$/i.test(verbs(args)[0] ?? '') || (verbs(args)[0] === 'format' && args.includes('--set-exit-if-changed'))],
+  [bin('mix'), args => /^(?:test|compile)$/i.test(verbs(args)[0] ?? '') || (verbs(args)[0] === 'format' && args.includes('--check-formatted'))],
   [bin('node'), args => args.includes('--test')],
   [bin('deno'), ([verb = '']) => /^(?:test|check|lint)$/i.test(verb)],
   [bin('python[\\d.]*|py'), args => args.some((word, i) => word === '-m' && TOOL.test(args[i + 1] ?? '') || /^-m(?:pytest|unittest|mypy)$/.test(word)) || (args[args.indexOf('-m') + 1] ?? '') === 'unittest'],
@@ -94,7 +111,7 @@ const shellWrites = (command: string): string[] => {
 
 // A call that only prints its version, help or the tests it would run checks nothing; nor does looking a tool up (command -v pytest).
 // -V is not here: mvn -V prints the version and still builds, ctest -V is verbose.
-const NOT_RUN = /^(?:--version|--help|-h|--collect-only|--co|--list|--listTests|--showConfig|--print-config)$/
+const NOT_RUN = /^(?:--version|--help|-h|--collect-only|--co|--list|-list|--listTests|--showConfig|--print-config|--init|--dry-run|--dry|-T|--tasks)$/
 const LOOKUP = /\b(?:command\s+-[vV]|which|where(?:\.exe)?|get-command|gcm|type)\s+[^\s;&|]+/gi
 const isCheck = (command: string, extra: RegExp | undefined) => {
   if (extra?.test(command)) {

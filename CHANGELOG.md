@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
+  denies a nested `claude` run whose home folder is moved (`HOME=`,
+  `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any
+  shell spelling, or `sudo -H`/`su -`), as it starts without the person's
+  settings. done-check no longer counts `npx playwright
+  install`, `--init`, `go test -list` or `npx vitest list` as a check, and now
+  counts `yarn workspace <name> test`, `yarn workspaces foreach`, `turbo`/`nx`
+  tasks, `php artisan test`, `bundle exec rspec`, `rake`/`rails` test tasks,
+  `sbt`, `dart`, `flutter` and `mix`; a `--dry-run`, `rake -T` or
+  `npx cypress open` is no check.
 - supply-chain-guard 0.14.0: also denies `go env -w` of proxy, checksum and
   GOFLAGS settings and `-mod=mod`; pip.conf continuation lines, `--` keys,
   `trusted-host`, and `require-hashes` outside [global] or [install];
