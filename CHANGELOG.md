@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.16.0, commit-secret-guard 0.6.0, config-guard,
-  destructive-guard, egress-guard 0.5.0, done-check 0.4.0, secret-read-guard
+- shared parser (aws-guard 0.17.0, commit-secret-guard 0.6.0, config-guard 0.6.0,
+  destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
   0.14.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
   `builtin` before a wrapper (`builtin exec aws ...`, `builtin command ...`) and
   .NET's `[Diagnostics.Process]::Start('prog', 'args')` and a `ProcessStartInfo`
@@ -15,6 +15,75 @@
   New export `launchCommandOf` gives the command a `preview_start` with a `name`
   runs (its `.claude/launch.json` configuration; one that cannot be read denies),
   and `inUnknownFolder` is also true for a `cwd` that is no string.
+- egress-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and once tainted denies a push from a reused terminal tab whose
+  folder is not known; also denies `git send-pack`, `http-push`, `lfs push`
+  and `pre-push`, `svn dcommit`/`set-tree`, `p4 submit`, git config keys
+  that run a program (`core.editor`, `filter.*`, `diff.*`, `difftool.*`,
+  `trailer.*`, `interactive.diffFilter`, `gpg.*`), remote execution
+  (`Invoke-Command`, `Enter-PSSession`, `Invoke-WmiMethod`, `winrs`), and COM
+  HTTP objects, WebSockets and `Ping` with a payload; a cloud copy,
+  `gh release download`, `gh pr checkout`, a certutil or BITS download and
+  another session's details now taint; computer use's screenshot and zoom,
+  the browser's tab list and the artifact guide no longer count as sends.
+- config-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and from a reused tab whose folder is not known denies a command
+  that would change a guarded folder if run there, and any git that writes;
+  also denies `claude --permission-prompt-tool`, `--plugin-url` and
+  `--agents` that turn checks off or whose value the shell fills in, an agent's `hooks` as a quoted key or in
+  a flow mapping, and computer use that types or pastes a guarded path.
+- done-check 0.3.1: a `--version`, `--help`, `--collect-only` call or a lookup
+  (`command -v pytest`, `which eslint`) no longer counts as a check.
+
+- destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
+  quotes, a git alias set in the same command (`git config alias.p push &&
+  git p --force`), `git push -f -o x`, `git read-tree -u --reset`,
+  `git checkout-index -f`, commands run by `git submodule foreach`,
+  `git rebase --exec` and `git bisect run`, globs that reach `.git` (`.g*`),
+  wildcard-only globs of a home or root folder (`~/?*`), `${HOME%/}`,
+  `FileSystem::C:\` and `\\host\C$\` paths, whole-folder deletes after a `cd`
+  the guard cannot read or after the delete, `$PWD`, a WHERE that is only in
+  a WITH, MySQL `/*! ... */` comments, Mongo `runCommand({drop})` and
+  `bulkWrite` wipes, `xargs redis-cli del`, `gh alias set` of a guarded
+  command, listings piped through `ForEach-Object` or `xargs` into a delete,
+  more code deletes (`(gi ~).Delete`, `DirectoryInfo`, Ruby `rm_rf`, Python
+  raw strings), `sgdisk --zap-all`, `nvme format`, `zpool destroy`, a copy
+  onto a disk device, `CLAUDE_CONFIG_DIR` or `HOME` set for a nested Claude
+  Code, aliases of aliases, `git rebase --exe`/`-ix`, `\\?\UNC\` paths, piped
+  SQL through more stages or inside `( ...; )`, Mongo `delete` commands, and
+  `DEL` piped into `redis-cli`. Listing deletes no longer match `docker ... ls
+  | xargs docker rm`, and long glob and comment scans are linear. A
+  whole-folder delete through the desktop terminal is read against its `cwd`,
+  and denied in a reused tab whose folder is unknown.
+- supply-chain-guard 0.10.0: config files are read after removing a BOM,
+  odd spaces, YAML escapes and `? key` forms; also denies unpinned
+  `yarn set version`, `corepack use`/`prepare`, `pnpm self-update`,
+  `bun upgrade` and `dotnet new install`, `deno x`/`dx` of a bare name,
+  `pipx run --pip-args` with packages and `--preinstall`, interpreter code
+  that fetches and evals, `curlie`, `Start-BitsTransfer`, `certutil`,
+  `DownloadFile` and remote `msiexec`/`mshta`, a saved download run by
+  `Import-Module`, registry or index changes through `gem sources`,
+  `bundle config mirror`, `poetry source`/`--source`/`config repositories`,
+  `pdm config`, `composer config repositories`, `conda config`,
+  `dotnet nuget`/`nuget sources`, `npm config set userconfig`, yarn
+  `checksumBehavior`, more index variables and `--config-file`/`--config`
+  files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
+  downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
+  and a bare install or `uv sync` from another registry.
+- aws-guard 0.16.0: reads the command line a job runs with its service's role
+  (a Batch job's command, an EMR step's arguments, a SageMaker entrypoint, an
+  ECS task definition's or override's command, a CodeBuild project's
+  buildspec), including comma lists (`command=aws,iam,delete-role`), `sh -c`
+  inside one and a list run by an image whose entrypoint is `aws`, and their
+  AWS Tools cmdlets; reads a Step Functions state machine's SDK tasks
+  (`aws-sdk:iam:deleteRole`), an EventBridge Scheduler universal target, an
+  EventBridge target's input and EC2 user-data; and denies any CodeBuild
+  `--buildspec-override`, a job's overrides or steps read from a file, and
+  user-data read from a file for an instance given a role.
+- tf-lint 0.16.0: finds the 14 token formats commit-secret-guard added
+  (Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear,
+  Groq).
 - commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
   commit run from a shell (GitHub contents, git data and GraphQL, GitLab
   repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
