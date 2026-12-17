@@ -84,12 +84,16 @@ const SECRET = [
   /\b(?:az(?:\.cmd)?\s+keyvault\s+secret\s+set\b|aws(?:\.exe)?\s+ssm\s+put-parameter\b(?=[^;&|]{0,400}\s--type[= ]["']?SecureString\b))[^;&|]{0,400}\s--value(?:=|\s+)["']?(?![$(@-]|fileb?:\/\/)[^\s"')]/,
   // -u user:password; `:*` ends a rule (`Bash(curl -u admin:*)`).
   // A key may be the user with no password (-u sk_x:, Stripe's form) or the password with no user (-u :key).
-  /\b(?:curl|wget)\b[^;&|]{0,400}\s(?:-[A-Za-z]{0,6}u\s*|--user[= ])["']?(?:[^\s"':]*:(?!\*|\$(?!['"]))[^\s"')]|(?=[^\s"':]{0,200}\d)[^\s"':$*]{12,}:(?=[\s"')]|$))/,
+  // An & inside a word (a query string) does not end the command; -U and --proxy-user take the same pair.
+  /\b(?:curl|wget)\b(?:[^;&|]|&(?=\w)){0,400}\s(?:-[A-Za-z]{0,6}[uU]\s*|--(?:proxy-)?user[= ])["']?(?:[^\s"':]*:(?!\*|\$(?!['"]))[^\s"')]|(?=[^\s"':]{0,200}\d)[^\s"':$*]{12,}:(?=[\s"')]|$))/,
   // shortcut: a prefix-less key after a short flag (flyctl -t, args ["-k", key]) or in a URL path is not read; add per-tool flags if one is seen in use.
-  // --auth <key> (netlify, and others): a value with a digit, so --auth basic or --auth oauth is a mode.
-  /(?<![\w-])--auth(?:=|\s+)["']?(?![$*(-])(?=[^\s"')]{0,200}\d)[^\s"'):]{12,}/i,
+  // --auth <key> (netlify, and others), PowerShell's -Auth, httpie's --auth user:key: a value with a digit, so --auth basic or
+  // --auth oauth2-device is a mode.
+  /(?<![\w-])--?auth(?:[=:]|\s+)["']?(?![$*(-])(?:[^\s"':]{1,100}:)?(?!(?:oauth|sigv)\d?(?:-[a-z\d]+)*(?:[\s"')]|$))(?=[^\s"')]{0,200}\d)[^\s"'):]{12,}/i,
   // A helper that prints a literal (apiKeyHelper: echo <key>) holds the key in settings.
-  /^\s*(?:echo|printf|write-output|write-host)\s+(?:-n\s+)?["']?(?![$%-])(?=[^\s"']{0,200}\d)[^\s"']{12,}["']?\s*$/i,
+  // A format (printf %s), echo's flags, -InputObject and a closing exit 0 may come with it; a URL, a path or hyphened words
+  // (build-finished-v2) are text.
+  /^\s*(?:echo|printf|write-output|write-host)\s+(?:-[neE]{1,3}\s+|-InputObject\s+|["']?%s(?:\\n)?["']?\s+)?["']?(?![$%-])(?![^\s"']{0,400}[:/])(?![a-z]+(?:-[a-z\d]+)+["']?\s*(?:$|;|&))(?=[^\s"']{0,200}\d)[^\s"']{12,}["']?\s*(?:(?:;|&&)\s*exit\s+0\s*)?$/i,
   /--password[= ]["']?(?!\$(?!['"]))[^\s"'):-]/i,
   // --token x, --api-key=x, the value after a space, = or (PowerShell) :; --with-token and --token-file name no value. One
   // dash is PowerShell's -Password x; the dash must start a word (not get-token), and an unquoted all-letter value is prose
@@ -100,7 +104,8 @@ const SECRET = [
   /secret_access_key\s+["']?(?!\$)[A-Za-z0-9/+]{40}\b/i,
   /\baws_session_token\s+["']?(?!\$)[A-Za-z0-9/+=]{20,}/i,
   // A key in a URL's query (?key=...), with a digit so a word or a path is not one.
-  /[?&](?:key|auth|sig)=(?=[\w-]{0,200}\d)[\w-]{12}/i,
+  // A SAS sig is URL-encoded base64 (%2B, %2F).
+  /[?&](?:key|auth|sig)=(?=[\w%-]{0,200}\d)[\w%-]{12}/i,
   /\bbearer\s+(?!\$)[A-Za-z0-9._~+/-]{8,}/i,
   // Any other scheme: Basic, token, or none (a raw key; a lone scheme word, with no scheme before it, is not one, but a word followed by a -flag is the
   // whole unquoted value), its value quoted or not; a PowerShell hashtable spells it Authorization='...'. A value
@@ -123,8 +128,10 @@ const SECRET = [
     'i',
   ),
   // An env or header pair named for a PAT, credentials, auth or a cookie (GH_PAT, NPM_AUTH, X-Auth, AUTH_HEADER, Cookie),
-  // whose value has a digit and is not a path: GOOGLE_APPLICATION_CREDENTIALS=/path/key.json names a file.
-  /^[\w.-]{0,200}?(?<![a-z])(?:pat|credentials?|auth(?:orization)?(?:[_-]?header)?|cookie)(?:=|: )(?!\$[A-Za-z_{(]|[~.]{0,2}[\\/]|[a-z]:[\\/])(?=[^\n]{0,400}\d)[^\n]{8,}/i,
+  // whose value has a digit and a run of 10 key characters (not a cookie's name=value), and is not a path, a URL or a mode name: GOOGLE_APPLICATION_CREDENTIALS=
+  // cfg/key.json names a file, AUTH=oauth2-pkce a flow. A suffix or number may follow the word (GH_PAT_1, NPM_AUTH_PROD), not a
+  // naming or timing one.
+  /^[\w.-]{0,200}?(?<![a-z])(?:pat|credentials?|auth(?:orization)?(?:[_-]?header)?|cookies?)(?:_{1,2}[a-z\d]{1,30}){0,3}\d{0,3}(?<!_(?:ms|ttl|url|uri|path|file|dir|mode|type|name|method|provider|enabled|disabled|required|domain|host|endpoint))(?:=|: )(?!\$[A-Za-z_{(]|[~.]{0,2}[\\/]|[a-z]:[\\/]|%\w+%|file:|https?:\/\/|[^\n]{0,400}\.(?:json|p12|pem|ini|ya?ml|key)$|[a-z]+\d*(?:-[a-z\d]+)+$)(?=[^\n]{0,400}\d)(?=[^\n]{0,400}?[\w%+/.-]{10})[^\n]{8,}/i,
   new RegExp(String.raw`^(?![\w.-]{0,200}?(?:public|publishable|kms))[\w.-]{0,200}?(?<![a-z])key\d{0,3}(?:=|: )(?!alias/|arn:)(?:base64:)?(?=[^\d\s]{0,200}\d)(?:[\w+/=-]{16,}|[\w=.-]{16,})(?=\n|$)`, 'i'),
 ]
 
@@ -212,11 +219,25 @@ const decode = (text: string): string =>
     hex === undefined ? (({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }) as Record<string, string>)[one] ?? one : String.fromCharCode(parseInt(hex, 16)),
   )
 
-const formats = (text: string): string[] => [
-  ...FORMAT.flatMap(one => text.match(new RegExp(one.source, `${one.flags}g`)) ?? []),
-  // secrets.ts gives where each starts; the word from there stands for it (only fingerprinted, like the rest).
-  ...secretsAt(text).map(({ index }) => /^[^\s"'\\),;]+/.exec(text.slice(index))?.[0] ?? ''),
-]
+const formats = (text: string): string[] => FORMAT.flatMap(one => text.match(new RegExp(one.source, `${one.flags}g`)) ?? [])
+
+// secrets.ts gives a format's name and place, never the value: one the entries hold fewer of than the file is missed, and its
+// line from there on stands for it (only fingerprinted), so a rotated key is told again.
+const vendorMissed = (all: string, text: string): string[] => {
+  const held = new Map<string, number>()
+  for (const { name } of secretsAt(all)) {
+    held.set(name, (held.get(name) ?? 0) + 1)
+  }
+
+  return secretsAt(text)
+    .filter(({ name }) => {
+      const left = held.get(name) ?? 0
+      held.set(name, left - 1)
+
+      return left <= 0
+    })
+    .map(({ index }) => text.slice(index, index + 400).split('\n')[0])
+}
 
 // The entries, plus the key formats in the file's text that no entry holds, as one entry: one outside the fields read
 // (a marketplace's git url) or in a duplicate key JSON.parse dropped.
@@ -226,12 +247,15 @@ const findSecrets = (text: string): string[] => {
   for (const one of formats(all.join('\n'))) {
     held.set(one, (held.get(one) ?? 0) + 1)
   }
-  const missed = formats(decode(text)).filter(one => {
-    const left = held.get(one) ?? 0
-    held.set(one, left - 1)
+  const missed = [
+    ...formats(decode(text)).filter(one => {
+      const left = held.get(one) ?? 0
+      held.set(one, left - 1)
 
-    return left <= 0
-  })
+      return left <= 0
+    }),
+    ...vendorMissed(all.join('\n'), decode(text)),
+  ]
 
   return [...all.filter(matches), ...(missed.length > 0 ? [missed.join('\n')] : [])]
 }

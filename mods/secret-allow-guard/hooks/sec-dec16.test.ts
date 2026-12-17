@@ -102,6 +102,25 @@ const CASES: readonly (readonly [string, string])[] = [
   ['pwsh -Token', `PowerShell(Connect-X -Token ${KEY})`],
   ['webfetch url', `WebFetch(https://api.example.com/?access_token=${KEY})`],
   ['git credential', `Bash(echo https://me:${KEY}@github.com > creds)`],
+  // Bypass review.
+  ['sas sig encoded', `WebFetch(https://a.blob.core.windows.net/c?sv=2022-11-02&sig=Ab%2Fcd${KEY})`],
+  ['sas sig leading %', `WebFetch(https://a.blob.core.windows.net/c?sig=%2B${KEY})`],
+  ['env GH_PAT_1', ENV('GH_PAT_1', KEY)],
+  ['env GH_PAT2', ENV('GH_PAT2', KEY)],
+  ['env NPM_AUTH_PROD', ENV('NPM_AUTH_PROD', KEY)],
+  ['env COOKIES', ENV('COOKIES', `session=${KEY}`)],
+  ['helper printf %s', JSON.stringify({ apiKeyHelper: `printf %s ${KEY}` })],
+  ['helper printf "%s"', JSON.stringify({ apiKeyHelper: `printf "%s" ${KEY}` })],
+  ['helper echo -e', JSON.stringify({ apiKeyHelper: `echo -e ${KEY}` })],
+  ['helper Write-Output -InputObject', JSON.stringify({ apiKeyHelper: `Write-Output -InputObject ${KEY}` })],
+  ['helper echo; exit 0', JSON.stringify({ apiKeyHelper: `echo "${KEY}"; exit 0` })],
+  ['helper echo && exit 0', JSON.stringify({ apiKeyHelper: `echo ${KEY} && exit 0` })],
+  ['curl & before -u key:', `Bash(curl "https://x/v1?limit=10&a=b" -u ${KEY}:)`],
+  ['curl & before -u :key', `Bash(curl https://x -d "a&b" -u :${KEY})`],
+  ['curl -U proxy', `Bash(curl -U ${KEY}: https://x)`],
+  ['curl --proxy-user', `Bash(curl --proxy-user me:${KEY} https://x)`],
+  ['pwsh -Auth', `PowerShell(Connect-X -Auth ${KEY})`],
+  ['httpie --auth user:key', `Bash(http --auth me:${KEY} https://x)`],
 ]
 const ALLOW: readonly (readonly [string, string])[] = [
   ['gac path', ENV('GOOGLE_APPLICATION_CREDENTIALS', '/home/me/sa-key2.json')],
@@ -119,7 +138,18 @@ const ALLOW: readonly (readonly [string, string])[] = [
   ['hook echo', JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo done' }] }] } })],
   ['helper echo var', JSON.stringify({ apiKeyHelper: 'echo $API_KEY_2' })],
   ['query sig short', 'WebFetch(https://x/?sig=abc)'],
-  ['statusline printf', JSON.stringify({ statusLine: { type: 'command', command: 'printf "%s" hello' } })],
+  // Bypass review: settings that hold no secret.
+  ['gac relative path', ENV('GOOGLE_APPLICATION_CREDENTIALS', 'cfg/two2.json')],
+  ['gac %var% path', ENV('GOOGLE_APPLICATION_CREDENTIALS', '%USERPROFILE%\\cfg\\two2.json')],
+  ['gac file url', ENV('GOOGLE_APPLICATION_CREDENTIALS', 'file:///home/me/two2.json')],
+  ['auth flow', ENV('AUTH', 'oauth2-pkce-flow')],
+  ['auth url', ENV('AUTH', 'http://localhost:3000')],
+  ['cookie prefs', JSON.stringify({ mcpServers: { a: { url: 'https://x', headers: { Cookie: 'theme=dark; lang=en-US; v=2' } } } })],
+  ['skip auth flag', ENV('CLAUDE_CODE_SKIP_BEDROCK_AUTH', '1')],
+  ['hook echo words', JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo build-finished-v2' }] }] } })],
+  ['hook echo url', JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo https://example.com/v1' }] }] } })],
+  ['--auth mode', 'Bash(foo --auth oauth2-device)'],
+  ['statusline printf',JSON.stringify({ statusLine: { type: 'command', command: 'printf "%s" hello' } })],
 ]
 for (const [name, body] of [...CASES.map(c => [...c, true] as const), ...ALLOW.map(c => [...c, false] as const)]) {
   test(`dec16 ${name}`, async ($, on) => {
