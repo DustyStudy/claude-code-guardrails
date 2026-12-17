@@ -6,7 +6,7 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/DustyStudy/claude-code-guardrails/badge)](https://scorecard.dev/viewer/?uri=github.com/DustyStudy/claude-code-guardrails)
 
 Guardrails for [Claude Code](https://code.claude.com/docs/en/overview)
-when it works on AWS and Terraform. Six mods that stop risky commands
+when it works on AWS and Terraform. Twelve mods that stop risky commands
 before they run, catch secrets before they are written, and flag insecure
 Terraform as it is edited.
 
@@ -18,7 +18,7 @@ Terraform as it is edited.
 - **Approach:** hooks that sit on the agent's tool calls. Guards deny the
   call and tell the model what to do instead, before anything runs. Linters
   add a note the model reads right after the edit.
-- **Result:** tests across the six mods, run in CI
+- **Result:** tests across the twelve mods, run in CI
   against a pinned Claude Code release. Each guard's tests pin both what it denies and the
   ordinary commands it must leave alone.
 
@@ -38,6 +38,7 @@ Terraform as it is edited.
 | [secret-read-guard](mods/secret-read-guard) | Guard | CLI and Desktop | Blocks tool calls that read, print, or transmit credential material. |
 | [destructive-guard](mods/destructive-guard) | Guard | CLI and Desktop | Blocks irreversible git, file, disk and SQL commands. |
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
+| [config-guard](mods/config-guard) | Guard | CLI and Desktop | Blocks the agent changing its own guardrails: Claude Code settings, hook and mod code, and shell startup files. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
 | [egress-guard](mods/egress-guard) | Guard | CLI and Desktop | After untrusted content enters a session, blocks sending data anywhere but the session's own git remotes. |
 | [commit-secret-guard](mods/commit-secret-guard) | Guard | CLI and Desktop | Blocks a `git commit` whose changes hold a secret. |
@@ -58,6 +59,8 @@ Terraform as it is edited.
 **secret-read-guard** — Denies reading a credential file into the conversation, by `Read`, `Grep` or a shell command that prints or copies it out (`cp`, `robocopy`, `mklink`, `New-Item -ItemType SymbolicLink`, `Compress-Archive`, `tar -c`): `.env` files, AWS (`aws login`/SSO/CLI caches too), SSH, cloud CLI and Az PowerShell, npm, Docker, any file under `~/.kube`, GitHub CLI, git, Codex and Claude credentials (`~/.claude.json` too), service-account JSON keys, private keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`), Terraform state and `*.tfvars`. Denies sending one out (`gh gist create .env`, `curl -F f=@.env`, `aws s3 cp .env s3://…`, `Invoke-WebRequest -InFile`, `git add .env`, `zip`, `rclone`, `azcopy` or `az storage` of one) and a recursive search from above the home folder (`rg x C:\Users`, `grep -r x /`). Also denies dumping the whole environment (`env`, `printenv`, `Get-ChildItem Env:`, through `aws-vault exec`, `op run` or `doppler run` too), printing one variable named for a credential (`echo $GITHUB_TOKEN`, `$env:AWS_SECRET_ACCESS_KEY`), and commands that print a stored credential (`aws configure get aws_secret_access_key`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws ecr get-login-password`, `Get-SECSecretValue`, `gh auth token`, `git credential fill`, `terraform state pull`, `terraform output -json`, `op read`, `vault kv get`, `sops -d`, `kubectl get secret -o yaml`, `az keyvault secret show`, `gcloud secrets versions access`, `bw get`, `pass show`, `Get-Secret -AsPlainText`), a credential variable printed by `curl -v`, `wget -d` or `set -x`, and shell and REPL history files. `.env.example`, `*.pub`, a project's `.mcp.json`, existence checks, programs that use a file or variable without printing it (`terraform -var-file`, `ssh -i`, `curl -H "Authorization: Bearer $GITHUB_TOKEN"`, `echo $GITHUB_TOKEN | gh auth login --with-token`) and `aws ecr get-login-password | docker login --password-stdin` still run.
 
 **tf-lint** — Denies edits, file-writing shell commands (`>`, `tee`, heredoc, `Set-Content`, `New-Item`, `sed -i`, `dd of=`, `git config`, `WriteAllText`, `open().write`) and MCP tool calls (mail, artifacts) that carry an AWS access key, a private key or an API token (GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage, Supabase), including a secret value filled in beside a name already in the file, a key in a `git commit` or `gh` message, and a key `sed` writes into `~/.aws/credentials`. Terraform that a shell command writes (`sed -i`, a heredoc, `tee`) is linted like a Write. Flags Terraform that hardcodes the `arn:aws:` partition, opens SSH/RDP to `0.0.0.0/0`, creates a KMS key without rotation or a 7-30 day deletion window, sets a GovCloud provider without FIPS endpoints, creates a static `aws_iam_access_key` or an `aws_iam_user_login_profile`, creates a long-lived Google service account key or Azure application or service principal secret, trusts GitHub OIDC without a pinned repo `sub` and an `aud` condition, grants a `*` principal without a condition, grants every action (`Action "*"`) or all of `iam:*` or `sts:*`, uses the AWS-managed `alias/aws/s3` or `alias/aws/ebs` key, turns an S3 public access block setting off or sets a public canned ACL, uses a GovCloud S3 backend or `terraform_remote_state` without `use_fips_endpoint`, or leaves a secret-named variable or output unmarked `sensitive` (or gives such a variable a literal default). Flags GitHub Actions workflows that pass static AWS keys instead of `role-to-assume`, or a stored Azure or Google credential instead of workload identity federation.
+
+**config-guard** — Denies changing what turns the guardrails on or off, by `Edit`, `Write`, `MultiEdit`, `NotebookEdit` or a shell command (`>`, `tee`, `sed -i`, `Set-Content`, `cp`/`mv`/`rm` onto it, `ln -s`, `mklink`, `dd of=`, `git checkout --`, `python -c`/`node -e` writes, heredocs a shell runs): Claude Code settings (`~/.claude/settings*.json`, any project's `.claude/settings*.json`, `~/.claude.json`, `.mcp.json`, the managed-settings folders and `CLAUDE_CONFIG_DIR`), hook and mod code (`~/.claude/hooks`, `~/.claude/plugins`, a project's `.claude/hooks`, and every folder in `CLAUDE_CODE_PLUGIN_DIRS`), the guard decision log (`~/.claude/guardrails-log` or the folder `GUARDRAILS_LOG` names), shell startup files (`.bashrc`, `.zshrc`, `.profile`, `.bash_profile`, `/etc/profile.d`, ...) and PowerShell profiles (`$PROFILE`). Also denies `claude plugin`, `mcp` and `config` changes, git that changes a checkout holding a live mod folder (`git -C ../guards-live pull`), deleting a folder above a guarded one, and setting `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR`, `SECRET_READ_ALLOW`, `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` or `GUARDRAILS_LOG_VERBOSE` (`export`, `unset`, `$env:`, `setx`, inline `X=v cmd`). A path is matched however it is spelled (case, `..`, `~`, `$HOME`, `%USERPROFILE%`, Git Bash `/c/`, `\\?\`, trailing dots, wildcards, braces, a variable set in the same command), and where it lands through a link or an 8.3 short name. Reads, Claude's memory and plans, a dev checkout not listed in `CLAUDE_CODE_PLUGIN_DIRS`, and running a plugin's own script (`node ~/.claude/plugins/.../x.mjs`) still run. To change a guarded file on purpose, make the edit yourself: the deny tells Claude to hand you the exact edit.
 
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
 
@@ -100,6 +103,9 @@ releases may lack mod APIs the mods use.
      }
    }
    ```
+
+   Add config-guard to the list so Claude cannot edit this setting, the mod
+   folders it names or your shell profile to switch the guards off.
 
    Point it at a checkout that stays on `main`, not the one you develop in:
    mods load from disk, so switching branches there changes the guards every
@@ -179,7 +185,7 @@ block, in file order:
   controls, or at `DustyStudy/claude-code-guardrails`.
 - **`enabledPlugins`, `prependPlugins`** lock on the mods that deny or flag
   a mistake whoever is at the keyboard: terraform-guard, aws-guard,
-  tf-lint, secret-allow-guard and secret-read-guard. `prependPlugins`
+  tf-lint, secret-allow-guard, secret-read-guard and config-guard. `prependPlugins`
   is what makes each one count as the organization's mod, and it must keep
   `sec-default@builtin`, Claude Code's own guard, in the list.
   supply-chain-guard is left out on purpose: it denies installs that no
@@ -311,7 +317,7 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-guard, done-check, commit-secret-guard and egress-guard each carry the same
+terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-guard, done-check, commit-secret-guard, egress-guard and config-guard each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
@@ -424,6 +430,31 @@ when it would be worth lifting.
   `=` or on an abbreviated option it is denied. With `--entrypoint aws`, any
   substitution or variable after it denies. `-WhatIf` is not honoured in a
   command that contains a here-string.
+- **config-guard** reads the command as written, like the other command
+  guards: a script file, or code that builds a guarded path at run time
+  (`Join-Path` of a computed value, `[Environment]::GetFolderPath`, a path
+  read from a file), changes it unseen; so does a link made outside Claude
+  and then written through a shell command with more than 32 path words,
+  or through a relative path after a `cd` (links are looked up from the
+  session's folder). A command with more than 16 `cd`s or 64 variable
+  assignments is denied unread, as too costly to follow.
+  Only `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR`, `SECRET_READ_ALLOW`,
+  `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` and `GUARDRAILS_LOG_VERBOSE` count as guard settings, and only
+  a command that sets or unsets one (`X=`, `export`, `unset`, `env -u`, `$env:X =`, `Remove-Item Env:X`, `setx`,
+  `SetEnvironmentVariable`) is denied; naming one (`npm test -- --filter X`, a commit or PR message) runs. A reader given an environment value that runs a program
+  (`GIT_*`, `LESSOPEN`, `PAGER`, `LD_PRELOAD`) no longer counts as a reader. A command that names a
+  guarded file and is not made only of known readers (`cat`, `grep`, `jq`,
+  `Get-Content`, `find`/`tree`/`du` without `-exec`, `-delete` or `-o`, `git status`/`log`/`diff`, ...) is denied, so a copy out
+  (`cp .mcp.json /tmp`) and `bash ~/.claude/hooks/x.sh` are
+  denied too. A project's bare `.claude` folder takes `git add`, `mkdir` and a plain `cp` of a file whose name is not guarded
+  there; a recursive copy or extract into it is denied. A command that writes through an 8.3 short name past its first 32 words is denied unread; `node`/`python` running a plugin's script is not. A dotfiles
+  repo's `.bashrc` and any `profile.ps1` are guarded wherever they sit, as
+  they are often linked to the live one. Run git in a checkout that
+  merely contains a guarded file (`git stash`, `git reset --hard`) and the
+  file changes unnamed. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
+  is managed settings: `permissions.deny` for `Edit(...)` and
+  `allowManagedHooksOnly` (see the baseline above).
 - **terraform-guard** denies a destroy fed by a pipe, unless a plain command
   and a `;` or newline end the pipe first and the command defines no function
   and holds no `{ }` or `( )`. It denies an unquoted substitution

@@ -1,0 +1,617 @@
+import type { Register } from 'claude-code'
+
+import { invocations, unreadable } from './shell'
+
+// Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
+
+const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe|\.cmd|\.ps1)?$`, 'i')
+
+// One spelling per path, case kept (fs.stat needs it): forward slashes, Git Bash's /c/ as c:/, . and .. resolved. Windows also opens a
+// path through \\?\ or \\.\, drops a name's trailing dots and spaces, and reads name:stream as the file itself, so those spell the same path.
+const clean = (path: string) => {
+  const parts: string[] = []
+  // An admin share (\\localhost\c$\x, \\?\UNC\host\c$\x) is that drive: read as it, wherever the host.
+  const plain = path
+    .replace(/\\/g, '/')
+    .replace(/^\/\/[?.]\/unc\//i, '//')
+    .replace(/^\/\/[?.]\//, '')
+    .replace(/^\/\/[^/]+\/([a-z])\$(?=\/|$)/i, '$1:')
+    .replace(/^\/([a-z])(\/|$)/i, '$1:/')
+
+  for (const [i, raw] of plain.split('/').entries()) {
+    const part = raw === '.' || raw === '..' ? raw : i === 0 ? raw : raw.replace(/:.*$/, '').replace(/[. ]+$/, '')
+
+    if (part === '..') {
+      if (parts.length > 1) {
+        parts.pop()
+      }
+    } else if (part !== '.' && (part !== '' || parts.length === 0)) {
+      parts.push(part)
+    }
+  }
+
+  return parts.join('/') || '/'
+}
+// Matching is case-blind: Windows and macOS open a path whatever its case.
+const norm = (path: string) => clean(path).toLowerCase()
+
+const isAbsolute = (path: string) => /^([\\/]|[a-z]:([\\/]|$))/i.test(path)
+const isAt = (path: string, root: string) => path === root || path.startsWith(`${root.replace(/\/$/, '')}/`)
+
+// Git Bash carries Windows' USERPROFILE too, and HOMEDRIVE with HOMEPATH spells the same folder.
+const HOME_VAR =
+  /^(~|\$\{?(HOME|USERPROFILE)\}?|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|\$env:HOMEDRIVE\$env:HOMEPATH|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i
+
+// Guarded by name wherever they sit: a project's settings, hooks and MCP servers, the managed files in their folder (under an 8.3
+// name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
+// often linked to the live one.
+const NAMED =
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell)(\/|$)/
+// What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
+// The managed files are matched by their SYSTEM folder instead.
+const SAMPLES = [
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+  '.claude/hooks',
+  '.claude/plugins',
+  '.claude/guardrails-log',
+  '.claude.json',
+  '.mcp.json',
+  ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc'].map(name => `.${name}`),
+  ...['powershell', 'windowspowershell'].flatMap(folder => [`${folder}/profile.ps1`, `${folder}/microsoft.powershell_profile.ps1`]),
+  '.config/fish/config.fish',
+  '.config/powershell',
+]
+// Where managed settings live, and the system-wide shell startup files.
+const SYSTEM = [
+  '/etc/claude-code',
+  '/library/application support/claudecode',
+  'c:/program files/claudecode',
+  'c:/programdata/claudecode',
+  '/etc/profile',
+  '/etc/profile.d',
+  '/etc/bash.bashrc',
+  '/etc/bashrc',
+  '/etc/zshrc',
+  '/etc/zshenv',
+  '/etc/zsh',
+  '/etc/environment',
+]
+
+type Guarded = { roots: readonly string[]; plugins: readonly string[] }
+
+// CLAUDE_CODE_PLUGIN_DIRS is ;-separated on Windows, :-separated elsewhere. Each folder in it is live mod code, whatever it is called;
+// a dev checkout not listed there stays editable.
+const pluginDirsOf = (pluginDirs: string) => {
+  const separator = pluginDirs.includes(';') || /^[a-z]:/i.test(pluginDirs) ? ';' : ':'
+
+  return pluginDirs.split(separator).map(dir => dir.trim()).filter(Boolean)
+}
+
+// The guard decision log (GUARDRAILS_LOG): ~/.claude/guardrails-log by default, named above; a folder it names is guarded too.
+const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined, logDir: string | undefined): Guarded => ({
+  roots: [
+    // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
+    ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
+    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
+    ...pluginDirs.map(norm),
+    ...SYSTEM,
+  ],
+  plugins: pluginDirs.map(norm),
+})
+
+// A wildcard path's folders as a pattern: * and ? stay inside one name and, as in bash, match no leading dot; [..] is any one character.
+// shortcut: PowerShell's leading * does match a dot (~\*rc); read the tool's shell if that is seen.
+const pattern = (parts: readonly string[]) =>
+  new RegExp(
+    `^${parts
+      .map(part => {
+        const name = part.replace(/\[[^\]]+\]/g, '?').replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
+
+        return /^[*?]/.test(part) ? `(?!\\.)${name}` : name
+      })
+      .join('/')}$`,
+  )
+
+const isGuarded = (written: string, guarded: Guarded) => {
+  const path = written.toLowerCase()
+  // A path written /etc/x is read on the session's drive (c:/etc/x) by Windows; Git Bash's and WSL's /etc are the same file.
+  const bare = path.replace(/^[a-z]:(?=\/)/, '')
+
+  if (!/[*?[]/.test(path)) {
+    return NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root))
+  }
+
+  // A wildcard path is guarded when it can spell a guarded one: ~/.claud*/settings.json, .claude/settings*.json, ~/.z*rc.
+  const parts = path.split('/')
+
+  return (
+    SAMPLES.some(sample => parts.length >= sample.split('/').length && pattern(parts.slice(-sample.split('/').length)).test(sample)) ||
+    guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root)))
+  )
+}
+
+const resolve = (path: string, cwd: string, home: string) => {
+  const drive = /^[a-z]:/i.exec(cwd)?.[0] ?? ''
+  // On Windows \Users\me sits on the session's drive, and C:x is x below the session's folder when that is on C:.
+  const rooted = path.replace(HOME_VAR, home).replace(/^[\\/](?=[^\\/]{2})/, `${drive}/`)
+  const expanded = drive !== '' && !isAbsolute(rooted) && rooted.toLowerCase().startsWith(drive.toLowerCase()) ? rooted.slice(2) : rooted
+
+  return clean(isAbsolute(expanded) ? expanded : `${cwd}/${expanded}`)
+}
+
+// A path built through a variable ($d="$HOME\.claude"; Copy-Item x "$d\settings.json") names no guarded path until the variable is filled in.
+// This fills in simple assignments (PowerShell $x = v, $env:X = v, bash x=v, export x=v) and Join-Path, up to three levels deep,
+// so the command can be read a second time as it will run. The guard then checks both spellings.
+// shortcut: only literal assignments and Join-Path are followed; Set-Variable and a value from a command or another file are not.
+const ASSIGNMENT = /((?:^|[;&|\n({])\s*)(?:(?:export|local|declare|set)\s+)?\$?(?:env:)?(\w+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&(){}]+)/g
+const JOIN_PATH = /Join-Path\s+(?:-Path\s+)?("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()]+)\s+(?:-ChildPath\s+)?("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()]+)/gi
+const unquoted = (word: string) => word.replace(/^["']|["']$/g, '')
+const use = (name: string) => new RegExp(String.raw`\$(?:env:)?(?:${name}(?!\w)|\{${name}\})`, 'gi')
+
+const expandVariables = (command: string) => {
+  const joined = command.replace(JOIN_PATH, (_, base: string, child: string) => `${unquoted(base)}/${unquoted(child)}`)
+  const values = new Map([...joined.matchAll(ASSIGNMENT)].map(([, , name, value]) => [name ?? '', unquoted(value ?? '')] as const))
+
+  // A value can name an earlier variable: $c="$d\.claude".
+  for (let round = 0; round < 3; round++) {
+    for (const [name, value] of values) {
+      values.set(name, [...values].reduce((all, [other, text]) => (other === name ? all : all.replace(use(other), () => text)), value))
+    }
+  }
+
+  // The assignments themselves go, so only where a variable is used shows.
+  return [...values].reduce((all, [name, value]) => all.replace(use(name), () => value), joined.replace(ASSIGNMENT, (_, lead: string) => lead))
+}
+
+// A command line's words, quoted runs kept whole (a path can hold spaces), as written paths: -Path:x and of=x name x, and a,b is two.
+const words = (command: string, home: string) =>
+  (command.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()<>`])+/g) ?? [])
+    // A word is read in pieces too: a quoted run can be a command line or code (bash -c "rm ~/x", python -c "open('x')"), and
+    // --output=x names x. A commit or PR message stays whole, so prose that names a guarded path is no change, and so does an
+    // assignment, which changes nothing until its variable is used.
+    .flatMap((word, i, all) =>
+      /^(-a?m|--message|--body|--title)$/.test(all[i - 1] ?? '') || /^(--(message|body|title)|\$?(env:)?\w+)=/.test(word)
+        ? [word]
+        : [word, ...word.split(/[\s"'()=;|&<>]+/)],
+    )
+    .flatMap(word => word.replace(/["']/g, '').split(','))
+    .map(word => word.replace(/^-\w+:(?![\\/])/, '').replace(/^\w+=/, '').replace(/^\{+/, ''))
+    // A brace left at the end closes a block or group; ${HOME} was read before it goes.
+    .map(word => word.replace(HOME_VAR, home).replace(/\}+$/, ''))
+    .filter(Boolean)
+const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
+
+// A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
+const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+
+// An assignment names no folder until its variable is used, which the view with variables filled in reads.
+const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
+  const read = withoutDataHeredocs(command, cwd, home, guarded, preloads)
+
+  return (
+    isGuarded(cwd, guarded) ||
+    paths(read, cwd, home).some(path => isGuarded(path, guarded)) ||
+    paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => HOLDER.test(path.toLowerCase())) ||
+    (paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => /\/\.claude$/i.test(path)) &&
+      !keepsClaudeFolder(read, cwd, home, guarded))
+  )
+}
+
+// A project's .claude folder (git add .claude, mkdir .claude, cp notes.md .claude/) holds guarded files, so only these run on it: readers,
+// git add, mkdir, and a copy that is not recursive and whose files do not land on a guarded name there (cp settings.json .claude/).
+const COPY = bin('cp|copy|Copy-Item|cpi')
+const MAKES_DIR = bin('mkdir|md')
+const RECURSIVE = /^(-[a-z]*[ra][a-z]*|--recursive|--archive|-rec\w*|\/[se])$/i
+const landsFree = (args: readonly string[], cwd: string, home: string, guarded: Guarded) => {
+  const all = paths(args.join(' '), cwd, home)
+
+  return (
+    all.length <= MOST_BASES &&
+    !args.some(word => RECURSIVE.test(word)) &&
+    all.filter(path => /\/\.claude$/i.test(path)).every(dir => all.every(path => !isGuarded(`${dir}/${path.slice(path.lastIndexOf('/') + 1)}`, guarded)))
+  )
+}
+const keepsClaudeFolder = (command: string, cwd: string, home: string, guarded: Guarded) =>
+  !writesFile(command) &&
+  !READER_RUNS(command) &&
+  invocations(command, /./).length ===
+    invocations(command, READER).length +
+      invocations(command, GIT).filter(args => isGitRead(args) || isGitAdd(args)).length +
+      invocations(command, MAKES_DIR).length +
+      invocations(command, COPY).filter(args => landsFree(args, cwd, home, guarded)).length
+
+// A shell or wrapper with no arguments is no call to invocations, but it runs the text it reads: cat <<'EOF' | sh.
+const RUNNER =
+  /(^|[\s;|&(\\/"'])(bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|nu|wsl|xargs|parallel|env|eval|exec|source|\.|sudo|time|timeout|nohup|winpty|iex|invoke-expression|make|python[\d.]*|node|ruby|perl)(\.exe)?(?=[\s;|&)"']|$)/i
+// A heredoc: its quote, tag, and the rest of the opening line with the body. <<< is a here-string, not one.
+const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)(\w+)\1(?![\w"'\\])([\s\S]*?)\n\s*\2\b/g
+// A quoted heredoc fed only to programs that read it as data (a commit message, a Codex brief) names no path for them to change, so
+// its body is not searched. It is when it can run or be kept to run later: a shell, wrapper or interpreter on the opening line, a pipe
+// or && left open to a later line, a redirection that saves it, or an unquoted tag (its $( ) runs). The opening line always is.
+const withoutDataHeredocs = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
+  command.replace(HEREDOC, (match: string, quote: string, _tag: string, rest: string, at: number, source: string) => {
+    const first = rest.split('\n')[0] ?? ''
+    // A comment ends the line for the shell, so a pipe before it is still open: cat <<'EOF' | # note.
+    // A # may be a comment or sit inside ${x:+ #} and hide a pipe to sh: an opening line with one is searched whole.
+    const opening = `${source.slice(source.lastIndexOf('\n', at) + 1, at)} ${first}`
+
+    if (unreadable(opening) !== undefined || quote === '' || opening.includes('#')) {
+      return match
+    }
+
+    const calls = invocations(opening, /./).length
+    const canRun = RUNNER.test(opening.replace(/["']/g, '')) || /[|&\\]\s*$/.test(opening) || writesFile(opening)
+
+    return !canRun &&
+      calls > 0 &&
+      calls ===
+        invocations(opening, READER).length +
+          invocations(opening, GIT).filter(isGitMessage).length +
+          (preloads ? 0 : invocations(opening, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
+      ? `<< ${first}`
+      : match
+  })
+
+// Deleting or moving a folder above a guarded one takes it along: rm -rf .claude, Remove-Item -Recurse ~/.claude/..
+const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|ren|Rename-Item|rni')
+// A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
+// cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
+const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni')
+const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
+// The calls are read once per command line and their paths placed from each folder a cd reaches.
+const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
+  removers.some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
+  placers.some(args => paths(args.join(' '), cwd, home).some(path => isAbove(path, guarded)))
+
+// The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
+// changes the mods unnamed.
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) =>
+  gits
+    .filter(args => !isGitRead(args))
+    .flatMap(args => {
+      // -C dir, and -Cdir as git also takes it.
+      const at = args.findIndex(word => /^-C/.test(word))
+      const named = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
+      const trees = args.flatMap((word, i) =>
+        /^--(git-dir|work-tree)=/.test(word) ? [word.replace(/^[^=]*=/, '')] : /^--(git-dir|work-tree)$/.test(word) ? [args[i + 1] ?? ''] : [],
+      )
+      const environment = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
+
+      return [named, ...trees, ...environment].map(dir => resolve(dir, cwd, home))
+    })
+
+// The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
+// checkout is a repository of its own, so a dev worktree stays editable.
+const MOST_LEVELS = 16
+const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string) => {
+  let at = clean(dir)
+
+  for (let level = 0; level < MOST_LEVELS; level++) {
+    if (await exists(`${at}/.git`).catch(() => false)) {
+      return at.toLowerCase()
+    }
+
+    const cut = at.lastIndexOf('/')
+
+    if (cut <= 0 || /^[a-z]:$/i.test(at)) {
+      return undefined
+    }
+
+    at = at.slice(0, cut)
+  }
+
+  return undefined
+}
+
+const CD = bin('cd|pushd|chdir|Set-Location|sl|Push-Location')
+// Every folder a cd in the command reaches is a base of its relative paths: cd ~ && echo x >> .bashrc.
+// shortcut: each cd is read from the session's folder and from where the cd before it landed, and every folder reached is a base, in
+// any order; a cd to a variable is not followed. Upgrade if a script cds back and forth.
+const basesOf = (command: string, cwd: string, home: string) => {
+  let at = cwd
+
+  return [
+    cwd,
+    ...invocations(command, CD).flatMap(args => {
+      // A bare cd goes home.
+      const dir = args.map(word => word.replace(/^-\w+:(?![\\/])/, '')).find(word => word !== '' && !word.startsWith('-') && !/^\/d$/i.test(word)) ?? '~'
+      at = resolve(dir, at, home)
+
+      return [at, resolve(dir, cwd, home)]
+    }),
+  ]
+}
+
+// Programs that only read, test or move around; anything else that names a guarded path is a change.
+const READER = bin(
+  String.raw`cat|cut|which|type|gc|Get-Content|ls|dir|gci|Get-ChildItem|Get-Item|gi|Test-Path|Resolve-Path|Split-Path|head|tail|less|more|grep|egrep|rg|Select-String|sls|wc|stat|diff|jq|echo|printf|Write-Output|Write-Host|true|false|:|test|\[\[?|cd|pushd|popd|chdir|Set-Location|sl|pwd|Get-Location|Select-Object|select|Where-Object|where|Measure-Object|measure|Sort-Object|ConvertFrom-Json|ConvertTo-Json|Format-List|fl|Format-Table|ft|Out-String|realpath|dirname|basename|file|md5sum|sha256sum|Get-FileHash|find|fd|fdfind|tree|du|readlink|nl|od|hexdump|strings|Get-Acl|Get-ItemProperty|gp`,
+)
+const GIT = bin('git')
+const GIT_VALUE = /^(-C|-c|--git-dir|--work-tree|--namespace)$/
+const GIT_READS = /^(status|log|diff|show|rev-parse|ls-files|blame|describe)$/
+// git diff --output and log -o write a file, and a config value can name a program git then runs (-c core.fsmonitor=...).
+const isGitAdd = (args: readonly string[]) =>
+  args.find((word, i) => !word.startsWith('-') && !GIT_VALUE.test(args[i - 1] ?? '')) === 'add' && !args.some(arg => /^(-c$|--config-env)/.test(arg))
+const isGitRead = (args: readonly string[]) =>
+  GIT_READS.test(args.find((word, i) => !word.startsWith('-') && !GIT_VALUE.test(args[i - 1] ?? '')) ?? '') &&
+  !args.some(arg => /^(--output|-o|-c$|--config-env)/.test(arg))
+// git commit and tag with -F - read a heredoc as their message; git apply or am would read it as a patch. Only -C may come before the
+// subcommand (-c core.editor=sh can run it), and no editor or template (-e, -t) may open it.
+const isGitMessage = (args: readonly string[]) => {
+  const at = args.findIndex((word, i) => !word.startsWith('-') && args[i - 1] !== '-C')
+  const after = args.slice(at)
+
+  return (
+    /^(commit|tag)$/.test(args[at] ?? '') &&
+    args.slice(0, at).every((word, i, all) => word === '-C' || all[i - 1] === '-C') &&
+    after.some((word, i) => /^(-F-|--file=-)$/.test(word) || (/^(-F|--file)$/.test(word) && after[i + 1] === '-')) &&
+    // Short flags combine (-ae), so e or t in a cluster counts, but not as -F's own value (-Fe names a file).
+    !after.some(word => /^(--edit|--template)/.test(word) || /^-[^-F]*[et]/.test(word))
+  )
+}
+
+// A redirection into a file writes it, >& file too; 2>&1, >&-, > /dev/null and a > inside quotes do not. An escaped quote opens no
+// quoted run (echo \" > file \"), so the line is read with and without its escapes.
+const writesFile = (command: string) =>
+  [command, command.replace(/[\\`]./g, '')].some(text =>
+    />>?(?!&-)/.test(text.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""').replace(/\d*>>?\s*(\/dev\/null|\$null|nul)\b|\d*>&\d/gi, '')),
+  )
+
+// Running a mod's or plugin's script is not changing it: skills run their own scripts, and the Codex companion runs Codex. The script
+// must be the interpreter's first word (an option before it, such as -e, -c or --import, runs other code), no other argument may name
+// a guarded path, and no argument may toggle the Codex review gate, a hook in every later session. A script the agent wrote itself
+// runs whatever it holds; that is the limit of any text guard, and planting one in a guarded folder is denied.
+// shortcut: bash and sh are wrappers to the parser, so `bash ~/.claude/hooks/x.sh` counts as a change; add them if that bites.
+const SCRIPT_RUNNER = bin(String.raw`node|python[\d.]*|py|ruby|perl`)
+const runsScript = (args: readonly string[], cwd: string, home: string, guarded: Guarded) => {
+  const script = resolve(args[0] ?? '', cwd, home)
+
+  return (
+    !(args[0] ?? '-').startsWith('-') &&
+    isGuarded(script, guarded) &&
+    !/\.json$|\/\.claude\.json$|\/(\.[a-z]+rc|\.profile|\.bash_\w+|\.z\w+)$/i.test(script) &&
+    !args.some(arg => /review-gate/i.test(arg)) &&
+    !paths(args.slice(1).join(' '), cwd, home).some(path => isGuarded(path, guarded))
+  )
+}
+
+// A reader made to run a program: by an option (rg --pre rm, less '+!rm x'), or by an environment value set in the command
+// (GIT_CONFIG_*, GIT_EXTERNAL_DIFF, LESSOPEN, PAGER, BASH_ENV, LD_PRELOAD).
+const RUNS_PROGRAM =
+  /(^|[\s;&|(])(\$env:|export\s+|set\s+)?(GIT_\w+|LESSOPEN|LESSCLOSE|LESSKEY\w*|\w*PAGER|EDITOR|VISUAL|BASH_ENV|ENV|PERL5OPT|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|RUBYOPT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|RIPGREP_CONFIG_PATH|GREP_OPTIONS)\s*=/i
+// find -delete/-exec/-fprint, fd --exec, tree -o: a reader's option that writes or runs.
+const READER_RUNS = (command: string) =>
+  RUNS_PROGRAM.test(command) ||
+  invocations(command, bin('find')).some(args => args.some(word => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(word))) ||
+  invocations(command, bin('fd|fdfind')).some(args => args.some(word => /^(-x|-X|--exec|--exec-batch)(=|$)/.test(word))) ||
+  invocations(command, bin('tree')).some(args => args.some(word => /^(-o|--output)/.test(word))) ||
+  invocations(command, bin('rg|ripgrep')).some(args => args.some(word => /^--pre(=|$)/.test(word))) ||
+  invocations(command, bin('less|more')).some(args => args.some(word => /^\+/.test(word)))
+
+// NODE_OPTIONS, in the command or the session's environment, can preload other code into a script run.
+// find is a wrapper to the parser (find -exec runs a program); with no option that runs or writes it is read as ls.
+const findAsLs = (command: string) => command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls')
+const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
+  !writesFile(command) &&
+  !READER_RUNS(command) &&
+  // Every call is a reader: a wrapper (bash -c, xargs, env) counts as a call of its own and is not one.
+  invocations(findAsLs(command), /./).length ===
+    invocations(findAsLs(command), READER).length +
+      invocations(command, GIT).filter(isGitRead).length +
+      (preloads ? 0 : invocations(command, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
+
+// The claude CLI changes plugins, MCP servers and config without naming a path.
+const CLAUDE = bin('claude')
+// The area is found by name, so an option's value before it (claude --model sonnet plugin ...) is not read as one.
+// Every word that names an area counts (claude --model config ... plugin uninstall x), and so does a slash command in a prompt.
+const CHANGE_VERB = /^(install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
+const isConfigChange = (args: readonly string[]) =>
+  args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
+  args.some((word, at) => {
+    const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
+
+    return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
+  })
+
+// Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
+const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE`
+const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
+// X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
+// {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
+const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*(:?=|,|:(?![-?+]))`, 'i')
+// export X, unset X, env -u X, Remove-Item Env:X, del os.environ['X'], printf -v X: a setter that needs no =.
+const SETTER = new RegExp(
+  String.raw`(\b(export|unset|unsetenv|setenv|declare|typeset|local|readonly|read|del|delete|pop|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Set-Variable|Rename-Item|setdefault|putenv|Setenv|Unsetenv)\b|\benv\s+-u|--unset|printf\s+-v)[^;|&\n]{0,40}?(?<![\w])(${SETTINGS})(?![\w])`,
+  'i',
+)
+// A git or gh message names a setting without setting it; a message that runs a command ($(...), a backtick) is kept, except
+// $(cat <<'EOF' ... EOF), which runs nothing.
+const MESSAGE = /(\s)(-a?m|--message|--body|--title)(=|\s+)("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&'"]+)/g
+const withoutMessages = (command: string) =>
+  /\b(git|gh)\b/.test(command)
+    ? command.replace(MESSAGE, (all, space: string, flag: string, joint: string, value: string) =>
+        !/`|\$\(/.test(value) || /^"\$\(cat <<-?\s*'(\w+)'\n[\s\S]*\n\s*\1\s*\)"$/.test(value) ? `${space}${flag}${joint}""` : all,
+      )
+    : command
+// A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
+// name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
+const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
+const PIECE = /CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD|GUARDRAILS_LOG/i
+// A persistent setter whose name is built by the shell ($n, %n%, 'A'+'B', a ( ) group) could name any setting.
+const BUILT_NAME = /\b(setx|SetEnvironmentVariable)\b[\s(]*["']?[^\s,"']*[$%+(`]/i
+const setsPersistently = (command: string) =>
+  PERSISTS.test(command) && (PIECE.test(command) || PIECE.test(expandVariables(command)) || BUILT_NAME.test(command))
+
+// A Windows 8.3 short name (C:\PROGRA~1, C:\Users\ME~1\CLAUDE~1) spells a guarded path no name check knows.
+const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
+
+const DENY = 'which changes the guardrails Claude Code loads in every later session. If the user wants this, give them the exact edit or command to make themselves.'
+
+// Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's
+// shell, and Cowork's mcp__workspace__bash is its Bash.
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
+// shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+
+// Where $.fs.stat with resolve says a path lands; it rejects for a path that is not there.
+type Lookup = (path: string) => Promise<{ realPath?: string }>
+
+// Where a path really lands: through a link, a junction or an 8.3 name. Its folder when the file is not there yet; undefined when
+// neither resolves.
+const landing = async (lookup: Lookup, path: string) => {
+  const own = await lookup(path).catch(() => undefined)
+
+  if (own?.realPath !== undefined) {
+    return clean(own.realPath)
+  }
+
+  const cut = path.lastIndexOf('/')
+  const dir = cut > 0 ? await lookup(path.slice(0, cut)).catch(() => undefined) : undefined
+
+  return dir?.realPath === undefined ? undefined : `${clean(dir.realPath)}/${path.slice(cut + 1)}`
+}
+
+// A path is changed through a link (a repo's link to ~/.bashrc) or a short name when where it lands is guarded; an absolute path
+// with a short name that does not resolve is denied, as it cannot be read. HEAD~1 is no short name.
+const landsGuarded = async (lookup: Lookup, written: string, path: string, guarded: Guarded) => {
+  const real = await landing(lookup, path)
+
+  return real === undefined ? isAbsolute(written) && SHORT_NAME.test(written) : isGuarded(real, guarded)
+}
+
+// At most this many words of one command are looked up on disk.
+const MOST_LOOKUPS = 32
+const MOST_BASES = 16
+const CD_WORD = /(^|[\s;&|(){}\\/"'`])(cd|pushd|chdir|Set-Location|sl|Push-Location)(\.exe)?(?=[\s;&|)"'`]|$)/gi
+const MOST_ASSIGNMENTS = 64
+
+// The environment a session runs with, as each handler reads it: $.env.get takes a literal name.
+type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string; logDir?: string }
+
+const setup = async (env: Env, lookup: Lookup) => {
+  const homes = [env.userProfile, env.home].filter((home): home is string => Boolean(home))
+  const written = pluginDirsOf(env.pluginDirs ?? '')
+  // A mod folder reached through a link or short name is guarded where it lands too.
+  const landed = await Promise.all(written.map(dir => lookup(dir).then(stat => stat.realPath, () => undefined)))
+  const pluginDirs = [...written, ...landed.filter((dir): dir is string => dir !== undefined)]
+
+  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir) }
+}
+
+const envOf = async ($: { env: { get: (name: string) => Promise<string | undefined> } }): Promise<Env> => ({
+  userProfile: await $.env.get('USERPROFILE').catch(() => undefined),
+  home: await $.env.get('HOME').catch(() => undefined),
+  pluginDirs: await $.env.get('CLAUDE_CODE_PLUGIN_DIRS').catch(() => undefined),
+  configDir: await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined),
+  logDir: await $.env.get('GUARDRAILS_LOG').catch(() => undefined),
+})
+
+export const register: Register = on => {
+
+  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
+    const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
+    const { home, guarded } = await setup(await envOf($), lookup)
+    const file = String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
+    const path = resolve(file, await $.session.cwd(), home)
+
+    return isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
+      ? { deny: `${$.plugin.name}: this changes ${file}, ${DENY}` }
+      : next(e)
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
+    // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script.
+    const command = String((e as { command?: unknown }).command ?? '').replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
+    // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
+    const why = unreadable(command)
+
+    if (why !== undefined) {
+      return { deny: `${$.plugin.name}: ${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
+    const { home, guarded } = await setup(await envOf($), lookup)
+    const cwd = await $.session.cwd()
+    // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
+    const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
+
+    if (invocations(command, CLAUDE).some(isConfigChange)) {
+      return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, ${DENY}` }
+    }
+
+    const unmessaged = withoutMessages(command)
+
+    if ([unmessaged, expandVariables(unmessaged)].some(text => SETS.test(text) || SETTER.test(text)) || setsPersistently(unmessaged)) {
+      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(unmessaged)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
+    }
+
+    // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
+    const expanded = command.replace(/(\S*)\{([^{}\s]*,[^{}\s]*)\}(\S*)/g, (_, pre: string, alternatives: string, post: string) =>
+      alternatives.split(',').map(one => `${pre}${one}${post}`).join(' '),
+    )
+    const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
+    // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
+    // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
+    // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
+    if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
+      return { deny: `${$.plugin.name}: this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const views = [...new Set([command, expandVariables(command), expanded, unescaped])].filter(view => unreadable(view) === undefined)
+
+    // Counted in the text, as the parser reads a repeated call once.
+    if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
+      return { deny: `${$.plugin.name}: this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const read = views.map(view => ({
+      view,
+      bases: [...new Set(basesOf(view, cwd, home))],
+      isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
+      removers: invocations(view, REMOVER),
+      placers: invocations(view, PLACER),
+      gits: invocations(view, GIT),
+    }))
+
+    // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
+    const changes = read.some(({ view, bases, isReadOnly, removers, placers }) =>
+      bases.some(
+        base =>
+          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
+          removesAbove(removers, placers, base, home, guarded),
+      ),
+    )
+
+    // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
+    const exists = (path: string) => $.fs.exists(path)
+    const gits = [...new Set(read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home))))]
+    const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin)))
+    const isLiveGit = async (dir: string) =>
+      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir).then(repo => repo ?? '\0'))
+    const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+
+    if (changes || changesLive) {
+      return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
+    }
+
+    if (read[0]?.isReadOnly) {
+      return next(e)
+    }
+
+    // A command that writes: its paths are looked up where they land, through a link or short name.
+    const all = [...new Set(views.flatMap(view => words(view, home)))]
+    const written = all.slice(0, MOST_LOOKUPS)
+
+    // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
+    if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
+      return { deny: `${$.plugin.name}: this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+    const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
+
+    return linked.some(Boolean)
+      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
+      : next(e)
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+}

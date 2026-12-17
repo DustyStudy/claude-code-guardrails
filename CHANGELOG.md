@@ -52,6 +52,19 @@
   listing piped into `Remove-Item`.
 - repo: `.gitleaksignore` lists the test tokens on other open PR branches,
   as the shared secret scan reads every branch.
+- config-guard 0.1.0 (new): denies the agent changing its own guardrails, by
+  file tool or shell: Claude Code settings (user, project, managed,
+  `CLAUDE_CONFIG_DIR`), `~/.claude.json`, `.mcp.json`, hook and mod code
+  (`~/.claude/hooks`, `~/.claude/plugins`, a project's `.claude/hooks`, every
+  `CLAUDE_CODE_PLUGIN_DIRS` folder), the guard decision log folder, shell startup files and PowerShell
+  profiles; `claude plugin`/`mcp`/`config` changes; git that changes a live
+  mod checkout; and setting `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CONFIG_DIR` or
+  `SECRET_READ_ALLOW`, `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` or
+  `GUARDRAILS_LOG_VERBOSE`. Paths are matched across case, `..`, home variables,
+  8.3 names and links. Built from self-guard (removed in #71), narrowed to
+  guardrail files so memory, plans and `CLAUDE.md` stay writable; it protects
+  clone installs, which managed settings do not reach.
+  `examples/managed-settings.json` enables it.
 - repo: `npm test` retries a mod once when its only failure is the engine's
   "the file did not load", also when the mod's other test files passed (main
   CI run 49191602091 failed on that in supply-chain-guard).
