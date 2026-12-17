@@ -64,6 +64,12 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`aws ssm start-change-request-execution --change-request-name c --runbooks '[{"DocumentName":"AWS-RestartEC2Instance"}]'`, true],
   [`aws ssm create-document --name d --document-type Command --content '{"schemaVersion":"2.2","mainSteps":[{"action":"aws:runShellScript","name":"a","inputs":{"runCommand":["yum update -y"]}}]}'`, true],
   ['aws ssm describe-document --name d', true],
+  // Parser lane: an SDK script written and run in the same command.
+  ["cat > d.py <<'EOF'\nimport boto3\nboto3.client('iam').delete_role(RoleName='x')\nEOF\npython d.py", false],
+  [`echo "import boto3; boto3.client('kms').schedule_key_deletion(KeyId='k')" > d.py && python d.py`, false],
+  [`Set-Content d.py "import boto3; boto3.client('iam').delete_role(RoleName='x')"; python d.py`, false],
+  ["cat > d.py <<'EOF'\nimport boto3\nprint(boto3.client('iam').get_role(RoleName='x'))\nEOF\npython d.py", true],
+  ['python list_roles.py > roles.txt', true],
   // CLOUD-P1-05: aws2, the AWS CLI v2 preview's name.
   ['aws2 iam delete-role --role-name x', false],
   ['aws2 s3 ls', true],

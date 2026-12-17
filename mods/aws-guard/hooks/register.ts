@@ -986,8 +986,13 @@ const codeOf = (command: string): string[] => {
   ]
 }
 
+// A file written in the same command (a heredoc, a redirect, tee, Set-Content) can be the script an interpreter then runs
+// (cat > d.py <<EOF ... EOF; python d.py), so with one every interpreter call counts as running the command's code.
+const WRITES_FILE = /<<|(?<![\d&>])>(?!&)|(?<![\w-])(tee|Set-Content|Add-Content|Out-File|New-Item)(?![\w-])|WriteAll(Text|Lines|Bytes)/i
+
 const runsInlineCode = (command: string): boolean | undefined => {
   let seen = 0
+  const writes = WRITES_FILE.test(command)
 
   // Read as written, and again with the quotes the shell drops gone: "-cimport ...", -"c"..., py""thon. A backslash is dropped
   // per word only (\-c), since a Windows path keeps it (C:\Python\python.exe).
@@ -1007,6 +1012,7 @@ const runsInlineCode = (command: string): boolean | undefined => {
       const isPhp = /^php/i.test(match[0])
 
       if (
+        writes ||
         isPiped ||
         /<<|<\(|(^|\s)=\(/.test(statement) ||
         statement.split(/\s+/).some(word => INLINE_FLAG.test(word.replace(/\\/g, '')) || (isPhp && /^-\w*r/.test(word)))
