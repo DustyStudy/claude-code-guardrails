@@ -25,7 +25,7 @@
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
-  /^(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*)(\.exe)?$/i
+  /^(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uv|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0)(\.exe)?$/i
 // What can stand before a command's first word: VAR=x, !, a keyword, a redirection, PowerShell's dot call and `$out =`.
 const LEAD = /^(\w+(\[[^\]]*\])?\+?=.*|!|-|\.|if|then|else|elif|do|while|until|\d*[<>].*|(\[[^\]]*\])*\$[\w:.{}[\]]*|[-+*/%]?=)$/
 // PowerShell's assignment written as one word: $out=terraform runs terraform.
@@ -55,6 +55,46 @@ const DEFINES = /\w\s*\(\s*\)|\bfunction\s|\b(alias|set-alias|new-alias|sal|nal)
 const SOURCE_WORD = /(^|[\s;&|({=])(source|\.|eval|read|xargs|parallel|iex|invoke-expression)(?=[\s;&|)}]|$)/i
 const definesReader = (source: string) =>
   [source, source.replace(/\$?["']|\\/g, '')].some(one => DEFINES.test(one) && (SOURCE_WORD.test(one) || SHELL.test(one)))
+// A command that writes a file and runs one (cat > x.sh <<EOF ... EOF; bash x.sh, echo "..." > x.ps1; ./x.ps1, cat > x.py <<EOF
+// ... EOF; python x.py) may run what it wrote: it is read like one that defines a reader, and what each of its commands writes to
+// a file is read as a script, and handed to an interpreter as its code. A guess toward reading: the file written is not matched to
+// the one run, and any shell, source, make, interpreter, script path or ./ counts as running one.
+const WRITES =
+  /(^|[^<>=&|-])\d*>>?\|?(?!\s*(&|\/dev\/null\b|\$null\b|nul\b))|(^|[\s;&|(])(tee|set-content|add-content|out-file|sc|ac|ni|new-item)(\.exe)?(?=[\s;&|)]|$)|(write|append)all(text|lines|bytes)|\bdd\s[^;&|\n]*\bof=/i
+const WRITER = /^(.*[\\/])?(tee|set-content|add-content|out-file|sc|ac|ni|new-item|dd)(\.exe)?$|(write|append)all(text|lines|bytes)/i
+// Read only where a command starts (after ; & | ( { or a line end, a keyword or a common wrapper, PowerShell's & call too), so a
+// file named on its way in (cat > x.sh, cat > source) or a word in a comment (# bash script) does not count.
+const RUNS_FILE =
+  /(?:^|[;&|({\n]|\b(?:then|do|else|exec|sudo|command|time|nohup|env|builtin)\s)\s*(?:&\s*)?["']?(?:(?:bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|yash|posh|nu|pwsh|powershell|cmd|source|\.|g?make|i?python[\d.]*|py|node(?:js)?|deno|bun|perl|ruby|php|lua|tclsh|osascript)(?:\.exe)?(?=[\s;&|)"']|$)|\.{0,2}[\w.~$-]*[\\/])/i
+const runsWritten = (source: string) => [source, source.replace(/\$?["']|\\/g, '')].some(one => WRITES.test(one) && RUNS_FILE.test(one))
+// What echo or printf prints: escapes decoded as bash's $'...' decodes them, and printf's %-directives filled with its arguments in
+// turn, its format again while any are left (printf '%s %s' prog verb, printf 'pr\x6fg'). For text piped or written to a script.
+// shortcut: a directive's width and precision are dropped, and %b decodes as %s does; follow printf's rules if that bites.
+const printed = (words: readonly string[]): string | undefined => {
+  const [program = '', ...args] = words
+
+  if (/^(.*[\\/])?echo(\.exe)?$/i.test(program)) {
+    return decode(args.slice(args.findIndex(word => !/^-[neE]+$/.test(word)) >>> 0).join(' '))
+  }
+
+  if (!/^(.*[\\/])?printf(\.exe)?$/i.test(program) || args.includes('-v')) {
+    return undefined
+  }
+
+  const [format = '', ...values] = args[0] === '--' ? args.slice(1) : args
+  let out = ''
+  let taken = 0
+
+  do {
+    out += format.replace(/%[-+ #0'\d.*]*([a-zA-Z%])/g, (_, kind: string) => (kind === '%' ? '%' : (values[taken++] ?? '')))
+
+    if (out.length > MOST) {
+      throw new Unreadable('what printf prints is longer than 64 KB')
+    }
+  } while (taken > 0 && taken < values.length)
+
+  return decode(out)
+}
 // A program that reads its input as commands: what is piped to it is a command line (echo "prog ..." | bash).
 const READER = /^(.*[\\/])?(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|nu|pwsh|powershell|cmd|iex|invoke-expression)(\.exe)?$/i
 // bash's builtins that run a file as a script, piped input too (echo "prog ..." | source /dev/stdin): only as the program word,
@@ -1044,7 +1084,7 @@ const lex = (text: string, shell: Shell, state: State): Command[] => {
 // oc rsh pod prog).
 // exec, run, debug or rsh may stand after the program's own options and their values (kubectl --context c -n ns exec, docker --host h
 // container exec): words are read up to the first that is not an option, a word after one (its value, or not) or a group.
-const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose)(\.exe)?$/i
+const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose|apptainer|singularity)(\.exe)?$/i
 const containerRuns = (words: readonly string[]) => {
   let isAfterOption = false
 
@@ -1649,13 +1689,19 @@ const read = (source: string, depth: number, state: State): string[][] => {
         })
       }
 
-      if (feeds) {
+      // In a line that defines a reader or runs a file it writes (runsWritten), what a command writes to a file is a script too.
+      if (feeds || (state.isReader && (WRITER.test(kept[0] ?? '') || raw.some(word => /^\d*>>?\|?(?!&)/.test(word) || WRITER.test(word))))) {
         // Its heredoc bodies and here-strings too (cat <<'EOF' | sudo -s).
         for (const word of [...kept.filter(one => /\s/.test(one)), ...stdinOf(commands[i])]) {
           nested(word)
         }
 
         nested(kept.slice(1).join(' '))
+        const text = printed(kept)
+
+        if (text !== undefined) {
+          nested(text)
+        }
       }
 
       // Kept as written: DYNAMIC where each unread word stood (one in the program's own place is not an argument), NULs left in.
@@ -1683,9 +1729,14 @@ const read = (source: string, depth: number, state: State): string[][] => {
       const readerArgs = readerAt < 0 ? [] : kept.slice(readerAt + 1)
 
       // /dev/stdin and fd 0 name stdin as the script (python /dev/stdin <<EOF).
-      if (readerAt >= 0 && (readerArgs.some(word => /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) || readerArgs.every(word => word.startsWith('-')))) {
+      // In a line that runs a file it writes (runsWritten), every heredoc body in it may be the code a script file holds.
+      if (readerAt >= 0 && (state.isReader || readerArgs.some(word => /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) || readerArgs.every(word => word.startsWith('-')))) {
         const before = commands[i - 1]
-        const fed = [...stdinOf(commands[i]), ...(before?.isPiped ? [before.words.slice(1).join(' '), ...stdinOf(before)] : [])].filter(Boolean)
+        const fed = [
+          ...stdinOf(commands[i]),
+          ...(before?.isPiped ? [before.words.slice(1).join(' '), printed(before.words) ?? '', ...stdinOf(before)] : []),
+          ...(state.isReader ? state.bodies : []),
+        ].filter(Boolean)
 
         spend(state, fed.join('').length)
         placed.push(...fed)
@@ -1834,7 +1885,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: definesReader(source), bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: definesReader(source) || runsWritten(source), bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
@@ -1863,7 +1914,7 @@ export const unreadable = (source: string): string | undefined => {
 // for a line that runs a variable as code (eval "$c", iex $c, $c), by reading every string the line holds; one from the
 // environment or a profile is not ($FLAG stays a word, @args and $args are DYNAMIC), and a heredoc body
 // is read only for its substitutions, unless a shell on its opening line or piped to after its end reads it all; a body saved to
-// a file and run later is not followed, nor is input a shell reads from a file or a program (cat x | bash, source <(x)), and
+// a file and run by a later command is not followed (one the same line runs is: runsWritten), nor is input a shell reads from a file or a program (cat x | bash, source <(x)), and
 // what xargs or parallel add is only marked DYNAMIC, not read; it errs toward finding a call, so `echo '$(prog …)'`,
 // `bash -c echo prog …` and a quoted argument of any wrapper count as calls. Upgrade to a real shell parser if any of these bites.
 /**

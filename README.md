@@ -455,7 +455,9 @@ when it would be worth lifting.
   it from, so a real key still needs rotating.
 - **Command-line guards** (terraform-guard, aws-guard, supply-chain-guard)
   read the command as written. They do not expand shell variables, and a
-  script file that runs the command itself is not read. Where a variable or
+  script file that runs the command itself is not read, unless the same
+  command writes it (`cat > x.sh <<EOF ... EOF; bash x.sh`): then what it
+  writes is read as a script, whichever file it runs. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.

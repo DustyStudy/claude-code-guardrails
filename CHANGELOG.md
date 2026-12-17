@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.12.0, commit-secret-guard, config-guard,
+  destructive-guard, done-check, egress-guard 0.2.0, secret-read-guard 0.10.0,
+  supply-chain-guard 0.9.0, terraform-guard 0.10.0), Dec 16 audit: a command
+  that writes a file and runs one (`cat > x.sh <<EOF ... EOF; bash x.sh`,
+  `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
+  a Makefile then `make`) now reads what it writes as a script, and hands its
+  heredoc bodies to an interpreter as code; text printf or echo pipes or
+  writes to a script is read with its escapes decoded and printf's `%s`
+  filled in (`printf 'terr\x61form ...' | bash`); and more programs that run
+  the one after them are followed (`setarch`, `arch`, `perf`, `cgexec`,
+  `srun`, `sbatch`, `mpirun`, `wine`, `qemu-*`, `apptainer`, `singularity`,
+  `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
   (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
   a file read outside the project), it denies sending data out (HTTP sends,
