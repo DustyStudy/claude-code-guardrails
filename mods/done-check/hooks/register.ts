@@ -207,7 +207,8 @@ export const unverified = (
         check = undefined
       }
 
-      if (isCheck(input.command, extra)) {
+      // A preview starts a server and reports success when it starts: it is no check, whatever it runs.
+      if (!PREVIEW_TOOLS.includes(use.name ?? '') && isCheck(input.command, extra)) {
         check = { command: input.command, isPassed: passed(use.id) }
       }
     }

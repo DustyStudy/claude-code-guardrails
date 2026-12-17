@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.20.0, commit-secret-guard 0.10.0, config-guard 0.10.0,
-  destructive-guard 0.8.0, egress-guard 0.9.0, done-check 0.8.0, secret-read-guard
+- shared parser (aws-guard 0.20.0, commit-secret-guard 0.10.0, config-guard 0.12.0,
+  destructive-guard 0.8.0, egress-guard 0.11.0, done-check 0.10.0, secret-read-guard
   0.18.0, supply-chain-guard 0.15.0, terraform-guard 0.17.0), Dec 16 audit pass 5: a
   package runner's `--call` value (`npx --call='...'`, `npm exec --call ...`) and
   npm's, pnpm's and yarn's `-c` value are read as a command line, and `npx`, `pnpx`
@@ -14,6 +14,24 @@
   and matches a configuration's name without case (two that differ only in case
   are refused). done-check: a test tool's `install`, `init`, `list` or `open`
   is no check also when reached through `npx`, which now runs what follows it.
+- egress-guard 0.10.0, config-guard 0.11.0: Dec 16 audit pass 5. egress-guard reads
+  `get`/`list` as git config's read mode only as its first word (`git config
+  alias.p '!x' get` writes), treats `http.*`, `imap.*`, `tar.*`, `man.*` and
+  `instaweb.*` git config as risky after taint, and adds `git imap-send`,
+  `git cvsexportcommit`, WMI/CIM ping, COM objects made by ProgID or CLSID,
+  `pathping` and `nltest` as sends. config-guard reads `Env:\HOME`, `Env:/HOME`
+  and a home variable set in any case (`set userprofile=`), and denies a
+  `claude` run on a line with `sudo`, `su`, `runuser`, `doas`, `pkexec`,
+  `machinectl`, `runas`, `gosu`, `setpriv`, `systemd-run`, `psexec` or
+  `-Credential` (a quoted or escaped name too). After taint egress-guard also
+  denies setting `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `EDITOR`,
+  `VISUAL`, `PAGER` or `SSH_ASKPASS` to anything but a plain editor or pager,
+  `hook.*` git config, `New-Object -Com`, `Microsoft.XMLDOM`, `BindToMoniker`
+  and `[wmisearcher]`, and skips a valued option's value when it reads git
+  config's mode (`--comment get` is a comment).
+- done-check 0.9.0: a browser pane `preview_start` is no longer counted as a
+  check, even when its launch command is a test: it reports success when the
+  process starts, not when it passes.
 - config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
   denies a nested `claude` run whose home folder is moved (`HOME=`,
   `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any

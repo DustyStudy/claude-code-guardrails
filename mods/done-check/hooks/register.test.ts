@@ -256,10 +256,10 @@ const LAUNCH = JSON.stringify({
   ],
 })
 
-test('a preview whose launch command is a check counts as one; a dev server does not', () => {
+test('a preview is no check, even when its launch command is a test', () => {
   const preview = (name: string): Step => ({ tool: 'mcp__Claude_Browser__preview_start', input: { name } })
 
-  expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, LAUNCH)).toBe(undefined)
+  expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, LAUNCH)?.rule).toBe('no-check')
   expect(unverified(transcript([edit(), preview('dev')]), CWD, PROMPT, undefined, LAUNCH)?.rule).toBe('no-check')
   expect(unverified(transcript([edit(), preview('test')]), CWD, PROMPT, undefined, undefined)?.rule).toBe('no-check')
 })
