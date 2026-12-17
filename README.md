@@ -457,7 +457,10 @@ when it would be worth lifting.
   read the command as written. They do not expand shell variables, and a
   script file that runs the command itself is not read, unless the same
   command writes it (`cat > x.sh <<EOF ... EOF; bash x.sh`): then what it
-  writes is read as a script, whichever file it runs. Where a variable or
+  writes is read as a script when the file's name stands again in the
+  command (a script-like name, or beside a shell, interpreter, `make`,
+  `xargs` or `iex`); code that writes the file (`python -c "open(...)"`)
+  is not followed. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.

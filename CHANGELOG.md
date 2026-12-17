@@ -5,7 +5,7 @@
 - shared parser (aws-guard 0.12.0, commit-secret-guard, config-guard,
   destructive-guard, done-check, egress-guard 0.2.0, secret-read-guard 0.10.0,
   supply-chain-guard 0.9.0, terraform-guard 0.10.0), Dec 16 audit: a command
-  that writes a file and runs one (`cat > x.sh <<EOF ... EOF; bash x.sh`,
+  that writes a file and names it again to run it (`cat > x.sh <<EOF ... EOF; bash x.sh`,
   `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
   a Makefile then `make`) now reads what it writes as a script, and hands its
   heredoc bodies to an interpreter as code; text printf or echo pipes or

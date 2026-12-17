@@ -1031,7 +1031,25 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["cat > x.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\nif bash x.sh; then echo ok; fi", false],
   ["cat > x.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\n! ./x.sh", false],
   [`echo ${'1'.repeat(63_000)}; terraform plan`, true],
-  [`echo ${'dd '.repeat(21_000)}; terraform plan`, true],
+  [`>x\n${'\n'.repeat(64_000)}terraform plan`, true],
+  // Review of the first try: the run hidden behind VAR=x, a wrapper or a path with a drive, a write with no blank before >, through
+  // a group or Tee-Object, a copy from stdin, a run through xargs or iex, and printf's precision and %b octal.
+  ["cat > d.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\nAWS_PROFILE=prod bash d.sh", false],
+  ["cat > d.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\ntimeout 600 bash d.sh", false],
+  ["cat > d.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\nsudo -E bash d.sh", false],
+  ['echo terraform destroy -auto-approve>d.sh; bash d.sh', false],
+  ["Set-Content -Path C:\\t\\d.ps1 -Value 'terraform destroy -auto-approve'; & C:\\t\\d.ps1", false],
+  ['{ echo terraform destroy -auto-approve; } > d.sh; bash d.sh', false],
+  ["'terraform destroy -auto-approve' | Tee-Object -FilePath d.ps1 | Out-Null; .\\d.ps1", false],
+  ["cp /dev/stdin d.sh <<'EOF'\nterraform destroy -auto-approve\nEOF\nbash d.sh", false],
+  ["echo 'terraform destroy -auto-approve' > d.sh && echo d.sh | xargs bash", false],
+  ["Set-Content d.ps1 'terraform destroy -auto-approve'; gc d.ps1 | iex", false],
+  ["Set-Content d.ps1 'terraform destroy -auto-approve'; Start-Process pwsh -ArgumentList '-File','d.ps1'", false],
+  ["printf '%.9s destroy -auto-approve' terraformX | bash", false],
+  ["printf '%b destroy -auto-approve' 'terr\\0141form' | bash", false],
+  ["cat > README.md <<'EOF'\nNever run `terraform destroy -auto-approve`.\nEOF\n./scripts/lint.sh", true],
+  ["cat > cases.json <<'EOF'\n[\"terraform destroy -auto-approve\"]\nEOF\nnode h.mjs cases.json", true],
+  ["cat > notes.txt <<'EOF'\nterraform destroy -auto-approve\nEOF\ngit add notes.txt && git commit -m wip", true],
 ]
 
 test('namedByShell gives the arguments of a program the shell names', () => {
