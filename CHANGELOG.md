@@ -37,6 +37,23 @@
   files, `npx x@1.2.3.junk`, 8.3 short names and links onto watched files,
   downloads piped into `wsl`, `tclsh` or `make -f -`, `file://host` shares,
   and a bare install or `uv sync` from another registry.
+- commit-secret-guard 0.5.0: Dec 16 review, pass 3. Reads a git host's API
+  commit run from a shell (GitHub contents, git data and GraphQL, GitLab
+  repository files and commits, Bitbucket src; by `gh`/`hub`/`glab api`, `curl`, `wget`,
+  httpie or `Invoke-RestMethod`): its words with JSON escapes undone and
+  base64 decoded, and each body file it names. A body from stdin, a pipe, a
+  variable, a substitution, a splat or a curl config file is denied.
+- secret-allow-guard 0.10.0: Dec 16 review, pass 2. Warns of the other
+  vendor tokens in the shared `hooks/secrets.ts` (Hugging Face, SendGrid,
+  PyPI, Docker Hub, DigitalOcean and more), a Stripe test key, `curl -u key:`
+  and `-u :key`, `--auth <key>`, `?auth=` and `?sig=` in a URL, an env or
+  header named for a PAT, credentials, auth or a cookie, and a helper command
+  that only echoes a literal key.
+- secret-read-guard 0.13.0: Dec 16 review, pass 2. Denies more CLIs that
+  print a stored secret: `chamber read`, `teller sh`, `gopass show`,
+  `passage`, `lpass show` and `export`, `keyring get`, `secret-tool lookup`,
+  `netlify env:get`, `railway variables` (`vars`), `npm config get` of a token,
+  `glab auth status -t` and `firebase functions:config:get`.
 - shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:
