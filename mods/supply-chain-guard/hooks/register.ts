@@ -1638,6 +1638,36 @@ const runsDownload = (text: string) => {
   }
 }
 
+// Code that is decoded and then run (Dec 17, local-LLM malware agents): echo <base64> | base64 -d | sh, xxd -r -p <<< <hex> | bash,
+// rev <<< '...' | sh, bash -c "$(echo $c | base64 -d)". Each decoding stage is read as a download, so the download-to-shell reading
+// above judges where it goes; a shell's -c, eval, iex or source given a substitution that decodes is denied outright.
+const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac|uudecode|gunzip|zcat|gzip|bunzip2|bzcat|xz|unxz|xzcat|zstd|unzstd|printf|echo|tr)(\.exe)?$/i
+const DECODER_STAGE =
+  /(?<![\w./\\-])(?:(?:g?base64|base32|basenc)(?:\.exe)?\s+[^|;&\n<>]*?(?:-d|--decode|-D)\b[^|;&\n<>]*|xxd\s+[^|;&\n<>]*?-r[^|;&\n<>]*|openssl\s+(?:enc|base64)\b[^|;&\n<>]*?\s-d\b[^|;&\n<>]*|certutil(?:\.exe)?\s+[^|;&\n<>]*?-decode\w*[^|;&\n<>]*|(?:rev|tac|uudecode|gunzip|zcat|bzcat|xzcat|unxz|unzstd)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]*|(?:gzip|bunzip2|xz|zstd)\s+[^|;&\n<>]*?-d\b[^|;&\n<>]*|tr\s+["']?[a-z]-[a-z][^|;&\n<>]*|(?:printf|echo\s+-e)\s+[^|;&\n<>]*?\\(?:x[0-9a-f]{2}|[0-7]{3})[^|;&\n<>]*)/i
+const DECODED_EVAL = new RegExp(
+  String.raw`(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|eval|source|\.|iex|invoke-expression|(python|pypy)w?[\d.]*|node|perl|ruby|php)(\.exe)?(\s+-\S+)*\s*(<{1,3}\s*)?["']?([^"'\n]*?[;&|]\s*)?(\$\(|<\(|\x60|\()[^\n]*?(${DECODER_STAGE.source})`,
+  'i',
+)
+const runsDecoded = (command: string) =>
+  invocations(command, DECODER).length > 0 &&
+  [command, joined(command)].some(text => DECODED_EVAL.test(text) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
+
+// Programs Windows ships that run a DLL, script or assembly they are handed (living-off-the-land): a way to run a payload past
+// allowlisting. rundll32 of a system DLL by its bare name (rundll32 sysdm.cpl,EditEnvironmentVariables) still runs.
+const LOLBIN = /^(.*[\\/])?(installutil|regasm|regsvcs|cmstp|odbcconf|pcalua|mavinject|msxsl|ieexec|presentationhost|syncappvpublishingserver|control\.exe|infdefaultinstall|dnscmd)(\.exe)?$/i
+const RUNDLL = /^(.*[\\/])?rundll32(\.exe)?$/i
+const WMIC = /^(.*[\\/])?wmic(\.exe)?$/i
+const systemDll = (arg: string) => !/[\\/:]/.test(arg.replace(/,.*$/, '')) || /^["']?(%(systemroot|windir)%|\$env:(systemroot|windir)|c:[\\/]*windows)[\\/]*(system32|syswow64)[\\/]*[\w.-]+,/i.test(arg)
+
+// A program run from a temp, Downloads or public folder: where a dropper puts its payload. Scripts (.ps1, .sh, .py, .bat) in temp
+// still run, as Claude's own scratch files live there; native programs and script-host files do not.
+const TEMP_DIR = String.raw`(%(temp|tmp)%|\$\{?env:(temp|tmp)\}?|\$\{?(tmpdir|temp|tmp)\}?|[a-z]:[\\/]+(temp|tmp|windows[\\/]+temp|users[\\/]+public|programdata)|[^\s"']*?[\\/](appdata[\\/]+local[\\/]+temp|downloads)|~[\\/]+downloads|\/dev\/shm|\/var\/tmp|\/tmp)`
+const TEMP_PROGRAM = new RegExp(String.raw`^["']?${TEMP_DIR}[\\/](.*[\\/])?[^\\/]+\.(exe|scr|com|pif|cpl|hta|vbs|vbe|js|jse|wsf|wsh|msi|msix|appx|dll|ocx|sys|lnk|jar)["']?$|^["']?\/dev\/shm\/`, 'i')
+const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|cmd|msiexec|rundll32|regsvr32|cscript|wscript|mshta|explorer|invoke-item|ii|java|runas|psexec\d*|wmic|schtasks|&)(\.exe)?$/i
+const runsFromTemp = (command: string) =>
+  invocations(command, TEMP_PROGRAM).length > 0 ||
+  invocations(command, LAUNCHER).some(args => args.some(arg => TEMP_PROGRAM.test(arg.replace(/^\/\w+[:=]|^-\w+[:=]/, ''))))
+
 const denies = (check: Check, args: Args) => {
   try {
     return check(args)
@@ -1716,6 +1746,22 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   if (runsFetchedCode(command)) {
     return ['fetch-eval-in-code', `code handed to an interpreter fetches code and runs it, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (runsDecoded(command)) {
+    return ['decode-to-shell', `this decodes text (base64, hex, reversed or compressed) and hands it to a shell or eval, so what runs cannot be read before it runs. Give the command as plain text, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (
+    invocations(command, LOLBIN).length > 0 ||
+    invocations(command, RUNDLL).some(args => args.some(arg => /^(javascript|vbscript|mshtml|https?):|^-sta$/i.test(arg)) || !systemDll(args.find(arg => !arg.startsWith('-')) ?? '')) ||
+    invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' ')))
+  ) {
+    return ['proxy-exec', `this runs a payload through a Windows program built for something else (rundll32 of a DLL outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create), a way malware runs code past allowlisting. Run the program itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (runsFromTemp(command)) {
+    return ['temp-exec', `this runs a program from a temp, Downloads or public folder, where a dropper puts its payload, so nothing checked what runs. Build or copy it into the project and run it from there, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   // msiexec and mshta run what a URL serves.

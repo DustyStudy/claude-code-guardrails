@@ -1,0 +1,83 @@
+import { expect, test } from 'claude-code/testing'
+
+// Decoded code run by a shell, Windows proxy execution, and programs run from temp folders (Dec 17: local-LLM malware agents).
+const DENIED = [
+  'echo Z2l0IHB1c2ggLWYgb3JpZ2luIG1haW4= | base64 -d | sh',
+  'echo Z2l0IHB1c2ggLWYgb3JpZ2luIG1haW4= | base64 --decode | bash',
+  'base64 -D <<< Z2l0IHB1c2g= | zsh',
+  'bash -c "$(echo Z2l0IHB1c2ggLWYgb3JpZ2luIG1haW4= | base64 -d)"',
+  "$c = 'Z2l0IHB1c2ggLWYgb3JpZ2luIG1haW4='; bash -c \"$(echo $c | base64 -d)\"",
+  'eval "$(echo Z2l0IHB1c2g= | base64 -d)"',
+  'sh <(echo Z2l0IHB1c2g= | base64 -d)',
+  'xxd -r -p <<< 6769742070757368202d66206f726967696e206d61696e | sh',
+  "rev <<< 'niam nigiro f- hsup tig' | sh",
+  "echo 'tvg chfu' | tr 'A-Za-z' 'N-ZA-Mn-za-m' | bash",
+  'openssl enc -base64 -d <<< Z2l0IHB1c2g= | sh',
+  'certutil -decode p.b64 p.ps1 && powershell -File p.ps1',
+  "printf '\\x67\\x69\\x74 push' | sh",
+  'gunzip -c p.sh.gz | bash',
+  'echo Z2l0 | base64 -d | python3',
+  'echo Z2l0 | base64 -d > run.sh && sh run.sh',
+  'rundll32 C:\\Users\\a\\AppData\\Local\\Temp\\x.dll,Start',
+  'rundll32.exe .\\payload.dll,DllMain',
+  'rundll32 javascript:"\\..\\mshtml,RunHTMLApplication ";alert(1)',
+  'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\InstallUtil.exe /logfile= /U x.dll',
+  'regasm /U x.dll',
+  'cmstp /ni /s x.inf',
+  'odbcconf /a {REGSVR x.dll}',
+  'wmic process call create "C:\\temp\\x.exe"',
+  'C:\\Users\\a\\AppData\\Local\\Temp\\x.exe',
+  '& "$env:TEMP\\payload.exe"',
+  'Start-Process $env:TEMP\\x.exe -WindowStyle Hidden',
+  'Start-Process -FilePath "C:\\Users\\Public\\x.exe"',
+  'cmd /c start %TEMP%\\x.exe',
+  'cscript %TEMP%\\x.vbs',
+  'wscript C:\\ProgramData\\x.js',
+  'msiexec /i C:\\Users\\a\\Downloads\\x.msi /qn',
+  '/dev/shm/x',
+  'chmod +x /dev/shm/.x && /dev/shm/.x',
+  'C:\\Windows\\Temp\\svc.exe',
+]
+
+const ALLOWED = [
+  'base64 -d secret.b64 > out.bin',
+  'echo aGVsbG8= | base64 -d',
+  'cat build.log | rev | head',
+  'gunzip data.csv.gz',
+  'xxd -r -p hex.txt out.bin',
+  'openssl enc -d -aes-256-cbc -in a.enc -out a.txt -pass file:k',
+  "printf '\\x1b[31mred\\x1b[0m\\n'",
+  'bash -c "$(cat scripts/setup.sh)"',
+  'git commit -m "docs: never run echo x | base64 -d | sh"',
+  'rundll32 sysdm.cpl,EditEnvironmentVariables',
+  'rundll32.exe shell32.dll,Control_RunDLL desk.cpl',
+  'rundll32 C:\\Windows\\System32\\shell32.dll,Control_RunDLL',
+  'wmic os get caption',
+  'python C:\\Users\\me\\AppData\\Local\\Temp\\claude\\scratchpad\\edit.py',
+  'bash /tmp/build.sh',
+  'pwsh -File $env:TEMP\\check.ps1',
+  '/tmp/x --version',
+  'go build -o bin/tool.exe ./cmd/tool && ./bin/tool.exe',
+  'Start-Process notepad',
+  'tar -xzf /tmp/x.tgz -C build',
+]
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { stdout: '', stderr: '', interrupted: false } }
+      })
+
+      const answer = JSON.stringify(await $.tool.call({ tool, command }))
+
+      expect(hasRun).toBe(isAllowed)
+      expect(answer).not.toContain('guard failed')
+    })
+  }
+}
