@@ -12,6 +12,9 @@
   run by an interpreter (`cat > x.cjs <<EOF ... EOF; node x.cjs`) is handed to it
   as code and no longer also read as a shell script, unless a shell, `source`
   or a runner on the line could run it too. `set_FileName`/`set_Arguments` count.
+  New export `launchCommandOf` gives the command a `preview_start` with a `name`
+  runs (its `.claude/launch.json` configuration; one that cannot be read denies),
+  and `inUnknownFolder` is also true for a `cwd` that is no string.
 - shared parser (aws-guard 0.15.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
   0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.13.0), Dec 16 audit pass 2:

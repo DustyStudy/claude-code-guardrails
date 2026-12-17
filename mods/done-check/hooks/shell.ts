@@ -2137,7 +2137,66 @@ export const commandOf = (input: ShellInput): string => {
  * decision depends on the folder (a relative path, the repository it is in) must decide as for an unknown one; it must not take
  * the tab for a move away from a guarded folder.
  */
-export const inUnknownFolder = (input: ShellInput): boolean => input.tab_id !== undefined && input.tab_id !== null && input.tab_id !== ''
+export const inUnknownFolder = (input: ShellInput): boolean =>
+  (input.tab_id !== undefined && input.tab_id !== null && input.tab_id !== '') ||
+  // A cwd that is no string (a number, a list) is a folder commandOf cannot put before the command.
+  (input.cwd !== undefined && input.cwd !== null && typeof input.cwd !== 'string')
+
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
+
+/**
+ * The command a Claude_Browser preview_start runs, as a shell line for the guards to read: the named configuration of
+ * .claude/launch.json (`launchJson`, that file's text, or undefined when it could not be read) as its cwd, env,
+ * runtimeExecutable and runtimeArgs. '' when nothing runs: a url only, or a configuration with a url and no runtimeExecutable.
+ * Throws Unreadable, so the guard denies, when a name is given and its configuration cannot be read.
+ */
+export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launchJson: string | undefined): string => {
+  if (input.name === undefined || input.name === null) {
+    return ''
+  }
+
+  if (typeof input.name !== 'string' || launchJson === undefined) {
+    throw new Unreadable('the launch configuration cannot be read')
+  }
+
+  let parsed: unknown
+
+  try {
+    parsed = JSON.parse(launchJson.replace(/^\uFEFF/, ''))
+  } catch {
+    throw new Unreadable('.claude/launch.json is not JSON')
+  }
+
+  const configurations = (parsed as { configurations?: unknown })?.configurations
+  const matches = Array.isArray(configurations) ? configurations.filter(item => (item as { name?: unknown })?.name === input.name) : []
+
+  if (matches.length !== 1 || typeof matches[0] !== 'object' || matches[0] === null) {
+    throw new Unreadable(`launch.json has no one configuration named ${input.name}`)
+  }
+
+  const { runtimeExecutable, runtimeArgs = [], cwd, env = {}, url } = matches[0] as Record<string, unknown>
+
+  if (runtimeExecutable === undefined && typeof url === 'string') {
+    return ''
+  }
+
+  if (
+    typeof runtimeExecutable !== 'string' ||
+    !Array.isArray(runtimeArgs) ||
+    !runtimeArgs.every(arg => typeof arg === 'string') ||
+    (cwd !== undefined && typeof cwd !== 'string') ||
+    typeof env !== 'object' ||
+    env === null ||
+    !Object.entries(env).every(([key, value]) => /^[A-Za-z_]\w*$/.test(key) && typeof value === 'string')
+  ) {
+    throw new Unreadable('a launch configuration that is not plain strings cannot be read')
+  }
+
+  const assignments = Object.entries(env as Record<string, string>).map(([key, value]) => `${key}=${shellWord(value)} `)
+  const line = `${assignments.join('')}${[runtimeExecutable, ...(runtimeArgs as string[])].map(shellWord).join(' ')}`
+
+  return cwd === undefined || cwd === '' ? line : `cd ${shellWord(cwd)} && ${line}`
+}
 
 /** Why `source` cannot be read (too long, nested too deeply, too complex), or undefined. A guard must deny a line that has a reason. */
 export const unreadable = (source: string): string | undefined => {
