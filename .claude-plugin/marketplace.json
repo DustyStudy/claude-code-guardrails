@@ -37,6 +37,10 @@
     {
       "name": "tf-lint",
       "source": "./mods/tf-lint"
+    },
+    {
+      "name": "done-check",
+      "source": "./mods/done-check"
     }
   ]
 }
