@@ -73,9 +73,10 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Telegram bot token', /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, true],
   ['a New Relic key', /\bNRAK-[A-Z0-9]{27}\b/g, true],
   ['a Sentry token', /\bsntry[su]_[A-Za-z0-9+/=_-]{60,}/g, true],
-  ['an Azure SAS token', /[?&]sv=\d{4}-\d\d-\d\d&[^\s"'<>]{0,300}?\bsig=[A-Za-z0-9%+/]{30,}/g, true],
+  // Its parameters come in any order: sv= before or after sig=. Both are in the match, as a token is checked again on its own.
+  ['an Azure SAS token', /[?&]sv=\d{4}-\d\d-\d\d&[^\s"'<>]{0,300}?\bsig=[A-Za-z0-9%+/]{30,}|[?&]sig=[A-Za-z0-9%+/]{30,}[^\s"'<>]{0,300}?&sv=\d{4}-\d\d-\d\d/g, true],
   // A PEM private key in base64 (a kubeconfig's client-key-data).
-  ['a base64 private key', /\bLS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}?(?:UFJJVkFURSBLR|BSSVZBVEUgS0V|QUklWQVRFIEtF)/g, true],
+  ['a base64 private key', /\bLS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}?(?:UFJJVkFURSBLR|BSSVZBVEUgS0V|QUklWQVRFIEtF)[A-Za-z0-9+/]{60,}/g, true],
 ]
 
 const isFake = (found: string) => {

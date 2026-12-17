@@ -26,6 +26,7 @@ const CANDIDATES: readonly (readonly [string, string])[] = [
 
 const KEY40 = vary(40, B64)
 const LABELS: readonly (readonly [string, string])[] = [
+  ['Azure SAS, sig first', 'https://acct.blob.core.windows.net/c?' + 'sig' + '=' + vary(43, B64) + '%3D&sv=2022-11-02&sp=r'],
   ['console wording', 'Secret access key: ' + KEY40],
   ['aws configure transcript', 'AWS Secret Access Key [None]: ' + KEY40],
   ['markdown inline code', 'aws_secret_access_key = `' + KEY40 + '`'],
@@ -37,6 +38,7 @@ const PASSES = [
   'Use the Secret Access Key [None] prompt to enter it.',
   'whsec_ is the prefix Stripe uses for webhook secrets.',
   'https://acct.blob.core.windows.net/c?sv=2022-11-02&sig=REDACTED',
+  'LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLR is the start of a base64 PEM header.',
 ]
 
 for (const [name, text] of [...CANDIDATES, ...LABELS]) {
