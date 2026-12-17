@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- shared parser (aws-guard 0.14.0, commit-secret-guard, destructive-guard 0.4.0,
+- shared parser (aws-guard 0.14.0, commit-secret-guard 0.4.0, destructive-guard 0.4.0,
   done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
-  0.11.0, supply-chain-guard 0.11.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
+  0.12.0, supply-chain-guard 0.11.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
   a group, subshell or compound piped or written to a shell (`{ echo ...; } 2>&1 |
   bash`, `for ...; done | sh`, `( ... ) > >(bash)`), a here-string or pipe
   handed to `make -f -` (any spelling, recipe prefixes and `$(shell ...)` too)
@@ -12,8 +12,8 @@
   `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
   `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
   path by the folder it runs in.
-- shared parser (aws-guard 0.13.0, commit-secret-guard, done-check 0.2.0,
-  config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.10.0,
+- shared parser (aws-guard 0.13.0, commit-secret-guard 0.3.0, done-check 0.2.0,
+  config-guard, destructive-guard, egress-guard 0.3.0, secret-read-guard 0.11.0,
   supply-chain-guard 0.10.0, terraform-guard 0.11.0), Dec 16 audit: a command
   that writes a file and names it again to run it (`cat > x.sh <<EOF ... EOF; bash x.sh`,
   `echo "..." > x.ps1; ./x.ps1`, `cat > x.py <<EOF ... EOF; python x.py`,
@@ -27,6 +27,32 @@
   printf's `%c` prints one character, and a printf that loops its format over
   many values is denied past 64 KB of work, and a long chain of `iex` words is
   read in linear time.
+- secret-read-guard 0.10.0: Dec 16 review. Denies a recursive search or
+  copy of a folder under the home folder that holds a credential file at any
+  depth (`grep -r x ~/.aws/cli`, `cp -r ~/.gnupg /tmp`, gcloud's
+  `legacy_credentials`), reading GnuPG's secret keys, CLIs that print a
+  stored or decrypted secret (`terraform output <secret-named output>`,
+  `pulumi --show-secrets`, `pulumi config get` of one, `ansible-vault view`,
+  `age -d`, `dotenv list`/`get`, `dotenvx get`, `infisical export`/`secrets`),
+  and inline code that prints `.env` through dotenv (`dotenv_values()`,
+  `console.log(require('dotenv').config())`), reads a credential file with
+  `configparser` or another `.read(`/`.load(`, or fetches the stored AWS keys
+  (boto3 `get_credentials()`, JS SDK `fromIni()`). Review fixes: an option
+  before the verb, `pulumi config get ns:key`, `pulumi`/`esc env open`,
+  `python -m dotenv`, more Node dotenv and SDK spellings (botocore, JS v2,
+  Ruby, AWS Tools), `ipython`/`pypy`/`tsx`/`ts-node`, Gpg4win's folder,
+  `terraform output private_key_pem`, `rage -di`, `infisical --output-file
+  /dev/stdout`; `.read(`/`.load(` are read in interpreter code only.
+- commit-secret-guard 0.2.0: Dec 16 review. Reads the commit message (`-m`,
+  a heredoc, the `-F` file), `git am` patches and `git commit-tree` of a
+  `write-tree`; reads a UTF-16 file without its NULs; denies a GitHub MCP
+  `push_files`/`create_or_update_file` call that holds a secret (review: `-aF`,
+  `--fil`, `-F - < x`, `$(cat x)`, `git am < x`; a pipe into `-F -` or
+  `git am` and `commit-tree` of any tree but a commit's deny); and knows
+  Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear and
+  Groq tokens.
+- prompt-secret-guard 0.2.0: Dec 16 review. Knows the same new token formats.
 - destructive-guard 0.2.0: also denies a nested Claude Code that loads no
   guard (`--bare`, `--safe-mode`, `CLAUDE_CODE_SIMPLE`, a narrowed
   `--setting-sources`, `--settings` that turn hooks or a mod off or name a

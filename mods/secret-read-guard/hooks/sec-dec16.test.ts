@@ -1,0 +1,168 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+// Dec 16 security review, secrets lane: bypasses found and closed.
+type On = Parameters<Parameters<typeof test>[1]>[1]
+
+const world = (on: On, lists: Record<string, string[]> = {}) => {
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.list', (_, e) => {
+    const path = String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').toLowerCase()
+
+    return { value: (lists[path] ?? []).map(name => ({ name, kind: name.includes('.') ? 'file' : 'dir' })) as never }
+  })
+}
+
+const denied = async ($: Parameters<Parameters<typeof test>[1]>[0], call: Record<string, unknown>) => {
+  const result = JSON.stringify(await $.tool.call(call as never))
+
+  expect(result).toContain('secret-read-guard: ')
+  expect(result).not.toContain('guard failed')
+}
+
+const ranOnce = async ($: Parameters<Parameters<typeof test>[1]>[0], on: On, call: Record<string, unknown>) => {
+  const ran: unknown[] = []
+
+  on('tool.call', (_, e) => {
+    ran.push(e)
+
+    return { result: {} as never }
+  })
+  await $.tool.call(call as never)
+  expect(ran.length).toBe(1)
+}
+
+const HOME = 'c:/users/me'
+// Folders whose own listing holds no credential, though a folder inside them does.
+const NESTED: Record<string, string[]> = {
+  [`${HOME}/.aws/cli`]: ['cache'],
+  [`${HOME}/.config/gcloud/legacy_credentials`]: ['me@example.com'],
+  [`${HOME}/appdata/roaming/gcloud/legacy_credentials`]: ['me@example.com'],
+  [`${HOME}/.gnupg`]: ['pubring.kbx', 'trustdb.gpg', 'private-keys-v1.d'],
+  [`${HOME}/appdata/roaming/gnupg`]: ['pubring.kbx', 'private-keys-v1.d'],
+}
+
+const SHELL_DENIED = [
+  // A credential folder below one the guard knows, searched or copied whole.
+  'grep -r SecretAccessKey ~/.aws/cli',
+  'cp -r ~/.aws/cli /tmp/c',
+  'grep -r refresh_token ~/.config/gcloud/legacy_credentials',
+  'cp -r ~/.config/gcloud/legacy_credentials /tmp/g',
+  'tar -czf - ~/.config/gcloud/legacy_credentials',
+  'grep -r PRIVATE ~/.gnupg',
+  'cp -r ~/.gnupg /tmp/g',
+  'cat ~/.gnupg/secring.gpg',
+  // CLIs that print a stored or decrypted secret.
+  'dotenv list',
+  'dotenv -f .env.prod list',
+  'dotenv get API_KEY',
+  'dotenvx get',
+  'dotenvx get -f .env.production',
+  'pulumi stack output --show-secrets',
+  'pulumi config --show-secrets',
+  'pulumi stack export --show-secrets',
+  'ansible-vault view group_vars/all/vault.yml',
+  'ansible-vault decrypt vault.yml --output -',
+  'terraform output db_password',
+  'terraform output -no-color api_token',
+  'infisical export',
+  // Bypass review: other spellings of the same reads.
+  'pulumi config get myproj:dbPassword',
+  'pulumi env open org/prod',
+  'esc env open org/prod',
+  'esc open org/prod',
+  'python -m dotenv list',
+  'python3 -m dotenv get API_KEY',
+  `node -e "const d = require('dotenv'); console.log(d.config())"`,
+  `node -e "const { parsed } = require('dotenv').config(); console.log(parsed)"`,
+  `node -e "process.stdout.write(JSON.stringify(require('dotenv').config()))"`,
+  `node -p "require('dotenv').config()"`,
+  '(Get-AWSCredential -ProfileName default).GetCredentials().SecretKey',
+  `node -e "const c = new (require('aws-sdk').SharedIniFileCredentials)(); console.log(c.secretAccessKey)"`,
+  `python -c "import botocore.credentials as c; print(c.SharedCredentialProvider().load().secret_key)"`,
+  `ruby -e "p Aws::SharedCredentials.new.credentials.secret_access_key"`,
+  `ipython -c "import boto3; print(boto3.Session().get_credentials().secret_key)"`,
+  'cat ~/AppData/Roaming/gnupg/private-keys-v1.d/ABC.key',
+  'grep -r PRIVATE ~/AppData/Roaming/gnupg',
+  'terraform output private_key_pem',
+  'terraform output kube_config_raw',
+  'rage -di key.txt s.age',
+  'infisical export --output-file /dev/stdout',
+  'infisical export --output-file=/dev/fd/1',
+  // Codex review: an option before the verb.
+  'dotenvx -f .env.production get',
+  'ansible-vault --vault-id dev@prompt view vault.yml',
+  'infisical --env prod export',
+  'infisical --env=prod secrets',
+  'infisical secrets',
+  'age -d secrets.age',
+  'age --decrypt -i key.txt secrets.age',
+  // Code that loads and prints a credential file.
+  `python -c "from dotenv import dotenv_values; print(dotenv_values())"`,
+  `python -c "import dotenv; print(dotenv.dotenv_values('.env.prod'))"`,
+  `node -e "console.log(require('dotenv').config())"`,
+  `node -e "console.log(require('dotenv').config().parsed)"`,
+  `python -c "import configparser; p = configparser.ConfigParser(); p.read('/c/Users/me/.aws/credentials'); print(dict(p['default']))"`,
+  `python -c "import boto3; print(boto3.Session().get_credentials().secret_key)"`,
+  `python -c "import boto3; c = boto3.Session().get_credentials().get_frozen_credentials(); print(c)"`,
+]
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const command of SHELL_DENIED) {
+    test(`${tool} denies: ${command}`, async ($, on) => {
+      world(on, NESTED)
+      on('tool.call', () => ({ result: {} as never }))
+      await denied($, { tool, command })
+    })
+  }
+}
+
+const TOOLS_DENIED: Record<string, unknown>[] = [
+  { tool: 'Grep', pattern: 'SecretAccessKey', path: 'C:\\Users\\me\\.aws\\cli' },
+  { tool: 'Grep', pattern: 'refresh_token', path: 'C:\\Users\\me\\.config\\gcloud\\legacy_credentials' },
+  { tool: 'Grep', pattern: 'PRIVATE', path: 'C:\\Users\\me\\.gnupg' },
+  { tool: 'Read', file_path: 'C:\\Users\\me\\.gnupg\\secring.gpg' },
+]
+
+for (const call of TOOLS_DENIED) {
+  test(`${String(call.tool)} denies: ${JSON.stringify(call)}`, async ($, on) => {
+    world(on, NESTED)
+    on('tool.call', () => ({ result: {} as never }))
+    await denied($, call)
+  })
+}
+
+const SHELL_ALLOWED = [
+  'ls ~/.aws',
+  'dotenv --help',
+  'dotenv run -- npm test',
+  'dotenvx run -- npm test',
+  'pulumi stack output',
+  'pulumi config',
+  'terraform output',
+  'terraform output vpc_id',
+  'ansible-vault encrypt vault.yml',
+  'ansible-vault decrypt vault.yml',
+  'age -e -r age1abc -o secrets.age secrets.txt',
+  'age -d -o secrets.txt secrets.age',
+  `node -e "require('dotenv').config(); console.log('ok')"`,
+  `python -c "import boto3; print(boto3.Session().region_name)"`,
+  'grep -r TODO src',
+  'cp -r docs /tmp/docs',
+  'infisical export --output-file prod.json',
+  'pulumi config get myproj:region',
+  'terraform output cluster_endpoint',
+  // Bypass review: code that mentions .read( or .load( is no read of a word that merely looks like a credential name.
+  "cat > test.ts <<'EOF'\nmock.env(on, {})\nconst x = json.load(f)\nEOF",
+  'echo "x = data.load(f)" && ls mock.env.d',
+]
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const command of SHELL_ALLOWED) {
+    test(`${tool} runs: ${command}`, async ($, on) => {
+      world(on, NESTED)
+      await ranOnce($, on, { tool, command })
+    })
+  }
+}
