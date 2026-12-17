@@ -637,8 +637,21 @@ when it would be worth lifting.
   `*` read as inside it (a later `cd ..` is not followed, so
   `cd .git && cd .. && rm -rf refs` is denied too); after a `cd` anywhere inside
   `objects` or `refs`, any delete, move, copy or `>` in the command is denied
-  (`cd .git/objects && rm -rf pack`; reading there runs). `xcopy` onto `.git` or
-  a history file is denied. Code that deletes,
+  (`cd .git/objects && rm -rf pack`; reading there runs). A `cd` is read past
+  `--`, `-P`, `-L` and `-Path` (`Push-Location` too), and a later relative
+  `cd` from `.git` is followed (`cd .git && cd refs && rm -rf heads`); after a
+  `cd` into `.git`, `./objects`, `$PWD/objects` and a glob such as `o*` are read
+  inside it, and `$(git rev-parse --show-toplevel)` is read as `.`. A glob right
+  after `.git` that may match a history file (`.git/o*`, `.git/[o]bjects`,
+  `.git/pack*`) is denied; `.git/hooks/*.sample` and `.git/*.lock` run. `xcopy` onto `.git` or
+  a history file is denied. `fd` with `-x`/`-X` running a delete is read as
+  `find` (`fd . / -x rm -rf` is denied, `fd -e log -x rm` runs). Also denied:
+  psql's and mysql's `\!` and mysql's `system` shell escapes (read as the
+  command they run), `pg_restore --clean` into a database, `DROP
+  EXTENSION`/`TYPE`/`FUNCTION`/`DOMAIN`/`VIEW` with `CASCADE`, `MERGE … WHEN
+  MATCHED THEN DELETE` with no `AND` on the match, `Remove-Volume`,
+  `Remove-ComputerRestorePoint`, `wsl --unregister` and `git submodule deinit
+  --force --all`. Code that deletes,
   writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
   `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
   also names a history file or `.git` is denied, even in another statement
