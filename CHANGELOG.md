@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- egress-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and once tainted denies a push from a reused terminal tab whose
+  folder is not known; also denies `git send-pack`, `http-push`, `lfs push`
+  and `pre-push`, `svn dcommit`/`set-tree`, `p4 submit`, git config keys
+  that run a program (`core.editor`, `filter.*`, `diff.*`, `difftool.*`,
+  `trailer.*`, `interactive.diffFilter`, `gpg.*`), remote execution
+  (`Invoke-Command`, `Enter-PSSession`, `Invoke-WmiMethod`, `winrs`), and COM
+  HTTP objects, WebSockets and `Ping` with a payload; a cloud copy,
+  `gh release download`, `gh pr checkout`, a certutil or BITS download and
+  another session's details now taint; computer use's screenshot and zoom,
+  the browser's tab list and the artifact guide no longer count as sends.
+- config-guard 0.5.0: reads the terminal tool in the folder its `cwd`
+  names, and from a reused tab whose folder is not known denies a command
+  that would change a guarded folder if run there, and any git that writes;
+  also denies `claude --permission-prompt-tool`, `--plugin-url` and
+  `--agents` that turn checks off or whose value the shell fills in, an agent's `hooks` as a quoted key or in
+  a flow mapping, and computer use that types or pastes a guarded path.
+- done-check 0.3.1: a `--version`, `--help`, `--collect-only` call or a lookup
+  (`command -v pytest`, `which eslint`) no longer counts as a check.
+
 - destructive-guard 0.3.0: also denies SQL piped in with a `;` inside its
   quotes, a git alias set in the same command (`git config alias.p push &&
   git p --force`), `git push -f -o x`, `git read-tree -u --reset`,
