@@ -40,6 +40,7 @@ Terraform as it is edited.
 | [tf-lint](mods/tf-lint) | Guard and linter | CLI and Desktop | Blocks writes containing secrets and flags risky Terraform and workflow settings. |
 | [secret-allow-guard](mods/secret-allow-guard) | Reminder | CLI and Desktop | Warns when project or user settings contain literal credentials. |
 | [commit-secret-guard](mods/commit-secret-guard) | Guard | CLI and Desktop | Blocks a `git commit` whose changes hold a secret. |
+| [prompt-secret-guard](mods/prompt-secret-guard) | Guard | CLI and Desktop | Stops a prompt that holds a live credential before the model sees it. |
 
 <details>
 <summary>Detailed coverage and exceptions by mod</summary>
@@ -59,6 +60,7 @@ Terraform as it is edited.
 **secret-allow-guard** — At session start, warns when a permission rule, an `env` value or an MCP server's `env` or `headers` value holds a literal secret, in the project's or your own `.claude/settings*.json`, `~/.claude.json` (yours and every project's MCP servers) or the project's `.mcp.json` ("Yes, and don't ask again" saves the whole command: `PGPASSWORD=`, `sshpass -p`, `mysql -p`, a bearer token, a `user:pass@` URL, an AWS, GitHub, OpenAI, npm, Slack or Supabase key, a private key), in a hook, status line or helper command (`apiKeyHelper`, `awsAuthRefresh`), in a JSON body or flag that holds a password (`"password": "..."`, `--admin-password`, `sqlcmd -P`, `gh secret set --body`), and when the project's `settings.local.json` is tracked by git or not git-ignored. It names the file and the count, never the value.
 
 **commit-secret-guard** — Denies a shell command that makes a git commit when the lines it adds hold an AWS access key, a private key or an API token (tf-lint's formats, shared as `hooks/secrets.ts`). It catches a secret that reached the tree past tf-lint: a generated file, your own edit, a program's output. The commit is found by the shared parser: `git commit`, `git -C dir commit`, `cd dir && git commit` (each repo a `cd` or `-C` names is checked), `bash -c`, `git.exe`, `$GIT commit`, a git alias (the repo's, `-c alias.x=commit`, a `!` shell alias), and `merge`, `cherry-pick`, `revert`, `rebase` or `am --continue`. It reads `git diff --cached`; with `-a` or paths, the tracked changes too; after a `git add` in the same command, what that add will stage (untracked files included). A merge is read against HEAD, so every line the other side brings in is read, pushed or not. The deny names the file and the format, never the value (nor a file name that looks like a secret, nor git's own error text), and says to remove the secret and unstage the file. It fails closed: git that cannot start or errors, a diff over 4 MB, more than 1,000 new files or 16 folders to check, a `cd` or `-C` folder held in a variable, and `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` set in the command all deny. What passes: AWS's documented sample keys, a token holding `EXAMPLE`, an obviously fake value (one character fills half or more of it after its first 4, such as `ghp_` and 36 `x`), and placeholders in `.env.example` (no file is exempt by its name, so a real key there is denied). Lockfiles are read like any file; their hashes have no key format, but a registry token in one is denied. Git runs with `core.fsmonitor`, external diff and textconv drivers off.
+**prompt-secret-guard** — On every submitted prompt (typed, pasted, from a peer session or a plugin), drops one that holds an AWS secret access key (by name, or unnamed beside an access key ID, as in a credentials CSV), a private key, or a GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token. The message names each kind and its line and column, never the value, tells you to rotate the key if it was real, and to resend with the secret removed or named by its environment variable. Checked on Claude Code 2.1.335 with a `claude -p` run: the dropped prompt reaches no model call and is not written to the session transcript or `~/.claude/history.jsonl`. It uses tf-lint's formats, kept in `hooks/secrets.ts`. Passes: an access key ID alone (CloudTrail and IAM output are full of them), AWS's documented sample keys, `EXAMPLE` placeholders, obviously fake values (`ghp_` and 36 x's), git SHAs, SHA-256 digests, lockfile `integrity` hashes, ARNs, environment variable names, a private key header with no key text after it, and a 40-character run in a path's shape (more than two `/`, or a `/` at an end or doubled) beside a key ID. It does not look for 64-hex runs, high-entropy strings or BIP39 seed phrases: a 64-hex run is far more often a SHA-256 or a Docker digest than a key, an entropy check fires on every hash and base64 blob in a pasted log, and seed phrases are outside this repo's AWS and Terraform scope while the word list would weigh more than the guard. There is no allow switch: the fix for a false positive is to edit the prompt, and a switch the session could set would turn the guard off for a real key too. To turn it off, disable the mod.
 
 </details>
 
@@ -298,12 +300,12 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard, secret-read-guard and destructive-guard each carry the same
+terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-guard and commit-secret-guard each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart. commit-secret-guard carries it too, and
-`hooks/secrets.ts` (tf-lint's secret formats, named) is shared the same way.
+fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
+mod scans a text for, is shared the same way.
 
 ### Latest test results (v0.12.0)
 
@@ -358,6 +360,16 @@ full evidence.
 Each limit is also marked in the code with a `shortcut:` comment that says
 when it would be worth lifting.
 
+- **prompt-secret-guard** reads the prompt's text only. An image or other
+  attachment (a screenshot of a console showing a key) is not read, nor is
+  context another plugin attaches to the prompt. It knows the fixed-shape
+  formats listed above: a password, a JWT or bearer value, a `user:pass@`
+  URL or a vendor key with no fixed prefix passes, as does a key split
+  across lines, encoded (base64, `\x` escapes) or with spaces put in. The
+  transcript check was a `claude -p` run on 2.1.335; the interactive
+  prompt's own recall history (the up arrow) was not checked. Dropping the
+  prompt does not take the key out of your clipboard or wherever you copied
+  it from, so a real key still needs rotating.
 - **Command-line guards** (terraform-guard, aws-guard, supply-chain-guard)
   read the command as written. They do not expand shell variables, and a
   script file that runs the command itself is not read. Where a variable or

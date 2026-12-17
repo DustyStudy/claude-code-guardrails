@@ -8,6 +8,13 @@
   `cd` or `git -C` in the command names, with `-a`, paths, a `git add` in the
   same command, aliases and a merge in progress. Names the file and the
   format, never the value, and fails closed when it cannot check.
+- prompt-secret-guard 0.1.0 (new mod): drops a submitted prompt that holds an
+  AWS secret access key, a private key or a GitHub, GitLab, npm, Slack,
+  Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token
+  before the model sees it, naming the kind and its line and column, never
+  the value. Its formats come from tf-lint, kept in a shared
+  `hooks/secrets.ts` that `npm test` checks is identical in every mod that
+  carries it.
 - destructive-guard 0.1.0 (new mod): denies irreversible commands through
   the shared parser: force pushes and deletes of main, master and release
   branches, `git reset --hard`, whole-tree `checkout`/`restore`, `git clean`,
