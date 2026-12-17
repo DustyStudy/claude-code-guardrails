@@ -320,6 +320,11 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
       return isForced
         ? `\`git switch --force\` or \`--discard-changes\` discards every uncommitted change for good. ${STASH_FIRST} ${USER}`
         : undefined
+    case 'submodule':
+      // deinit --force --all removes every submodule's working tree, local changes included.
+      return /^deinit$/i.test(words[0] ?? '') && isForced && rest.some(word => isLong(word, 'all'))
+        ? `\`git submodule deinit --force --all\` removes every submodule's working tree and its uncommitted changes for good. Deinit the one you mean, ${USER}`
+        : undefined
     case 'reset':
       // --h: no other reset option starts with h.
       return rest.some(word => isLong(word, 'hard') || word === '--h')
@@ -569,25 +574,27 @@ const folderRefusal = (target: string, cwd: Cwd) =>
 // A repository's .git folder (or all it holds, its objects or refs) is every commit, branch and stash not pushed.
 // A glob that matches .git (.g*, .gi?, *git, .g*/objects) deletes it too. PowerShell's * and ? match a leading dot; a glob of
 // wildcards only (build/*) is read as the folder's contents elsewhere.
+// A glob part as a regex; undefined when it is too long or not one, which reads as a match.
+const globRegex = (part: string) => {
+  const source = part.replace(/\*+/g, '*').replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')
+
+  try {
+    return part.length > 200 ? undefined : new RegExp(`^${source}$`, 'i')
+  } catch {
+    return undefined
+  }
+}
 const globMatchesGit = (target: string) =>
   target.split(/[\\/]/).some(part => {
     if (!/[*?[]/.test(part) || !/[^*?]/.test(part)) {
       return false
     }
 
-    // A glob this long is not read: deny.
-    if (part.length > 200) {
-      return true
-    }
-
-    const source = part.replace(/\*+/g, '*').replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')
-
-    try {
-      return new RegExp(`^${source}$`, 'i').test('.git')
-    } catch {
-      return true
-    }
-  })
+    return globRegex(part)?.test('.git') ?? true
+  }) || isHistoryGlob(target)
+// Right after a .git folder, a glob that may match objects, refs, packed-refs or HEAD (.git/o*, .git/r?fs, .git/*) is history too.
+const isHistoryGlob = (path: string) =>
+  path.split(/[\\/]+/).some((part, i, parts) => i > 0 && /[*?[]/.test(part) && /\.git$/i.test(parts[i - 1] ?? '') && ['objects', 'refs', 'packed-refs', 'HEAD'].some(name => globRegex(part)?.test(name) ?? true))
 const gitDirRefusal = (target: string) =>
   (/(^|[\\/])\.git([\\/]+(objects|refs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(tidy(target)) || isGitFolder(target) || (globMatchesGit(target) && !isWholeFolder(target)))
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
@@ -598,7 +605,7 @@ const GIT_DIR = String.raw`((^|[\\/])[^\\/]*\.git|^["']?\$(\{GIT_(COMMON_)?DIR\}
 const GIT_HISTORY = new RegExp(String.raw`${GIT_DIR}[\\/]+((objects|refs)([\\/]|$)|(packed-refs|HEAD)$)`, 'i')
 // .git/./objects and .git//refs are .git/objects and .git/refs.
 const tidy = (path: string) => path.replace(/[\\/]\.(?=[\\/])/g, '').replace(/([\\/])[\\/]+/g, '$1')
-const isGitHistory = (path: string) => GIT_HISTORY.test(tidy(path)) && !/\.lock$/i.test(path)
+const isGitHistory = (path: string) => (GIT_HISTORY.test(tidy(path)) || isHistoryGlob(path)) && !/\.lock$/i.test(path)
 // The .git folder itself (or a bare repo.git).
 const isGitFolder = (path: string) => new RegExp(String.raw`${GIT_DIR}[\\/]*$`, 'i').test(tidy(path))
 // A file deleted through code: [IO.File]::Delete, os.remove/unlink, fs.unlinkSync/rmSync/rm, File.delete, Path.unlink.
@@ -752,6 +759,44 @@ const isNarrowed = (expression: Args, starts: Args) => {
   }
 
   return branches.every(Boolean)
+}
+// fd: its pattern (a regex on the name, or a glob with -g) and -e narrow; its paths (. when none) are find's starting points; what
+// follows -x, -X, --exec or --exec-batch is the command run on each match.
+const FD = /^(.*[\\/])?(fd|fdfind)(\.exe)?$/i
+const FD_VALUE = /^(-[tedEScojd]|--(type|extension|max-depth|min-depth|exact-depth|exclude|size|changed-within|changed-before|change-newer-than|change-older-than|newer|older|owner|threads|base-directory|path-separator|color|max-results|search-path|ignore-file|and|format|batch-size|max-buffer-time|hyperlink))$/
+const fdAsFind = (args: Args): Args => {
+  const exec = args.findIndex(word => /^(-x|-X|--exec|--exec-batch)$/.test(word))
+  const options = exec < 0 ? args : args.slice(0, exec)
+  const positional: string[] = []
+  const tests: string[] = []
+  const searchPaths: string[] = []
+  const isGlob = options.some(word => /^(-g|--glob)$/.test(word))
+
+  for (let i = 0; i < options.length; i++) {
+    const word = options[i] ?? ''
+
+    if (FD_VALUE.test(word)) {
+      const value = options[++i] ?? ''
+
+      tests.push(...(/^(-e|--extension)$/.test(word) ? ['-name', `*.${value}`] : []))
+      searchPaths.push(...(word === '--search-path' ? [value] : []))
+    } else if (/^--extension=/.test(word)) {
+      tests.push('-name', `*.${valueOf(word)}`)
+    } else if (!isFlag(word)) {
+      positional.push(word)
+    }
+  }
+
+  const [pattern = '', ...paths] = positional
+  const starts = [...paths, ...searchPaths]
+  const test = isGlob ? ['-iname', pattern] : ['-iregex', `.*(?:${pattern}).*`]
+
+  // A pattern that matches every name (., '') narrows nothing and is left out, so it is not read as matching .git either.
+  if (!matchesAll(test[0] ?? '', test[1] ?? '', starts.length > 0 ? starts : ['.'])) {
+    tests.push(...test)
+  }
+
+  return [...(starts.length > 0 ? starts : ['.']), ...tests, ...(exec < 0 ? [] : ['-exec', ...args.slice(exec + 1), ';'])]
 }
 const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undefined => {
   // find's own options come before the starting points: -H, -L, -P, -D x, -O3, --.
@@ -1000,7 +1045,8 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
 // .git (or a bare repo.git, or a history folder) a bare objects, refs, packed-refs, HEAD, . or * is that folder's.
 const GIT_SUB = /\$\(\s*git\b[^()]*?\srev-parse\b([^()]*)\)|\x60\s*git\b[^\x60]*?\srev-parse\b([^\x60]*)\x60/gi
 const PARENT_SUB = /\$\(\s*(?:cd\s+\.\.\s*(?:&&|;)\s*pwd(?:\s+-[PL])?|realpath\s+\.\.|readlink\s+-f\s+\.\.)\s*\)/gi
-const CD = /(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl)\s+(?:-(?:literal)?path\s+)?["']?([^\s"';&|)]+)/gi
+// Past --, cd's -P, -L, -e and -@, and -Path or -LiteralPath (also -Path:x); a quoted folder may hold spaces.
+const CD = /(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl|push-location)(?:\s+(?:--|-[PLe@]+)(?=\s))*(?:\s+-(?:literal)?path(?::|\s+)|\s+)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"';&|)]+))/gi
 const CHANGES_FILES =
   /(^|[\s;&|(])(rm|rmdir|unlink|del|erase|rd|remove-item|ri|shred|truncate|mv|move|move-item|mi|ren|rename-item|clear-content|clc|set-content|sc|out-file|tee|tee-object|new-item|ni|cp|copy|copy-item|cpi|install|ln|dd|find|xargs|robocopy|xcopy)(\.exe)?(?=[\s;&|)]|$)|(?<!>)>(?!>)/i
 const standIns = (command: string) => {
@@ -1008,21 +1054,63 @@ const standIns = (command: string) => {
     const options = plain ?? ticked ?? ''
     const part = /--git-path[\s=]+["']?(objects|refs|packed-refs|HEAD)\b/i.exec(options)?.[1]
 
-    return /--(absolute-)?git-(common-)?dir\b/i.test(options) ? '.git' : part !== undefined ? `.git/${part}` : whole
+    // The project's top folder is . wherever the command moved: cd "$(git rev-parse --show-toplevel)/.git".
+    return /--(absolute-)?git-(common-)?dir\b/i.test(options)
+      ? '.git'
+      : part !== undefined
+        ? `.git/${part}`
+        : /--show-toplevel\b/i.test(options)
+          ? '.'
+          : /--show-cdup\b/i.test(options)
+            ? './'
+            : whole
   }).replace(PARENT_SUB, '..')
-  const into = [...read.matchAll(CD)].map(match => match[1] ?? '').find(path => isGitFolder(path) || isGitHistory(path))
+  const moves = [...read.matchAll(CD)].map(match => match[1] ?? match[2] ?? match[3] ?? '')
+  const at = moves.findIndex(path => isGitFolder(path) || isGitHistory(path))
 
-  if (into !== undefined) {
-    const folder = into.replace(/[\\/]+$/, '')
+  if (at >= 0) {
+    const folder = (moves[at] ?? '').replace(/[\\/]+$/, '')
+    // A later relative cd goes deeper (cd .git && cd refs); one named from .git on (the stand-in's own) is taken as it is.
+    const histories = isGitHistory(folder) ? [folder] : []
+    let deeper = folder
+
+    // Followed only while still in .git itself: once in history (or another folder of it) a further cd reaches nothing new, so it stays linear.
+    for (const path of histories.length > 0 ? [] : moves.slice(at + 1)) {
+      if (/^([\\/~$%-]|\.\.|[a-z]:)/i.test(path)) {
+        break
+      }
+
+      if (/^\.[\\/]*$/.test(path)) {
+        continue
+      }
+
+      deeper = isGitFolder(path) || isGitHistory(path) ? path.replace(/[\\/]+$/, '') : `${deeper}/${path.replace(/^\.[\\/]+|[\\/]+$/g, '')}`
+
+      if (isGitHistory(deeper)) {
+        histories.push(deeper)
+        break
+      }
+
+      if (!isGitFolder(deeper)) {
+        break
+      }
+    }
 
     read = read.replace(/(?<=\s)(["']?)(?:\.[\\/]?\*?|\*)\1(?=[\s;&|)]|$)/g, `$1${folder}$1`)
+    // $PWD and $(pwd) are the folder moved to: rm -rf $PWD/objects.
+    read = read.replace(/\$\{?PWD\}?(?![\w}])|\$\(\s*pwd\s*\)/gi, folder)
 
     if (isGitFolder(folder)) {
-      read = read.replace(/(?<=[\s(])(["']?)(objects|refs|packed-refs|HEAD)(?=[\\/\s"';&|)]|$)/g, `$1${folder}/$2`)
-    } else if (CHANGES_FILES.test(read.slice(read.search(CD))) && !read.endsWith(`\nrm -rf ${folder}`)) {
+      // A history name, also as ./objects, and a glob that may match one (o*, r?fs) are the folder's.
+      read = read.replace(/(?<=[\s(])(["']?)(?:\.[\\/]+)?(objects|refs|packed-refs|HEAD|[\w.-]+[*?][^\s"';&|()\\/]*)(?=[\\/\s"';&|)]|$)/g, `$1${folder}/$2`)
+    }
+
+    if (CHANGES_FILES.test(read.slice(read.search(CD)))) {
       // Inside objects or refs every file is history: a delete, move or write there (cd .git/objects && rm -rf pack) reads as one of the
       // folder. Added once, so the second read (refusal of the stand-in) finds nothing new to add.
-      read += `\nrm -rf ${folder}`
+      for (const history of histories) {
+        read += read.includes(`\nrm -rf ${history}\n`) ? '' : `\nrm -rf ${history}\n`
+      }
     }
   }
 
@@ -1078,7 +1166,7 @@ const DISKUTIL = /^(.*[\\/])?diskutil$/i
 const DEVICE = /(>|\btee\s+(-\S+\s+)*)\s*['"]?\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-|mapper\/|sr\d)[\w-]*/i
 const DD = /^(.*[\\/])?(dd|dcfldd|dc3dd)(\.exe)?$/i
 const FORMAT = /^(.*[\\/])?format(\.com|\.exe)?$/i
-const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-disk|remove-partition)$/i
+const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-disk|remove-partition|remove-volume)$/i
 
 // ---- GitHub ----
 
@@ -1146,7 +1234,8 @@ const MONGO_WIPE = {
   test: (text: string) => MONGO_WIPE_ONE.test(text) || (/[{,]\s*["']?delete["']?\s*:/i.test(text) && /["']?\bq["']?\s*:\s*\{\s*\}/.test(text)),
 }
 // Programs that drop a database themselves: dropdb x, mysqladmin drop x.
-const DROPDB = /^(.*[\\/])?dropdb(\.exe)?$/i
+const PG_RESTORE = /^(.*[\\/])?pg_restore(\.exe)?$/i
+const DROPDB =/^(.*[\\/])?dropdb(\.exe)?$/i
 const SQL_ADMIN = /^(.*[\\/])?(mysqladmin|mariadb-admin)(\.exe)?$/i
 // A client run in a container: docker exec db psql -c '...'.
 const CONTAINER = /^(.*[\\/])?(docker|podman|nerdctl|kubectl|oc)(\.exe)?$/i
@@ -1254,6 +1343,16 @@ const statementRefusal = (statement: string): string | undefined => {
   // ALTER PUBLICATION or EXTENSION x DROP TABLE t takes the table out of it; the table stays.
   if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED|KEYSPACE)\b/i.test(statement)) {
     return 'DROP DATABASE, TABLE, SCHEMA, KEYSPACE or OWNED'
+  }
+
+  // CASCADE drops every table column, view or default that uses the type, function or extension. Two tests, so it stays linear.
+  if (/\bDROP\s+(MATERIALIZED\s+)?(EXTENSION|TYPE|FUNCTION|PROCEDURE|DOMAIN|VIEW|SEQUENCE)\b/i.test(statement) && /\bCASCADE\b/i.test(statement)) {
+    return 'DROP ... CASCADE'
+  }
+
+  // MERGE's WHEN MATCHED THEN DELETE (no AND narrowing the match) deletes every matched row; NOT MATCHED BY SOURCE every other.
+  if (/\bWHEN\s+(NOT\s+MATCHED\s+BY\s+SOURCE|MATCHED)\s+THEN\s+DELETE\b/i.test(statement)) {
+    return 'MERGE ... THEN DELETE'
   }
 
   // ALTER TABLE x DROP [COLUMN] y (MySQL may leave COLUMN out) and DROP PARTITION drop data; a constraint, index or default does not.
@@ -1441,6 +1540,15 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }
   }
 
+  // fd is read as the find it stands for: fd [pattern] [paths] -x rm -rf is find paths -iregex pattern -exec rm -rf.
+  for (const args of invocations(command, FD, true)) {
+    const why = findRefusal(fdAsFind(args), cwd, false)
+
+    if (why !== undefined) {
+      return ['find-delete', why]
+    }
+  }
+
   for (const [binary, isRobocopy] of [[/^(.*[\\/])?robocopy(\.exe)?$/i, true], [/^(.*[\\/])?rsync(\.exe)?$/i, false]] as const) {
     for (const args of invocations(command, binary, true)) {
       const why = mirrorRefusal(args, isRobocopy, cwd, command)
@@ -1536,6 +1644,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   if (
     // vssadmin resize shadowstorage to a small size drops the copies too.
+    calls(/^(.*[\\/])?remove-computerrestorepoint$/i).length > 0 ||
     calls(/^(.*[\\/])?vssadmin(\.exe)?$/i).some(args => /^(delete|resize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     (/Win32_ShadowCopy/i.test(command) && /\bRemove-(CimInstance|WmiObject)\b|\.Delete\s*\(/i.test(command)) ||
     calls(/^(.*[\\/])?wbadmin(\.exe)?$/i).some(args => /^delete$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
@@ -1556,6 +1665,16 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }),
   ]
 
+  // wsl --unregister deletes the distribution's disk and every file in it.
+  if (calls(/^(.*[\\/])?wsl(\.exe)?$/i).some(args => args.some(word => /^--unregister$/i.test(word)))) {
+    return ['wsl-unregister', `\`wsl --unregister\` deletes the Linux distribution and every file in it for good. ${ASK}`]
+  }
+
+  // pg_restore --clean (-c, also bundled: -cd) into a database drops its objects before restoring them.
+  if (calls(PG_RESTORE).some(args => args.some(word => word === '--clean' || /^-[^-dfFIjLnNPStTUhp]*c/.test(word)) && args.some(word => /^(-[^-]*d|--dbname)/.test(word)))) {
+    return ['drop-database', `\`pg_restore --clean\` into a database drops its tables before restoring them. ${ASK}`]
+  }
+
   if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => /^rm$/i.test(args.find(word => !isFlag(word)) ?? '')) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
     return ['drop-database', `dropping a database destroys it for good. ${ASK}`]
   }
@@ -1564,7 +1683,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
     for (const text of [...sqlCalls.flat(), ...(READS_STDIN.test(command) ? stdinTexts(command) : [])]) {
       // Also their abbreviations (.sys, .she), and a file argument that starts with | (.output '|cmd', .read, .import, .once).
-      for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])\.(?:(?:sys(?:t|te|tem)?|she(?:l|ll)?)\s+|\w+\s+['"]?\|)([^\n]*)/gi)) {
+      // psql's and mysql's \! and mysql's system run the rest of their line too: psql -c '\! rm -rf ~'.
+      for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])(?:\.(?:(?:sys(?:t|te|tem)?|she(?:l|ll)?)\s+|\w+\s+['"]?\|)|\\!\s*|system\s+)([^\n]*)/gi)) {
         const inner = refusal(run) ?? refusal(run.replace(/['"\s]+$/, ''))
 
         if (inner !== undefined) {
