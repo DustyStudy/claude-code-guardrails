@@ -1,6 +1,6 @@
 {
   "name": "done-check",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Sends a turn back once when it changed project files (not docs) and ran no passing test, build, lint or typecheck after the last change: the model runs one or says plainly that the change is not verified; DONE_CHECK_WARN=1 only warns",
   "author": {
     "name": "Dustin Arrington",

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- done-check 0.7.1: a browser pane `preview_start` is no longer counted as a
+  check, even when its launch command is a test: it reports success when the
+  process starts, not when it passes.
 - config-guard 0.9.0, done-check 0.7.0: Dec 16 audit pass 4. config-guard
   denies a nested `claude` run whose home folder is moved (`HOME=`,
   `USERPROFILE=`, `XDG_CONFIG_HOME=`, `APPDATA=` and the like, set by any

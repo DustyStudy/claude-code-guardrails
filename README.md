@@ -784,8 +784,8 @@ when it would be worth lifting.
     (`//name/...`), and a command that sets `HOME` are denied.
 - **done-check** is a nudge the model can satisfy by saying "not verified";
   it does not prove the change works. It trusts the tool result: a check
-  started in the background (`run_in_background`) or by the browser pane's
-  `preview_start` counts as passed when it starts, and a command that hides its exit code (`npm test || true`,
+  started in the background (`run_in_background`) counts as passed when it
+  starts (a browser pane `preview_start` is never counted as a check), and a command that hides its exit code (`npm test || true`,
   `npm test | tail`) passes as the pipe does. A check counts whatever it
   covers, so `npm run lint` after a logic change passes. Files written by a
   script (`python -c`, `node -e`, `git apply`, a code generator) or an MCP
