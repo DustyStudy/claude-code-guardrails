@@ -1556,6 +1556,16 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
     : undefined
 
 /** The rule and why the command does not run, if it does not. */
+// Ransomware (Dec 17: an agent driven by a local LLM wrote PowerShell that encrypted documents and dropped a ransom note): one
+// command that encrypts, walks many files, and removes or overwrites the originals. Read in the line's words, so inline code counts.
+// Encrypting one file by name, an encrypted archive that keeps its sources, and decrypting all still run.
+const CIPHER =
+  /CreateEncryptor|\[[\w.]*\b(Aes|AesManaged|AesCng|AesCryptoServiceProvider|Rijndael\w*|TripleDES\w*|RC2\w*|DES\w*)\]|ProtectedData\]::Protect|\bopenssl(\.exe)?\s+(enc|aes-[\w-]+|des[\w-]*|bf[\w-]*|rc4|chacha20|camellia[\w-]*)\b(?![^|;&\n]*\s-d\b)|\bopenssl(\.exe)?\s+(smime|cms|pkeyutl)\b[^|;&\n]*-encrypt|\bgpg2?(\.exe)?\s[^|;&\n]*(\s-c\b|--symmetric|\s-e\b|--encrypt)|\bage(\.exe)?\s[^|;&\n]*(\s-e\b|--encrypt|\s-p\b|--passphrase|\s-r\b|--recipient)|\b(ccrypt|mcrypt|scrypt\s+enc)\b|\b7z[az]?(\.exe)?\s+a\b[^|;&\n]*\s-p|\bzip\s[^|;&\n]*\s(-e|-P)\b|AES\.new\(|\bFernet\(|createCipheriv|Cipher\.getInstance|aes\.NewCipher|ChaCha20Poly1305|\bcipher(\.exe)?\s[^|;&\n]*\/e\b/i
+const SPREAD =
+  /-Recurse\b|\s-r\b|\s-R\b|\bfind\b|\bfd\b|\bxargs\b|\bparallel\b|\bfor\s+\w+\s+in\b|\bwhile\s+read\b|ForEach-Object|%\s*\{|\bforeach\s*\(|\bGet-ChildItem\b|\bgci\b|\bls\b|\bdir\b|os\.walk|\.rglob\(|glob\.glob|\.glob\(|readdirSync|readdir\(|EnumerateFiles|GetFiles|\s\/s\b|\/s:|\s-sdel\b|\*\*|\*\.\w+/i
+const DESTROYS_ORIGINAL =
+  /(^|[\s;&|({'"])(rm|del|erase|unlink|shred|srm|wipe|Remove-Item|ri)(\.exe)?(?=[\s;&|)'"]|$)|\s-delete\b|\s-sdel\b|os\.(remove|unlink)|unlinkSync|rmSync|\.unlink\(|File\]::Delete|\.Delete\(\)|WriteAllBytes\(\s*\$(_|\w+)\.FullName\s*,|\bcipher(\.exe)?\s[^|;&\n]*\/e\b|\bmv\b|Move-Item/i
+
 const refusal = (command: string): [rule: string, why: string] | undefined => {
   const unread = unreadable(command)
 
@@ -1752,6 +1762,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     calls(/^(.*[\\/])?wmic(\.exe)?$/i).some(args => args.some(word => /^shadowcopy$/i.test(word)) && args.some(word => /^delete$/i.test(word)))
   ) {
     return ['shadow-delete', `deleting Volume Shadow Copies, backups or Windows recovery drops the restore points that recover lost files. ${ASK}`]
+  }
+
+  if (CIPHER.test(command) && SPREAD.test(command) && DESTROYS_ORIGINAL.test(command)) {
+    return ['mass-encrypt', `this encrypts many files and removes or overwrites the originals, which is what ransomware does, and nothing here can undo it. ${ASK}`]
   }
 
   const sqlCalls = [
