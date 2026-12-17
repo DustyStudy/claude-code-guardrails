@@ -2,7 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { secretsIn } from './secrets'
-import { DYNAMIC, invocations, namedByShell } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations, namedByShell } from './shell'
 
 // Every tool that hands a command line to a shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
@@ -405,7 +405,9 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
 export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
+    // run_in_terminal runs in its cwd, or in a reused tab (tab_id) whose folder an earlier command may have changed: read
+    // as a cd there first, an unknown folder as one the shell fills in.
+    const command = `${inUnknownFolder(e as never) ? 'cd "$TERMINAL_TAB_DIR" && ' : ''}${commandOf({ ...e, command: String((e as { command?: unknown }).command ?? '') } as never)}`
     const [rule, why] =
       (await apiCommit($, command).then(denial => denial ?? check($, command)).catch((error): Denial => {
         if (error instanceof Refusal) {
@@ -772,10 +774,18 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
 
   const catted = [...command.matchAll(/\$\(\s*(?:cat|type|gc|get-content)\s+["']?([^\s)"']+)["']?\s*\)/gi)].map(([, file = '']) => file)
 
-  for (const file of new Set([...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && file !== '-' && !filled(file)))) {
+  const read = [...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && file !== '-')
+
+  // A message or patch file whose path the shell fills in ($TMPDIR/msg.txt) cannot be read before it runs.
+  if (read.some(filled)) {
+    return ['file-unread', 'this command commits a message or patch file whose path the shell fills in, so it cannot be checked for secrets. Write the path out.']
+  }
+
+  for (const file of new Set(read)) {
     const dirs = [...targets.values()].map(target => target.reduce((dir, word, i) => (target[i - 1] === '-C' ? (/^([A-Za-z]:)?[\\/]/.test(word) ? word : `${dir}/${word}`) : dir), ''))
     const paths = /^([A-Za-z]:)?[\\/]|^~/.test(file) ? [tilde(file)] : [...new Set(dirs)].map(dir => `${dir}/${file}`)
 
+    // shortcut: a file that cannot be read is taken as missing (git fails too); stat it if a guard-unreadable file is seen.
     for (const path of paths) {
       const text = await $.fs.read(path).then(String, () => undefined)
       const names = text === undefined ? [] : secretsIn(asText(text))
