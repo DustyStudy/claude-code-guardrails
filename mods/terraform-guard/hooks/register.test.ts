@@ -1114,6 +1114,8 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["[Diagnostics.Process]::Start('terraform', 'destroy -auto-approve')", false],
   ['[System.Diagnostics.Process]::Start("terraform.exe","destroy -auto-approve")', false],
   ["[Diagnostics.Process]::Start('notepad.exe')", true],
+  ["$i = New-Object System.Diagnostics.ProcessStartInfo 'terraform','destroy -auto-approve'; [Diagnostics.Process]::Start($i)", false],
+  ["$i = New-Object Diagnostics.ProcessStartInfo; $i.FileName = 'terraform'; $i.Arguments = 'destroy -auto-approve'; [Diagnostics.Process]::Start($i)", false],
 ]
 
 test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {

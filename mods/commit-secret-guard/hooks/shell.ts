@@ -1579,11 +1579,20 @@ const read = (source: string, depth: number, state: State): string[][] => {
     nested(concatenated)
   }
 
-  // .NET's Process.Start runs its first argument with the second as its command line ([Diagnostics.Process]::Start('prog', 'verb')).
-  for (const [, a, b, c, d] of source.matchAll(/Process\]::Start\(\s*(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi)) {
-    const program = a ?? b ?? ''
+  // .NET's Process.Start runs its first argument with the second as its command line ([Diagnostics.Process]::Start('prog', 'verb')),
+  // and so does a ProcessStartInfo made from them or given FileName and Arguments.
+  const quotedProgram = (program: string) => (/\s/.test(program) ? `'${program}'` : program)
 
-    nested(`${/\s/.test(program) ? `'${program}'` : program} ${c ?? d ?? ''}`)
+  for (const [, a, b, c, d] of source.matchAll(
+    /(?:Process\]::Start|ProcessStartInfo(?:\]::new)?)\s*\(?\s*(?:-ArgumentList\s+)?(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi,
+  )) {
+    nested(`${quotedProgram(a ?? b ?? '')} ${c ?? d ?? ''}`)
+  }
+
+  if (/\bFileName\s*=/i.test(source)) {
+    const [program = '', ...args] = [...source.matchAll(/\b(?:FileName|Arguments)\s*=\s*(?:'([^']*)'|"([^"]*)")/gi)].map(([, a, b]) => a ?? b ?? '')
+
+    nested(`${quotedProgram(program)} ${args.join(' ')}`)
   }
 
   // A PowerShell object's command and arguments, added one string at a time ([powershell]::Create().AddCommand('prog')...).
