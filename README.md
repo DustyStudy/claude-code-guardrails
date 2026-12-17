@@ -416,24 +416,32 @@ mod scans a text for, is shared the same way. Every mod also carries the same
 way: call `logDecision($, { tool, rule, decision, reason, input })` at each
 deny or warning with a new rule id.
 
-### Latest test results (v0.12.0)
+### Latest test results (v0.13.0)
 
-The figures below are for v0.12.0 (release candidate bd1985a), Windows 11, Node 24.22.1, Claude Code 2.1.335
-(the pinned dev release), `npm test`: all 6 mods pass, 14,323 tests,
-0 failures; the four `shell.ts` copies match. Every new deny was first
-written as a failing test. The 64 KB timing tests pass within their 1 s limit (the fastest of up to 3 tries).
+The figures below are for v0.13.0 (release candidate 666442e, PR #143), Windows 11, Node 24.22.1, Claude Code 2.1.341
+(the pinned dev release), `npm test`: all 12 mods pass, 22,422 tests, 0 failures; the `shell.ts`, `secrets.ts` and
+`decisionlog.ts` copies match. Every new deny was first written as a failing test. Time-limited tests run in a
+second pass, one mod at a time. On the first full run one supply-chain-guard 60 KB timing test took 1,029 ms against
+its 1 s limit on all three tries, with other sessions' test runs on the same machine; the rerun on a quiet machine and
+main's Linux CI at f99706a both passed it.
 
-| Mod | Tests |
-|---|---|
-| aws-guard | 2,734 |
-| secret-allow-guard | 572 |
-| secret-read-guard | 3,930 |
-| supply-chain-guard | 2,821 |
-| terraform-guard | 2,636 |
-| tf-lint | 1,630 |
+| Mod | Tests | Of which timed |
+|---|---|---|
+| aws-guard | 3,237 | 3 |
+| commit-secret-guard | 469 | 2 |
+| config-guard | 922 | 4 |
+| destructive-guard | 2,642 | 2 |
+| done-check | 193 | 2 |
+| egress-guard | 703 | 2 |
+| prompt-secret-guard | 86 | 1 |
+| secret-allow-guard | 652 | 46 |
+| secret-read-guard | 4,321 | 139 |
+| supply-chain-guard | 4,226 | 11 |
+| terraform-guard | 3,208 | 30 |
+| tf-lint | 1,763 | 49 |
 
-secret-read-guard has changed on main since v0.12.0 (0.9.0, unreleased), so its
-count will be updated at the next release.
+Earlier releases: v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
+572, secret-read-guard 3,930, supply-chain-guard 2,821, terraform-guard 2,636, tf-lint 1,630.
 
 The tests run each guard through Claude Code's engine with mocked tool
 calls and a mocked file listing. secret-read-guard's folder listing was also
