@@ -11,6 +11,10 @@
       "source": "./mods/aws-guard"
     },
     {
+      "name": "commit-secret-guard",
+      "source": "./mods/commit-secret-guard"
+    },
+    {
       "name": "destructive-guard",
       "source": "./mods/destructive-guard"
     },
