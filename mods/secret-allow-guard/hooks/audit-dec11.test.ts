@@ -215,16 +215,6 @@ test('counts a key the listed fields read once, beside one they miss', async ($,
   expect(toast.includes(`${SHARED}: 2 entries look`)).toBe(true)
 })
 
-// Each new pattern over 100 KB of a fragment that feeds it.
-for (const fragment of ['setx a_token ', "SetEnvironmentVariable('a_token', '", 'plink -pw ', 'ssh-keygen -N ', 'redis://:', "password='", 'Authorization: Basic ', '?key=1']) {
-  test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start`, async ($, on) => {
-    const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
-    const began = Date.now()
-    await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big, env: { A_TOKEN: big } } } }), [LOCAL]: big })
-    expect(Date.now() - began < 3_000).toBe(true)
-  })
-}
-
 // Round 2 (SAG-R2-1 to SAG-R2-12).
 const AGE = `${['AGE', 'SECRET', 'KEY', '1'].join('-')}${'Q7'.repeat(29)}`
 const PPK = [`${['PuTTY', 'User', 'Key', 'File', '3:'].join('-')} ssh-ed25519`, 'Encryption: none', 'Public-Lines: 1', `AAAAC3Nz${'aC1l'.repeat(6)}`, 'Private-Lines: 1', `AAAAIBd2${'x9'.repeat(16)}`, `Private-MAC: ${'ab12'.repeat(16)}`].join('\n')
@@ -405,19 +395,5 @@ for (const [name, path, text, isSecret, cwd] of FILES2) {
     expect(toast.replace(/\\/g, '/').includes(`${path}: 1 entry looks`)).toBe(isSecret)
     expect(isSecret || toast === '').toBe(true)
     expect(toast.includes(PW) || toast.includes(GITHUB) || toast.includes(AGE)).toBe(false)
-  })
-}
-
-for (const fragment of [
-  'SSHPASS=', 'keytool -storepass ', 'ldapsearch -w ', '7z -p', 'smbclient -U a', 'xfreerdp /p:', 'mosquitto_pub -P ', 'openssl -k ',
-  'htpasswd -b a ', 'Set-Item Env:a_token ', 'user-secrets set a_token ', 'set -gx a_token ', 'az keyvault secret set --value ',
-  'aws ssm put-parameter --type SecureString ', 'postgres://a:b', 'curl -fsSu a:', 'ConvertTo-SecureString -AsPlainText ', 'A_PASSWORD_X',
-  '"A_PASSWORD": "', 'Private-Lines: 1\n', 'base64:a.',
-]) {
-  test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start (round 2)`, async ($, on) => {
-    const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
-    const began = Date.now()
-    await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big, env: { A_TOKEN: big, [`${big.slice(0, 300)}_KEY`]: big } } } }), [LOCAL]: big })
-    expect(Date.now() - began < 3_000).toBe(true)
   })
 }

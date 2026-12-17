@@ -162,24 +162,6 @@ test('a write that never settles changes no allow', async ($, on) => {
   expect(await $.tool.call(ALLOWED as never)).toEqual(allow)
 })
 
-test('a write that never settles holds one decision at most 2 s, and the next call does not wait on it', async ($, on) => {
-  const use = setup(on)
-  use({})
-  const deny = await $.tool.call(CALL as never)
-
-  use(ON, ['fs.write.hang'])
-  let started = Date.now()
-  expect(await $.tool.call(CALL as never)).toEqual(deny)
-  expect(Date.now() - started).toBeLessThan(3000)
-
-  const disk = use(ON)
-  started = Date.now()
-  expect(await $.tool.call(CALL as never)).toEqual(deny)
-  // It did not wait the 2 s a stuck write would cost.
-  expect(Date.now() - started).toBeLessThan(1900)
-  expect(lines(disk).length).toBe(1)
-})
-
 test('calls at once each get their line', async ($, on) => {
   const disk = setup(on)(ON)
   await Promise.all(Array.from({ length: 6 }, () => $.tool.call(CALL as never)))
@@ -275,17 +257,6 @@ test('the logged command keeps only its shape: no secret survives', () => {
   expect(shape('x -wait-for-it -keep-going')).toBe('x -wait-for-it *')
   expect(shape('cmdkey /list /pass:x')).toBe('cmdkey /list /pass:*')
   expect(redact(`denied: ${GH}`)).toBe('denied: [redacted]')
-})
-
-test('shape and redact read 64 KB in linear time', () => {
-  const longs = ['a'.repeat(65536), 'a.'.repeat(32768), '-eyJ'.repeat(16384), "@'".repeat(32768), `token${'a'.repeat(95)}`.repeat(650), '"x\\" '.repeat(13000)]
-
-  for (const big of longs) {
-    const started = Date.now()
-    shape(big)
-    redact(big)
-    expect(Date.now() - started).toBeLessThan(5_000)
-  }
 })
 
 test("the folder keeps this mod's 200 newest log files and never removes a file this mod did not write", async ($, on) => {

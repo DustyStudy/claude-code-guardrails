@@ -63,6 +63,11 @@
   code that writes, renames or copies them (`open(..., 'w')`, `writeFileSync`,
   `shutil.move`, perl `unlink`); `robocopy /MOVE` of `.git`; a recursive delete
   of any `*.git` folder; `$GIT_COMMON_DIR`; and `$(realpath ..)` as `..`.
+- tests and CI only (no mod changes): every test with a time limit moves, limit
+  unchanged, into its mod's `*.speed.test.ts`. `npm test` runs the other tests
+  two mods at a time, then the speed files one mod at a time, so two mods
+  sharing a runner no longer push a limit over. It fails when a mod has no
+  speed file or another test file reads the clock.
 - shared parser (aws-guard 0.20.0, commit-secret-guard 0.10.0, config-guard 0.12.0,
   destructive-guard 0.8.0, egress-guard 0.11.0, done-check 0.10.0, secret-read-guard
   0.18.0, supply-chain-guard 0.15.0, terraform-guard 0.17.0), Dec 16 audit pass 5: a
