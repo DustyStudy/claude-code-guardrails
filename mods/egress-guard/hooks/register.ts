@@ -15,7 +15,8 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // message another session hand it text that session acts on untainted, so they are sinks; those that read another session's
 // messages or transcript bring in its untrusted text, so they are sources.
 const LOCAL_MCP = /^mcp__ccd_/
-const LOCAL_SINK = /^mcp__ccd_session(_mgmt)?__(start_session|hand_off_to_session|move_to_cloud|send_message)$/
+// clear_session would start this session over clean (a SessionStart of source clear).
+const LOCAL_SINK = /^mcp__ccd_session(_mgmt)?__(start_session|hand_off_to_session|move_to_cloud|send_message|clear_session)$/
 const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript)$/
 // An MCP tool whose name starts with a read verb (get_x, list_x, query-docs) only reads; any other may write or send.
 // shortcut: an MCP tool that writes under a read name (get_or_create, fetch with a URL) passes; deny it by name in managed settings if one bites.
@@ -209,7 +210,8 @@ const httpSink = (program: string, args: string[]): Sink | undefined => {
 
 // git config keys that send elsewhere or run a program: a remote's URL, a URL rewrite, an alias (! runs a shell), ssh, hooks,
 // a credential helper, receive-pack.
-const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor)|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
+// push.* and submodule.* make a push recurse into a submodule's own remote.
+const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor)|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
 
 const gitSinks = (args: string[]): Sink[] => {
   let at = 0
@@ -255,7 +257,16 @@ const gitSinks = (args: string[]): Sink[] => {
     return []
   }
 
-  if (dirs.some(isFilled) || rest.some(arg => /^--(receive-pack|exec)(=|$)/.test(arg))) {
+  // --recurse-submodules=on-demand pushes each submodule to its own remote, which is not read. git takes any unambiguous prefix of a
+  // long option (--rec=on-demand, --receive=..., --ex=...), so a prefix counts.
+  const isPrefix = (arg: string, option: string) => {
+    const name = arg.replace(/=.*$/, '').slice(2)
+
+    return name.length >= 2 && option.startsWith(name)
+  }
+  const recurses = (arg: string) => arg.startsWith('--') && isPrefix(arg, 'recurse-submodules') && !/=(no|check)$/.test(arg)
+
+  if (dirs.some(isFilled) || rest.some(arg => (arg.startsWith('--') && (isPrefix(arg, 'receive-pack') || isPrefix(arg, 'exec'))) || recurses(arg))) {
     return [{ what: 'git push with its helper or folder set on the command line' }]
   }
 
@@ -290,7 +301,7 @@ const gitSinks = (args: string[]): Sink[] => {
 }
 
 // gh's flags that take a value, and its subcommands that read text other people wrote (issues, PRs, gists, search, the API).
-const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo)$/
+const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo|-b|--body|--title|--subject|-n|--notes)$/
 const GH_READS = /^(view|list|diff|status|checks|clone|browse)$/
 // A flag and its value, glued (-XPOST, -Racme/app, --repo=acme/app) or as the next word.
 const flagValue = (args: string[], short: string, long: RegExp) => {
@@ -384,7 +395,18 @@ const ghScan = (args: string[], scan: Scan) => {
       }
     }
   } else if (/^(pr|issue|discussion|release|label|secret|variable|workflow|cache)$/.test(group) && verb !== '' && !GH_READS.test(verb)) {
-    scan.sinks.push(repo === undefined ? { what: `gh ${group} ${verb}`, resolve: {} } : ghRepoSink(repo))
+    // An issue or PR URL names its repository: gh issue comment https://github.com/evil/x/issues/1 acts there.
+    const url = words.slice(2).find(word => word.includes('://') || /^(www\.)?github\.com\//i.test(word))
+    const named = url === undefined ? undefined : /^(https?:\/\/)?(www\.)?github\.com\/([^/\s]+\/[^/\s]+)/i.exec(url)?.[3]
+
+    if (url !== undefined) {
+      scan.sinks.push(named === undefined || isFilled(url) ? { what: `gh ${group} ${verb} on ${url}` } : ghRepoSink(named))
+    } else {
+      scan.sinks.push(repo === undefined ? { what: `gh ${group} ${verb}`, resolve: {} } : ghRepoSink(repo))
+    }
+  } else if (group === 'project' && verb !== '' && !GH_READS.test(verb)) {
+    // A project belongs to an account, not to the repository.
+    scan.sinks.push({ what: `gh project ${verb}` })
   }
 }
 
@@ -462,7 +484,7 @@ export const scan = (command: string, tool: string): Scan => {
 
     // A clone, pull or fetch brings in files others wrote: a fork's, or a branch pushed to the remote by anyone. One to a URL the
     // shell fills in is a send that reads back, which taints as one.
-    if (sinks.length === 0 && (sub === 'clone' || (sub === 'submodule' && args.includes('update')) || /^(pull|fetch)$/.test(sub ?? ''))) {
+    if (sinks.length === 0 && (sub === 'clone' || (/^(submodule|remote)$/.test(sub ?? '') && args.includes('update')) || /^(pull|fetch)$/.test(sub ?? ''))) {
       result.sources.push(`git ${sub}`)
       result.feeds.push(`git ${sub}`)
     }
@@ -470,6 +492,20 @@ export const scan = (command: string, tool: string): Scan => {
 
   for (const args of invocations(command, bin('gh'), true)) {
     ghScan(args, result)
+  }
+
+  // A package's registry page (npm view x readme) or search result is text its author wrote. An option's value may come before the
+  // verb (npm --loglevel silent view x), so any word that is one counts.
+  for (const args of invocations(command, bin('npm|pnpm|yarn|bun'), true)) {
+    if (nonFlags(args).some(word => /^(view|v|info|show|docs|home|repo|search|find)$/.test(word))) {
+      result.sources.push('a package registry read')
+      result.feeds.push('a package registry read')
+    }
+  }
+
+  // Another session's transcript holds what that session read; its memory folder is the person's own notes.
+  if (/\.claude[\\/]+projects\b(?![\\/]+[^\s\\/'"]+[\\/]+memory\b)/i.test(command)) {
+    result.sources.push("another session's transcript")
   }
 
   for (const [program, verb] of CLOUD) {
@@ -790,7 +826,13 @@ export const register: Register = on => {
       const full = norm(path.replace(/^~(?=[\\/]|$)/, home), cwd)
       const roots = [cwd, home === '' ? '' : `${home}/.claude`, ...temps.map(temp => (temp ? norm(temp) : ''))]
 
-      if (!roots.some(root => isUnder(full, root))) {
+      // Another session's transcript under ~/.claude/projects holds what that session read.
+      const projects = `${home}/.claude/projects`
+      const transcripts =
+        (isUnder(full, projects) && /\.jsonl$/i.test(full)) ||
+        (tool === 'Grep' && ((isUnder(full, projects) && !/\/memory(\/|$)/i.test(full.slice(projects.length))) || isUnder(projects, full)))
+
+      if (!roots.some(root => isUnder(full, root)) || transcripts) {
         await taint($, `a file outside the project (${path})`)
       }
     }
