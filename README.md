@@ -517,7 +517,12 @@ when it would be worth lifting.
   repo's `.bashrc` and any `profile.ps1` are guarded wherever they sit, as
   they are often linked to the live one. Run git in a checkout that
   merely contains a guarded file (`git stash`, `git reset --hard`) and the
-  file changes unnamed. A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
+  file changes unnamed. In another worktree of the repository the live mods sit in, commits, branches and checkouts
+  run; git that changes what worktrees share (`config`, `remote`, `update-ref`, `symbolic-ref`, `replace`,
+  `filter-branch`, `worktree remove`/`move`, `submodule` changes) is denied. An agent, skill or command is written with
+  `Write` or `Edit`, whose content is checked for `bypassPermissions`, `disableAllHooks` and its own `hooks:`; a shell
+  command that writes into `.claude/agents`, `skills` or `commands` is denied, and `allowed-tools` in its front matter
+  is not checked (mods still run on a pre-approved tool). A script that writes a guarded file after it starts (`python scripts/configure.py`) is not seen. cmd's
   `AutoRun` registry key and the Windows user environment set through the registry are not read. For all of these the real control
   is managed settings: `permissions.deny` for `Edit(...)` and
   `allowManagedHooksOnly` (see the baseline above).

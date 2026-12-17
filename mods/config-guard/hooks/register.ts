@@ -283,23 +283,47 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
       )
       const environment = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
-      return [named, ...trees, ...environment].map(dir => resolve(dir, cwd, home))
+      return [named, ...trees, ...environment].map(dir => ({ dir: resolve(dir, cwd, home), args }))
     })
+
+// git that changes what every worktree of a repository shares: its config (hooks, remotes, aliases), refs written directly,
+// object replacements, history rewrites, and another worktree's folder. A commit, branch or checkout in a dev worktree is not one.
+const GIT_SHARED = /^(config|update-ref|symbolic-ref|replace|filter-branch|filter-repo|remote|worktree|submodule)$/
+const GIT_SHARED_READ = /^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|get|list|show|-v|--verbose|get-url)$/
+const changesShared = (args: readonly string[]) => {
+  const words = args.filter((word, i) => !GIT_VALUE.test(args[i - 1] ?? '') && !GIT_VALUE.test(word))
+  const at = words.findIndex(word => !word.startsWith('-'))
+  const rest = words.slice(at + 1)
+
+  return (
+    GIT_SHARED.test(words[at] ?? '') &&
+    !(/^(config|remote)$/.test(words[at] ?? '') && (rest.length === 0 || rest.some(word => GIT_SHARED_READ.test(word)))) &&
+    !(words[at] === 'worktree' && /^(list|add|lock|unlock)$/.test(rest.find(word => !word.startsWith('-')) ?? '')) &&
+    !(words[at] === 'submodule' && /^(status|summary|foreach|update)$/.test(rest.find(word => !word.startsWith('-')) ?? ''))
+  )
+}
 
 // The repository a folder is in: the nearest folder up from it with a .git (a folder, or a worktree's file). A worktree of the live
 // checkout is a repository of its own, so a dev worktree stays editable.
 const MOST_LEVELS = 16
 // A worktree's .git file names the repository it shares config, hooks and refs with (gitdir: X/.git/worktrees/name): git there that
 // changes those changes the live checkout too, so the worktree counts as that repository.
-const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string, read?: (path: string) => Promise<string>) => {
+// A .git file that names another repository's .git itself (gitdir: X/.git) makes its folder a second work tree of X: that is X.
+const linkOf = (link: string, at: string) => {
+  const target = /^gitdir:\s*(.+?)\s*$/im.exec(link)?.[1]
+  const full = target === undefined ? undefined : clean(/^([a-z]:|[\\/])/i.test(target) ? target : `${at}/${target}`)
+  const shared = full === undefined ? undefined : /^(.+?)\/\.git\/worktrees\/[^/]+$/i.exec(full)?.[1]
+  const direct = full === undefined ? undefined : /^(.+?)\/\.git$/i.exec(full)?.[1]
+
+  return { tree: (direct ?? at).toLowerCase(), common: (shared ?? direct ?? at).toLowerCase() }
+}
+
+const repoOf = async (exists: (path: string) => Promise<boolean>, dir: string, read: (path: string) => Promise<string>) => {
   let at = clean(dir)
 
   for (let level = 0; level < MOST_LEVELS; level++) {
     if (await exists(`${at}/.git`).catch(() => false)) {
-      const link = read === undefined ? '' : await read(`${at}/.git`).catch(() => '')
-      const shared = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/im.exec(link)?.[1]
-
-      return clean(shared ?? at).toLowerCase()
+      return linkOf(await read(`${at}/.git`).catch(() => ''), at)
     }
 
     const cut = at.lastIndexOf('/')
@@ -421,9 +445,10 @@ const UNGUARDED = /^(--bare|--safe-mode|--settings|--setting-sources|--dangerous
 const UNCHECKS = /bypassPermissions|disableAllHooks|dangerously-skip-permissions/i
 // Front matter is YAML: a double-quoted value takes \u, \U and \x escapes and joins an escaped line break, so it is read decoded too.
 const unchecks = (text: string) => {
-  const decoded = text.replace(/\\+(?:u\{?([0-9a-f]{4,6})\}?|U([0-9a-f]{8})|x([0-9a-f]{2}))/gi, (_, u, U, x) => String.fromCodePoint(parseInt(u ?? U ?? x, 16)))
+  const decoded = text.replace(/\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))/g, (_, braced, u, U, x) => String.fromCodePoint(parseInt(braced ?? u ?? U ?? x, 16)))
 
-  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view))
+  // Its own hooks (hooks: in front matter) can answer a permission prompt for it.
+  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n)[ \t]*hooks[ \t]*:/.test(decoded)
 }
 const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
@@ -545,7 +570,8 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   const links = await Promise.all(
     pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean)).map(parent => read(`${parent}/.git`).catch(() => '')),
   )
-  const shared = links.map(link => /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/im.exec(link)?.[1]).filter((repo): repo is string => repo !== undefined)
+  const parents = pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean))
+  const shared = links.flatMap((link, i) => (link === '' ? [] : [linkOf(link, parents[i] ?? '').common]))
 
   return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared) }
 }
@@ -677,11 +703,18 @@ export const register: Register = on => {
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
     const exists = (path: string) => $.fs.exists(path)
-    const gits = [...new Set(read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home))))]
+    const gits = read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home)))
     const readFile = (path: string) => $.fs.read(path).then(String)
-    const repos = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
-    const isLiveGit = async (dir: string) =>
-      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) || repos.includes(await repoOf(exists, dir, readFile).then(repo => repo ?? '\0'))
+    const live = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
+    // Any change in the live worktree; in another worktree of its repository, only a change to what they share.
+    const isLiveGit = async ({ dir, args }: { dir: string; args: readonly string[] }) => {
+      const repo = await repoOf(exists, dir, readFile)
+
+      return (
+        guarded.plugins.some(plugin => isAt(plugin, norm(dir))) ||
+        (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
+      )
+    }
     const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
 
     const placesAgent = read.some(

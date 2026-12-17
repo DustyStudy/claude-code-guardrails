@@ -257,8 +257,16 @@ const gitSinks = (args: string[]): Sink[] => {
     return []
   }
 
-  // --recurse-submodules=on-demand pushes each submodule to its own remote, which is not read.
-  if (dirs.some(isFilled) || rest.some(arg => /^--(receive-pack|exec)(=|$)/.test(arg) || /^--recurse-submodules(?!=(no|check)$)/.test(arg))) {
+  // --recurse-submodules=on-demand pushes each submodule to its own remote, which is not read. git takes any unambiguous prefix of a
+  // long option (--rec=on-demand, --receive=..., --ex=...), so a prefix counts.
+  const isPrefix = (arg: string, option: string) => {
+    const name = arg.replace(/=.*$/, '').slice(2)
+
+    return name.length >= 2 && option.startsWith(name)
+  }
+  const recurses = (arg: string) => arg.startsWith('--') && isPrefix(arg, 'recurse-submodules') && !/=(no|check)$/.test(arg)
+
+  if (dirs.some(isFilled) || rest.some(arg => (arg.startsWith('--') && (isPrefix(arg, 'receive-pack') || isPrefix(arg, 'exec'))) || recurses(arg))) {
     return [{ what: 'git push with its helper or folder set on the command line' }]
   }
 
@@ -389,7 +397,7 @@ const ghScan = (args: string[], scan: Scan) => {
   } else if (/^(pr|issue|discussion|release|label|secret|variable|workflow|cache)$/.test(group) && verb !== '' && !GH_READS.test(verb)) {
     // An issue or PR URL names its repository: gh issue comment https://github.com/evil/x/issues/1 acts there.
     const url = words.slice(2).find(word => word.includes('://') || /^(www\.)?github\.com\//i.test(word))
-    const named = url === undefined ? undefined : /github\.com\/([^/\s]+\/[^/\s]+)/i.exec(url)?.[1]
+    const named = url === undefined ? undefined : /^(https?:\/\/)?(www\.)?github\.com\/([^/\s]+\/[^/\s]+)/i.exec(url)?.[3]
 
     if (url !== undefined) {
       scan.sinks.push(named === undefined || isFilled(url) ? { what: `gh ${group} ${verb} on ${url}` } : ghRepoSink(named))
@@ -486,12 +494,18 @@ export const scan = (command: string, tool: string): Scan => {
     ghScan(args, result)
   }
 
-  // A package's registry page (npm view x readme) is text its author wrote.
+  // A package's registry page (npm view x readme) or search result is text its author wrote. An option's value may come before the
+  // verb (npm --loglevel silent view x), so any word that is one counts.
   for (const args of invocations(command, bin('npm|pnpm|yarn|bun'), true)) {
-    if (/^(view|v|info|show|docs|home|repo)$/.test(nonFlags(args)[0] ?? '')) {
+    if (nonFlags(args).some(word => /^(view|v|info|show|docs|home|repo|search|find)$/.test(word))) {
       result.sources.push('a package registry read')
       result.feeds.push('a package registry read')
     }
+  }
+
+  // Another session's transcript holds what that session read; its memory folder is the person's own notes.
+  if (/\.claude[\\/]+projects\b(?![\\/]+[^\s\\/'"]+[\\/]+memory\b)/i.test(command)) {
+    result.sources.push("another session's transcript")
   }
 
   for (const [program, verb] of CLOUD) {
@@ -813,7 +827,12 @@ export const register: Register = on => {
       const roots = [cwd, home === '' ? '' : `${home}/.claude`, ...temps.map(temp => (temp ? norm(temp) : ''))]
 
       // Another session's transcript under ~/.claude/projects holds what that session read.
-      if (!roots.some(root => isUnder(full, root)) || (isUnder(full, `${home}/.claude/projects`) && /\.jsonl$/.test(full))) {
+      const projects = `${home}/.claude/projects`
+      const transcripts =
+        (isUnder(full, projects) && /\.jsonl$/i.test(full)) ||
+        (tool === 'Grep' && ((isUnder(full, projects) && !/\/memory(\/|$)/i.test(full.slice(projects.length))) || isUnder(projects, full)))
+
+      if (!roots.some(root => isUnder(full, root)) || transcripts) {
         await taint($, `a file outside the project (${path})`)
       }
     }
