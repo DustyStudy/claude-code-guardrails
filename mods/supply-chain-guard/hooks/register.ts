@@ -2028,7 +2028,7 @@ export const register: Register = on => {
       .replace(/(^|[\\/])pip~\d+\.con$/i, '$1pip.conf')
       .replace(/(^|[\\/])pnpm-w~\d+\.yam$/i, '$1pnpm-workspace.yaml')
       .replace(/(^|[\\/])yarnrc~\d+(\.yml)?$/i, '$1.yarnrc$2')
-    const isWatched = [NPMRC, PIP_CONF, PNPM_CONF, YARNRC, YARNRC_YML, UV_TOML, BUNFIG, CARGO_CONFIG, CONDARC, GEMRC, PYPROJECT].some(watched => watched.test(name))
+    const isWatched = [NPMRC, PIP_CONF, PNPM_CONF, YARNRC, YARNRC_YML, UV_TOML, BUNFIG, CARGO_CONFIG, CONDARC, GEMRC, PYPROJECT, NUGET_CONFIG, PDM_TOML].some(watched => watched.test(name))
     // An Edit may change only a value (true to false): the file is read and the edit applied. One that cannot be read is denied, as
     // its fragment alone cannot be judged (Edit needs the file to exist, so a missing one fails anyway).
     const whole = isEdit && isWatched ? await $.fs.read(file).then(String, () => undefined) : ''
