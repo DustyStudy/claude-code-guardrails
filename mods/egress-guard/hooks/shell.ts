@@ -64,10 +64,10 @@ const definesReader = (source: string) =>
 // unless its name is also written to some other way; nor is a file written by one command and run by a later one.
 // A redirection's target, and each word after a program that writes or copies a file (up to 400 characters, to its command's end).
 // Both start at a fixed character and read ahead a bounded way, so a 64 KB line stays linear.
-const REDIRECT_TO = /(?<![<>=|-])&?>>?\|?[ \t]*(["']?)([^\s;&|()<>"'`]+)/g
+const REDIRECT_TO = /(?<![>|])&?>>?\|?[ \t]*(["']?)([^\s;&|()<>"'`]+)/g
 const WRITE_WORD =
-  /(?<![\w.-])(tee|tee-object|set-content|add-content|out-file|sc|ac|ni|new-item|cp|copy|copy-item|cpi|install|mv|move|move-item|mi|dd|ln|rsync)(\.exe)?(?=[ \t])|(write|append)all(text|lines|bytes)\s*\(/gi
-const WRITER = /^(.*[\\/])?(tee|tee-object|set-content|add-content|out-file|sc|ac|ni|new-item|dd|echo|printf|write-output|write-host)(\.exe)?$|(write|append)all(text|lines|bytes)/i
+  /(?<![\w.-])(tee|tee-object|set-content|add-content|out-file|sc|ac|ni|new-item|cp|copy|copy-item|cpi|install|mv|move|move-item|mi|dd|ln|rsync|sponge)(\.exe)?(?=[ \t])|((write|append)all(text|lines|bytes)(async)?|createtext|appendtext|openwrite|create)\s*\(/gi
+const WRITER = /^(.*[\\/])?(tee|tee-object|set-content|add-content|out-file|sc|ac|ni|new-item|dd|sponge|echo|printf|write-output|write-host)(\.exe)?$|(write|append)all(text|lines|bytes)|createtext|appendtext|openwrite/i
 // The names of the files a command writes, or undefined when there are too many to check (every one then counts as run).
 const writtenNames = (source: string): string[] | undefined => {
   const names = new Set<string>()
@@ -85,7 +85,7 @@ const writtenNames = (source: string): string[] | undefined => {
       return undefined
     }
 
-    for (const word of (end < 0 ? rest : rest.slice(0, end)).split(/[\s,()]+/)) {
+    for (const word of (end < 0 ? rest : rest.slice(0, end)).split(/[\s,()=]+/)) {
       names.add(word)
     }
   }
@@ -98,6 +98,10 @@ const writtenNames = (source: string): string[] | undefined => {
 
   return kept.size > 64 ? undefined : [...kept]
 }
+// The command as written names are matched in: lower case, quotes dropped, ${f} as $f (bash "$f" runs what cat > "${f}" wrote).
+const plainNames = (source: string) => source.toLowerCase().replace(/["'`]/g, '').replace(/\$\{(\w+)\}/g, '$$$1')
+// A word's file name as written names are kept.
+const nameOf = (word: string) => plainNames(word.split(/[\\/]/).pop() ?? '')
 // Whether a written name stands at least twice in the command: where it is written, and where it is run.
 const isRunAgain = (source: string, name: string) => {
   let seen = 0
@@ -113,13 +117,16 @@ const isRunAgain = (source: string, name: string) => {
 // A written name counts as run when it stands again and either looks like a script (a script's extension, or none) or the line
 // runs something that could take it (a shell, source or ., an interpreter, make, xargs, iex, Start-Process or PowerShell's &): so
 // a notes.txt written and then handed to git add does not, while bash notes.txt does. A makefile counts beside make or just.
-const SCRIPTISH = /^[^.]+$|\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp)$/i
+const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
 const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 const isRun = (source: string, name: string) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
-  (isRunAgain(source, name) && (SCRIPTISH.test(name) || SHELL.test(source) || RUNNER_WORD.test(source)))
+  (isRunAgain(source, name) && (SCRIPTISH.test(name) || SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
+// Whether a name stands as a command's program (cat > x <<EOF ... EOF; chmod +x x; ./x), its folder or none before it.
+const isProgram = (source: string, name: string) =>
+  new RegExp(`(^|[;&|(\\n]|(^|\\s)(then|do|else|exec|\\{)[ \\t])[ \\t]*([^\\s;&|()<>]*[\\\\/])?${name.replace(/[^\w]/g, '\\$&')}(?=[\\s;&|)]|$)`).test(source)
 // What echo or printf prints: escapes decoded as bash's $'...' decodes them, and printf's %-directives filled with its arguments in
 // turn (a precision cuts %s and %b, %b decodes its argument's escapes, \0nnn too), its format again while any are left
 // (printf '%s %s' prog verb, printf 'pr\x6fg'). For text piped or written to a script.
@@ -139,6 +146,7 @@ const printed = (words: readonly string[]): string | undefined => {
   const [format = '', ...values] = args[0] === '--' ? args.slice(1) : args
   let out = ''
   let taken = 0
+  let scanned = 0
 
   do {
     let last = 0
@@ -161,12 +169,14 @@ const printed = (words: readonly string[]): string | undefined => {
 
       const value = kind === 'b' ? decode((values[taken++] ?? '').replace(/\\0([0-7]{0,3})/g, (_, digits: string) => `\\${digits || '0'}`)) : (values[taken++] ?? '')
 
-      out += /[sb]/.test(kind) && Number.isFinite(limit) ? value.slice(0, limit) : value
+      out += kind === 'c' ? value.slice(0, 1) : /[sb]/.test(kind) && Number.isFinite(limit) ? value.slice(0, limit) : value
     }
 
     out += decode(format.slice(last))
 
-    if (out.length > MOST) {
+    scanned += format.length
+
+    if (out.length > MOST || scanned > MOST) {
       throw new Unreadable('what printf prints is longer than 64 KB')
     }
   } while (taken > 0 && taken < values.length)
@@ -420,6 +430,8 @@ type State = {
   seen: Map<string, string[][]>
   isAnsi: boolean
   isReader: boolean
+  // pipesRead: what any command pipes may be read as a script (a defined reader, or too many written files to tell).
+  pipesRead: boolean
   written: string[] | undefined
   bodies: string[]
   isNamed: boolean
@@ -1625,7 +1637,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
         (isWritten &&
           ([next, body].some(list => list.some(word => READER.test(word)) || sources(list) || opensShell(list)) ||
             isNamedNext ||
-            ((feeds || state.isReader) && next.length > 0) ||
+            ((feeds || state.pipesRead || next.some(word => state.written?.includes(nameOf(word)))) && next.length > 0) ||
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
       readerAfter ||= words.some(word => READER.test(word)) || sources(words)
@@ -1777,6 +1789,14 @@ const read = (source: string, depth: number, state: State): string[][] => {
         }
 
         nested(kept.slice(1).join(' '))
+
+        // PowerShell's arguments in a call, each on its own ([IO.File]::WriteAllTextAsync('x.ps1','prog ...')).
+        if (kept.some(word => word.includes(','))) {
+          for (const part of kept.join(' ').split(',')) {
+            nested(part)
+          }
+        }
+
         const text = printed(kept)
 
         if (text !== undefined) {
@@ -1810,9 +1830,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
       // /dev/stdin and fd 0 name stdin as the script (python /dev/stdin <<EOF).
       // An interpreter that runs a file the line writes (writtenNames) may be running any heredoc body in it.
-      // Its script is the first word that is no flag (python x.py data.json runs x.py).
-      const script = (readerArgs.find(word => !word.startsWith('-')) ?? '').split(/[\\/]/).pop() ?? ''
-      const runsWrittenFile = script !== '' && (state.written === undefined || state.written.includes(script))
+      // Its script is a word that is no flag, up to the first with a script's extension (python -X utf8 x.py runs x.py, node x.mjs
+      // data.json reads data.json).
+      const args = readerArgs.filter(word => !word.startsWith('-'))
+      const scriptAt = args.findIndex(word => SCRIPTISH.test(nameOf(word)))
+      const runsWrittenFile = args.slice(0, scriptAt < 0 ? 1 : scriptAt + 1).some(word => state.written === undefined || state.written.includes(nameOf(word)))
 
       if (readerAt >= 0 && (runsWrittenFile || readerArgs.some(word => /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) || readerArgs.every(word => word.startsWith('-')))) {
         const before = commands[i - 1]
@@ -1824,6 +1846,12 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
         spend(state, fed.join('').length)
         placed.push(...fed)
+      }
+
+      // Any other program handed a written file (awk -f x.awk, sed -f x.sed) gets the bodies as words too.
+      if (readerAt < 0 && state.bodies.length > 0 && state.written !== undefined && kept.slice(1).some(word => state.written?.includes(nameOf(word)))) {
+        spend(state, state.bodies.join('').length)
+        placed.push(...state.bodies)
       }
 
       if (isFed) {
@@ -1967,12 +1995,14 @@ const commandsOf = (source: string): string[][] => {
         throw new Unreadable('the command holds a character no command line uses')
       }
 
-      const names = writtenNames(source)
-      const written = names?.filter(name => isRun(source, name))
+      const plain = plainNames(source)
+      const names = writtenNames(plain)
+      const written = names?.filter(name => isRun(plain, name))
+      const defines = definesReader(source)
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: definesReader(source) || written === undefined || written.length > 0, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.length > 0, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }

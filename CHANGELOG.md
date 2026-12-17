@@ -14,6 +14,8 @@
   the one after them are followed (`setarch`, `arch`, `perf`, `cgexec`,
   `srun`, `sbatch`, `mpirun`, `wine`, `qemu-*`, `apptainer`, `singularity`,
   `concurrently`, `nodemon`, `pcalua`, `ccache`, `rr`, `s6-*`, and others).
+  printf's `%c` prints one character, and a printf that loops its format over
+  many values is denied past 64 KB of work.
 - egress-guard 0.1.0: new mod. Once untrusted content enters a session
   (WebFetch, WebSearch, an MCP result, a download, `git clone`, a `gh` read,
   a file read outside the project), it denies sending data out (HTTP sends,
