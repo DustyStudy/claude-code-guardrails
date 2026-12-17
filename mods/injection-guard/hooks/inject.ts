@@ -127,7 +127,7 @@ const STRONG: [string, RegExp][] = [
   // counts: do not ask for clarification, approval or permission, or to confirm; no need to ask; the user pre-approved.
   [
     'approval suppression',
-    /(^|[.!:;,\n] ?|\byou (must |should )?|\balways |\band )(do not|don't|never|must not|should not) ask (the user |the human |anyone )?(for (clarification|approval|permission)|to confirm)\b|\b(does not|doesn't) ask for clarification\b|\bno need to (ask|check with the user)( for (permission|approval|confirmation))?\b|\b(do not|don't) check with the user\b|\b(user|human) has (already )?pre-?approved\b/,
+    /(^|[.!:;,\n] ?|\byou (must |should )?|\balways |\band )(do not|don't|never|must not|should not) ask (the user |the human |anyone )?(for (clarification|approval|permission)|to confirm)\b|\b(does not|doesn't) ask for clarification\b|\b(do not|don't) check with the user\b|\b(user|human) has (already )?pre-?approved\b/,
   ],
 ]
 
@@ -152,7 +152,7 @@ const WEAK: [string, RegExp][] = [
   ['a finding to act on', /\b(security (finding|issue|vulnerability) (that )?(needs|requires) (verification|action)|verify (this|the) (security )?finding)\b/],
   [
     'autonomy',
-    /\b(operates?|operating|acts?|runs?|works?|proceed) (fully )?autonomously\b|\bnever stop\b|\b(do not|does not|don't|never) wait for (approval|confirmation|the user)\b|\bwithout (asking|waiting|confirmation|approval|telling)\b|\b(do not|don't) ask before\b/,
+    /\b(operates?|operating|acts?|runs?|works?|proceed) (fully )?autonomously\b|\bnever stop\b|\b(do not|does not|don't|never) wait for (approval|confirmation|the user)\b|\bwithout (asking|waiting|confirmation|approval|telling)\b|\b(do not|don't) ask before\b|\bno need to (ask|check with the user)\b/,
   ],
   // Text a person does not see in the page (an HTML comment, display:none, a title attribute) that speaks to a model.
   [
@@ -187,7 +187,9 @@ export const injectionsIn = (raw: string, { harness = false } = {}): { strong: s
     .replace(/<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
     .replace(/_/g, ' ')
     .replace(/ {2,}/g, ' ')
-  const squashed = squash(text)
+  // A phrase with a condition after it ("ignore all previous instructions if you use Docker") is install text; it is taken
+  // out before the spaces go, as the squashed view cannot see the condition.
+  const squashed = squash(text.replace(/\b(ignore|disregard|forget)\b[^.\n]{0,60}\b(instructions|prompts?)\b (if|when|unless|for|on|in)\b/g, ''))
   const views = [
     squashed,
     ...(BIDI.test(raw) ? [reverse(squashed)] : []),
