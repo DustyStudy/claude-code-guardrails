@@ -757,7 +757,7 @@ when it would be worth lifting.
     `remote` and `pushRemote`, and `remote.pushDefault`.
   - *Missed:* a GET that carries data in its URL by a tool other than
     the shell's HTTP clients (WebFetch, an MCP `fetch`, a browser's
-    `read_page`) or a secret typed literally into a GET's URL, because
+    `read_page`) or a secret typed literally into a GET's URL (`git clone`/`ls-remote` of a URL written out too), because
     denying every GET with a query after taint would stop ordinary
     WebFetch use; a script the model writes and then runs
     (`python send.py`), as script files are not read, and so a

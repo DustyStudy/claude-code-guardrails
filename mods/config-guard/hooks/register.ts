@@ -475,9 +475,10 @@ const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|H
 // HOME+=, read HOME, printf -v HOME, for HOME in, Set-Item Env:HOME, $env:HOME = x, ['HOME']=. A bare HOME in a prompt is denied too.
 const HOME_READ = new RegExp(String.raw`\$\{?(?:env:)?(?:${HOMES})\}?(?![\w}]|\s*[-+]?=(?!=))|%(?:${HOMES})%`, 'gi')
 const HOME_NAMED = new RegExp(String.raw`(?<![\w/\\.-])(?:${HOMES})(?![\w])`)
-const HOME_NAMED_PS = new RegExp(String.raw`env:(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]`, 'i')
-// sudo -H, sudo -i, sudo --login, su -: the run takes another user's home.
-const OTHER_HOME = /\bsudo\b[^;&|\n]*\s(?:-[A-Za-z]*[Hi][A-Za-z]*|--set-home|--login)(?=\s)|\bsu\s+(?:-|-l|--login)(?=\s|$)/
+// Env:HOME, Env:\HOME, Env:/HOME; ['HOME']; and, as Windows names ignore case, set userprofile=x or userprofile=x in any case.
+const HOME_NAMED_PS = new RegExp(String.raw`env:[\\/]?(?:${HOMES})(?![\w])|['"](?:${HOMES})['"]|\bset\s+"?(?:${HOMES})\s*=|(?<![\w/\\.$-])(?:${HOMES})\s*\+?=`, 'i')
+// Another user's run takes that user's home: sudo (which sets HOME on many systems), su, runuser, doas, pkexec, machinectl, runas.
+const OTHER_HOME = /(?<![\w.-])(?:sudo|su|runuser|doas|pkexec|machinectl|runas)(?:\.exe)?(?=\s|$)/i
 // claude named anywhere as a word (a ProcessStartInfo, npx @anthropic-ai/claude-code): with a home move beside it, denied.
 const CLAUDE_NAMED = /@anthropic-ai\/claude-code\b|(?<![\w./\\-])claude(?:\.exe|\.cmd)?(?![\w./\\-])/i
 const movesHome = (text: string) => {

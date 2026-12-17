@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- egress-guard 0.9.0, config-guard 0.10.0: Dec 16 audit pass 5. egress-guard reads
+  `get`/`list` as git config's read mode only as its first word (`git config
+  alias.p '!x' get` writes), treats `http.*`, `imap.*`, `tar.*`, `man.*` and
+  `instaweb.*` git config as risky after taint, and adds `git imap-send`,
+  `git cvsexportcommit`, WMI/CIM ping, COM objects made by ProgID or CLSID,
+  `pathping` and `nltest` as sends. config-guard reads `Env:\HOME`, `Env:/HOME`
+  and a home variable set in any case (`set userprofile=`), and denies a
+  `claude` run on a line with `sudo`, `su`, `runuser`, `doas`, `pkexec`,
+  `machinectl` or `runas`.
 - done-check 0.7.1: a browser pane `preview_start` is no longer counted as a
   check, even when its launch command is a test: it reports success when the
   process starts, not when it passes.
