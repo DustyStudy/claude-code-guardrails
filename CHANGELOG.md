@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.17.0, commit-secret-guard 0.7.0, config-guard 0.6.0,
+  destructive-guard 0.5.0, egress-guard 0.6.0, done-check 0.4.0, secret-read-guard
+  0.15.0, supply-chain-guard 0.12.0, terraform-guard 0.14.0), Dec 16 audit pass 3:
+  `builtin` before a wrapper (`builtin exec aws ...`, `builtin command ...`) and
+  .NET's `[Diagnostics.Process]::Start('prog', 'args')` and a `ProcessStartInfo`
+  (made from both, or given `FileName` and `Arguments` in either order; one
+  set to anything but a plain string denies) are followed. A script written and
+  run by an interpreter (`cat > x.cjs <<EOF ... EOF; node x.cjs`) is handed to it
+  as code and no longer also read as a shell script, unless a shell, `source`
+  or a runner on the line could run it too. `set_FileName`/`set_Arguments` count.
+  New export `launchCommandOf` gives the command a `preview_start` with a `name`
+  runs (its `.claude/launch.json` configuration; one that cannot be read denies),
+  and `inUnknownFolder` is also true for a `cwd` that is no string.
 - secret-read-guard 0.14.0, commit-secret-guard 0.6.0: Dec 16 review, pass 4.
   A `run_in_terminal` call is read in its `cwd` (`type credentials` with
   `cwd: ~/.aws` is denied, `git commit` reads the repo `cwd` names), and a
