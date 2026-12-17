@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
 // A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5).
@@ -392,11 +393,11 @@ const runsElsewhere = (command: string) => {
 
 type Inherited = { all?: string; apply?: string; destroy?: string; tgAll?: string; tgGraph?: string }
 
-const refusal = (command: string, env: Inherited = {}): string | undefined => {
+const refusal = (command: string, env: Inherited = {}): [rule: string, why: string] | undefined => {
   const unread = unreadable(command)
 
   if (unread !== undefined) {
-    return `${unread}, so it is not run. Write it more simply.`
+    return ['unreadable', `${unread}, so it is not run. Write it more simply.`]
   }
 
   // Read as written, with quotes and escapes gone, and as export gets its words (export TF_CLI_ARG''S_destroy=..., $'TF_CLI_ARG\x53').
@@ -418,13 +419,13 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     // A word the shell fills in before the program, under a wrapper or as the program, can add arguments or another subcommand
     // (env $(echo TF_CLI_ARGS=-auto-approve) terraform apply tfplan): any terraform call after one is denied.
     if (args.some(word => BINARY.test(word.replaceAll('\0', '')))) {
-      return `a $VAR or $( ) before terraform, under a wrapper or as the program, can add its arguments or subcommand. Write it out. ${HOW}`
+      return ['variable-before-program', `a $VAR or $( ) before terraform, under a wrapper or as the program, can add its arguments or subcommand. Write it out. ${HOW}`]
     }
   }
 
   // Joined: after a wrapper (sudo python -c, sudo python - <<EOF) the parser splits the code into words.
   if (invocations(command, INTERPRETER).some(args => runsVerb(args.join(' '))) || runsElsewhere(command)) {
-    return `inline code that names terraform and apply or destroy runs it where this guard cannot read it. Run it from the shell. ${HOW}`
+    return ['inline-code', `inline code that names terraform and apply or destroy runs it where this guard cannot read it. Run it from the shell. ${HOW}`]
   }
 
   for (const args of calls(command)) {
@@ -442,7 +443,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
     // The shell fills in words this guard cannot read: -auto-approve on an apply or destroy, or the verb itself with a flag that takes
     // the written subcommand as its value (terraform $(echo destroy -auto-approve -backup) plan).
     if (unreadAt >= 0 && (verbAt >= 0 || !positional(head).some(word => OTHER_VERB.test(word)))) {
-      return `a $( ), backtick, ( ) or brace sequence among the arguments can add -auto-approve to an apply or destroy. Write the arguments out. ${HOW}`
+      return ['unread-arguments', `a $( ), backtick, ( ) or brace sequence among the arguments can add -auto-approve to an apply or destroy. Write the arguments out. ${HOW}`]
     }
 
     // A variable, splat, cmd %var% or glob where the subcommand stands, with no other subcommand written before it, can be apply
@@ -455,7 +456,7 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
       (hiddenAt >= 0 && !before.slice(0, hiddenAt).some(word => OTHER_VERB.test(word))) ||
       (verbAt < 0 && args.some(word => isApproval(word, 'apply')) && !before.some(word => OTHER_VERB.test(word)))
     ) {
-      return `a variable or glob where the subcommand stands can be apply or destroy. Write the subcommand out. ${HOW}`
+      return ['hidden-subcommand', `a variable or glob where the subcommand stands can be apply or destroy. Write the subcommand out. ${HOW}`]
     }
 
     if (verbAt < 0) {
@@ -464,19 +465,19 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
 
     // A glob bash expands to a file named -auto-approve (touch -- -auto-approve; terraform destroy -auto-approv?).
     if (args.slice(verbAt + 1).some(word => /^-[^=]*[*?[]/.test(word) || /^[*?[][^.]*$/.test(word))) {
-      return `a glob among the arguments can expand to -auto-approve. Write the flags out. ${HOW}`
+      return ['glob-argument', `a glob among the arguments can expand to -auto-approve. Write the flags out. ${HOW}`]
     }
 
     if (sets.some(set => FILLED.test(set))) {
-      return `TF_CLI_ARGS is set from a $, backtick or brace the shell fills in, which can add -auto-approve to ${args[verbAt]}. Write its value out. ${HOW}`
+      return ['tf-cli-args-filled', `TF_CLI_ARGS is set from a $, backtick or brace the shell fills in, which can add -auto-approve to ${args[verbAt]}. Write its value out. ${HOW}`]
     }
 
     if (isPieced) {
-      return `TF_CLI_ARGS is built in pieces (+=, +, [char], ( ), -replace) or written by printf -v or read, which can add -auto-approve to ${args[verbAt]}. Write its value out as one plain string. ${HOW}`
+      return ['tf-cli-args-pieced', `TF_CLI_ARGS is built in pieces (+=, +, [char], ( ), -replace) or written by printf -v or read, which can add -auto-approve to ${args[verbAt]}. Write its value out as one plain string. ${HOW}`]
     }
 
     if (isDynamic) {
-      return `an environment variable whose name is built at run time can be TF_CLI_ARGS, which can add -auto-approve to ${args[verbAt]}. Write its name out. ${HOW}`
+      return ['dynamic-env-name', `an environment variable whose name is built at run time can be TF_CLI_ARGS, which can add -auto-approve to ${args[verbAt]}. Write its name out. ${HOW}`]
     }
 
     const rest = args.slice(verbAt + 1)
@@ -486,12 +487,12 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
 
     // Terraform reads =1, =t, =TRUE as true too, so only an explicit false passes.
     if (isInjected || [...args, ...inherited].some(word => isApproval(word, verb))) {
-      return `-auto-approve is not allowed on ${args[verbAt]}. ${HOW}`
+      return ['auto-approve', `-auto-approve is not allowed on ${args[verbAt]}. ${HOW}`]
     }
 
     // Written anywhere else in the command, it can reach the destroy (terragrunt.hcl's extra_arguments, an envdir file).
     if (verb === 'destroy' && approvesAnywhere) {
-      return `-auto-approve, or a config or env file that can add it, is written in the same command as ${args[verbAt]}. Run them apart, or: ${HOW}`
+      return ['auto-approve-elsewhere', `-auto-approve, or a config or env file that can add it, is written in the same command as ${args[verbAt]}. Run them apart, or: ${HOW}`]
     }
 
     // Any word, as a flag before run-all can be a bare one terragrunt has that is not in BARE_FLAG (--log-disable run-all destroy). Only
@@ -503,15 +504,15 @@ const refusal = (command: string, env: Inherited = {}): string | undefined => {
       args.find(word => !word.startsWith('-')) === 'stack'
 
     if (verb === 'destroy' && isAll && !args.some(word => /^--(terragrunt-)?no-auto-approve$/.test(word))) {
-      return `terragrunt adds -auto-approve to a destroy of every unit. Pass --no-auto-approve, or: ${HOW}`
+      return ['terragrunt-every-unit', `terragrunt adds -auto-approve to a destroy of every unit. Pass --no-auto-approve, or: ${HOW}`]
     }
 
     if (verb === 'destroy' && isFed(command)) {
-      return `destroy takes its approval from the user, not from a pipe or a file. Run it on its own, or: ${HOW}`
+      return ['destroy-fed-input', `destroy takes its approval from the user, not from a pipe or a file. Run it on its own, or: ${HOW}`]
     }
 
     if (verb === 'apply' && positional(rest).length === 0) {
-      return `apply needs a saved plan file. ${HOW}`
+      return ['apply-without-plan', `apply needs a saved plan file. ${HOW}`]
     }
   }
 
@@ -527,16 +528,24 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    const why = refusal(command, {
+    const [rule, why] = refusal(command, {
       all: await $.env.get('TF_CLI_ARGS'),
       apply: await $.env.get('TF_CLI_ARGS_apply'),
       destroy: await $.env.get('TF_CLI_ARGS_destroy'),
       tgAll: await $.env.get('TG_ALL'),
       tgGraph: await $.env.get('TG_GRAPH'),
-    })
+    }) ?? ['allow', '']
+
+    await logDecision($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why, input: command })
 
     return why ? { deny: `${$.plugin.name}: ${why}` } : next(e)
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 }

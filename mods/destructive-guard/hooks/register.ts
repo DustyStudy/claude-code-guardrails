@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -501,12 +502,12 @@ const claudeRefusal = (args: Args) =>
     ? `Claude Code with its permission checks off runs every later command unchecked. Run it with its normal permission mode, ${USER}`
     : undefined
 
-/** Why the command does not run, if it does not. */
-const refusal = (command: string): string | undefined => {
+/** The rule and why the command does not run, if it does not. */
+const refusal = (command: string): [rule: string, why: string] | undefined => {
   const unread = unreadable(command)
 
   if (unread !== undefined) {
-    return `${unread}, so it does not run. Split it up, ${USER}`
+    return ['unreadable', `${unread}, so it does not run. Split it up, ${USER}`]
   }
 
   // Each call read twice: with a substitution's word at the end, and where it stood.
@@ -520,12 +521,12 @@ const refusal = (command: string): string | undefined => {
     const why = gitRefusal(args, command)
 
     if (why !== undefined) {
-      return why
+      return ['git', why]
     }
   }
 
   if (calls(FILTER_REPO).length > 0) {
-    return `\`git filter-repo\` rewrites every commit in the repository. ${ASK}`
+    return ['git-filter-repo', `\`git filter-repo\` rewrites every commit in the repository. ${ASK}`]
   }
 
   const cwd = cwdOf(command)
@@ -535,7 +536,7 @@ const refusal = (command: string): string | undefined => {
     const why = deleteRefusal(args, false, command, cwd)
 
     if (why !== undefined) {
-      return why
+      return ['recursive-delete', why]
     }
   }
 
@@ -549,7 +550,7 @@ const refusal = (command: string): string | undefined => {
       const why = placeRefusal(path, false) ?? folderRefusal(path, cwd)
 
       if (why !== undefined) {
-        return why.includes('cannot be undone') ? why : `${why}: deleting what a listing of it finds cannot be undone. Name the folder outright, ${USER}`
+        return ['listing-delete', why.includes('cannot be undone') ? why : `${why}: deleting what a listing of it finds cannot be undone. Name the folder outright, ${USER}`]
       }
     }
   }
@@ -558,12 +559,12 @@ const refusal = (command: string): string | undefined => {
     const why = deleteRefusal(args, true, command, cwd)
 
     if (why !== undefined) {
-      return why
+      return ['cmd-delete', why]
     }
   }
 
   if (calls(CHMOD).some(args => args.some(word => /^-[a-zA-Z]*R|^--rec/.test(word)) && args.some(isWorldWritable))) {
-    return `\`chmod -R 777\` (or any mode that lets everyone write) opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`
+    return ['chmod-777', `\`chmod -R 777\` (or any mode that lets everyone write) opens every file below to everyone and loses the old modes. Grant the access you need on the files that need it, ${USER}`]
   }
 
   if (
@@ -573,11 +574,11 @@ const refusal = (command: string): string | undefined => {
     calls(DISKUTIL).some(args => /^(erase|zero|random|secureErase|partition|reformat)/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word)))
   ) {
-    return `formatting or partitioning a disk erases it. ${ASK}`
+    return ['disk-format', `formatting or partitioning a disk erases it. ${ASK}`]
   }
 
   if (calls(DD).some(args => args.some(word => /^of=(\/dev\/(?!(null|zero|stdout|stderr|tty|fd\/\d+)$)|.*PhysicalDrive)/i.test(word)))) {
-    return `\`dd of=/dev/...\` writes straight onto a device and erases what is on it. ${ASK}`
+    return ['dd-device', `\`dd of=/dev/...\` writes straight onto a device and erases what is on it. ${ASK}`]
   }
 
   const sqlCalls = [
@@ -590,7 +591,7 @@ const refusal = (command: string): string | undefined => {
   ]
 
   if (calls(DROPDB).length > 0 || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
-    return `dropping a database destroys it for good. ${ASK}`
+    return ['drop-database', `dropping a database destroys it for good. ${ASK}`]
   }
 
   if (sqlCalls.length > 0) {
@@ -603,7 +604,7 @@ const refusal = (command: string): string | undefined => {
       .find(why => why !== undefined)
 
     if (what !== undefined) {
-      return `${what} sent to a database client destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`
+      return ['sql-destructive', `${what} sent to a database client destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`]
     }
   }
 
@@ -615,7 +616,7 @@ const refusal = (command: string): string | undefined => {
     const why = claudeRefusal(args)
 
     if (why !== undefined) {
-      return why
+      return ['claude-bypass', why]
     }
   }
 
@@ -628,12 +629,21 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
-  on('tool.call', { tool: SHELL_TOOLS }, ($, e, next) => {
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const reason = refusal(String((e as { command?: unknown }).command ?? ''))
+    const command = String((e as { command?: unknown }).command ?? '')
+    const [rule, why] = refusal(command) ?? ['allow', '']
 
-    return reason === undefined ? next(e) : { deny: `${$.plugin.name}: ${reason}` }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` },
-  )
+    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
+
+    return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 }

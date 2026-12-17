@@ -1,5 +1,6 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { secretsIn } from './secrets'
 import { DYNAMIC, invocations, namedByShell } from './shell'
 
@@ -367,22 +368,35 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    const why = await check($, command).catch(error => {
-      if (error instanceof Refusal) {
-        return `could not check the commit for secrets: ${error.message}.`
-      }
+    const [rule, why] =
+      (await check($, command).catch((error): Denial => {
+        if (error instanceof Refusal) {
+          return ['check-failed', `could not check the commit for secrets: ${error.message}.`]
+        }
 
-      throw error
-    })
+        throw error
+      })) ?? ['allow', '']
 
-    return why === undefined ? next(e) : { deny: `${$.plugin.name}: ${why}` }
-  }).catch(($, e, next) =>
-    next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed, so the commit was not checked for secrets.` },
-  )
+    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
+
+    return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    const why = 'its guard failed, so the commit was not checked for secrets.'
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: why, input: String((e as { command?: unknown }).command ?? '') })
+
+    return { deny: `${$.plugin.name}: ${why}` }
+  })
 }
 
+// The rule a deny is logged under, and the text the model is shown.
+type Denial = [rule: string, why: string]
+
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
-async function check($: Engine, command: string): Promise<string | undefined> {
+async function check($: Engine, command: string): Promise<Denial | undefined> {
   const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
   const tilde = (dir: string) => dir.replace(/^~(?=$|[\\/])/, home)
   // The folders the commit may run in: the session's, each cd on its own and each after the ones before it (a cd that fails
@@ -413,19 +427,19 @@ async function check($: Engine, command: string): Promise<string | undefined> {
   }
 
   if (isTooMany) {
-    return `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`
+    return ['too-many-folders', `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`]
   }
 
   if (MOVES_GIT.test(command)) {
-    return 'this command commits with a GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or like variable set, so the repo and index it commits from cannot be checked for secrets. Run the commit without them, or with git -C <folder>.'
+    return ['git-moved', 'this command commits with a GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or like variable set, so the repo and index it commits from cannot be checked for secrets. Run the commit without them, or with git -C <folder>.']
   }
 
   if (planned.isDirUnread) {
-    return 'this command commits in a folder the shell fills in (git -C with a variable, substitution or glob), so the repo cannot be checked for secrets. Write the folder out.'
+    return ['dir-unread', 'this command commits in a folder the shell fills in (git -C with a variable, substitution or glob), so the repo cannot be checked for secrets. Write the folder out.']
   }
 
   if (isCdUnread) {
-    return 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.'
+    return ['cd-unread', 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.']
   }
 
   // A git add's paths are the folder's it ran in, which a cd may have changed: past one, they stand for every file.
@@ -441,7 +455,7 @@ async function check($: Engine, command: string): Promise<string | undefined> {
   }
 
   if (targets.size > MOST_REPOS) {
-    return `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`
+    return ['too-many-folders', `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`]
   }
 
   const seen = new Set<string>()
@@ -459,6 +473,6 @@ async function check($: Engine, command: string): Promise<string | undefined> {
   const named = (file: string) => (secretsIn(file).length > 0 ? 'a file whose name looks like a secret' : file)
   const where = [...new Set(found.map(one => `${named(one.file)}: ${one.names.join(', ')}`))].slice(0, 10).join('; ')
 
-  return `this commit would add a secret (${where}). Remove it from the file and read it from a secret store or the environment instead, unstage the file (git restore --staged <file>), add a file that only holds secrets to .gitignore, then commit again. If the value was ever pushed, rotate it.`
+  return ['secret-in-commit', `this commit would add a secret (${where}). Remove it from the file and read it from a secret store or the environment instead, unstage the file (git restore --staged <file>), add a file that only holds secrets to .gitignore, then commit again. If the value was ever pushed, rotate it.`]
 }
 

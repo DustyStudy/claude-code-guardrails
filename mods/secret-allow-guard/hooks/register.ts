@@ -1,5 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
+
 // Key formats, specific enough to be read anywhere in a file's text as well as in the fields listed below.
 const FORMAT = [
   /\b(?:[sr]k_live_[A-Za-z0-9]{20,}|AIza[\w-]{35}|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,}\.)/,
@@ -238,8 +240,11 @@ const WATCHED = /(?:^|[\\/])(?:settings(?:\.local)?\.json|\.claude\.json|\.mcp\.
 
 // `seen` holds, per file, fingerprints of the entries last warned of: a file is reported when any entry is new,
 // so a secret is told once and a replaced one (same count) is told too.
-async function scan($: Engine, files: readonly string[], seen: Map<string, Set<string>>): Promise<string[]> {
-  const warnings: string[] = []
+// Each warning is [rule id, text]: the rule id names it in the decision log.
+type Warning = [rule: string, text: string]
+
+async function scan($: Engine, files: readonly string[], seen: Map<string, Set<string>>): Promise<Warning[]> {
+  const warnings: Warning[] = []
 
   for (const file of new Set(files)) {
     const text = await $.fs.read(file).then(String, () => undefined)
@@ -250,9 +255,10 @@ async function scan($: Engine, files: readonly string[], seen: Map<string, Set<s
 
     // Count and path only: the warning itself must not carry the secret.
     if ([...found].some(one => !before.has(one))) {
-      warnings.push(
+      warnings.push([
+        'literal-secret',
         `${file}: ${count} ${count === 1 ? 'entry looks' : 'entries look'} like a literal secret (permission rules, env, hooks, the status line or helper commands, or an MCP server's env, headers, args, url or command): delete them and rotate the secrets`,
-      )
+      ])
     }
 
     seen.set(file, found)
@@ -261,16 +267,21 @@ async function scan($: Engine, files: readonly string[], seen: Map<string, Set<s
   return warnings
 }
 
-async function warn($: Engine, warnings: readonly string[]): Promise<void> {
+// tool is the call or event the scan followed, for the decision log.
+async function warn($: Engine, warnings: readonly Warning[], tool: string): Promise<void> {
   if (warnings.length > 0) {
-    await $.ui.toast(`${$.plugin.name}: ${warnings.join('; ')}.`, { timeoutMs: 30_000 })
+    await $.ui.toast(`${$.plugin.name}: ${warnings.map(([, text]) => text).join('; ')}.`, { timeoutMs: 30_000 })
+  }
+
+  for (const [rule, reason] of warnings) {
+    await logDecision($, { tool, rule, decision: 'warn', reason })
   }
 }
 
 // Mid-session: a warning never blocks, so a failed rescan is dropped.
-async function rescan($: Engine, files: readonly string[], seen: Map<string, Set<string>>): Promise<void> {
+async function rescan($: Engine, files: readonly string[], seen: Map<string, Set<string>>, tool: string): Promise<void> {
   try {
-    await warn($, await scan($, files, seen))
+    await warn($, await scan($, files, seen), tool)
   } catch {
     // dropped
   }
@@ -307,13 +318,13 @@ export const register: Register = on => {
       const tracked = await git('ls-files', '--error-unmatch', '.claude/settings.local.json')
 
       if (tracked.exitCode === 0) {
-        warnings.push('.claude/settings.local.json is tracked by git: run git rm --cached on it and rotate what it held')
+        warnings.push(['local-settings-tracked', '.claude/settings.local.json is tracked by git: run git rm --cached on it and rotate what it held'])
       } else if ((await git('check-ignore', '-q', '.claude/settings.local.json')).exitCode === 1) {
-        warnings.push('.claude/settings.local.json is not git-ignored: add it to .gitignore')
+        warnings.push(['local-settings-unignored', '.claude/settings.local.json is not git-ignored: add it to .gitignore'])
       }
     }
 
-    await warn($, warnings)
+    await warn($, warnings, 'session.start')
 
     return result
   })
@@ -336,7 +347,7 @@ export const register: Register = on => {
     const wasAsked = e.tool_use_id !== undefined && asked.delete(e.tool_use_id)
 
     if (wasAsked || (['Edit', 'Write', 'MultiEdit'].includes(e.tool) && typeof path === 'string' && WATCHED.test(path))) {
-      await rescan($, files, seen)
+      await rescan($, files, seen, e.tool)
     }
 
     return result
@@ -345,7 +356,7 @@ export const register: Register = on => {
   // A settings file changed outside a tool call, by hand or by another session.
   on('classic.ConfigChange', async ($, e, next) => {
     const result = await next(e)
-    await rescan($, files, seen)
+    await rescan($, files, seen, 'ConfigChange')
 
     return result
   })

@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { secretsAt } from './secrets'
 
 // The most findings named in one message; the rest are counted.
@@ -47,17 +48,22 @@ const place = (text: string, index: number) => {
 export const register: Register = on => {
   // Every prompt is read, whoever sent it: a peer's message or a plugin's prompt reaches the model and the transcript too.
   // shortcut: text only, not e.attachments (a screenshot of a key) or e.context; read them if pasted images of keys turn up.
-  on('prompt.submit', ($, e, next) => {
+  on('prompt.submit', async ($, e, next) => {
     // A key id alone is an identifier, not a credential (CloudTrail and IAM output are full of them), so it passes; its
     // secret key beside it does not.
     const found = findSecrets(e.text).filter(one => one.name !== KEY_ID)
 
     if (found.length === 0) {
+      await logDecision($, { tool: 'prompt.submit', rule: 'allow', decision: 'allow', reason: '' })
+
       return next(e)
     }
 
     const named = found.slice(0, MOST).map(one => `${one.name} at ${place(e.text, one.index)}`)
     const more = found.length > MOST ? `, and ${found.length - MOST} more` : ''
+
+    // The log gets the kinds and places, never the prompt: it has no input.
+    await logDecision($, { tool: 'prompt.submit', rule: 'secret-in-prompt', decision: 'deny', reason: `It holds ${named.join('; ')}${more}.` })
 
     return {
       drop:
@@ -66,5 +72,13 @@ export const register: Register = on => {
         'Then resend the prompt with the secret removed, or name the environment variable or secret store entry that holds it ' +
         '(for example $GITHUB_TOKEN) instead of its value.',
     }
-  }).catch(($, e, next) => (next.called ? next(e) : { drop: `${$.plugin.name}: its guard failed, so the prompt was not sent.` }))
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: 'prompt.submit', rule: 'guard-failed', decision: 'deny', reason: 'its guard failed, so the prompt was not sent.' })
+
+    return { drop: `${$.plugin.name}: its guard failed, so the prompt was not sent.` }
+  })
 }

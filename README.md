@@ -301,9 +301,72 @@ Some mods read a setting from the same `env` block. Each is optional.
 | Variable | Mod | Value |
 |---|---|---|
 | `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
+| `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or a folder under `~/.claude/`. |
+| `GUARDRAILS_LOG_VERBOSE` | all | `1` also logs every call a guard let through. |
 | `EGRESS_GUARD_ALLOW` | egress-guard | Comma-separated destinations a session may still send to after it took in untrusted content, beside its own git remotes: a host (`hooks.example.com`), a host/path prefix (`github.com/acme`), a URL, or an MCP tool name or prefix (`mcp__claude-in-chrome__`). A bare `github.com`, `gitlab.com` or `bitbucket.org` is ignored. Set it in user or managed settings, not a repo's. |
 | `DONE_CHECK_COMMANDS` | done-check | A regular expression (case-insensitive) for more commands that count as a check, matched against the whole command line, such as `scripts/smoke\.sh\|bin/verify`. An invalid one is ignored. |
 | `DONE_CHECK_WARN` | done-check | `1` logs a line for the person instead of sending the turn back. |
+
+### Decision log
+
+Off by default. With `GUARDRAILS_LOG` set, every deny and every warning
+(tf-lint's findings, secret-allow-guard's toasts, prompt-secret-guard's
+dropped prompts, logged by kind and place with no `input`) appends one JSON line, so a
+false deny can be read back instead of reproduced:
+
+```json
+{"ts":"2026-12-16T18:04:11.512Z","session_id":"5f0c...","mod":"terraform-guard","version":"0.9.0","rule":"auto-approve","tool":"Bash","decision":"deny","reason":"-auto-approve is not allowed on destroy. Run `terraform plan -out=tfplan`, review it, then `terraform apply tfplan`.","input":"terraform -chdir=* destroy -auto-approve"}
+```
+
+- **Where:** `GUARDRAILS_LOG=1` writes under `~/.claude/guardrails-log/`.
+  A folder under `~/.claude/` (`~/.claude/audit`, or its absolute path)
+  writes there; any other value writes nothing. A repo's own
+  `.claude/settings.json` can set the variable, so the log never lands in a
+  work tree. `0`, `false` or `off` turn it off.
+- **Files:** one per session and mod, `<session_id>.<mod>.jsonl`. At 256 KB
+  a file moves to `.1.jsonl` (replacing the last one); each mod keeps its
+  200 newest files and never removes another file in the folder. A line holds about 2 KB at most.
+- **Fields:** `rule` is a stable id for the deny path, unique within the mod
+  (`guard-failed` when a guard threw); `decision` is `deny`, `warn` or
+  `allow` (allows only with `GUARDRAILS_LOG_VERBOSE=1`); `reason` is the text
+  the model or the toast was shown; `input` is the command or file path
+  judged. File content, prompts and the arguments of a tool that would send a
+  secret are never logged.
+- **Redaction:** `input` keeps only a command's shape: program and
+  subcommand words, flag names, operators and plain paths. Every quoted
+  string, every value after a flag, `=`, assignment or Windows switch
+  (`/pass:*`), a glued `-p`/`-P`/`-u`/`-k`/`-K`/`-a`/`-w` value, a private key block, a heredoc's or here-string's body, and any word
+  that is not plainly a word or path (digits outside a path or version, an
+  escape such as `\x41` or `%41`, a long upper-case or key-like run, a known
+  token shape) becomes `*`. So `docker login -u bob -p hunter2 reg.io` logs
+  as `docker login -u * -p * reg.io`. `reason` is the guard's own text; known
+  token shapes and long random runs in it are masked. Only the first 4096
+  characters are read, then `input` is cut to 300 and `reason` to 500.
+- **Never changes a decision:** a failed write, read or missing session id is
+  swallowed and the call is judged the same as with the log off; a log call
+  that has not finished in 2 s is dropped, and the next one does not wait on
+  it. The tests check each.
+- **Reading it:**
+
+  ```sh
+  cat ~/.claude/guardrails-log/*.jsonl | jq -c 'select(.decision=="deny") | {ts, mod, rule, input}'
+  ```
+
+  ```powershell
+  Get-Content ~\.claude\guardrails-log\*.jsonl | ConvertFrom-Json | Where-Object decision -eq deny | Format-Table ts, mod, rule, input
+  ```
+
+Limits: a secret written as a bare positional word of letters only, with no
+flag before it and no quotes (`tool login hunterxyz`), looks like a word and
+is kept; the log is local and plain text, so treat the folder as sensitive.
+Values are masked even where they are harmless (`git -C * show *`), so the
+log shows which rule fired on what kind of command, not the whole command.
+Two Claude processes that resume the same session id share a file and can
+drop each other's line. A write that has not finished in 2 s is left to
+finish alone, so the decision does not wait on a stuck disk. Lines are
+written by the mods through Claude Code's file API, not by a tool, so a guard
+that protects the folder from the agent does not stop them. Pruning removes
+only the mod's own files (`<id>.<mod>.jsonl`).
 
 ## Development
 
@@ -322,7 +385,10 @@ terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-g
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
 fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
-mod scans a text for, is shared the same way.
+mod scans a text for, is shared the same way. Every mod also carries the same
+`hooks/decisionlog.ts` (the [decision log](#decision-log)), checked the same
+way: call `logDecision($, { tool, rule, decision, reason, input })` at each
+deny or warning with a new rule id.
 
 ### Latest test results (v0.12.0)
 

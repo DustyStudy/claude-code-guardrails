@@ -1,4 +1,4 @@
-// Runs every mod's tests, checks that the copies of the shared shell parser and secret formats are identical,
+// Runs every mod's tests, checks that the copies of the shared shell parser, secret formats and decision log are identical,
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawnSync } from 'node:child_process'
@@ -9,8 +9,8 @@ const mods = readdirSync('mods', { withFileTypes: true })
   .filter(entry => entry.isDirectory())
   .map(entry => join('mods', entry.name))
 
-// Each mod keeps its own copy of a shared file (the shell parser, the secret formats), since mods load folder by folder.
-for (const shared of ['shell.ts', 'secrets.ts']) {
+// Each mod keeps its own copy of a shared file (the shell parser, the secret formats, the decision log), since mods load folder by folder.
+for (const shared of ['shell.ts', 'secrets.ts', 'decisionlog.ts']) {
   const copies = mods.map(mod => join(mod, 'hooks', shared)).filter(file => existsSync(file))
 
   if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
@@ -105,5 +105,5 @@ if (failed.length > 0) {
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; the shell.ts and secrets.ts copies match.`)
+  console.log(`All ${mods.length} mods passed; the shell.ts, secrets.ts and decisionlog.ts copies match.`)
 }

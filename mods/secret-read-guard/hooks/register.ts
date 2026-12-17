@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { logDecision } from './decisionlog'
 import { DYNAMIC, invocations as callsIn, namedByShell, unreadable } from './shell'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
@@ -2176,11 +2177,11 @@ const worldsOf = (command: string, world: World): World[] => {
 }
 
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
-const denial = (tool: string, written: string, world: World): string | undefined => {
+const denial = (tool: string, written: string, world: World): [rule: string, why: string] | undefined => {
   const why = unreadable(written)
 
   if (why !== undefined) {
-    return `${why}, so it cannot be checked for a credential read. Run it as shorter commands.`
+    return ['unreadable', `${why}, so it cannot be checked for a credential read. Run it as shorter commands.`]
   }
 
   const texts = new Set([tool === TERMINAL ? written : withoutText(written)])
@@ -2210,7 +2211,7 @@ const denial = (tool: string, written: string, world: World): string | undefined
       const found = finding(text, one, tool)
 
       if (found !== undefined) {
-        return found
+        return ['secret-read', found]
       }
     }
   }
@@ -2253,6 +2254,14 @@ const pathsIn = (value: unknown, key = ''): string[] =>
 // Tools that open a file in the user's editor or file manager put nothing of it into the conversation.
 const SHOWS_ONLY = /__(open_in_editor|open_file_in_editor|reveal_path|reveal_in_\w+|show_in_folder)$/
 const PATH_TOOLS = ['SendUserFile', 'ReadMcpResourceTool', 'Artifact', 'Projects']
+// What the decision log records of a call: its command, or the path and glob it reads. Never its content.
+const inputOf = (e: unknown) => {
+  const { command, file_path: file, path, glob } = e as Record<string, unknown>
+
+  return [command, file, path, glob].filter(one => typeof one === 'string').join(' ')
+}
+// The deny for a folder a Grep searches that cannot be listed: its own rule id in the decision log.
+const UNLISTED = 'a folder it searches, which could not be listed to check for a credential file'
 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
@@ -2298,16 +2307,28 @@ export const register: Register = on => {
       const listed = { ...world, files: files as Map<string, string[]>, globs: new Map() }
 
       secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
-        ? 'a folder it searches, which could not be listed to check for a credential file'
+        ? UNLISTED
         : (inPath(listed) ?? held(listed))
     }
 
-    return secret !== undefined
-      ? { deny: `${$.plugin.name}: ${fileDeny(secret)}` }
-      : above !== undefined
-        ? { deny: `${$.plugin.name}: ${searchDeny(above)}` }
-        : next(e)
-  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+    const [rule, reason] =
+      secret !== undefined
+        ? [secret === UNLISTED ? 'folder-unlisted' : 'secret-file', fileDeny(secret)]
+        : above !== undefined
+          ? ['search-above-home', searchDeny(above)]
+          : ['allow', '']
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: inputOf(e) })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: inputOf(e) })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 
   // An MCP tool or SendUserFile handed a path opens or sends the file: mcp__filesystem__read_file, publish_files, SendUserFile,
   // and the built-in Artifact (upload_asset) and Projects (local_path) uploads.
@@ -2320,10 +2341,25 @@ export const register: Register = on => {
     }
 
     const world = worldOf(await $.session.cwd(), (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
-    const secret = secretIn(pathsIn(input), world)
+    const paths = pathsIn(input)
+    const secret = secretIn(paths, world)
 
-    return secret === undefined ? next(e) : { deny: `${$.plugin.name}: ${fileDeny(secret)}` }
-  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+    if (secret === undefined) {
+      return next(e)
+    }
+
+    await logDecision($, { tool, rule: 'path-tool-secret-file', decision: 'deny', reason: fileDeny(secret), input: paths.join(' ') })
+
+    return { deny: `${$.plugin.name}: ${fileDeny(secret)}` }
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: inputOf(e) })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
@@ -2333,7 +2369,7 @@ export const register: Register = on => {
     let found = denial(e.tool, written, world)
 
     if (found === undefined && world.asked.size > MAX_LISTED) {
-      found = 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.'
+      found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
     } else if (found === undefined && world.asked.size > 0) {
       // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
       // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too.
@@ -2359,12 +2395,23 @@ export const register: Register = on => {
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
 
       found = [...files.values()].some(names => names === undefined)
-        ? 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.'
+        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.']
         : [...files.values()].some(names => names!.length > MAX_ENTRIES)
-          ? 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.'
+          ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
           : denial(e.tool, written, { ...world, files: files as Map<string, string[]>, globs: new Map() })
     }
 
-    return found === undefined ? next(e) : { deny: `${$.plugin.name}: ${found}` }
-  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+    const [rule, reason] = found ?? ['allow', '']
+    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: written })
+
+    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: inputOf(e) })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
 }
