@@ -215,6 +215,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws ec2 modify-instance-attribute --instance-id i-1 --instance-type t3.large', true],
   ['New-EC2Instance -ImageId ami-1 -InstanceType t3.micro -UserData IyEvYmluL2Jhc2gK -EncodeUserData', true],
   [`aws scheduler create-schedule --name s --schedule-expression 'rate(1 day)' --flexible-time-window Mode=OFF --target '{"Arn":"arn:aws:lambda:us-east-1:1:function:f","RoleArn":"r"}'`, true],
+  // Codex, pass 4: JSON input, the role after -UserData, a splat, and a template named UserData.
+  ['aws ec2 run-instances --cli-input-json file://instance.json', false],
+  ['New-EC2Instance -ImageId ami-1 -UserData IyEvYmluL2Jhc2gK -IamInstanceProfile_Name admin', false],
+  ["$p = @{ ImageId='ami-1'; IamInstanceProfile_Name='admin'; UserData='IyEvYmluL2Jhc2gK' }; New-EC2Instance @p", false],
+  [`aws ec2 create-launch-template --launch-template-name UserDataTest --launch-template-data '{"ImageId":"ami-1"}'`, true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

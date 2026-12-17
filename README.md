@@ -809,7 +809,10 @@ when it would be worth lifting.
   allows is denied. Any CodeBuild `--buildspec-override` is denied, inline
   too (the guard does not parse its YAML). Code a job fetches itself (a Glue
   script, a Lambda zip, an App Runner image, a Step Functions definition from
-  a file) is not read. On a server
+  a file) is not read. User-data given base64 (launch templates, the
+  cmdlets) is not decoded: it is denied when stored or when the instance gets
+  a role. A commit message that quotes these calls can be denied; pass it
+  with `-F` from a file. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
   asks); `pulumi up --yes` and other IaC tools are not read. `terraform

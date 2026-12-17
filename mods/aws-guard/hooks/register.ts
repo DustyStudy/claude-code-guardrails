@@ -258,12 +258,14 @@ const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
 // an option's value denies when the shell fills that value in; a substitution elsewhere (--bucket $(terraform output ...)) runs.
 // An instance (or launch configuration) given a role, by a profile or a launch template, runs its user-data with that role: user-data
 // from a file or the shell, or one cloud-init fetches (#include, a URL), is not read.
+// JSON input can carry both, and is not read.
 const bootScript = (args: readonly string[], valued: ReadonlySet<string>) =>
-  has(new RegExp(`${prefixOf('--iam-instance-profile').source}|${prefixOf('--launch-template').source}`))(args) &&
-  (has(/^--cli-input/)(args) || unreadValue(USER_DATA)(args, valued) || valueOf(USER_DATA, /#include|:\/\//)(args))
+  has(/^--cli-input/)(args) ||
+  (has(new RegExp(`${prefixOf('--iam-instance-profile').source}|${prefixOf('--launch-template').source}`))(args) &&
+    (unreadValue(USER_DATA)(args, valued) || valueOf(USER_DATA, /#include|:\/\//)(args)))
 // User-data stored in a template or an attribute is base64, which the guard does not decode.
 const storedBoot = (option: RegExp) => (args: readonly string[], valued: ReadonlySet<string>) =>
-  has(/UserData|^--cli-input/i)(args) || unreadValue(option)(args, valued)
+  has(/UserData["']?\s*[:=]|^--cli-input/i)(args) || unreadValue(option)(args, valued)
 const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>) => boolean>([
   // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
   // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
@@ -1226,13 +1228,14 @@ const cliInCode = (command: string): string | undefined => {
   // A remote shell runs AWS Tools cmdlets too (AWS-RunPowerShellScript), as a scheduled task or a carried command line can: each
   // quoted command is read as a command line.
   if (RUN_COMMAND.test(command) || carries(command)) {
-    // The cmdlets take user-data as base64 (or a value computed in the shell), which is not read: denied with a role, or when stored.
+    // The cmdlets take user-data as base64 (or a value computed in the shell), which is not read: denied with a role, or when stored;
+    // a splat (@p) hides both, so it is denied too.
     const cmdletBoot = command.match(
-      /\b(New-EC2Instance|New-ASLaunchConfiguration)\b(?=[^;|&\n]{0,2000}?-(IamInstanceProfile|LaunchTemplate))[^;|&\n]{0,2000}?-UserData\b|\b(New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance)\b[^;|&\n]{0,2000}?UserData/i,
+      /\b(New-EC2Instance|New-ASLaunchConfiguration)\b(?:(?=[^;|&\n]{0,2000}?\s@\w)|(?=[^;|&\n]{0,2000}?-(IamInstanceProfile|LaunchTemplate))(?=[^;|&\n]{0,2000}?-UserData\b))|\b(New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance)\b[^;|&\n]{0,2000}?UserData/i,
     )
 
     if (cmdletBoot) {
-      return `${cmdletBoot[1] ?? cmdletBoot[3]} with user-data the guard does not read`
+      return `${cmdletBoot[1] ?? cmdletBoot[3]} with user-data (or splatted parameters) the guard does not read`
     }
 
     // A Step Functions SDK task names its call: a Task's Resource aws-sdk:iam:deleteRole is iam delete-role. JSON's \u escapes are
