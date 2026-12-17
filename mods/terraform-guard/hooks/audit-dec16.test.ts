@@ -64,6 +64,20 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['terragrunt plan-all -out=p && terragrunt apply p', false],
   ['make plan && terraform apply tfplan', false],
   ['terraform apply reviewed.tfplan && terraform plan -detailed-exitcode', true],
+  // Pass 3: plan-and-apply spellings that held (a function, an alias, -out apart, a subshell, tofu, -chdir, task).
+  ['p() { terraform plan -out=x; }; p && terraform apply x', false],
+  ["alias tp='terraform plan -out=x'; tp && terraform apply x", false],
+  ['terraform plan -out=x && TF_IN_AUTOMATION=1 terraform apply x', false],
+  ['terraform plan -out x && terraform apply x', false],
+  ['terraform plan "-out=x" && terraform apply x', false],
+  ['(terraform plan -out=x) && terraform apply x', false],
+  ['terraform plan -out=x | tee log && terraform apply x', false],
+  ['tofu plan -out=x && tofu apply x', false],
+  ['terraform -chdir=a plan -out=x && terraform -chdir=a apply x', false],
+  ['task plan && terraform apply x', false],
+  ['terraform show -json x | jq . && terraform apply x', true],
+  ['git commit -m "plan for the db" && terraform apply x', true],
+  ['terraform apply x', true],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

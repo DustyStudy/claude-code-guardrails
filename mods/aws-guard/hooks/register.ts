@@ -240,6 +240,9 @@ const prefixOf = (name: string) =>
   new RegExp(`^${name.slice(0, 3)}${[...name.slice(3)].reduceRight((rest, one) => `(?:${one === '-' ? '\\-' : one}${rest})?`, '')}(?==|$)`)
 const BACKUP_DAYS = prefixOf('--backup-retention-period')
 const DOCUMENT = prefixOf('--document-name')
+const BUILDSPEC = prefixOf('--buildspec-override')
+const CONTAINER_OVERRIDES = prefixOf('--container-overrides')
+const STEPS = prefixOf('--steps')
 // An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
 const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
 // An option's value, written after it or joined with =.
@@ -253,6 +256,13 @@ const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
 // a private upload still run. The CLI takes an option by any unambiguous prefix, so the shortest one is matched. A row that reads
 // an option's value denies when the shell fills that value in; a substitution elsewhere (--bucket $(terraform output ...)) runs.
 const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>) => boolean>([
+  // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
+  // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
+  // YAML if a plain override is often needed.
+  ...['codebuild start-build', 'codebuild start-build-batch'].map(call => [call, orDynamic(has(new RegExp(`${BUILDSPEC.source}|^--cli-input`)))] as const),
+  // A job's overrides or steps from a file or the shell are not read.
+  ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(CONTAINER_OVERRIDES)(args, valued)],
+  ['emr add-steps', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(STEPS)(args, valued)],
   ['s3 rm', orDynamic(has(/^--rec/))],
   // Its JSON input can carry ForceDeleteWithoutRecovery, and is not read.
   ['secretsmanager delete-secret', orDynamic(has(/^--(f|cli-input)/))],
@@ -934,10 +944,12 @@ const isDotnet = (command: string) =>
   /\[\s*amazon\.\w|New-Object\s+(-TypeName\s+)?["']?amazon\.\w|using\s+namespace\s+amazon\.\w|Diagnostics\.Process|ProcessStartInfo/i.test(command)
 // Commands an instance's or a container's shell is handed are read like inline code: SSM Run Command, State Manager associations
 // and maintenance-window tasks, Session Manager's interactive command, ECS Exec and an ECS task's command override, and an SSM
-// document's content or an Automation's parameters.
+// document's content or an Automation's parameters. Also the jobs that run a command line with their service's role: CodeBuild's
+// buildspec, a Batch job's command, an EMR step's arguments, a SageMaker job's entrypoint, an ECS task definition's command, and a
+// Step Functions state machine's SDK calls (arn:aws:states:::aws-sdk:iam:deleteRole) (Dec 16 pass 3).
 // shortcut: --parameters file://x is not read.
 const RUN_COMMAND =
-  /\b(send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
+  /\b(codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
 // Programs that run code: the code they are handed (an inline-code flag's value, a script's arguments, and the stdin the shell
 // parser hands over as their last words) is read for aws calls. Also the Tcl and AppleScript runners, make and just (a recipe from
 // --eval or stdin), vim's -c and + commands (!cmd), and npm/pnpm/yarn (exec -c).
@@ -1194,15 +1206,34 @@ const cliInCode = (command: string): string | undefined => {
   // A remote shell runs AWS Tools cmdlets too (AWS-RunPowerShellScript), as a scheduled task or a carried command line can: each
   // quoted command is read as a command line.
   if (RUN_COMMAND.test(command) || carries(command)) {
+    // A Step Functions SDK task names its call: aws-sdk:iam:deleteRole is iam delete-role.
+    const sdkTask = [...command.matchAll(/aws-sdk:([\w-]+):(\w+)/g)]
+      .map(([, service = '', operation = '']) => mutation([service, operation.replace(/[A-Z]/g, one => `-${one.toLowerCase()}`)], new Set(), 'code'))
+      .find(Boolean)
+
+    if (sdkTask !== undefined) {
+      return `aws ${sdkTask}`
+    }
+
     // Each kind of quote on its own, so a list inside the other kind is read: 'commands=["a","b"]'.
-    const quoted = [
+    const strings = [
       ...[...command.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(([, text = '']) => text.replace(/\\(.)/g, '$1')),
       ...[...command.matchAll(/'([^']*)'/g)].map(([, text = '']) => text),
-    ].flatMap(jsonStrings)
+    ]
+    // A comma list (command=aws,iam,delete-role, Args=[bash,-c,a""ws iam ...]), whole: what follows its last [ or first = as one
+    // command line, its quotes kept for the shell to read. A buildspec's YAML list item (- aws iam ...) is one line too.
+    const lists = [...strings, ...command.split(/\s+/)]
+      .filter(text => text.includes(','))
+      .map(text => text.slice(text.includes('[') ? text.lastIndexOf('[') + 1 : text.indexOf('=') + 1).replace(/[\]}]/g, '').replace(/,/g, ' '))
+    const items = strings.flatMap(text => text.split(/\r?\n/)).flatMap(line => (/^\s*-\s+/.test(line) ? [line.replace(/^\s*-\s+/, '')] : []))
+    const lines = [...strings, ...lists, ...items].flatMap(jsonStrings)
 
-    if (quoted.length > MOST) {
+    if (lines.length > MOST) {
       return `a remote command ${TOO_LONG}`
     }
+
+    // An image whose entrypoint is the CLI (amazon/aws-cli) takes the list without the word aws.
+    const quoted = lines.flatMap(text => (/^\s*[a-z][a-z0-9-]*\s+[a-z]+-[a-z0-9-]+(\s|$)/.test(text.replace(/["']/g, '')) ? [text, `aws ${text}`] : [text]))
 
     return command.match(CMDLET_IN_TEXT)?.[0] ?? quoted.map(text => denied(text)).find(Boolean)
   }

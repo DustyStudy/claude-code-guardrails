@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- aws-guard 0.14.0: reads the command line a job runs with its service's role
+  (a Batch job's command, an EMR step's arguments, a SageMaker entrypoint, an
+  ECS task definition's or override's command, a CodeBuild project's
+  buildspec), including comma lists (`command=aws,iam,delete-role`), `sh -c`
+  inside one and a list run by an image whose entrypoint is `aws`, and their
+  AWS Tools cmdlets; reads a Step Functions state machine's SDK tasks
+  (`aws-sdk:iam:deleteRole`); and denies any CodeBuild `--buildspec-override`
+  and a job's overrides or steps read from a file.
+- tf-lint 0.16.0: finds the 14 token formats commit-secret-guard added
+  (Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
+  Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear,
+  Groq).
 - aws-guard 0.13.0: denies a request signed by hand (`curl --aws-sigv4`,
   `awscurl`) unless it is plainly a read; reads the call after
   `aws-sso-util run-as` and `aws-sso exec`, and a `cli_pager` command line
