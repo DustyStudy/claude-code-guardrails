@@ -75,7 +75,7 @@ const lines = (disk: Disk) =>
     .filter(([path]) => path.endsWith('.jsonl') && !path.endsWith('.1.jsonl'))
     .flatMap(([, text]) => text.split('\n').filter(Boolean))
     .map(line => JSON.parse(line) as Record<string, string>)
-const LOG_FILE = /^C:\/Users\/me\/\.claude\/guardrails-log\/test-session-\d+\.[\w-]+\.jsonl$/
+const LOG_FILE = /(?:^|\/)C:\/Users\/me\/\.claude\/guardrails-log\/test-session-\d+\.[\w-]+\.jsonl$/m
 
 test('with GUARDRAILS_LOG unset nothing is written, and the deny is the same as with it on', async ($, on) => {
   const use = setup(on)
@@ -96,7 +96,7 @@ test('a deny writes one line with the session, mod, version, rule, tool, decisio
   const [line, ...more] = lines(disk)
 
   expect(more).toEqual([])
-  expect([...disk.files.keys()].some(path => LOG_FILE.test(path))).toBe(true)
+  expect([...disk.files.keys()].join("\n")).toMatch(LOG_FILE)
   expect(line).toMatchObject({ mod: MOD, version: '1.2.3', rule: RULE, tool: CALL.tool, decision: 'deny' })
   expect(line?.session_id).toMatch(/^test-session-\d+$/)
   expect(Number.isNaN(Date.parse(line?.ts ?? ''))).toBe(false)
@@ -132,11 +132,11 @@ test('only a folder under ~/.claude is taken: a repo setting cannot move the log
 
   const home = use({ GUARDRAILS_LOG: '~/.claude/audit', HOME: '/home/me' })
   await $.tool.call(CALL as never)
-  expect([...home.files.keys()].some(path => path.includes('/home/me/.claude/audit/'))).toBe(true)
+  expect([...home.files.keys()].join("\n")).toContain("/home/me/.claude/audit/")
 
   const windows = use({ GUARDRAILS_LOG: 'c:\\users\\me\\.Claude\\audit\\', USERPROFILE: 'C:\\Users\\me' })
   await $.tool.call(CALL as never)
-  expect([...windows.files.keys()].some(path => path.startsWith('c:/users/me/.Claude/audit/'))).toBe(true)
+  expect([...windows.files.keys()].join("\n")).toContain("c:/users/me/.Claude/audit/")
 })
 
 test('a failed write, read or session id changes no decision', async ($, on) => {
