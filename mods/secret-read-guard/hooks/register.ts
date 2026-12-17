@@ -2367,7 +2367,7 @@ const inputOf = (e: unknown) => {
 const UNLISTED = 'a folder it searches, which could not be listed to check for a credential file'
 
 export const register: Register = on => {
-  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: ['Read', 'Grep'] }, async ($, e, next) => {
     const world = worldOf(await $.session.cwd(), (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
     // A Grep glob is matched under its path, and a glob turns .gitignore off: glob '*' searches .env. A leading **/ matches in the

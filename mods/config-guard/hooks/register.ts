@@ -617,7 +617,7 @@ const envOf = async ($: { env: { get: (name: string) => Promise<string | undefin
 
 export const register: Register = on => {
 
-  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))

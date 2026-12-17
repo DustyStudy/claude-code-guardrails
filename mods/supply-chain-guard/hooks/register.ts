@@ -2115,7 +2115,7 @@ export const register: Register = on => {
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
 
-  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')

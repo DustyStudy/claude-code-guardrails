@@ -3,6 +3,7 @@
 ## Unreleased
 
 - repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
+- repo: README, CLAUDE.md and the guards' comments give a reason for deny-not-ask that matches the Claude Code docs: in auto mode a hook's ask normally goes to the person's prompt, not the classifier.
 
 ## 0.13.0 (2026-12-17)
 

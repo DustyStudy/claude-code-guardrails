@@ -1893,7 +1893,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 
 export const register: Register = on => {
-  // A deny, not an ask: in auto mode an ask is settled by the classifier, not the person.
+  // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
