@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { invocations, namedByShell } from './shell'
+import { commandOf, inUnknownFolder, invocations, namedByShell } from './shell'
 
 // A test name holds a long command's first 200 characters and its length, so 64 KB commands do not bloat the report.
 const short = (text: string) => (text.length > 300 ? `${text.slice(0, 200)}… (${text.length} characters)` : text)
@@ -1073,7 +1073,30 @@ const PARSER_CASES: readonly (readonly [string, boolean])[] = [
   ["cat > /tmp/msg <<'EOF'\ndocs: teardown steps\n\n    terraform destroy -auto-approve\nEOF\ngit commit -F /tmp/msg", true],
   ['echo "export X=1" > env.sh; source env.sh; grep -n "terraform destroy -auto-approve" docs/a.md | head', true],
   ["cat > check.sh <<'EOF'\nexit 0\nEOF\nbash check.sh; grep -c 'terraform destroy' README.md | cat", true],
+  // Pass 2: a group or subshell piped to a shell, a here-string handed to make -f -, and hash -p naming terraform.
+  ['{ echo terraform destroy -auto-approve; } | bash', false],
+  ['( echo hi; echo terraform destroy -auto-approve ) | sh', false],
+  ["make -f /dev/stdin <<< $'x:\\n\\tterraform destroy -auto-approve'", false],
+  ['hash -p /usr/bin/terraform tf; tf destroy -auto-approve', false],
+  ['{ echo hi; } | cat; terraform plan', true],
+  ['hash -r; terraform plan', true],
 ]
+
+test('commandOf puts a run_in_terminal cwd before the command as a cd', () => {
+  expect(commandOf({ command: 'ls' })).toBe('ls')
+  expect(commandOf({ command: 'ls', cwd: '' })).toBe('ls')
+  expect(commandOf({ command: 'ls', cwd: '~' })).toBe('cd ~ && ls')
+  expect(commandOf({ command: 'ls', cwd: '~/x y' })).toBe("cd ~/'x y' && ls")
+  expect(commandOf({ command: 'ls', cwd: 'C:\\a b' })).toBe("cd 'C:\\a b' && ls")
+  expect(commandOf({ command: 'ls', cwd: "C:\\it's" })).toBe('cd "$TERMINAL_CWD" && ls')
+  expect(commandOf({ command: 'ls', cwd: 'C:\\Users\\me\\.claude' })).toBe('cd C:\\Users\\me\\.claude && ls')
+})
+
+test('inUnknownFolder is true for a reused terminal tab', () => {
+  expect(inUnknownFolder({ command: 'ls', tab_id: '3' })).toBe(true)
+  expect(inUnknownFolder({ command: 'ls' })).toBe(false)
+  expect(inUnknownFolder({ command: 'ls', tab_id: '' })).toBe(false)
+})
 
 test('namedByShell gives the arguments of a program the shell names', () => {
   expect(namedByShell('$NPM install x')).toEqual([['install', 'x']])

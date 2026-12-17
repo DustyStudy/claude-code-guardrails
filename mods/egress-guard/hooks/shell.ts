@@ -1252,6 +1252,8 @@ const USES = new RegExp(
 // bash's set -- a b: "$@" and "$*" are a b.
 const SET_ARGS = /\bset\s+--\s+([^;\n|&]*)/g
 const BASH_ALIAS = /\balias\s+(?:-\S*\s+)*([\w.-]+)=('[^']*'|"[^"]*"|[^\s;&|]*)/gi
+// bash's hash -p PATH NAME: NAME runs PATH, as an alias would (hash -p /usr/bin/prog ls; ls verb).
+const BASH_HASH = /\bhash\s+(?:-[a-oq-z]+\s+)*-p\s*('[^']*'|"[^"]*"|[^\s;&|]+)\s+([\w.-]+)/gi
 // Set-Alias, Set-Variable and an item on the Alias: drive (New-Item -Path Alias:n -Value npm).
 // PowerShell's function: and alias: drives: $function:n = 'npm ...', ${function:n} = { npm ... }, $alias:n = 'npm'.
 const PS_FUNCTION = new RegExp(String.raw`\$\{?(?:function|alias):([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE})`, 'gi')
@@ -1334,6 +1336,10 @@ const withNamesSet = (source: string, state: State): string => {
 
   for (const [, name = '', value = ''] of looked.matchAll(BASH_ALIAS)) {
     put(commands, name, unquoted(value))
+  }
+
+  for (const [, path = '', name = ''] of looked.matchAll(BASH_HASH)) {
+    put(commands, name, unquoted(path))
   }
 
   // -Name (-Path for an item) and -Value in any order, by any prefix, the value next or after a colon.
@@ -1627,6 +1633,10 @@ const read = (source: string, depth: number, state: State): string[][] => {
     // A coproc that runs a shell reads what any command writes to it (coproc bash; echo "prog ..." >&"${COPROC[1]}").
     const coprocReads = /\bcoproc\b/.test(source) && SHELL.test(source)
 
+    // A group or subshell piped to a shell ({ echo "prog ..."; } | bash): the pipe stands on the empty command after its closing } or
+    // ), so every command back to the group's opening is fed too. A guess toward reading: nested groups end it at the inner opening.
+    let isGroupFed = false
+
     for (let i = commands.length - 1; i >= 0; i--) {
       const { raw = [], words = [], dynamic = [], isPiped = false, isCalled = false } = commands[i] ?? {}
       const next = commands[i + 1]?.words ?? []
@@ -1648,6 +1658,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
       readerAfter ||= words.some(word => READER.test(word)) || sources(words)
+      feeds ||= isGroupFed
+      isGroupFed = (isGroupFed || (feeds && isWritten && raw.length === 0)) && commands[i]?.isGroup !== true
 
       let from = 0
 
@@ -1682,7 +1694,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // source or . reads a here-string as its script too (source /dev/stdin <<< "..."), so its words are read as a wrapper's are;
       // so does any call with one in a command that defines a reader (f() { source /dev/stdin; }; f <<< "...").
       // So does PowerShell code made from a string ([scriptblock]::Create('...')).
-      const readsAll = sources(words) || (state.isReader && raw.some(word => /^\d*<<</.test(word))) || words.some(word => EVALUATES.test(word))
+      // make -f - takes a here-string as its makefile too, whose recipes run (make -f /dev/stdin <<< $'x:\n\tprog ...').
+      const readsAll =
+        sources(words) ||
+        ((state.isReader || MAKE_STDIN.test(raw.join(' '))) && raw.some(word => /^\d*<<</.test(word))) ||
+        words.some(word => EVALUATES.test(word))
 
       if (runsAnother(kept) || readsAll) {
         // A quoted argument of a wrapper is a command line of its own, an option's attached one (su --command="...") and a
@@ -2022,6 +2038,32 @@ const commandsOf = (source: string): string[][] => {
 
   return last.commands
 }
+
+// The desktop app's mcp__terminal__run_in_terminal runs its command in the folder `cwd` names, or in the shell of a tab it opened
+// before (`tab_id`), whose folder any earlier command there may have moved. The other shell tools take a command only.
+type ShellInput = { command?: unknown; cwd?: unknown; tab_id?: unknown }
+
+/**
+ * The command line a guard reads for a shell tool's input: a run_in_terminal `cwd` stands before it as a cd (cd 'C:\x' && ...),
+ * so a relative path is judged where it runs. A cwd holding a ' is put in as a folder the shell fills in ($TERMINAL_CWD).
+ */
+export const commandOf = (input: ShellInput): string => {
+  const command = String(input.command)
+  const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
+
+  if (cwd === '') {
+    return command
+  }
+
+  return `cd ${/^[\w~:.\\/-]+$/.test(cwd) ? cwd : cwd.includes("'") ? '"$TERMINAL_CWD"' : /^~[\\/]/.test(cwd) ? `~${cwd[1]}'${cwd.slice(2)}'` : `'${cwd}'`} && ${command}`
+}
+
+/**
+ * Whether the command runs in a folder the guard cannot know: a reused terminal tab (run_in_terminal's `tab_id`). A guard whose
+ * decision depends on the folder (a relative path, the repository it is in) must decide as for an unknown one; it must not take
+ * the tab for a move away from a guarded folder.
+ */
+export const inUnknownFolder = (input: ShellInput): boolean => input.tab_id !== undefined && input.tab_id !== null && input.tab_id !== ''
 
 /** Why `source` cannot be read (too long, nested too deeply, too complex), or undefined. A guard must deny a line that has a reason. */
 export const unreadable = (source: string): string | undefined => {

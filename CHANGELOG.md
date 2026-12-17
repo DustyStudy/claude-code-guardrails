@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- shared parser (aws-guard 0.14.0, commit-secret-guard, destructive-guard,
+  done-check 0.3.0, config-guard 0.4.0, egress-guard 0.4.0, secret-read-guard
+  0.11.0, supply-chain-guard 0.10.0, terraform-guard 0.12.0), Dec 16 audit pass 2:
+  a group or subshell piped to a shell (`{ echo ...; } | bash`), a here-string
+  handed to `make -f -` and `hash -p PATH NAME` are read; new exports
+  `commandOf` (a `run_in_terminal` `cwd` put before the command as a `cd`) and
+  `inUnknownFolder` (true for a reused terminal tab) for guards that judge a
+  path by the folder it runs in.
 - shared parser (aws-guard 0.13.0, commit-secret-guard, destructive-guard,
   done-check 0.2.0, config-guard, egress-guard 0.3.0, secret-read-guard 0.10.0,
   supply-chain-guard 0.9.0, terraform-guard 0.11.0), Dec 16 audit: a command
