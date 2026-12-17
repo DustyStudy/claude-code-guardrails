@@ -1002,8 +1002,10 @@ the real limits on what a command can do.
   x`) is not read. A registry already set in `.npmrc`, `pip.conf`,
   `uv.toml` or a cargo config file is not read (writing one, or `npm`/`pip
   config set`, is denied); only the command line and environment
-  assignments in the command are. `deno eval` with an `https:` import and
-  `deno --import-map` with a URL are not read. A download reaches a shell only
+  assignments in the command are. `deno --import-map` with a URL is not
+  read. Interpreter code is read by its words, so code that names both a
+  fetch call and `eval`, `exec` or `Function` is denied even when the two are
+  unrelated. A download reaches a shell only
   through a pipe or a substitution that is read, or as a file it saved run in
   the same command under the same name: a download kept in a variable, saved
   under one name and run under another (an archive unpacked first), or run in
