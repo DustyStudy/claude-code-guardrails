@@ -91,7 +91,8 @@ const lines = (disk: Disk) =>
     .filter(([path]) => path.endsWith('.jsonl') && !path.endsWith('.1.jsonl'))
     .flatMap(([, text]) => text.split('\n').filter(Boolean))
     .map(line => JSON.parse(line) as Record<string, string>)
-const LOG_FILE = /^C:\/Users\/me\/\.claude\/guardrails-log\/test-session-\d+\.[\w-]+\.jsonl$/
+// On Linux the host resolves a Windows-style path against the working folder, so the path is matched by its ending.
+const LOG_FILE = /(?:^|\/)C:\/Users\/me\/\.claude\/guardrails-log\/test-session-\d+\.[\w-]+\.jsonl$/
 
 test('with GUARDRAILS_LOG unset nothing is written, and the deny is the same as with it on', async ($, on) => {
   const use = setup(on)
@@ -112,7 +113,7 @@ test('a deny writes one line with the session, mod, version, rule, tool, decisio
   const [line, ...more] = lines(disk)
 
   expect(more).toEqual([])
-  expect([...disk.files.keys()].some(path => LOG_FILE.test(path))).toBe(true)
+  expect([...disk.files.keys()].join('\n')).toMatch(new RegExp(LOG_FILE.source, 'm'))
   expect(line).toMatchObject({ mod: MOD, version: '1.2.3', rule: RULE, tool: CALL.tool, decision: 'deny' })
   expect(line?.session_id).toMatch(/^test-session-\d+$/)
   expect(Number.isNaN(Date.parse(line?.ts ?? ''))).toBe(false)
@@ -146,7 +147,7 @@ test('a relative or off value writes nothing; ~ and a Windows folder are taken',
 
   const windows = use({ GUARDRAILS_LOG: 'D:\\audit\\', USERPROFILE: 'C:\\Users\\me' })
   await stop($, CALL)
-  expect([...windows.files.keys()].some(path => path.startsWith('D:/audit/'))).toBe(true)
+  expect([...windows.files.keys()].join('\n')).toMatch(/(?:^|\/)D:\/audit\//m)
 })
 
 test('a failed write, read or session id changes no decision', async ($, on) => {
