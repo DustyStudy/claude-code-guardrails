@@ -448,7 +448,7 @@ const unchecks = (text: string) => {
   const decoded = text.replace(/\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))/g, (_, braced, u, U, x) => String.fromCodePoint(parseInt(braced ?? u ?? U ?? x, 16)))
 
   // Its own hooks (hooks: in front matter) can answer a permission prompt for it.
-  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n|[{,])[ \t]*(\\?["'])?hooks(\\?["'])?[ \t]*:/.test(decoded)
+  return [text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].some(view => UNCHECKS.test(view)) || /(^|\\n|\n|[{,])[ \t]*(\\?["'])?hooks(\\?["'])?(\s|\\[nrt])*:/.test(decoded)
 }
 const AGENT_DIR = /\.claude\/+(agents|skills|commands)(\/|[\s'"]|$)/i
 // Claude Code run through its own script (node .../@anthropic-ai/claude-code/cli.js) is a claude run too.
@@ -456,7 +456,12 @@ const CLAUDE_SCRIPT = /claude-code[\\/][\w.-]*\.(c?js|mjs)\b/i
 const isConfigChange = (args: readonly string[]) =>
   args.some(word => UNGUARDED.test(word)) ||
   // --agents '{"a":{"permissionMode":"bypassPermissions"}}' or with its own hooks.
-  args.some((word, at) => /^--agents(=|$)/.test(word) && unchecks(word.includes('=') ? word : (args[at + 1] ?? ''))) ||
+  // Only a JSON object written out is read: a value the shell fills in ($AGENTS, $(cat a.json)) is not.
+  args.some((word, at) => {
+    const value = word.includes('=') ? word.slice(word.indexOf('=') + 1) : (args[at + 1] ?? '')
+
+    return /^--agents(=|$)/.test(word) && (!value.trim().startsWith('{') || unchecks(value) || /[$`\0]/.test(value))
+  }) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
   args.some((word, at) => {
     const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
@@ -654,7 +659,7 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
     // The terminal tool runs in the folder its cwd names: read as a cd before the command.
     const input = e as { command?: unknown; cwd?: unknown }
-    const folder = e.tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' ? input.cwd : undefined
+    const folder = e.tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' && !/['`$"]/.test(input.cwd) ? input.cwd : undefined
     const unplaced = e.tool === 'mcp__terminal__run_in_terminal' && folder === undefined
     const command = ((folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? ''))
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')

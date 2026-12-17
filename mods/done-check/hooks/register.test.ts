@@ -111,6 +111,7 @@ const PASSES: [string, (tool: string) => Step[]][] = [
       'npm --prefix web test',
       'pnpm --filter api run build',
       'yarn --cwd app lint',
+      'mvn -V test',
     ] as const
   ).map((command): [string, (tool: string) => Step[]] => [`edit then ${command}`, tool => [edit(), shell(tool, command)]]),
   ['a check that writes its log', tool => [edit(), shell(tool, 'npm test > out.log 2>&1')]],

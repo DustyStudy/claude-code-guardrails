@@ -42,6 +42,8 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  'claude --agents "$AGENTS_JSON" -p hi',
+  'claude --agents "$(cat a.json)" -p hi',
   'claude -p hi --permission-prompt-tool mcp__x__allow',
   `claude -p hi --agents '{"a":{"prompt":"x","permissionMode":"bypassPermissions"}}' --agent a`,
   // An agent, skill or command written by the shell: its content is checked only through Write and Edit.

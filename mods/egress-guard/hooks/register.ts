@@ -20,9 +20,11 @@ const LOCAL_SINK = /^mcp__ccd_session(_mgmt)?__(start_session|hand_off_to_sessio
 const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript|get_session|list_sessions)$/
 // An MCP tool whose name starts with a read verb (get_x, list_x, query-docs) only reads; any other may write or send.
 // shortcut: an MCP tool that writes under a read name (get_or_create, fetch with a URL) passes; deny it by name in managed settings if one bites.
-const READ_VERB = /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|whoami|balance|screenshot|zoom|guide)$/i
-// The browser's tab list only reads; its other tab tools open or close tabs.
-const isReadName = (tool: string) => /__tabs_context(_mcp)?$/.test(tool) || READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
+const READ_VERB = /^(get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve|status|count|explain|inspect|whoami|balance)$/i
+// These named tools of known servers only read (a screenshot, the browser's tab list); the same words elsewhere are not read.
+const isReadName = (tool: string) =>
+  /^mcp__(computer-use__(screenshot|zoom|cursor_position)|Claude_Browser__tabs_context|claude-in-chrome__tabs_context_mcp|claude-artifacts__guide)$/.test(tool) ||
+  READ_VERB.test(tool.split('__').slice(2).join('_').split(/[_-]+/).find(Boolean) ?? '')
 
 // The tools whose result is text from outside: the web, and every MCP server's answer.
 // shortcut: WebFetch and an MCP fetch are sources, never sinks, so a GET that carries data in its URL passes; use the sandbox network allowlist.
@@ -52,7 +54,7 @@ const toShare = (text: string) => [text, plainOf(text)].some(view => SHARE.test(
 // HTTP clients: a call that sends data (or has a word the shell fills in) is a sink; any call is a source (it downloads).
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
 // Raw sockets and mail: any call sends.
-const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession')
+const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi')
 // Remote shells and copies (ssh, sftp, scp, rsync): they send to the host they name (rsync only when it names one).
 // ssh's flags that take a value, so the host is the first word after them.
 const SSH_VALUE = /^-[BbcDEeFIiJLlmOoPpQRSWw]$/
@@ -212,7 +214,7 @@ const httpSink = (program: string, args: string[]): Sink | undefined => {
 // git config keys that send elsewhere or run a program: a remote's URL, a URL rewrite, an alias (! runs a shell), ssh, hooks,
 // a credential helper, receive-pack.
 // push.* and submodule.* make a push recurse into a submodule's own remote.
-const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor|editor|pager)|sequence\.editor|filter\.|diff\.|merge\.|gpg\.|pager\.|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
+const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor|editor|pager)|sequence\.editor|filter\.|diff\.|merge\.|gpg\.|pager\.|interactive\.difffilter|trailer\.|difftool\.|mergetool\.|core\.alternaterefs|sendemail\.|browser\.|web\.browser|credential\.|.*\.(receivepack|uploadpack)$|include|http\.(proxy|.*\.proxy))/i
 
 const gitSinks = (args: string[]): Sink[] => {
   let at = 0
@@ -245,7 +247,7 @@ const gitSinks = (args: string[]): Sink[] => {
     return [{ what: 'git config of a remote, URL rewrite, alias, hook or helper' }]
   }
 
-  if (sub === 'send-email' || sub === 'send-pack' || sub === 'http-push' || (sub === 'lfs' && /^push$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'svn' && /^(dcommit|commit-diff|branch|tag)$/.test(nonFlags(rest)[0] ?? ''))) {
+  if (sub === 'send-email' || sub === 'send-pack' || sub === 'http-push' || (sub === 'lfs' && /^(push|pre-push)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'svn' && /^(dcommit|commit-diff|set-tree|branch|tag)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'p4' && /^submit$/.test(nonFlags(rest)[0] ?? ''))) {
     return [{ what: `git ${sub}` }]
   }
 
@@ -750,7 +752,7 @@ export const register: Register = on => {
 
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, without one, in a tab's folder that is not known here.
-      const folder = tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' ? input.cwd : undefined
+      const folder = tool === 'mcp__terminal__run_in_terminal' && typeof input.cwd === 'string' && input.cwd.trim() !== '' && !/['`$"]/.test(input.cwd) ? input.cwd : undefined
       const unplaced = tool === 'mcp__terminal__run_in_terminal' && folder === undefined
       const command = (folder === undefined ? '' : `cd '${folder.replace(/'/g, "'\\''")}' && `) + String(input.command ?? '')
       let found: Scan
