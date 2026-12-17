@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
+
 ## 0.13.0 (2026-12-17)
 
 Six new mods (destructive-guard, prompt-secret-guard, done-check,
