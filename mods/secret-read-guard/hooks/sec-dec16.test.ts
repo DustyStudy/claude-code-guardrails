@@ -40,6 +40,7 @@ const NESTED: Record<string, string[]> = {
   [`${HOME}/.config/gcloud/legacy_credentials`]: ['me@example.com'],
   [`${HOME}/appdata/roaming/gcloud/legacy_credentials`]: ['me@example.com'],
   [`${HOME}/.gnupg`]: ['pubring.kbx', 'trustdb.gpg', 'private-keys-v1.d'],
+  [`${HOME}/appdata/roaming/gnupg`]: ['pubring.kbx', 'private-keys-v1.d'],
 }
 
 const SHELL_DENIED = [
@@ -66,6 +67,29 @@ const SHELL_DENIED = [
   'terraform output db_password',
   'terraform output -no-color api_token',
   'infisical export',
+  // Bypass review: other spellings of the same reads.
+  'pulumi config get myproj:dbPassword',
+  'pulumi env open org/prod',
+  'esc env open org/prod',
+  'esc open org/prod',
+  'python -m dotenv list',
+  'python3 -m dotenv get API_KEY',
+  `node -e "const d = require('dotenv'); console.log(d.config())"`,
+  `node -e "const { parsed } = require('dotenv').config(); console.log(parsed)"`,
+  `node -e "process.stdout.write(JSON.stringify(require('dotenv').config()))"`,
+  `node -p "require('dotenv').config()"`,
+  '(Get-AWSCredential -ProfileName default).GetCredentials().SecretKey',
+  `node -e "const c = new (require('aws-sdk').SharedIniFileCredentials)(); console.log(c.secretAccessKey)"`,
+  `python -c "import botocore.credentials as c; print(c.SharedCredentialProvider().load().secret_key)"`,
+  `ruby -e "p Aws::SharedCredentials.new.credentials.secret_access_key"`,
+  `ipython -c "import boto3; print(boto3.Session().get_credentials().secret_key)"`,
+  'cat ~/AppData/Roaming/gnupg/private-keys-v1.d/ABC.key',
+  'grep -r PRIVATE ~/AppData/Roaming/gnupg',
+  'terraform output private_key_pem',
+  'terraform output kube_config_raw',
+  'rage -di key.txt s.age',
+  'infisical export --output-file /dev/stdout',
+  'infisical export --output-file=/dev/fd/1',
   // Codex review: an option before the verb.
   'dotenvx -f .env.production get',
   'ansible-vault --vault-id dev@prompt view vault.yml',
@@ -126,6 +150,12 @@ const SHELL_ALLOWED = [
   `python -c "import boto3; print(boto3.Session().region_name)"`,
   'grep -r TODO src',
   'cp -r docs /tmp/docs',
+  'infisical export --output-file prod.json',
+  'pulumi config get myproj:region',
+  'terraform output cluster_endpoint',
+  // Bypass review: code that mentions .read( or .load( is no read of a word that merely looks like a credential name.
+  "cat > test.ts <<'EOF'\nmock.env(on, {})\nconst x = json.load(f)\nEOF",
+  'echo "x = data.load(f)" && ls mock.env.d',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

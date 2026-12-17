@@ -357,6 +357,16 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', `k = '${AWS}'`)}` } } }, /0001-add\.patch: an AWS access key id/],
   ['git am 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', 'k = 1')}` } } }, undefined],
   ['git am --abort', staged(AWS), undefined],
+  // Bypass review: -F in a cluster or by prefix, -F - from a redirect or a pipe, $(cat msg), commit-tree in its own call.
+  ['git commit -aF msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit -sFmsg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit --fil msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit --fil=msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit -F - < msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['cat msg.txt | git commit -F -', clean, /pipe/],
+  ['git commit -m "$(cat msg.txt)"', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  ['git commit -mFix', clean, undefined],
+  ['git commit-tree 4b825dc -p HEAD -m x', staged(AWS), /an AWS access key id/],
   // Codex review: git am reading stdin, from a redirect or a pipe, and a Hugging Face token with digits.
   ['git am < 0001-add.patch', { '/repo': { untracked: { '0001-add.patch': `Subject: add\n\n${diff('a.ts', `k = '${AWS}'`)}` } } }, /0001-add\.patch: an AWS access key id/],
   ['cat 0001-add.patch | git am', clean, /pipe or stdin/],

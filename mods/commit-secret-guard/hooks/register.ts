@@ -91,9 +91,13 @@ const readGit = (args: string[]): GitCall => {
 // What git commit's arguments add to the index: -a every tracked change, paths (and -i, -o) theirs.
 const commitScope = (rest: string[]): Scope => {
   const paths: string[] = []
-  const read = rest.flatMap((word, i) =>
-    /^(-F|--file)$/.test(word) ? [rest[i + 1] ?? ''] : /^--file=/.test(word) ? [word.slice(7)] : /^-[^-]*F./.test(word) ? [word.slice(word.indexOf('F') + 1)] : [],
-  )
+  // -F x, --file=x and any prefix git takes (--fil x); in a cluster (-aF x, -sFx) the first letter that takes a value decides.
+  const read = rest.flatMap((word, i) => {
+    const long = /^--fil(?:e)?(?:=([\s\S]*))?$/.exec(word)
+    const at = /^-[^-]/.test(word) ? [...word.slice(1)].findIndex(letter => SHORT_VALUED.includes(letter)) + 1 : 0
+
+    return long ? [long[1] ?? rest[i + 1] ?? ''] : at > 0 && word[at] === 'F' ? [word.slice(at + 1) || (rest[i + 1] ?? '')] : []
+  })
   let isAll = false
 
   for (let i = 0; i < rest.length; i++) {
@@ -345,6 +349,10 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
   return expanded
 }
 
+// A tree named as a commit's (HEAD^{tree}), in each spelling the parser hands back (HEAD^, HEAD{tree): it adds nothing from the index.
+const isCommitTree = (tree: string, command: string) =>
+  /\^(\{?tree\}?)?$|\{tree\}?$/.test(tree) || (unread(tree) && /\^\{tree\}/.test(command) && !/write-tree/.test(command))
+
 // The commits a command makes, and where: undefined when it makes none.
 async function plan($: Engine, command: string, bases: string[][], isAnyAlias: boolean) {
   const calls = [...invocations(command, GIT, true), ...namedByShell(command).filter(args => args.some(word => /commit|--continue/.test(word)))]
@@ -361,7 +369,11 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         isDirUnread ||= call.isDirUnread
         globals.push(call.globals)
         scope = merge(scope, call.command === 'commit' ? commitScope(call.rest) : call.isUnread ? { tracked: 'all' } : {})
-      } else if (call.command === 'commit-tree' && (/write-tree/.test(command) || call.rest.some(filled))) {
+      } else if (
+        call.command === 'commit-tree' &&
+        // Any tree but HEAD's (or another commit's, x^{tree}) may be one write-tree made from the index, in this call or an earlier one.
+        !isCommitTree(call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '', command)
+      ) {
         // commit-tree of the tree write-tree makes from the index commits the index: git commit-tree $(git write-tree) -p HEAD.
         isCommit = true
         globals.push(call.globals)
@@ -536,7 +548,17 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
   const inMessage = secretsIn(command)
   inMessage.length > 0 && found.push({ file: 'the commit message', names: inMessage })
 
-  for (const file of new Set((scope.read ?? []).filter(file => file !== '' && file !== '-' && !filled(file)))) {
+  // -F - reads stdin: a redirected file is read, a pipe cannot be (reviewer). A message from $(cat msg.txt) is that file's text.
+  const stdin = (scope.read ?? []).includes('-')
+  const redirected = stdin ? [...command.matchAll(/(?<!<)<\s*([^\s<>|;&()]+)/g)].map(([, file = '']) => file) : []
+
+  if (stdin && redirected.length === 0 && /(?<!\|)\|(?!\|)/.test(command)) {
+    return ['check-failed', 'could not check the commit for secrets: git commit -F - reads its message from a pipe, which this guard cannot read. Pass the message file by name.']
+  }
+
+  const catted = [...command.matchAll(/\$\(\s*(?:cat|type|gc|get-content)\s+["']?([^\s)"']+)["']?\s*\)/gi)].map(([, file = '']) => file)
+
+  for (const file of new Set([...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && file !== '-' && !filled(file)))) {
     const dirs = [...targets.values()].map(target => target.reduce((dir, word, i) => (target[i - 1] === '-C' ? (/^([A-Za-z]:)?[\\/]/.test(word) ? word : `${dir}/${word}`) : dir), ''))
     const paths = /^([A-Za-z]:)?[\\/]|^~/.test(file) ? [tilde(file)] : [...new Set(dirs)].map(dir => `${dir}/${file}`)
 

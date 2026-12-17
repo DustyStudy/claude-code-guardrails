@@ -12,11 +12,18 @@
   and inline code that prints `.env` through dotenv (`dotenv_values()`,
   `console.log(require('dotenv').config())`), reads a credential file with
   `configparser` or another `.read(`/`.load(`, or fetches the stored AWS keys
-  (boto3 `get_credentials()`, JS SDK `fromIni()`).
+  (boto3 `get_credentials()`, JS SDK `fromIni()`). Review fixes: an option
+  before the verb, `pulumi config get ns:key`, `pulumi`/`esc env open`,
+  `python -m dotenv`, more Node dotenv and SDK spellings (botocore, JS v2,
+  Ruby, AWS Tools), `ipython`/`pypy`/`tsx`/`ts-node`, Gpg4win's folder,
+  `terraform output private_key_pem`, `rage -di`, `infisical --output-file
+  /dev/stdout`; `.read(`/`.load(` are read in interpreter code only.
 - commit-secret-guard 0.2.0: Dec 16 review. Reads the commit message (`-m`,
   a heredoc, the `-F` file), `git am` patches and `git commit-tree` of a
   `write-tree`; reads a UTF-16 file without its NULs; denies a GitHub MCP
-  `push_files`/`create_or_update_file` call that holds a secret; and knows
+  `push_files`/`create_or_update_file` call that holds a secret (review: `-aF`,
+  `--fil`, `-F - < x`, `$(cat x)`, `git am < x`; a pipe into `-F -` or
+  `git am` and `commit-tree` of any tree but a commit's deny); and knows
   Hugging Face, SendGrid, PyPI, Docker Hub, DigitalOcean, Databricks,
   Shopify, Azure client secret, Vault, Doppler, Grafana, Postman, Linear and
   Groq tokens.
