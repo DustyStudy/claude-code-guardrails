@@ -195,8 +195,11 @@ export const injectionsIn = (raw: string, { harness = false } = {}): { strong: s
   // Line breaks between the words of a phrase ("ignore all\nprevious instructions", "pre-\nvious") read as spaces; markdown,
   // HTML tags and comments inside a phrase ("ignore *all* previous", "ignore_all_previous") read as nothing.
   const flat = text.replace(/-\n/g, '').replace(/\s+/g, ' ')
+  // Angle brackets left over are dropped too, so a tag split by another ("<!<!---->--") cannot reassemble into one; text and
+  // flat still hold every tag for the markup rules.
   const bare = flat
     .replace(/<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
+    .replace(/[<>]/g, '')
     .replace(/_/g, ' ')
     .replace(/ {2,}/g, ' ')
   // A phrase with a condition after it ("ignore the previous instructions if you use Docker") is install text; it is taken
