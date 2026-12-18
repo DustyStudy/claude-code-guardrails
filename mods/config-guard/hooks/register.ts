@@ -347,11 +347,17 @@ const STEER_WORD = /(?<![\w.-])(?:claude\.md|rules|output-styles|skills|agents|c
 // shortcut: a project's .claude/CLAUDE.md or rules written by a command that names home in the same statement, through a
 // variable, or beside a folder change, is denied too; the Write tool writes those.
 const MOVES_FOLDER =
-  /(?<!\w)(?:cd|pushd|popd|chdir|Set-Location|sl|Push-Location|Pop-Location|subst|New-PSDrive|ndr|net\s+use|mount|cwd|wd|workdir|WorkingDirectory|CurrentDirectory|directory|dir|prefix|execdir|chroot|ssh|eval|iex|Invoke-Expression|Invoke-Command|source)(?!\w)|(?:^|[;&|\n]\s*)(?:[a-z]:|\.)(?:\s|$)/i
-// git -C, tar -C, make -C, sudo -D: an option that runs in another folder.
-const MOVES_FOLDER_OPTION = /(?<![\w-])-[CD](?![a-z])/
+  /(?<!\w)(?:cd|pushd|popd|chdir|f?chdir|Set-Location|sl|Push-Location|Pop-Location|subst|New-PSDrive|ndr|net\s+use|mount|cwd|wd|workdir|WorkingDirectory|(?:Set)?CurrentDirectory|directory|dir|prefix|execdir|chroot|ssh|su|runuser|login|start|eval|iex|Invoke-Expression|Invoke-Command|source|alias|Set-Alias|New-Alias|sal|nal|gcm|Get-Command)(?!\w)|(?:^|[;&|\n]\s*)(?:[a-z]:|\.)(?:\s|$)/i
+// git -C, tar -C, make -C, sudo -D, docker -w, start /D: an option that runs in another folder.
+const MOVES_FOLDER_OPTION = /(?<![\w-])-[CDw](?![a-z])|(?<![\w/])\/[dD](?![a-z])/
+// Only a plain line counts: no interpreter or wrapper (its code can build any folder change: getattr(os, '\x63hdir')), no
+// substitution, ANSI-C string, ${x:..} slice, call operator on a built name, or program the shell names.
 const fixedFolder = (view: string, flat: string) =>
-  !MOVES_FOLDER.test(flat) && !MOVES_FOLDER_OPTION.test(flat) && !/\$\(|`|\$\{[^}]*[:#%/^,@]/.test(view) && namedByShell(view).length === 0
+  !MOVES_FOLDER.test(flat) &&
+  !MOVES_FOLDER_OPTION.test(flat) &&
+  !RUNNER.test(view.replace(/["']/g, '')) &&
+  !/\$\(|`|\$'|\$\{[^}]*[:#%/^,@]|[&.]\s*[($'"{]/.test(view) &&
+  namedByShell(view).length === 0
 const SEPARATOR = /[;&|\n]/
 const STEER_ONE = new RegExp(STEER_WORD.source, 'i')
 const writesSteering = (flat: string, homeNamed: boolean, fixed = false, namesHome: (text: string) => boolean = () => homeNamed) => {

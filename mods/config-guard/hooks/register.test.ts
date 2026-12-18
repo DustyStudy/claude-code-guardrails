@@ -469,6 +469,12 @@ const DENIED = [
   'Set-Location $env:USERPROFILE; Set-Content .claude\\CLAUDE.md x',
   'subst X: $env:USERPROFILE; X:; echo x > .claude\\CLAUDE.md',
   'echo ~ | xargs -I{} sh -c \'cd {}; echo x > .claude/CLAUDE.md\'',
+  'python -c "import os; getattr(os, \'\\x63hdir\')(os.path.expanduser(\'~\')); open(\'.claude/CLAUDE.md\', \'w\')"',
+  '$\'\\x63d\' ~; echo x > .claude/CLAUDE.md',
+  '& (gcm Set-L*) $HOME; Set-Content .claude/CLAUDE.md x',
+  '[IO.Directory]::SetCurrentDirectory($HOME); [IO.File]::WriteAllText(\'.claude/CLAUDE.md\', \'x\')',
+  'su - me -c true; echo $HOME; echo x > .claude/rules/a.md',
+  'c\\d ~; echo x > .claude/CLAUDE.md',
 ] as const
 
 // Ordinary work: runs.
