@@ -19,6 +19,10 @@
       "source": "./mods/config-guard"
     },
     {
+      "name": "config-pin",
+      "source": "./mods/config-pin"
+    },
+    {
       "name": "destructive-guard",
       "source": "./mods/destructive-guard"
     },
