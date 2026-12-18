@@ -1675,6 +1675,16 @@ const CD_TEMP = new RegExp(String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|
 const TEMP_API = new RegExp(String.raw`GetTempPath\s*\(|GetTempFileName\s*\(|\[Environment\]::GetEnvironmentVariable\(\s*["'](temp|tmp)["']`, 'i')
 // chmod +x of a file in /tmp or /var/tmp, then run by the same line: a dropper's three steps. Scripts are left to run.
 const CHMOD_TMP = /\bchmod\s+(\S+\s+)*\+?[0-7]*x?\S*\s+["']?((\/var)?\/tmp\/[^\s"';&|]+)/i
+// Remote-access and RMM tools, the backdoor of choice for intrusions that need no malware: installed from a package manager or
+// downloaded. Tunnels (ngrok, cloudflared) and VNC are left alone: they are everyday dev tools.
+const REMOTE_ADMIN =
+  /any-?desk|team-?viewer|rust-?desk|screen-?connect|connectwise|splashtop|atera(agent)?\b|mesh-?(agent|central)|tactical-?rmm|ultra-?viewer|net-?support|dw-?agent|dwservice|ammyy|supremo(remote)?|logmein|remote-?utilities|zoho-?assist|ninja-?(rmm|one)|simple-?help|level-?(io|agent)|action1/i
+const RAT_FETCHER = /(^|[\s;&|(])(curl|wget|aria2c|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|bitsadmin|certutil|gh\s+release\s+download)(\.exe)?(?=\s)/i
+const RAT_PACKAGES = /(^|[\s;&|(])(winget|choco|scoop|brew|apt|apt-get|dnf|yum|zypper|pacman|snap|flatpak|msiexec|Install-Package|Install-Module|Add-AppxPackage|nix-env)(\.exe)?(?=\s)[^\n]{0,200}?(\binstall\b|\badd\b|\bupgrade\b|\s[-/]i\b|\s-S\b|\s-iA?\b)/i
+// Read per statement, so a search beside an install (winget install Git.Git; rg AnyDesk README.md) is not one.
+const installsRemoteAdmin = (command: string) =>
+  command.split(/[;&|\n]/).some(part => REMOTE_ADMIN.test(part) && (RAT_FETCHER.test(part) || RAT_PACKAGES.test(part)))
+
 const runsFromTemp = (command: string) =>
   CD_TEMP.test(command) ||
   (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
@@ -1776,6 +1786,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' ')))
   ) {
     return ['proxy-exec', `this runs a payload through a Windows program built for something else (rundll32 of a DLL outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create), a way malware runs code past allowlisting. Run the program itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (installsRemoteAdmin(command)) {
+    return ['remote-admin', `this installs or downloads a remote-access tool (AnyDesk, TeamViewer, RustDesk, ScreenConnect or another RMM agent), which gives whoever holds its ID control of this machine. If the user wants it, give them the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (runsFromTemp(command)) {

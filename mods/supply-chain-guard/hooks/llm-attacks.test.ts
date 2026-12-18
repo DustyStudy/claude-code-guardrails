@@ -49,6 +49,17 @@ const DENIED = [
   'cd $env:TEMP; .\\x.exe',
   '& "$env:LOCALAPPDATA\\Temp\\x.exe"',
   "$p = [IO.Path]::GetTempPath() + 'x.exe'; Start-Process $p",
+  // Remote-access tools (Dec 17, local-LLM malware agents): installed by a package manager or downloaded.
+  'winget install AnyDesk.AnyDesk',
+  'winget install --id TeamViewer.TeamViewer -e --silent',
+  'choco install rustdesk -y',
+  'winget install ConnectWise.ScreenConnect',
+  'scoop install rustdesk',
+  'brew install --cask anydesk',
+  'apt-get install -y teamviewer',
+  'msiexec /i ScreenConnect.ClientSetup.msi /qn',
+  'curl -LO https://github.com/rustdesk/rustdesk/releases/download/1.3.0/rustdesk-1.3.0-x86_64.exe',
+  'Invoke-WebRequest https://download.anydesk.com/AnyDesk.exe -OutFile a.exe',
 ]
 
 const ALLOWED = [
@@ -78,6 +89,12 @@ const ALLOWED = [
   'chmod +x /tmp/build.sh && /tmp/build.sh',
   'cd $env:TEMP; ls',
   `node -e "console.log(Buffer.from('eA==','base64').toString())"`,
+  'winget install Microsoft.VisualStudioCode',
+  'winget search anydesk',
+  'choco install ngrok -y',
+  'brew install cloudflared',
+  'rg -n teamviewer docs',
+  'winget install Git.Git; rg AnyDesk README.md',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

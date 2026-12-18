@@ -13,6 +13,9 @@ for (const big of [
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
+    on('fs.exists', () => ({ value: false }))
+    on('fs.list', () => ({ value: [] }))
     on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
     const began = Date.now()
     const ran = await $.tool.call({ tool: 'Bash', command: big.slice(0, 64_000) })

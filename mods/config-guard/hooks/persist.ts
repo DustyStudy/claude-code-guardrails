@@ -56,6 +56,11 @@ const SETENFORCE = bin('setenforce')
 const SPCTL = bin('spctl')
 const CSRUTIL = bin('csrutil')
 // Programs that stop whatever they name, and managers that stop it given a verb (systemctl stop x, service x stop, net stop x).
+// One statement of a line (a pipeline stays whole): a rule that pairs two words reads them in the same one.
+const statements = (text: string) => text.split(/;|&&|\|\||\n/)
+const WRITER_WORD = /(^|[\s(&])(new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp)(?=\s|$)/i
+const MOVE_WORD = /(^|[\s(&])(set-location|sl|cd|chdir|push-location|pushd)(?=\s)/i
+const STOP_WORD = /(^|[\s|(&])(stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps)(?=\s|$)/i
 const PIPED_STOP = bin('stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps')
 const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps')
 const SERVICE_MANAGER = bin('set-service|net|net1|sc|systemctl|service|launchctl|svcadm|rc-service')
@@ -78,10 +83,14 @@ export const persistenceOf = (text: string): string | undefined => {
     return 'writes a registry key that starts a program or weakens a protection'
   }
 
-  // A writer's key may come from the line's earlier Set-Location (cd HKCU:\...\Run; New-ItemProperty -Path . ...): the whole line counts.
+  // A writer's key is in its own statement, or comes from an earlier Set-Location (cd HKCU:\...\Run; New-ItemProperty -Path . ...).
+  const parts = statements(text)
+  const autostart = (part: string) => AUTOSTART_KEY.test(part.replace(/\//g, '\\').replace(/\\{2,}/g, '\\'))
+
   if (
     calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
-    (calls(REGISTRY_WRITER).length > 0 && AUTOSTART_KEY.test(text.replace(/\//g, '\\').replace(/\\{2,}/g, '\\')))
+    (calls(REGISTRY_WRITER).length > 0 &&
+      parts.some((part, at) => WRITER_WORD.test(part) && (autostart(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && autostart(before)))))
   ) {
     return 'writes a registry key that starts a program or weakens a protection'
   }
@@ -175,7 +184,8 @@ export const persistenceOf = (text: string): string | undefined => {
   if (
     calls(KILLER).some(names => names.some(isSecurity)) ||
     // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
-    (calls(PIPED_STOP).length > 0 && /windefend|defend\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|eventlog|mpssvc|wscsvc|securityhealth/i.test(text)) ||
+    (calls(PIPED_STOP).length > 0 &&
+      statements(text).some(part => STOP_WORD.test(part) && /windefend|defend\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|eventlog|mpssvc|wscsvc|securityhealth/i.test(part))) ||
     calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
   ) {
     return 'stops or disables a security or logging service'

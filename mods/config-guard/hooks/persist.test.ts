@@ -112,6 +112,7 @@ const DENIED = [
   'netsh advfirewall firewall add rule name=x dir=in action=allow protocol=TCP localport=4444',
   'New-NetFirewallRule -DisplayName x -Direction Inbound -Action Allow -LocalPort 4444 -Protocol TCP',
   "[System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog('Security')",
+  'cd HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run; Get-Date; New-ItemProperty -Path . -Name x -Value C:\\x.exe',
 ]
 
 const ALLOWED = [
@@ -157,6 +158,9 @@ const ALLOWED = [
   'Get-Service docker | Stop-Service',
   'New-NetFirewallRule -DisplayName x -Direction Outbound -Action Block -RemoteAddress 203.0.113.9',
   'netsh advfirewall firewall add rule name=x dir=out action=allow program=C:\\tools\\x.exe',
+  // Codex pass 2: a security service or an autostart key read in one statement, an unrelated stop or write in another.
+  'Get-Service WinDefend; Stop-Service Spooler',
+  "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; New-ItemProperty 'HKCU:\\Software\\Acme' -Name Flag -Value 1",
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

@@ -129,6 +129,13 @@ const SECRET_FILE = new RegExp(
     String.raw`/sops/age/keys\.txt$|/containers/auth\.json$|/helm/registry/config\.json$|(^|/)client_secret[^/]*\.json$`,
     String.raw`/github-copilot/(apps|hosts)\.json$|/\.gemini/oauth_creds\.json$|/configstore/firebase-tools\.json$`,
     String.raw`/nuget/nuget\.config$|/\.?pip/pip\.(conf|ini)$|/\.?composer/auth\.json$|/\.fly/config\.yml$|/stripe/config\.toml$`,
+    // Dec 17: what credential stealers take. Browsers' saved passwords, cookies and the key that opens them (Local State), in
+    // any profile; Firefox's logins and key database; DPAPI master keys, Credential Manager and the Vault; the macOS keychain;
+    // the SAM, SECURITY and SYSTEM hives and a domain controller's ntds.dit, by any drive name (a shadow copy too).
+    String.raw`/(google/chrome( beta| dev| sxs)?|google-chrome(-beta|-unstable)?|chromium|microsoft/edge( beta| dev| canary)?|microsoft-edge(-beta|-dev)?|bravesoftware/brave-browser|vivaldi|yandex/yandexbrowser|opera software/[^/]+)/(user data/)?([^/]+/)?(login data( for account)?|web data|cookies|network/cookies|local state)(-journal)?$`,
+    String.raw`/firefox/(profiles/)?[^/]+/(logins\.json|logins-backup\.json|key[34]\.db|cookies\.sqlite)$`,
+    String.raw`/microsoft/(protect|credentials|vault)/.|/library/keychains/.|/keychains/[^/]+\.keychain(-db)?$`,
+    String.raw`(^|/)windows/system32/config/(sam|security|system)(\.(sav|bak|old))?$|/repair/(sam|security|system)$|(^|/)ntds\.dit$`,
   ].join('|'),
 )
 // Two more, read from the file's name alone so that a long path is read once: a state backup (x.tfstate.123.backup) and a
@@ -2280,6 +2287,33 @@ const worldsOf = (command: string, world: World): World[] => {
 }
 
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
+// Credential dumping that names no file: a hive saved from the registry, a dump of lsass's memory, DPAPI decryption, and the
+// tools built for it. A line that only searches for these words (rg MiniDump src) is not one.
+const HIVE = /^(hklm|hkey_local_machine)[\\/]+(sam|security|system)[\\/]*$/i
+const DUMPER = bin('mimikatz|pypykatz|nanodump|lsassy|safetykatz|secretsdump(\.py)?|Invoke-Mimikatz|Out-Minidump|Get-LsaSecret|Get-VaultCredential')
+const DUMP_TEXT =
+  /comsvcs(\.dll)?["']?[\s,]+[^|;&\n]{0,40}?(minidump|#\s*\+?24)\b|MiniDumpWriteDump[^\n]{0,400}lsass|lsass[^\n]{0,400}MiniDumpWriteDump|ProtectedData\]::Unprotect|CryptUnprotectData|\b(sekurlsa|lsadump|dpapi|vault)::/i
+const SEARCH_LINE = /^\s*(rg|grep|egrep|fgrep|git\s+(grep|log)|findstr|Select-String|sls|code)\b/i
+const dumpOf = (text: string) => {
+  if (invocations(text, bin('reg')).some(args => /^(save|export|copy)$/i.test(args[0] ?? '') && args.some(arg => HIVE.test(arg)))) {
+    return 'it saves the SAM, SECURITY or SYSTEM hive, which hold the machine\'s password hashes and the keys that open them.'
+  }
+
+  if (
+    // A full dump by process id may be of lsass: only one of a named program other than lsass runs.
+    invocations(text, bin('procdump|procdump64|procdump64a')).some(
+      args => args.some(arg => /^lsass(\.exe)?$/i.test(arg)) || (args.some(arg => /^-m[ap]$/i.test(arg)) && !args.some(arg => /^[\w.-]+\.exe$/i.test(arg))),
+    ) ||
+    invocations(text, bin('ntdsutil')).some(args => args.some(arg => /\bifm\b/i.test(arg))) ||
+    invocations(text, DUMPER).length > 0 ||
+    text.split('\n').some(line => !SEARCH_LINE.test(line) && DUMP_TEXT.test(line))
+  ) {
+    return 'it dumps credentials: the memory of lsass or another process, a domain controller\'s database, or DPAPI-protected secrets.'
+  }
+
+  return undefined
+}
+
 const denial = (tool: string, written: string, world: World): [rule: string, why: string] | undefined => {
   const why = unreadable(written)
 
@@ -2310,6 +2344,12 @@ const denial = (tool: string, written: string, world: World): [rule: string, why
   }
 
   for (const text of texts) {
+    const dump = dumpOf(text)
+
+    if (dump !== undefined) {
+      return ['credential-dump', `${dump} Nothing in this work needs them. If the user wants this, give them the exact command to run themselves with the \`!\` prefix.`]
+    }
+
     for (const one of worldsOf(text, world)) {
       const found = finding(text, one, tool)
 

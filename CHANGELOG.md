@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- egress-guard 0.12.0: denies cloud metadata access (169.254.0.0/16 in any IP spelling, `fd00:ec2::254`, `metadata.google.internal`, wildcard DNS, `--resolve`, `--connect-to`, a `Host` header, `/dev/tcp`, raw network programs, WebFetch) in every session, and mailslot, named-pipe and remote-pipe C2 channels. Once tainted it also denies admin paths on private hosts and writes to `CLAUDE.md`, `AGENTS.md`, memory and `.claude` agents, skills, commands and `launch.json`. It reads injection-guard's session mark: a marked session sends nowhere, its own remotes and `EGRESS_GUARD_ALLOW` included, until the user types `/injection-release`.
+- config-guard 0.13.0: denies persistence (Run and other autostart keys, scheduled tasks and services by any API, cron, at, launchd, systemd, WMI subscriptions, Startup folders, `authorized_keys`) and tampering with Defender, the firewall, audit and event logs, SELinux, Gatekeeper, SIP and security services.
+- supply-chain-guard 0.17.0: denies decoded code handed to a shell, eval or an interpreter, Windows proxy execution (rundll32 outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create), programs run from temp, Downloads and public folders, and installing or downloading remote-access tools (AnyDesk, TeamViewer, RustDesk, ScreenConnect, other RMM agents).
+- secret-read-guard 0.19.0: guards browser password, cookie and key stores, Firefox logins, DPAPI master keys, Credential Manager and Vault files, keychains, the SAM, SECURITY and SYSTEM hives and `ntds.dit`; denies `reg save` of those hives, lsass dumps (procdump, comsvcs MiniDump), `ntdsutil ifm`, mimikatz-family tools and DPAPI decryption.
+- destructive-guard 0.10.0: denies mass encryption that removes or overwrites the originals.
+
 - repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
 - repo: README, CLAUDE.md and the guards' comments give a reason for deny-not-ask that matches the Claude Code docs: in auto mode a hook's ask normally goes to the person's prompt, not the classifier.
 
