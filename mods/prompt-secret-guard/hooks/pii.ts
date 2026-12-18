@@ -47,12 +47,23 @@ const isCard = (run: string, around: () => [string, string]) => {
   // two on one, each set off by one of the card's own separators. One alone is a card's expiry, year or zip, and a group set
   // off otherwise (a TSV's tab around a spaced card) is another field (bypass review, passes 2 and 3).
   const [before, after] = last === 4 && isFours ? around() : ['', '']
-  const rows = [...new Set(run.match(/\D+/g) ?? [])].map(sep => {
-    const one = sep.replace(/[.-]/g, '\\$&')
-    const count = (pattern: string, text: string) => (new RegExp(pattern).exec(text)?.[0].replace(/\D/g, '').length ?? 0) / 4
+  // Up to two groups of exactly 4 digits, each set off by sep, read outward from the card. Plain string checks: no pattern is
+  // built from the text (CodeQL).
+  const ahead = (sep: string) => {
+    let [n, rest] = [0, after]
 
-    return [count(`^(?:${one}\\d{4}(?!\\d)){1,2}`, after), count(`(?:^|[^\\d.])(?:\\d{4}${one}){1,2}$`, before)]
-  })
+    for (; n < 2 && rest.startsWith(sep) && /^\d{4}(?!\d)/.test(rest.slice(sep.length)); n++) rest = rest.slice(sep.length + 4)
+
+    return n
+  }
+  const behind = (sep: string) => {
+    let [n, rest] = [0, before]
+
+    for (; n < 2 && rest.endsWith(sep) && /(?:^|[^\d.])\d{4}$/.test(rest.slice(0, -sep.length)); n++) rest = rest.slice(0, -sep.length - 4)
+
+    return n
+  }
+  const rows = [...new Set(run.match(/\D+/g) ?? [])].map(sep => [ahead(sep), behind(sep)])
   const isRow = rows.some(([ahead = 0, behind = 0]) => (ahead >= 1 && behind >= 1) || ahead >= 2 || behind >= 2)
   // Separators may differ (4532 0151-1283  0366): each is a run of at most 3 spaces, tabs, dots or dashes.
   const grouped = groups.length === 1 ? digits.length === 15 || digits.length === 16 : (isFours && !isRow) || ['4,6,5', '4,6,4'].includes(groups.join())
