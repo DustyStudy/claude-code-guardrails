@@ -673,20 +673,29 @@ const PII_CASES: readonly (readonly [string, Record<string, Repo>, RegExp | unde
   ['git commit -m x', pii(`card ${[...VISA].map(digit => String.fromCharCode(0x660 + +digit)).join('')}`), /a payment card number/],
   ['git commit -m x', pii(`id ${SSN.replace(/\d/g, digit => String.fromCharCode(0x966 + +digit))}`), /a US Social Security number/],
   ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,ssn\njane,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
-  ['git commit -m x', pii(`tax_id: ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`social_security_number: ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
   ['git commit -m x', pii(`SocSecNo = ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
   ['git commit -m x', { '/repo': { staged: diff('a.yml', 'ssn:', `  ${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
   ['git commit -m x', pii(`ssn ${SSN.replace(/-(?=\d{4})/, ' ')}`), /a US Social Security number/],
   ['git commit -m x', pii(`${grouped(VISA, ' ')} 123 12/29`), /a payment card number/],
+  // Codex review, pass 2: tabs in a labelled SSN, and a short row inside a CSV headed ssn.
+  ['git commit -m x', pii(`ssn: ${SSN.replace(/-/g, '\t')}`), /a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,ssn\nshort\n\njane,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  // Bypass review, pass 2: quoted CSV cells, the right ssn column, mixed card separators, an expiry after a card, No.<card>.
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,has_ssn,SSN #\nBob,n,n/a\n"Doe, John",y,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  ['git commit -m x', pii(`card ${VISA.slice(0, 4)} ${VISA.slice(4, 8)}-${VISA.slice(8, 12)}  ${VISA.slice(12)}`), /a payment card number/],
+  ['git commit -m x', pii(`Card: ${grouped(VISA, ' ')} 0127 123`), /a payment card number/],
+  ['git commit -m x', pii(`No.${VISA}`), /a payment card number/],
   // Must run: published test numbers, numbers that cannot be issued, and the shapes that look like them.
+  ['git commit -m x', pii('{"ssn": null, "id": 536228741}; name,tax_id\nAcme,536228741'), undefined],
+  ['git commit -m x', pii(`x = .${VISA}; y = 1.${VISA}`), undefined],
   ['git commit -m x', pii(`{"score": 0.${VISA}, "lat": 43.${VISA.slice(1)}, "x": .${VISA}}`), undefined],
   ['git commit -m x', pii('id: 308966699443247000, 4532015112830366123, 4532015112830'), undefined],
-  ['git commit -m x', pii('ports: 4000 4001 4002 4005 4006; matrix 3001 3002 3003 3000 3004 3005'), undefined],
+  ['git commit -m x', pii('ports: 4000 4001 4002 4005 4006 4007; matrix 3001 3002 3003 3000 3004 3005'), undefined],
   ['git commit -m x', pii('itin: 912-70-1234; a,b\n1,536228741'), undefined],
   ['git commit -m x', pii('cards: 4111111111111111, 4242 4242 4242 4242, 5555-5555-5555-4444, 378282246310005'), undefined],
   ['git commit -m x', pii('ssn: 078-05-1120 123-45-6789 900-12-3456 000-12-3456 666-12-3456 536-00-1234 536-22-0000'), undefined],
   ['git commit -m x', pii(`card ${VISA.slice(0, -1)}${(+VISA.slice(-1) + 1) % 10}`), undefined],
-  ['git commit -m x', pii(`card ${grouped(VISA, ' ').replace(/ /, '-')}`), undefined],
   ['git commit -m x', pii(`id ${SSN.replace(/-/g, ' ')} and ${SSN.replace(/-/g, '')}`), undefined],
   ['git commit -m x', pii(`part ${SSN}-01, v${SSN}`), undefined],
   ['git commit -m x', pii('1234567890123456 9999999999999995 1734567890123 1734567890123456 17345678901234567'), undefined],
@@ -742,4 +751,8 @@ test('a file named for personal data is not shown', async ($, on) => {
   const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: pii(VISA, `reports/${SSN}.csv`), calls: [] })
   expect(deny).toMatch(/a file whose name looks like a secret or personal data: a payment card number/)
   expect(deny?.includes(SSN)).toBe(false)
+})
+
+test('a header cell of 100 KB of spaces is read quickly', () => {
+  expect(piiIn(`${' '.repeat(100_000)},x\nssn${' '.repeat(40_000)}!,x`)).toEqual([])
 })

@@ -177,6 +177,15 @@ const SECRET_FIX = 'Remove it from the content and read it from a secret store o
 const PII_FIX =
   'Remove it, or for a test fixture use a value no person has: a published test card number (4111 1111 1111 1111, 4242 4242 4242 4242) ' +
   'or an SSN that cannot be issued (area 000, 666 or 900-999). If it was ever pushed, tell whoever owns the data.'
+// The command as the decision log may hold it: not at all when it holds personal data, or when reading it failed (bypass
+// review: the guard-failed path logged it raw).
+const loggable = (command: string) => {
+  try {
+    return piiIn(command).length > 0 ? '[a command that holds personal data]' : command
+  } catch {
+    return '[a command that could not be checked for personal data]'
+  }
+}
 const whatIn = (names: string[]) => (names.every(isPii) ? ['personal data', PII_FIX] : ['a secret', SECRET_FIX])
 
 // The added lines of a diff, per file: only what the commit adds is read, so a secret committed before is not told again.
@@ -439,7 +448,7 @@ export const register: Register = on => {
         throw error
       })) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: piiIn(command).length > 0 ? '[a command that holds personal data]' : command })
+    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: loggable(command) })
 
     return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
   }).catch(async ($, e, next) => {
@@ -448,7 +457,7 @@ export const register: Register = on => {
     }
 
     const why = 'its guard failed, so the commit was not checked for secrets.'
-    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: why, input: String((e as { command?: unknown }).command ?? '') })
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: why, input: loggable(String((e as { command?: unknown }).command ?? '')) })
 
     return { deny: `${$.plugin.name}: ${why}` }
   })

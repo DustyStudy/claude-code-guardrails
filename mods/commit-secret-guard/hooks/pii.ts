@@ -8,13 +8,14 @@
 // - The card networks' and processors' published test numbers (4111 1111 1111 1111, Stripe's 4242...), and any number
 //   that fails Luhn, has no network's prefix and length, or is grouped unlike a card (4-4-4-4, 4-6-5, 4-6-4).
 // - Digits after a decimal point (0.4539380125434538), a run of 13, 14 or 17-19 digits with no separator (a bigint id or a
-//   snowflake; a real card of those lengths is rare), and a 4-4-4-4 run with another 4-digit group beside it (a row of ports).
+//   snowflake; a real card of those lengths is rare), and a 4-4-4-4 run in a longer row of 4-digit groups (a 4-digit group on both sides or two on one: ports, a matrix).
 // - An SSN that cannot be issued (area 000, 666 or 900-999, group 00, serial 0000) and those printed in ads
-//   (078-05-1120, 219-09-9999, 123-45-6789). An ITIN (9xx) is not looked for.
+//   (078-05-1120, 219-09-9999, 123-45-6789). An ITIN (9xx) is not looked for, nor a bare 9-digit TIN or tax id (an EIN).
 // - Spaced, dotted or bare 9-digit SSNs with no SSN label before them (on the line or the one above, or as the CSV/TSV
 //   column's header): a row of numbers (256 32 4096) is not one.
-// Not read: base64, hex or percent-encoded numbers, a number split across lines or glued to a letter (x4532...), four
-// lone 4-digit numbers in a row with a valid Luhn sum (read as a card), email addresses and phone numbers.
+// Not read: base64, hex or percent-encoded numbers, a number split across lines or glued to a letter (x4532...), email
+// addresses and phone numbers. Read as a card, wrongly: four or five lone 4-digit numbers in a row whose first four have a
+// network's prefix and a valid Luhn sum.
 
 const SSN = 'a US Social Security number'
 const CARD = 'a payment card number'
@@ -36,16 +37,19 @@ const NETWORKS: readonly (readonly [number, number, readonly number[]])[] = [
 const luhn = (digits: string) =>
   [...digits].reverse().reduce((sum, c, i) => sum + (i % 2 === 0 ? +c : +c * 2 > 9 ? +c * 2 - 9 : +c * 2), 0) % 10 === 0
 
-const isCard = (run: string, before: string, after: string) => {
+const isCard = (run: string, around: () => [string, string]) => {
   const digits = run.replace(/\D/g, '')
-  const seps = new Set(run.match(/\D+/g) ?? [])
   const groups = run.split(/\D+/).map(group => group.length)
   const last = groups.at(-1) ?? 0
   const isFours = groups.slice(0, -1).every(n => n === 4) && last >= 1 && last <= 4
-  // A row of 4-digit numbers (ports, a matrix) goes on past the four groups a card has.
-  const isRow = last === 4 && (/(?:^|[^\d.])\d{4}[ \t.-]{1,3}$/.test(before) || /^[ \t.-]{1,3}\d{4}(?!\d)/.test(after))
-  const grouped =
-    seps.size === 0 ? digits.length === 15 || digits.length === 16 : seps.size === 1 && ((isFours && !isRow) || ['4,6,5', '4,6,4'].includes(groups.join()))
+  // A row of 4-digit numbers (ports, a matrix) goes on past the four groups a card has: a 4-digit group on both sides, or
+  // two on one. One alone is a card's expiry, year or zip (bypass review, pass 2).
+  const [before, after] = last === 4 && isFours ? around() : ['', '']
+  const ahead = (/^(?:[ \t.-]{1,3}\d{4}(?!\d)){1,2}/.exec(after)?.[0].replace(/\D/g, '').length ?? 0) / 4
+  const behind = (/(?:(?:^|[^\d.])\d{4}[ \t.-]{1,3}){1,2}$/.exec(before)?.[0].replace(/\D/g, '').length ?? 0) / 4
+  const isRow = last === 4 && ((ahead >= 1 && behind >= 1) || ahead >= 2 || behind >= 2)
+  // Separators may differ (4532 0151-1283  0366): each is a run of at most 3 spaces, tabs, dots or dashes.
+  const grouped = groups.length === 1 ? digits.length === 15 || digits.length === 16 : (isFours && !isRow) || ['4,6,5', '4,6,4'].includes(groups.join())
 
   return (
     grouped &&
@@ -63,33 +67,62 @@ const isSsn = (area: string, group: string, serial: string) =>
   !/^(000|666|9\d\d)$/.test(area) && group !== '00' && serial !== '0000' && !SAMPLES.has(area + group + serial)
 
 // Lazy, so a number written after a card ("<card> 2 items") does not make one too-long run; a rejected run is tried again one
-// character on, so a digit glued before a card ("1 <card>") does not hide it. Not after a decimal point: 0.4539... is a float.
-const CARD_RUN = /(?<![A-Za-z0-9.])\d(?:[ \t.-]{0,3}\d){12,18}?(?![A-Za-z0-9]|\.\d)/g
+// character on, so a digit glued before a card ("1 <card>") does not hide it. Not after a decimal point (0.4539..., .4539...:
+// a float), but after a dot glued to a word (No.<card>).
+const CARD_RUN = /(?<![A-Za-z0-9]|(?<![A-Za-z])\.)\d(?:[ \t.-]{0,3}\d){12,18}?(?![A-Za-z0-9]|\.\d)/g
 // Dashed, with nothing number-like glued on (a part number 123-45-6789-01 is not one).
 const SSN_DASHED = /(?<![A-Za-z0-9]|\d[.-])(\d{3})-(\d{2})-(\d{4})(?![A-Za-z0-9]|[.-]\d)/dg
-const LABEL = String.raw`(?:ssn|socsec|soc[\s_-]*sec(?:[\s_-]*(?:no|num))?|(?<![a-z])(?:social[\s_-]*security(?:[\s_-]*(?:number|num|no))?|tin|tax(?:payer)?[\s_-]*id(?:[\s_-]*(?:number|num|no))?))(?![a-z])`
-// After a label (ssn, userSsn, "social security no.", TIN, tax_id) on the line or the one above, any spelling: dashed,
-// dotted, spaced, mixed or bare.
-const SSN_LABELLED = new RegExp(String.raw`${LABEL}[^\d\n]{0,20}?(?:\n[^\d\n]{0,20}?)?(?<!\d)(\d{3})[-. ]?(\d{2})[-. ]?(\d{4})(?!\d)`, 'dgi')
-const HEADER = new RegExp(String.raw`^\s*["']?[\w\s.-]*?${LABEL}[\w\s.-]*?["']?\s*$`, 'i')
-const BARE = /^\s*["']?(\d{3})[-. ]?(\d{2})[-. ]?(\d{4})["']?\s*$/
+// Not TIN or tax id: a bare 9-digit one is as often an employer's EIN.
+const LABEL = String.raw`(?:ssn|socsec|soc[\s_-]*sec(?:[\s_-]*(?:no|num))?|(?<![a-z])social[\s_-]*security(?:[\s_-]*(?:number|num|no))?)(?![a-z])`
+// After a label (ssn, userSsn, "social security no.") on the line or the one above, any spelling: dashed, dotted, spaced,
+// tabbed, mixed or bare. Not past a , or ; ({"ssn": null, "id": 234567891} is an id).
+const SSN_LABELLED = new RegExp(String.raw`${LABEL}[^\d\n,;]{0,20}?(?:\n[^\d\n,;]{0,20}?)?(?<!\d)(\d{3})[-. \t]?(\d{2})[-. \t]?(\d{4})(?!\d)`, 'dgi')
+// A header cell: short (a long run of spaces made this quadratic, bypass review), holding a label (SSN#, SSN (9)).
+const HEADER = new RegExp(String.raw`^["']?[\w .#()-]{0,40}["']?$`)
+const IN_HEADER = new RegExp(LABEL, 'i')
+const BARE = /^\s*["']?(\d{3})[-. \t]?(\d{2})[-. \t]?(\d{4})["']?\s*$/
 
-// The CSV or TSV column headed by an SSN label: each bare value under it, by where it starts.
+// A row's cells and where each starts, quotes kept whole ("Doe, John" is one cell).
+const cellsOf = (line: string, sep: string) => {
+  const cells: [string, number][] = []
+  let start = 0
+  let isQuoted = false
+
+  for (let i = 0; i <= line.length; i++) {
+    if (i === line.length || (line[i] === sep && !isQuoted)) {
+      cells.push([line.slice(start, i), start])
+      start = i + 1
+    } else if (line[i] === '"') {
+      isQuoted = !isQuoted
+    }
+  }
+
+  return cells
+}
+
+// The CSV or TSV columns headed by an SSN label: each bare value under them, by where it starts.
 const inColumn = (text: string) => {
   const found: number[] = []
-  let column = -1
+  let columns: number[] = []
   let sep = ''
   let at = 0
 
+  // A header holds its columns until the next header: a short or blank row between (Codex review) does not end it.
   for (const line of text.split('\n')) {
-    const cells = sep === '' ? [] : line.split(sep)
+    const own = line.includes('\t') ? '\t' : line.includes(',') ? ',' : line.includes(';') ? ';' : line.includes('|') ? '|' : ''
+    const headers =
+      own === '' || line.length > 4096 ? [] : cellsOf(line, own).flatMap(([cell], i) => (HEADER.test(cell.trim()) && IN_HEADER.test(cell) ? [i] : []))
 
-    if (column >= 0 && cells.length > column) {
-      const match = BARE.exec(cells[column] ?? '')
-      match && isSsn(match[1] ?? '', match[2] ?? '', match[3] ?? '') && found.push(at + cells.slice(0, column).join(sep).length + (column > 0 ? 1 : 0))
-    } else {
-      sep = line.includes('\t') ? '\t' : line.includes(',') ? ',' : line.includes(';') ? ';' : line.includes('|') ? '|' : ''
-      column = sep === '' ? -1 : line.split(sep).findIndex(cell => HEADER.test(cell))
+    if (headers.length > 0) {
+      ;[sep, columns] = [own, headers]
+    } else if (columns.length > 0) {
+      const cells = cellsOf(line, sep)
+
+      for (const column of columns) {
+        const [cell = '', start = 0] = cells[column] ?? []
+        const match = BARE.exec(cell)
+        match && isSsn(match[1] ?? '', match[2] ?? '', match[3] ?? '') && found.push(at + start)
+      }
     }
 
     at += line.length + 1
@@ -99,11 +132,10 @@ const inColumn = (text: string) => {
 }
 
 const ND = /\p{Nd}/u
+const DIGITS = new Map<number, string>()
 // A digit of any script, read by its place in its run of ten (Unicode keeps each script's 0-9 together and in order).
-const digitOf = (text: string, i: number) => {
+const digitOf = (code: number) => {
   let back = 0
-
-  const code = text.codePointAt(i) ?? 0
 
   while (back < 60 && ND.test(String.fromCodePoint(code - back - 1))) {
     back++
@@ -128,7 +160,7 @@ const fold = (text: string): [string, number[] | undefined] => {
 
     if (code >= 128) {
       read = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(ch) ? '' : ch.normalize('NFKC')
-      read = /^[\p{Pd}\u2212]$/u.test(read) ? '-' : /^\s$/u.test(read) && read !== '\n' ? ' ' : ND.test(read) && !/^[0-9]$/.test(read) ? digitOf(text, i) : read.length > 6 ? ch : read
+      read = /^[\p{Pd}\u2212]$/u.test(read) ? '-' : /^\s$/u.test(read) && read !== '\n' ? ' ' : ND.test(read) && !/^[0-9]$/.test(read) ? (DIGITS.get(code) ?? DIGITS.set(code, digitOf(code)).get(code)) : read.length > 6 ? ch : read
     }
 
     out += read
@@ -166,7 +198,7 @@ export const piiAt = (text: string): { name: string; index: number }[] => {
 
   return [
     ...[...ssns].map(index => ({ name: SSN, index: at(index) })),
-    ...scan(CARD_RUN, read, match => isCard(match[0], read.slice(Math.max(0, match.index - 8), match.index), read.slice(match.index + match[0].length, match.index + match[0].length + 8))).map(
+    ...scan(CARD_RUN, read, match => isCard(match[0], () => [read.slice(Math.max(0, match.index - 16), match.index), read.slice(match.index + match[0].length, match.index + match[0].length + 16)])).map(
       index => ({ name: CARD, index: at(index) }),
     ),
   ].sort((a, b) => a.index - b.index)
