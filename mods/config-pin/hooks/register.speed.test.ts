@@ -14,13 +14,13 @@ test('a huge tree stops at the entry cap and says so, quickly', async ($, on) =>
   on('session.root', () => ({ value: '/repo' }))
   on('classic.SessionStart', () => ({}))
   on('fs.list', (_, e) => {
-    const isTop = e.path.replace(/\\/g, '/').replace(/^[a-z]:/i, '') === '/repo'
+    const path = e.path.replace(/\\/g, '/').replace(/^[a-z]:/i, '')
+    const entry = (name: string, kind: string) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })
 
-    return {
-      value: isTop
-        ? [...Array.from({ length: dirs }, (_, i) => ({ name: `d${i}`, kind: 'dir', size: 0, mtimeMs: 0, isLink: false })), { name: 'CLAUDE.md', kind: 'file', size: 1, mtimeMs: 0, isLink: false }]
-        : Array.from({ length: files }, (_, i) => ({ name: `f${i}.txt`, kind: 'file', size: 1, mtimeMs: 0, isLink: false })),
-    }
+    // .claude sorts first, so a stack walked in name order would reach it last, after the cap.
+    if (path === '/repo') return { value: [...Array.from({ length: dirs }, (_, i) => entry(`d${i}`, 'dir')), entry('.claude', 'dir'), entry('CLAUDE.md', 'file')] }
+
+    return { value: path === '/repo/.claude' ? [entry('settings.json', 'file')] : Array.from({ length: files }, (_, i) => entry(`f${i}.txt`, 'file')) }
   })
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }))
   on('fs.read', (_, e) => ({ value: e.as === 'bytes' ? { base64: btoa('x') } : 'x' }))
@@ -29,6 +29,7 @@ test('a huge tree stops at the entry cap and says so, quickly', async ($, on) =>
   const out = JSON.stringify(await $.classic.SessionStart({ source: 'startup' } as never))
 
   expect(out).toContain(`stopped after ${MAX_ENTRIES} entries`)
+  expect(out).toContain('.claude/settings.json')
   expect(Date.now() - started).toBeLessThan(8_000)
 })
 

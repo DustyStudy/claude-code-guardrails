@@ -72,11 +72,15 @@ const isSteering = (folded: readonly string[]) => {
 
 // Not walked: git's own store, installed packages (supply-chain-guard's ground, and too big to walk before every prompt), and
 // the worktrees Claude Code keeps under .claude (each a whole checkout).
-const isSkipped = (folded: readonly string[]) => {
-  const name = folded[folded.length - 1]
+// Matched on the name as it is (case aside), so a "node_modules." or ".git " folder that is not one is still walked.
+const isSkipped = (parts: readonly string[]) => {
+  const name = (parts[parts.length - 1] ?? '').toLowerCase()
+  const above = (parts[parts.length - 2] ?? '').toLowerCase()
 
-  return name === '.git' || name === 'node_modules' || (name === 'worktrees' && folded[folded.length - 2] === '.claude')
+  return name === '.git' || name === 'node_modules' || (name === 'worktrees' && above === '.claude')
 }
+// Walked first, so a big tree cannot push them past the entry cap or the time budget.
+const isFirst = (name: string) => AGENT_DIRS.has(name) || name === '.github' || name === '.vscode'
 
 const hex = (buffer: ArrayBuffer) => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 const sha256 = async (data: Uint8Array | string) => hex(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data))
@@ -131,14 +135,33 @@ const readFile = async ($: Engine, scan: Scan, path: string, id: string) => {
 
   const text = new TextDecoder().decode(bytes)
 
-  if (text.length > MAX_SCANNED) {
-    scan.problems.set(id, `over ${MAX_SCANNED} characters: pinned, too long to scan`)
-  } else {
-    scan.texts.set(id, text)
+  // Kept whole either way: a padded settings file still names its scripts.
+  scan.texts.set(id, text)
+
+  if (text.length > MAX_SCANNED) scan.problems.set(id, `over ${MAX_SCANNED} characters: pinned, too long to scan`)
+}
+
+const isAbsolute = (path: string) => /^([a-z]:)?[\\/]/i.test(path)
+
+// Where `ref`, written in the file at `from` (a project id or an absolute path), lands: its id under the root, else its absolute
+// path when `outside` allows one, else undefined. . and .. are folded first.
+const placeOf = (root: string, from: string, ref: string, outside: boolean) => {
+  const base = isAbsolute(from) ? from : `${slash(root)}/${from}`
+  const parts: string[] = []
+
+  for (const part of (isAbsolute(ref) ? slash(ref) : `${base.replace(/\/[^/]*$/, '')}/${slash(ref)}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part !== '.' && (part !== '' || parts.length === 0)) parts.push(part)
   }
+
+  const full = parts.join('/')
+  const top = keyOf(root)
+
+  return keyOf(full).startsWith(`${top}/`) ? full.slice(top.length + 1) : outside ? full : undefined
 }
 
 // The files a JSON setting names (a hook's script, an MCP server's entry point), inside the project: the agent runs them.
+// Quotes go first: Claude Code's docs write "$CLAUDE_PROJECT_DIR"/scripts/x.sh.
 const scriptsOf = (text: string, root: string) => {
   const strings: string[] = []
   const walk = (value: unknown): void => {
@@ -153,29 +176,29 @@ const scriptsOf = (text: string, root: string) => {
     return []
   }
 
-  const top = keyOf(root)
-  const found = new Set<string>()
+  return strings.flatMap(value =>
+    value
+      .replace(/["'`]/g, '')
+      .replace(PROJECT_DIR, '.')
+      .split(/[\s;|&()<>=,]+/)
+      .filter(word => /[\\/]/.test(word) || SCRIPT.test(word))
+      .flatMap(word => placeOf(root, 'x', word, false) ?? []),
+  )
+}
 
-  for (const value of strings) {
-    for (const word of value.replace(PROJECT_DIR, '.').split(/[\s"'`;|&()<>=,]+/)) {
-      if (!/[\\/]/.test(word) && !SCRIPT.test(word)) continue
+// The files an instruction file imports with @path (Claude Code's form; ~ is the user's own home, not the project's).
+const IMPORT = /(?<![^\s])@((?:[^\s\\]|\\ )+)/g
+// Read wide: a path is tried with and without the punctuation a sentence puts after it ("see @a.md.").
+const importsOf = (text: string, root: string, from: string) =>
+  [...text.matchAll(IMPORT)].flatMap(([, ref = '']) =>
+    ref.startsWith('~') ? [] : [...new Set([ref, ref.replace(/[.,;:!?)\]'"]+$/, '')])].flatMap(one => placeOf(root, from, one.replace(/\\ /g, ' '), true) ?? []),
+  )
+// Instruction files Claude Code reads imports in: CLAUDE.md files, and markdown under .claude (rules, agents).
+const importsIn = (id: string) => {
+  const folded = id.split('/').map(fold)
+  const name = folded[folded.length - 1] ?? ''
 
-      // An absolute path counts only inside the project; keyOf keeps the length, so the cut lines up with the word.
-      const absolute = /^([a-z]:)?[\\/]/i.test(word)
-      const rel = absolute ? (keyOf(word).startsWith(`${top}/`) ? slash(word).slice(top.length + 1) : undefined) : slash(word)
-      const parts: string[] = []
-      let escapes = rel === undefined
-
-      for (const part of (rel ?? '').split('/')) {
-        if (part === '..') escapes = parts.pop() === undefined || escapes
-        else if (part !== '' && part !== '.') parts.push(part)
-      }
-
-      if (!escapes && parts.length > 0) found.add(parts.join('/'))
-    }
-  }
-
-  return [...found]
+  return name === 'claude.md' || name === 'claude.local.md' || (folded.includes('.claude') && name.endsWith('.md'))
 }
 
 export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
@@ -209,13 +232,23 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
       break
     }
 
-    for (const entry of [...entries].sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    // pending is a stack: folders pushed last are walked first, agent folders last of all.
+    const later: [string, string[]][] = []
+    const first: [string, string[]][] = []
+
+    for (const entry of [...entries].sort((a, b) => (a.name < b.name ? 1 : -1))) {
       const parts = [...rel, entry.name]
       const folded = parts.map(fold)
       const path = `${dir}/${entry.name}`
       const id = parts.join('/')
+      const push = (to: [string, string[]]) => (isFirst(folded[folded.length - 1] ?? '') ? first : later).push(to)
 
-      if (isSkipped(folded)) continue
+      if (isSkipped(parts)) continue
+
+      if ((entry.isLink || isSteering(folded)) && (await $.clock.now()) > deadline) {
+        scan.incomplete = `the scan stopped after ${BUDGET_MS / 1000} s; files past that point were not checked`
+        break
+      }
 
       if (entry.isLink) {
         const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
@@ -231,7 +264,7 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
           if (parts.length >= MAX_DEPTH) scan.problems.set(id, `deeper than ${MAX_DEPTH} folders: not checked`)
           else if (!followed.has(reading)) {
             followed.add(reading)
-            pending.push([path, parts])
+            push([path, parts])
           }
 
           continue
@@ -245,7 +278,7 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
           continue
         }
       } else if (entry.kind === 'dir') {
-        if (parts.length < MAX_DEPTH) pending.push([path, parts])
+        if (parts.length < MAX_DEPTH) push([path, parts])
         else scan.problems.set(id, `deeper than ${MAX_DEPTH} folders: not checked`)
 
         continue
@@ -253,21 +286,55 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
 
       if (isSteering(folded)) await readFile($, scan, path, id)
     }
+
+    pending.push(...later, ...first)
   }
 
-  // The scripts JSON settings name, pinned like the settings themselves.
-  const named = new Set([...scan.texts].filter(([id]) => /\.json$/i.test(id)).flatMap(([, text]) => scriptsOf(text, root)))
+  // What steering files name, pinned like them: the scripts JSON settings run, and the files instruction files import with
+  // @path, five imports deep as Claude Code follows them (an import outside the project is pinned by its full path).
+  const queue: [string, number][] = [...scan.texts].flatMap(([id, text]) => [
+    ...(/\.json$/i.test(id) ? scriptsOf(text, root) : []).map(ref => [ref, 1] as [string, number]),
+    ...(importsIn(id) ? importsOf(text, root, id) : []).map(ref => [ref, 1] as [string, number]),
+  ])
+  const looked = new Set(scan.items.keys())
+  let named = 0
 
-  const unpinned = [...named].filter(one => !scan.items.has(one))
+  for (let at = 0; at < queue.length; at += 1) {
+    const [id, depth] = queue[at] ?? ['', 0]
 
-  if (unpinned.length > MAX_SCRIPTS) {
-    scan.problems.set('(scripts named in settings)', `over ${MAX_SCRIPTS}: the rest were not checked`)
+    if (looked.has(id)) continue
+    if ((named += 1) > MAX_SCRIPTS) {
+      scan.problems.set('(files that steering files name)', `over ${MAX_SCRIPTS}: the rest were not checked`)
+      break
+    }
+
+    looked.add(id)
+
+    const path = isAbsolute(id) ? id : `${slash(root)}/${id}`
+
+    if ((await $.fs.stat(path).catch(() => undefined))?.kind !== 'file') continue
+
+    await readFile($, scan, path, id)
+
+    const text = scan.texts.get(id)
+
+    if (text !== undefined && depth < 5 && /\.md$/i.test(id)) queue.push(...importsOf(text, root, id).map(ref => [ref, depth + 1] as [string, number]))
   }
 
-  for (const id of unpinned.slice(0, MAX_SCRIPTS)) {
-    const stat = await $.fs.stat(`${slash(root)}/${id}`).catch(() => undefined)
+  // CLAUDE.md files in the folders above the project, which Claude Code also loads (each with its imports after it).
+  try {
+    const top = keyOf(root)
 
-    if (stat?.kind === 'file') await readFile($, scan, `${slash(root)}/${id}`, id)
+    for (const { dir, name, content } of await $.fs.ancestors({ names: ['CLAUDE.md', 'CLAUDE.local.md'] })) {
+      const id = `${slash(dir)}/${name}`
+
+      if (!keyOf(id).startsWith(`${top}/`)) {
+        scan.items.set(id, await sha256(content))
+        scan.texts.set(id, content)
+      }
+    }
+  } catch {
+    scan.problems.set('(CLAUDE.md files above the project)', 'could not be read')
   }
 
   return scan
@@ -275,13 +342,20 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
 
 type Pins = { version: 1; items: Record<string, string> }
 
-// The pins are kept per repository: a worktree of a checkout reads and writes the checkout's (its .git file names it). A .git
-// file that names another repository only borrows that one's pins, which still must match byte for byte.
+// The pins are kept per repository: a worktree of a checkout reads and writes the checkout's. Its .git file names the checkout,
+// and the checkout's record of the worktree must name this folder back, so a .git file copied into a tree (a zip, a download)
+// cannot read or overwrite another repository's pins.
 const pinKeyOf = async ($: Engine, root: string) => {
-  const dotGit = await $.fs.read(`${slash(root)}/.git`).catch(() => '')
-  const main = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/\r\n]+\s*$/i.exec(typeof dotGit === 'string' ? dotGit.trim() : '')?.[1]
+  const read = async (path: string) => {
+    const text = await $.fs.read(path).catch(() => '')
 
-  return `pins:${keyOf(main ?? root)}`
+    return typeof text === 'string' ? text.trim() : ''
+  }
+  const gitdir = /^gitdir:\s*(.+?[\\/]\.git[\\/]worktrees[\\/][^\\/]+)$/i.exec(await read(`${slash(root)}/.git`))?.[1]
+  const back = gitdir === undefined ? '' : await read(`${slash(gitdir)}/gitdir`)
+  const isOurs = gitdir !== undefined && keyOf(back) === keyOf(`${root}/.git`)
+
+  return `pins:${keyOf(isOurs ? slash(gitdir).replace(/\/\.git\/worktrees\/[^/]+$/i, '') : root)}`
 }
 
 const loadPins = async ($: Engine, key: string): Promise<Record<string, string> | undefined> => {
@@ -292,9 +366,10 @@ const loadPins = async ($: Engine, key: string): Promise<Record<string, string> 
   return items !== null && typeof items === 'object' && Object.values(items).every(value => typeof value === 'string') ? items : undefined
 }
 
-const kindsOf = (text: string | undefined) => {
-  if (text === undefined) return []
+// The injection and secret scans read this many characters in all per report; past it a file is named as not scanned.
+const SCAN_BUDGET = 4_000_000
 
+const kindsOf = (text: string) => {
   const { strong, weak } = injectionsIn(text)
   const secrets = secretsIn(text)
 
@@ -304,35 +379,52 @@ const kindsOf = (text: string | undefined) => {
 type Report = { lines: string[]; count: number }
 
 const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: Record<string, string> | null, limit = MAX_LINES): Report => {
-  const lines: string[] = []
   const pinned = pins ?? {}
+  let budget = SCAN_BUDGET
+  // A file name is the attacker's text too: one shaped like an instruction is said to be.
   const flag = (id: string) => {
-    const kinds = kindsOf(scan.texts.get(id))
-    const problem = scan.problems.get(id)
-    const during = since !== null && since[id] !== scan.items.get(id) ? ', during this session' : ''
+    const text = scan.texts.get(id) ?? ''
+    const scanned = text.length <= MAX_SCANNED && text.length <= budget
+    const kinds = scanned ? kindsOf(text) : []
+    const named = injectionsIn(id)
+    const notes = [
+      ...(kinds.length > 0 ? [`holds ${kinds.join('; ')}`] : []),
+      ...(named.strong.length + named.weak.length > 0 ? ['its name is shaped like an instruction'] : []),
+      ...(scan.problems.has(id) ? [scan.problems.get(id)] : !scanned ? ['not scanned: over the scan budget'] : []),
+    ]
 
-    return `${kinds.length > 0 ? ` (holds ${kinds.join('; ')})` : ''}${problem ? ` (${problem})` : ''}${during}`
+    budget -= scanned ? text.length : 0
+
+    return { flagged: notes.length > 0, text: `${notes.map(note => ` (${note})`).join('')}${since !== null && since[id] !== scan.items.get(id) ? ', during this session' : ''}` }
   }
+  // In order of weight, so the cut drops plain new files first: what could not be checked, flagged changes, plain changes and
+  // removals, flagged new files, plain new files.
+  const groups: string[][] = [[], [], [], [], []]
+  const [unchecked = [], flaggedChange = [], change = [], flaggedNew = [], plainNew = []] = groups
 
-  // What could not be checked comes first, so a long list cannot push it past the cut.
-  if (scan.incomplete !== undefined) lines.push(`- ${scan.incomplete}`)
+  if (scan.incomplete !== undefined) unchecked.push(`- ${scan.incomplete}`)
 
   for (const [id, problem] of scan.problems) {
-    if (!scan.items.has(id)) lines.push(`- not checked: ${show(id)} (${problem})`)
+    if (!scan.items.has(id)) unchecked.push(`- not checked: ${show(id)} (${problem})`)
   }
 
   for (const [id, fingerprint] of scan.items) {
-    if (!(id in pinned)) lines.push(`- new: ${show(id)}${flag(id)}`)
-    else if (pinned[id] !== fingerprint) lines.push(`- changed: ${show(id)}${flag(id)}`)
+    if (id in pinned && pinned[id] === fingerprint) continue
+
+    const { flagged, text } = flag(id)
+    const line = `- ${id in pinned ? 'changed' : 'new'}: ${show(id)}${text}`
+
+    ;(id in pinned ? (flagged ? flaggedChange : change) : flagged ? flaggedNew : plainNew).push(line)
   }
 
   // Removed: a guard hook that is gone matters too. Not claimed when the walk did not finish.
   if (scan.incomplete === undefined) {
     for (const id of Object.keys(pinned).filter(one => !scan.items.has(one))) {
-      lines.push(`- removed: ${show(id)}${since !== null && id in since ? ', during this session' : ''}`)
+      change.push(`- removed: ${show(id)}${since !== null && id in since ? ', during this session' : ''}`)
     }
   }
 
+  const lines = groups.flat()
   const count = lines.length
 
   return { lines: count > limit ? [...lines.slice(0, limit), `- and ${count - limit} more: type /config-pin to see them all`] : lines, count }
@@ -425,7 +517,10 @@ export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => withNotes($, await next(e), 'start'))
 
   // Files added or changed during the session (by a tool, a package install, another process) are named before the next prompt.
-  on('classic.UserPromptSubmit', async ($, e, next) => withNotes($, await next(e), 'prompt'))
+  // Not for /config-pin itself: a scan here would mark a change as shown the instant before the command pins it.
+  on('classic.UserPromptSubmit', async ($, e, next) =>
+    /^\s*\/config-pin\b/.test(String((e as { prompt?: unknown }).prompt ?? '')) ? next(e) : withNotes($, await next(e), 'prompt'),
+  )
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'config-pin', description: "config-pin: record the project's steering files, as last shown, as reviewed" })
