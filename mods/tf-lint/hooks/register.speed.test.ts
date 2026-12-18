@@ -83,3 +83,16 @@ test('a 64 KB slash-separated run beside the secret key name is read quickly', a
   expect(ran.deny).toBe(undefined)
   expect(Date.now() - started).toBeLessThan(5_000)
 })
+
+// The workflow-agent rule reads a workflow line by line: many jobs, and many outsider expressions in one agent step's with:.
+test('a workflow of many gated agent jobs is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const job = (n: number) => `  j${n}:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n          prompt: x\n`
+  const inputs = Array.from({ length: 5000 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
+  const content = `on: issue_comment\njobs:\n${Array.from({ length: 5000 }, (_, n) => job(n)).join('')}  last:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n${inputs}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
