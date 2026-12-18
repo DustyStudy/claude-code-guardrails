@@ -499,7 +499,7 @@ test('names the file and the format, never the value', async ($, on) => {
 
 test('does not show a file name that looks like a secret', async ($, on) => {
   const named = await run($, on, 'Bash', 'git commit -m x', { repos: staged(AWS, `keys/${GITHUB}.txt`), calls: [] })
-  expect(named.deny).toMatch(/a file whose name looks like a secret: an AWS access key id/)
+  expect(named.deny).toMatch(/a file whose name looks like a secret or personal data: an AWS access key id/)
   expect(named.deny?.includes(GITHUB)).toBe(false)
 })
 
@@ -665,7 +665,24 @@ const PII_CASES: readonly (readonly [string, Record<string, Repo>, RegExp | unde
   [`git commit -m "refund card ${VISA}"`, clean, /the commit message: a payment card number/],
   ['git commit -F msg.txt', body('msg.txt', `customer ssn ${SSN}\n`), /msg\.txt: a US Social Security number/],
   ['git commit -m x', { '/repo': { staged: diff('a.ts', `k = '${GITHUB}'`, `ssn = '${SSN}'`) } }, /a secret.*a GitHub token, a US Social Security number/],
+  // Codex review, pass 1: tabs between groups, and a NUL in a new file (a binary is read as git diff --text reads it).
+  ['git commit -m x', pii(`card\t${grouped(VISA, '\t')}`), /a payment card number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'export.csv': `jane,${SSN}\0` } } }, /export\.csv: a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'db.bin': `\0\0\x01${VISA}\0\0` } } }, /db\.bin: a payment card number/],
+  // Bypass review, pass 1: other scripts' digits, a CSV column headed ssn, more labels, a label on the line above, mixed separators.
+  ['git commit -m x', pii(`card ${[...VISA].map(digit => String.fromCharCode(0x660 + +digit)).join('')}`), /a payment card number/],
+  ['git commit -m x', pii(`id ${SSN.replace(/\d/g, digit => String.fromCharCode(0x966 + +digit))}`), /a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,ssn\njane,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  ['git commit -m x', pii(`tax_id: ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`SocSecNo = ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', { '/repo': { staged: diff('a.yml', 'ssn:', `  ${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
+  ['git commit -m x', pii(`ssn ${SSN.replace(/-(?=\d{4})/, ' ')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`${grouped(VISA, ' ')} 123 12/29`), /a payment card number/],
   // Must run: published test numbers, numbers that cannot be issued, and the shapes that look like them.
+  ['git commit -m x', pii(`{"score": 0.${VISA}, "lat": 43.${VISA.slice(1)}, "x": .${VISA}}`), undefined],
+  ['git commit -m x', pii('id: 308966699443247000, 4532015112830366123, 4532015112830'), undefined],
+  ['git commit -m x', pii('ports: 4000 4001 4002 4005 4006; matrix 3001 3002 3003 3000 3004 3005'), undefined],
+  ['git commit -m x', pii('itin: 912-70-1234; a,b\n1,536228741'), undefined],
   ['git commit -m x', pii('cards: 4111111111111111, 4242 4242 4242 4242, 5555-5555-5555-4444, 378282246310005'), undefined],
   ['git commit -m x', pii('ssn: 078-05-1120 123-45-6789 900-12-3456 000-12-3456 666-12-3456 536-00-1234 536-22-0000'), undefined],
   ['git commit -m x', pii(`card ${VISA.slice(0, -1)}${(+VISA.slice(-1) + 1) % 10}`), undefined],
@@ -719,4 +736,10 @@ test('piiIn names kinds and passes samples', () => {
   expect(piiIn(`${SSN} ${VISA}`)).toEqual(['a US Social Security number', 'a payment card number'])
   expect(piiIn('4111 1111 1111 1111 and 078-05-1120')).toEqual([])
   expect(piiIn(`x\n${'1 '.repeat(50_000)}`)).toEqual([])
+})
+
+test('a file named for personal data is not shown', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: pii(VISA, `reports/${SSN}.csv`), calls: [] })
+  expect(deny).toMatch(/a file whose name looks like a secret or personal data: a payment card number/)
+  expect(deny?.includes(SSN)).toBe(false)
 })

@@ -313,8 +313,8 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
       }
 
       const text = asText(await $.fs.read(path).then(String, unreadable))
-      // A binary file is not read.
-      const names = text.includes('\0') ? [] : sensitiveIn(text)
+      // A binary file is read as git diff --text reads a staged one, its NULs as line breaks (Codex review: a NUL hid a CSV).
+      const names = sensitiveIn(text.replace(/\0/g, '\n'))
       names.length > 0 && found.push({ file, names })
     }
   }
@@ -439,7 +439,7 @@ export const register: Register = on => {
         throw error
       })) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
+    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: piiIn(command).length > 0 ? '[a command that holds personal data]' : command })
 
     return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
   }).catch(async ($, e, next) => {
@@ -690,7 +690,7 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
 
     const path = isAbsolute ? file.replace(/^~/, home) : `${cwd}/${file}`
     const stat = await $.fs.stat(path).catch(() => undefined)
-    const shown = secretsIn(file).length > 0 ? 'its body file' : file
+    const shown = sensitiveIn(file).length > 0 ? 'its body file' : file
 
     if (stat === undefined || stat.kind !== 'file' || stat.isLink || stat.size > MOST_BYTES) {
       return ['check-failed', `could not check the commit for secrets: could not read ${shown} (missing, not a plain file, or over 4 MB).`]
@@ -823,7 +823,7 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
   }
 
   // The file and the format, never the value; a file name that itself looks like a secret is not shown.
-  const named = (file: string) => (secretsIn(file).length > 0 ? 'a file whose name looks like a secret' : file)
+  const named = (file: string) => (sensitiveIn(file).length > 0 ? 'a file whose name looks like a secret or personal data' : file)
   const where = [...new Set(found.map(one => `${named(one.file)}: ${one.names.join(', ')}`))].slice(0, 10).join('; ')
 
   const names = found.flatMap(one => one.names)

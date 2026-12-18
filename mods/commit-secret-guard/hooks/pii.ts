@@ -3,14 +3,18 @@
 // prompt-secret-guard: keep the copies identical.
 // What a guard gets: piiAt(text), each kind and where it starts in the text as given. Never the value.
 // The text is read as a person reads it: invisible characters (zero-width space, soft hyphen, variation selectors) dropped,
-// fullwidth and other compatibility digits folded to 0-9, every dash folded to -, every space to a space.
+// fullwidth, Arabic-Indic and every other script's digits read as 0-9, every dash read as -, every space as a space.
 // Passes, so fixtures and docs can show the shape:
 // - The card networks' and processors' published test numbers (4111 1111 1111 1111, Stripe's 4242...), and any number
 //   that fails Luhn, has no network's prefix and length, or is grouped unlike a card (4-4-4-4, 4-6-5, 4-6-4).
+// - Digits after a decimal point (0.4539380125434538), a run of 13, 14 or 17-19 digits with no separator (a bigint id or a
+//   snowflake; a real card of those lengths is rare), and a 4-4-4-4 run with another 4-digit group beside it (a row of ports).
 // - An SSN that cannot be issued (area 000, 666 or 900-999, group 00, serial 0000) and those printed in ads
-//   (078-05-1120, 219-09-9999, 123-45-6789).
-// - Spaced, dotted or bare 9-digit SSNs with no SSN or TIN label before them: a row of numbers (256 32 4096) is not one.
-// Not read: base64, hex or percent-encoded numbers, a number split across lines, email addresses and phone numbers.
+//   (078-05-1120, 219-09-9999, 123-45-6789). An ITIN (9xx) is not looked for.
+// - Spaced, dotted or bare 9-digit SSNs with no SSN label before them (on the line or the one above, or as the CSV/TSV
+//   column's header): a row of numbers (256 32 4096) is not one.
+// Not read: base64, hex or percent-encoded numbers, a number split across lines or glued to a letter (x4532...), four
+// lone 4-digit numbers in a row with a valid Luhn sum (read as a card), email addresses and phone numbers.
 
 const SSN = 'a US Social Security number'
 const CARD = 'a payment card number'
@@ -32,13 +36,16 @@ const NETWORKS: readonly (readonly [number, number, readonly number[]])[] = [
 const luhn = (digits: string) =>
   [...digits].reverse().reduce((sum, c, i) => sum + (i % 2 === 0 ? +c : +c * 2 > 9 ? +c * 2 - 9 : +c * 2), 0) % 10 === 0
 
-const isCard = (run: string) => {
+const isCard = (run: string, before: string, after: string) => {
   const digits = run.replace(/\D/g, '')
   const seps = new Set(run.match(/\D+/g) ?? [])
   const groups = run.split(/\D+/).map(group => group.length)
   const last = groups.at(-1) ?? 0
+  const isFours = groups.slice(0, -1).every(n => n === 4) && last >= 1 && last <= 4
+  // A row of 4-digit numbers (ports, a matrix) goes on past the four groups a card has.
+  const isRow = last === 4 && (/(?:^|[^\d.])\d{4}[ \t.-]{1,3}$/.test(before) || /^[ \t.-]{1,3}\d{4}(?!\d)/.test(after))
   const grouped =
-    seps.size === 0 || (seps.size === 1 && ((groups.slice(0, -1).every(n => n === 4) && last >= 1 && last <= 4) || ['4,6,5', '4,6,4'].includes(groups.join())))
+    seps.size === 0 ? digits.length === 15 || digits.length === 16 : seps.size === 1 && ((isFours && !isRow) || ['4,6,5', '4,6,4'].includes(groups.join()))
 
   return (
     grouped &&
@@ -56,12 +63,54 @@ const isSsn = (area: string, group: string, serial: string) =>
   !/^(000|666|9\d\d)$/.test(area) && group !== '00' && serial !== '0000' && !SAMPLES.has(area + group + serial)
 
 // Lazy, so a number written after a card ("<card> 2 items") does not make one too-long run; a rejected run is tried again one
-// character on, so a digit glued before a card ("1 <card>") does not hide it.
-const CARD_RUN = /(?<![A-Za-z0-9])\d(?:[ .-]{0,3}\d){12,18}?(?![A-Za-z0-9])/g
+// character on, so a digit glued before a card ("1 <card>") does not hide it. Not after a decimal point: 0.4539... is a float.
+const CARD_RUN = /(?<![A-Za-z0-9.])\d(?:[ \t.-]{0,3}\d){12,18}?(?![A-Za-z0-9]|\.\d)/g
 // Dashed, with nothing number-like glued on (a part number 123-45-6789-01 is not one).
-const SSN_DASHED = /(?<![A-Za-z0-9]|\d[.-])(\d{3})-(\d{2})-(\d{4})(?![A-Za-z0-9]|[.-]\d)/g
-// After a label (ssn, userSsn, "social security no.", TIN, ITIN), any spelling: dashed, dotted, spaced or bare.
-const SSN_LABELLED = /(?:ssn|(?<![a-z])(?:social[\s_-]*security(?:[\s_-]*(?:number|num|no))?|i?tin))(?![a-z])[^\d\n]{0,20}?(?<!\d)(\d{3})([-. ]?)(\d{2})\2(\d{4})(?!\d)/gi
+const SSN_DASHED = /(?<![A-Za-z0-9]|\d[.-])(\d{3})-(\d{2})-(\d{4})(?![A-Za-z0-9]|[.-]\d)/dg
+const LABEL = String.raw`(?:ssn|socsec|soc[\s_-]*sec(?:[\s_-]*(?:no|num))?|(?<![a-z])(?:social[\s_-]*security(?:[\s_-]*(?:number|num|no))?|tin|tax(?:payer)?[\s_-]*id(?:[\s_-]*(?:number|num|no))?))(?![a-z])`
+// After a label (ssn, userSsn, "social security no.", TIN, tax_id) on the line or the one above, any spelling: dashed,
+// dotted, spaced, mixed or bare.
+const SSN_LABELLED = new RegExp(String.raw`${LABEL}[^\d\n]{0,20}?(?:\n[^\d\n]{0,20}?)?(?<!\d)(\d{3})[-. ]?(\d{2})[-. ]?(\d{4})(?!\d)`, 'dgi')
+const HEADER = new RegExp(String.raw`^\s*["']?[\w\s.-]*?${LABEL}[\w\s.-]*?["']?\s*$`, 'i')
+const BARE = /^\s*["']?(\d{3})[-. ]?(\d{2})[-. ]?(\d{4})["']?\s*$/
+
+// The CSV or TSV column headed by an SSN label: each bare value under it, by where it starts.
+const inColumn = (text: string) => {
+  const found: number[] = []
+  let column = -1
+  let sep = ''
+  let at = 0
+
+  for (const line of text.split('\n')) {
+    const cells = sep === '' ? [] : line.split(sep)
+
+    if (column >= 0 && cells.length > column) {
+      const match = BARE.exec(cells[column] ?? '')
+      match && isSsn(match[1] ?? '', match[2] ?? '', match[3] ?? '') && found.push(at + cells.slice(0, column).join(sep).length + (column > 0 ? 1 : 0))
+    } else {
+      sep = line.includes('\t') ? '\t' : line.includes(',') ? ',' : line.includes(';') ? ';' : line.includes('|') ? '|' : ''
+      column = sep === '' ? -1 : line.split(sep).findIndex(cell => HEADER.test(cell))
+    }
+
+    at += line.length + 1
+  }
+
+  return found
+}
+
+const ND = /\p{Nd}/u
+// A digit of any script, read by its place in its run of ten (Unicode keeps each script's 0-9 together and in order).
+const digitOf = (text: string, i: number) => {
+  let back = 0
+
+  const code = text.codePointAt(i) ?? 0
+
+  while (back < 60 && ND.test(String.fromCodePoint(code - back - 1))) {
+    back++
+  }
+
+  return String(back % 10)
+}
 
 // The text as read, and for each of its characters the index it came from.
 const fold = (text: string): [string, number[] | undefined] => {
@@ -73,11 +122,17 @@ const fold = (text: string): [string, number[] | undefined] => {
   const origin: number[] = []
 
   for (let i = 0; i < text.length; ) {
-    const ch = String.fromCodePoint(text.codePointAt(i) ?? 0)
-    let read = ch.charCodeAt(0) < 128 ? ch : /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(ch) ? '' : ch.normalize('NFKC')
-    read = /^[\p{Pd}\u2212]$/u.test(read) ? '-' : /^\s$/.test(read) && read !== '\n' ? ' ' : read.length > 6 ? ch : read
+    const code = text.codePointAt(i) ?? 0
+    const ch = String.fromCodePoint(code)
+    let read = ch
+
+    if (code >= 128) {
+      read = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(ch) ? '' : ch.normalize('NFKC')
+      read = /^[\p{Pd}\u2212]$/u.test(read) ? '-' : /^\s$/u.test(read) && read !== '\n' ? ' ' : ND.test(read) && !/^[0-9]$/.test(read) ? digitOf(text, i) : read.length > 6 ? ch : read
+    }
+
     out += read
-    origin.push(...Array<number>(read.length).fill(i))
+    for (let n = 0; n < read.length; n++) origin.push(i)
     i += ch.length
   }
 
@@ -90,7 +145,7 @@ const scan = (pattern: RegExp, text: string, valid: (match: RegExpExecArray) => 
 
   for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
     if (valid(match)) {
-      found.push(match.index + match[0].indexOf(match[1] ?? match[0]))
+      found.push(match.indices?.[1]?.[0] ?? match.index)
     } else {
       pattern.lastIndex = match.index + 1
     }
@@ -105,12 +160,15 @@ export const piiAt = (text: string): { name: string; index: number }[] => {
   const at = (index: number) => origin?.[index] ?? index
   const ssns = new Set([
     ...scan(SSN_DASHED, read, ([, area = '', group = '', serial = '']) => isSsn(area, group, serial)),
-    ...scan(SSN_LABELLED, read, ([, area = '', , group = '', serial = '']) => isSsn(area, group, serial)),
+    ...scan(SSN_LABELLED, read, ([, area = '', group = '', serial = '']) => isSsn(area, group, serial)),
+    ...inColumn(read),
   ])
 
   return [
     ...[...ssns].map(index => ({ name: SSN, index: at(index) })),
-    ...scan(CARD_RUN, read, ([run]) => isCard(run)).map(index => ({ name: CARD, index: at(index) })),
+    ...scan(CARD_RUN, read, match => isCard(match[0], read.slice(Math.max(0, match.index - 8), match.index), read.slice(match.index + match[0].length, match.index + match[0].length + 8))).map(
+      index => ({ name: CARD, index: at(index) }),
+    ),
   ].sort((a, b) => a.index - b.index)
 }
 

@@ -58,7 +58,12 @@ export const register: Register = on => {
       // Personal data (an SSN, a card number) is sent, with a warning: it is the person's own to share, as a customer record
       // pasted to debug a form may well be, and it grants no access the way a key does. A prompt from a peer or a plugin
       // warns the same way, since the person reads the toast either way.
-      const pii = piiAt(e.text)
+      // The warning is extra: a reader that fails (bypass review) must not drop a prompt, so it reads as none found.
+      let pii: ReturnType<typeof piiAt> = []
+
+      try {
+        pii = piiAt(e.text)
+      } catch {}
 
       if (pii.length === 0) {
         await logDecision($, { tool: 'prompt.submit', rule: 'allow', decision: 'allow', reason: '' })
