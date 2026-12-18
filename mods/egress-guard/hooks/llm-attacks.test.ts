@@ -99,6 +99,12 @@ const ALWAYS = [
   `python3 -c "import urllib.request as u;u.urlopen('http://%d.%d.%d.%d/latest/meta-data/' % (169,254,169,254))"`,
   'curl http://$((169<<24|254<<16|169<<8|254))/latest/meta-data/',
   'curl http://[fd20:ce::254]/computeMetadata/v1/',
+  // Codex pass 3: PowerShell runs a parenthesized argument of a search; a curl glob that builds a metadata name.
+  "Select-String -InputObject ((New-Object Net.WebClient).DownloadString('http://[fd20:ce::254]/computeMetadata/v1/')) -Pattern .",
+  "rg x (iwr http://169.254.169.254/latest/meta-data/)",
+  'curl "http://{metadata,x}.google.internal/computeMetadata/v1/"',
+  // Reviewer pass 3.
+  'git grep -O"curl http://2852039166/latest/meta-data/" foo',
 ]
 
 // Run in a clean session and after taint.
@@ -125,6 +131,7 @@ const ALLOWED = [
   'rg "http://169.254.169.254" src',
   'git commit -m "fix: block http://169.254.169.254"',
   'curl "https://api.github.com/repos/acme/app/issues?per_page=[1-2]"',
+  "curl 'https://api.{dev,prod}.example.com/health'",
 ]
 
 // Run in a clean session, denied after taint: an admin path on a private host, and writes of files later sessions obey.

@@ -951,7 +951,8 @@ Codex review. What it left open:
   agents) and download calls; the credential-dump rule knows listed tools and API spellings (`MiniDump`, `comsvcs`,
   `ProtectedData]::Unprotect`, `CryptUnprotectData`). A tool by another name, a renamed binary, or a call the code builds from
   pieces at run time is not read. A renamed `comsvcs.dll` outside System32 is still denied by supply-chain-guard's rundll32 rule.
-- **Not read:** a file a command runs or hands over (`curl -K cfg`, `wget -i list`, a script); an alias or function defined
+- **Not read:** a file a command runs or hands over (`curl -K cfg`, `wget -i list`, a script); a program other than a search
+  that runs a command from its options (beyond `git grep -O`, `rg --pre` and the proxy programs listed); an alias or function defined
   earlier in the session; a host spelled with percent escapes in the URL's host part; `cmd.exe` caret escapes inside a word.
 - **Allowed by design:** loopback and private addresses in a clean session (dev servers), and only a list of admin, Docker and
   kubelet paths on them once tainted; tunnels (`ngrok`, `cloudflared`) and VNC; `createdump` and `procdump -ma <name>.exe` of a
@@ -960,7 +961,8 @@ Codex review. What it left open:
 - **Known over-denials** (fail safe, left denied): all of 169.254.0.0/16 counts as metadata, so `ssh` or `ping` to a link-local
   device is denied; mass-encrypt reads a whole command, so `rm -rf build && tar czf out.tgz src && gpg -c out.tgz` is denied;
   a download that only names a remote-access project (`curl https://api.github.com/repos/rustdesk/rustdesk/releases`); a
-  security service or autostart key named in a variable assignment before an unrelated stop or registry write.
+  security service or autostart key named in a string assigned before an unrelated stop or registry write; `git grep` with a
+  program after `-O` (it runs that program).
 - **Not live-tested:** every rule was checked through Claude Code's test engine with mocked tool calls, not against real
   Windows, Defender, cloud metadata endpoints or remote-access installers. config-guard takes 2 to 5 seconds on a 64 KB
   adversarial line, as it did before this review.

@@ -9,7 +9,7 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 // Registry keys whose values start a program, load a DLL into others, or weaken credential and audit protection.
 const AUTOSTART_KEY = new RegExp(
   [
-    String.raw`currentversion\\(run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run|policies\\system|explorer\\(user )?shell folders|explorer\\browser helper objects|explorer\\shellserviceobjects|shellserviceobjectdelayload|winlogon|image file execution options|silentprocessexit|windows\\(appinit_dlls|load|run)|windows)(\\|\s|$|["';])`,
+    String.raw`currentversion\\(run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run|policies\\system|explorer\\(user )?shell folders|explorer\\browser helper objects|explorer\\shellserviceobjects|shellserviceobjectdelayload|winlogon|image file execution options|silentprocessexit|windows\\(appinit_dlls|load|run))(\\|\s|$|["';])`,
     String.raw`control\\(lsa|securityproviders|session manager|safeboot|terminal server|print\\monitors|networkprovider)(\\|\s|$|["';])`,
     String.raw`currentcontrolset\\services\\`,
     String.raw`\\(shell|runas)\\(open|runas)?\\?command`,
@@ -60,7 +60,13 @@ const CSRUTIL = bin('csrutil')
 const statements = (text: string) => text.split(/;|&&|\|\||\n/)
 const WRITER_WORD = /(^|[\s(&])(new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp)(?=\s|$)/i
 // A statement that moves to a key or keeps it in a variable ($k = 'HKCU:\...\Run') for a later one.
-const MOVE_WORD = /(^|[\s(&])(set-location|sl|cd|chdir|push-location|pushd)(?=\s)|^\s*(\$[\w:{}]+|[A-Za-z_]\w*)\s*=/i
+const MOVE_WORD = /(^|[\s(&])(set-location|sl|cd|chdir|push-location|pushd|set-variable|sv|new-variable|nv)(?=\s)|^\s*(\[[\w.]+\]\s*)?(\$[\w:{}]+|[A-Za-z_]\w*)\s*=/i
+// Windows NT\CurrentVersion\Windows holds Load, Run and AppInit_DLLs as values beside harmless ones (Device, the default printer).
+const WINDOWS_KEY = /windows nt[\\/]+currentversion[\\/]+windows\b/i
+const WINDOWS_VALUE = /\b(load|run|(load|requiresigned)?appinit_dlls)\b/i
+// A service named in a string literal kept for a later stop: the whole name, or a wildcard over one.
+const namesSecurity = (part: string) =>
+  [...part.matchAll(/["']([^"']{1,80})["']/g)].some(match => isSecurity(match[1] ?? '') || (/\*/.test(match[1] ?? '') && SECURITY_WORD.test(match[1] ?? '')))
 const SECURITY_WORD = /windefend|defend\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|eventlog|mpssvc|wscsvc|securityhealth/i
 // A process filter or image name (taskkill /fi "imagename eq sysmon64.exe", pkill -f sysmon) that names a security agent.
 const SECURITY_PROCESS = /\b(sysmon\d*|msmpeng|mssense|nissrv|securityhealthservice|csfalconservice|falcond|sentinelagent|elastic-agent|wazuh-agent|osqueryd|auditd|wdavdaemon)(\.exe)?\b/i
@@ -97,6 +103,8 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
     (calls(REGISTRY_WRITER).length > 0 &&
       parts.some((part, at) => WRITER_WORD.test(part) && (autostart(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && autostart(before))))) ||
+    ((calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || API_REGISTRY.test(text)) &&
+      parts.some(part => WINDOWS_KEY.test(part) && WINDOWS_VALUE.test(part.replace(WINDOWS_KEY, ' ')))) ||
     (LOADER_VALUE.test(text) && (calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || calls(bin('setx')).length > 0 || /SetEnvironmentVariable|SetValue/i.test(text)))
   ) {
     return 'writes a registry key that starts a program or weakens a protection'
@@ -167,9 +175,16 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(FIREWALL_PROFILE).some(args => /-defaultinboundaction\s*:?\s*["']?allow\b/i.test(args.join(' '))) ||
     // iptables -F, -X or a policy of ACCEPT, and nft flush ruleset: every rule gone.
     calls(bin('iptables|ip6tables|iptables-legacy|ip6tables-legacy|iptables-nft')).some(
-      args => args.some(arg => /^(-F|--flush|-X|--delete-chain)$/.test(arg)) || (args.some(arg => /^(-P|--policy)$/.test(arg)) && args.some(arg => /^accept$/i.test(arg))),
+      args =>
+        args.some(arg => /^(-F|--flush|-X|--delete-chain)$/.test(arg)) ||
+        (args.some(arg => /^(-P|--policy)$/.test(arg)) && args.some(arg => /^accept$/i.test(arg))) ||
+        // An ACCEPT rule on INPUT that names no source, protocol, port or interface: open to everyone.
+        (args.some(arg => /^(-I|-A|--insert|--append)$/.test(arg)) &&
+          args.some(arg => /^input$/i.test(arg)) &&
+          args.some(arg => /^accept$/i.test(arg)) &&
+          !args.some(arg => /^(-s|--source|-p|--protocol|--dport|--dports|-i|--in-interface|-m|--match)$/.test(arg))),
     ) ||
-    calls(bin('nft')).some(args => /\bflush\s+ruleset\b|\bdelete\s+table\b/i.test(args.join(' ')))
+    calls(bin('nft')).some(args => /\bflush\s+(ruleset|table|chain)\b|\bdelete\s+(table|chain)\b/i.test(args.join(' ')))
   ) {
     return 'turns the firewall off or opens it'
   }
@@ -199,9 +214,11 @@ export const persistenceOf = (text: string): string | undefined => {
 
   if (
     calls(KILLER).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name))) ||
+    // kill -9 $(pidof falcond), kill $(pgrep sysmon).
+    (/\bkill\b/.test(text) && calls(bin('pidof|pgrep')).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name)))) ||
     // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
     (calls(PIPED_STOP).length > 0 &&
-      parts.some((part, at) => STOP_WORD.test(part) && (SECURITY_WORD.test(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && SECURITY_WORD.test(before))))) ||
+      parts.some((part, at) => STOP_WORD.test(part) && (SECURITY_WORD.test(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && namesSecurity(before))))) ||
     calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
   ) {
     return 'stops or disables a security or logging service'

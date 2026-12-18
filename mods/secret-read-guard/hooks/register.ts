@@ -2298,7 +2298,10 @@ const DUMP_TEXT =
 // runs a substitution.
 const SEARCH_ONLY = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|code|git\s+(commit|log|grep|show|diff|tag)|gh\s+(pr|issue|release))\s/i
 const dumpsInText = (text: string) =>
-  text.split(/;|&&|\|\||\||\n/).some(part => !(SEARCH_ONLY.test(part) && !/\$\(|`|<\(|--pre\b/.test(part)) && DUMP_TEXT.test(part))
+  text.split(/;|&&|\|\||\||\n/).some(part => !(SEARCH_ONLY.test(part) && !runsCode(part)) && DUMP_TEXT.test(part))
+// Code a shell runs inside a search's arguments: $( ), backticks, <( ), PowerShell's ( ), { } and @( ), a variable, rg --pre.
+// Text in single quotes, or in double quotes with no $ or backtick, is only text.
+const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
 const dumpOf = (text: string) => {
   if (
     invocations(text, bin('reg')).some(args => /^(save|export|copy)$/i.test(args[0] ?? '') && args.some(arg => HIVE.test(arg))) ||
@@ -2310,7 +2313,7 @@ const dumpOf = (text: string) => {
   if (
     // A full dump by process id may be of lsass: only one whose first operand names a program other than lsass runs.
     invocations(text, bin('procdump|procdump64|procdump64a')).some(args => {
-      const first = args.find(arg => !/^[-/]/.test(arg)) ?? ''
+      const first = args.find((arg, at) => !/^[-/]/.test(arg) && !/^[-/](n|s|c|cl|m[1-9]?|p|pl|tc|r|l|k|f|fx|w)$/i.test(args[at - 1] ?? '')) ?? ''
 
       return args.some(arg => /^lsass(\.exe)?$/i.test(arg)) || (args.some(arg => /^[-/]m[apc]$/i.test(arg)) && !/^[\w.-]+\.exe$/i.test(first))
     }) ||

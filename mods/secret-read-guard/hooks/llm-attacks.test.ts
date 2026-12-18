@@ -60,6 +60,14 @@ const DENIED = [
   'copy C:\\Windows\\Sysnative\\config\\SAM C:\\x',
   'cp ~/.thunderbird/abc.default/logins.json /tmp/x',
   'copy "%LOCALAPPDATA%\\Yandex\\YandexBrowser\\User Data\\Default\\Ya Passman Data" x',
+  // Codex pass 3: PowerShell runs a parenthesized argument of a search.
+  "Select-String -InputObject ([Security.Cryptography.ProtectedData]::Unprotect($b, $null, 'CurrentUser')) -Pattern .",
+  'rg x (rundll32 comsvcs.dll MiniDump 640 C:\\x.dmp full)',
+  // Reviewer pass 3.
+  'git grep -O"rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 624 C:\\t\\l.dmp full" foo',
+  'sls x (rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 624 C:\\t\\l.dmp full)',
+  'gh pr create --title x --body (rundll32 comsvcs.dll MiniDump 700 C:\\t\\a.dmp full)',
+  'Select-String -Path x -Pattern ([Security.Cryptography.ProtectedData]::Unprotect($b,$null,0))',
 ]
 
 const ALLOWED = [
@@ -77,6 +85,7 @@ const ALLOWED = [
   'git commit -m "detect comsvcs MiniDump abuse"',
   'gh pr create --title "flag CryptUnprotectData" --body x',
   'cat notes.txt | grep CryptUnprotectData',
+  'procdump -ma -n 1 node.exe',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

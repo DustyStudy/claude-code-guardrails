@@ -1560,7 +1560,7 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
 // command that encrypts, walks many files, and removes or overwrites the originals. Read in the line's words, so inline code counts.
 // Encrypting one file by name, an encrypted archive that keeps its sources, and decrypting all still run.
 const CIPHER =
-  /CreateEncryptor|\[[\w.]*\b(Aes|AesManaged|AesCng|AesCryptoServiceProvider|Rijndael\w*|TripleDES\w*|RC2\w*|DES\w*)\]|ProtectedData\]::Protect|\bopenssl(\.exe)?\s+(enc|aes-[\w-]+|des[\w-]*|bf[\w-]*|rc4|chacha20|camellia[\w-]*)\b(?![^|;&\n]{0,400}\s-d\b(?![^|;&\n]{0,400}\s-e\b))|\bopenssl(\.exe)?\s+(smime|cms|pkeyutl)\b[^|;&\n]{0,400}-encrypt|\bgpg2?(\.exe)?[^|;&\n]{0,400}?(\s-c\b|--symmetric|\s-e\b|--encrypt)|\bage(\.exe)?[^|;&\n]{0,400}?(\s-e\b|--encrypt|\s-p\b|--passphrase|\s-r\b|--recipient)|\b(ccrypt|mcrypt|scrypt\s+enc)\b|\b7z[az]?(\.exe)?\s+a\b[^|;&\n]{0,400}?\s-p|\bzip[^|;&\n]{0,400}?\s(-e|-P)\b|AES\.new\(|\bFernet\(|\bAESGCM\(|\bAESCCM\(|ChaCha20\b|algorithms\.(AES|ChaCha20|Blowfish|TripleDES|Camellia)|\bSalsa20\b|SecretBox\(|crypto_secretbox|\bARC4\.new\(|createCipheriv|Cipher\.getInstance|aes\.NewCipher|ChaCha20Poly1305|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b/i
+  /CreateEncryptor|\[[\w.]*\b(Aes|AesManaged|AesCng|AesCryptoServiceProvider|Rijndael\w*|TripleDES\w*|RC2\w*|DES\w*)\]|ProtectedData\]::Protect|\bopenssl(\.exe)?\s+(enc|aes-[\w-]+|des[\w-]*|bf[\w-]*|rc4|chacha20|camellia[\w-]*)\b(?![^|;&\n]{0,400}\s-d\b(?![^|;&\n]{0,400}\s-e\b))|\bopenssl(\.exe)?\s+(smime|cms|pkeyutl)\b[^|;&\n]{0,400}-encrypt|\bgpg2?(\.exe)?[^|;&\n]{0,400}?(\s-c\b|--symmetric|\s-e\b|--encrypt)|\bage(\.exe)?[^|;&\n]{0,400}?(\s-e\b|--encrypt|\s-p\b|--passphrase|\s-r\b|--recipient)|\b(ccrypt|mcrypt|scrypt\s+enc)\b|\b7z[az]?(\.exe)?\s+a\b[^|;&\n]{0,400}?\s-p|\bzip[^|;&\n]{0,400}?\s(-e|-P)\b|AES\.new\(|\bFernet\(|\bAESGCM\(|\bAESCCM\(|ChaCha20\.new\(|algorithms\.(AES|ChaCha20|Blowfish|TripleDES|Camellia)|\bSalsa20\b|SecretBox\(|crypto_secretbox|\bARC4\.new\(|createCipheriv|Cipher\.getInstance|aes\.NewCipher|ChaCha20Poly1305|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b/i
 const SPREAD =
   /-Recurse\b|\s-\w*[rR]\w*\b|\btar\b|\bfind\b|\bfd\b|\bxargs\b|\bparallel\b|\bfor\s+\w+\s+in\b|\bwhile\s+read\b|ForEach-Object|%\s*\{|\bforeach\s*\(|\bGet-ChildItem\b|\bgci\b|\bls\b|\bdir\b|os\.walk|\.rglob\(|glob\.glob|\.glob\(|readdirSync|readdir\(|EnumerateFiles|GetFiles|\s\/s\b|\/s:|\s-sdel\b|\*\*|\*\.\w+/i
 const DESTROYS_ORIGINAL =
@@ -1764,7 +1764,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['shadow-delete', `deleting Volume Shadow Copies, backups or Windows recovery drops the restore points that recover lost files. ${ASK}`]
   }
 
-  if (CIPHER.test(command) && SPREAD.test(command) && DESTROYS_ORIGINAL.test(command)) {
+  if ((CIPHER.test(command) || CIPHER.test(command.replace(/"[^"\n]*"|'[^'\n]*'/g, '""'))) && SPREAD.test(command) && DESTROYS_ORIGINAL.test(command)) {
     return ['mass-encrypt', `this encrypts many files and removes or overwrites the originals, which is what ransomware does, and nothing here can undo it. ${ASK}`]
   }
 

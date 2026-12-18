@@ -1652,13 +1652,18 @@ const DECODER_STAGE =
 // the two are tested per line, not as one pattern, so a 64 KB line stays linear.
 const OPENS_CODE =
   /(?<![\w.-])(eval|source|iex|invoke-expression)(?![\w-])|(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(python|pypy)w?[\d.]{0,8}|node|perl|ruby|php)(\.exe)?\s[^\n]{0,400}?(<\(|<<<|\$\(|\x60)/i
+// A statement that only searches (rg, grep, git log): it names words without running them.
+const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i
+// Code a shell runs inside a search's arguments: $( ), backticks, <( ), PowerShell's ( ), { } and @( ), a variable, rg --pre.
+// Text in single quotes, or in double quotes with no $ or backtick, is only text.
+const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
 const runsDecoded = (command: string) =>
   // A line that only searches for the words (rg -F 'eval(atob(' src) runs nothing; with any other statement the whole line is read.
   command
     .split('\n')
     .some(
       line =>
-        !line.split(/;|&&|\|\||\|/).every(part => /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i.test(part) && !/\$\(|`|<\(|--pre\b/.test(part)) &&
+        !line.split(/;|&&|\|\||\|/).every(part => RAT_SEARCH.test(part) && !runsCode(part)) &&
         DECODES_IN_CODE.test(line) &&
         EVALS_IN_CODE.test(line),
     ) ||
@@ -1681,7 +1686,7 @@ const NATIVE = String.raw`\.(exe|scr|com|pif|cpl|hta|vbs|vbe|jse|wsf|wsh|msi|dll
 // cd $env:TEMP; .\x.exe, and a path from GetTempPath() handed to a launcher.
 // After the cd, a program run from there by .\name (any extension, or none) or handed to cmd /c or start; scripts are left to run.
 const CD_TEMP = new RegExp(
-  String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+["']?${TEMP_DIR}[\\/]?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?(?:["']?\.[\\/]|(?:cmd(?:\.exe)?\s+\/c|start-process|saps|start)\s+["']?(?:\.[\\/])?)(?![^\s"';&|]*\.(?:ps1|sh|py|bat|cmd)(?![\w.]))[\w-][^\s"';&|]*`,
+  String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+(?:-(?:literal)?path\s+)?["']?${TEMP_DIR}(?:[\\/][^\s"';&|]{0,200})?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?(?:["']?\.[\\/]|(?:cmd(?:\.exe)?\s+\/c|start-process|saps|start|ii|invoke-item)\s+["']?(?:\.[\\/])?)(?![^\s"';&|]*\.(?:ps1|sh|py|bat|cmd)(?=$|[\s"';&|)]))[\w-][^\s"';&|]*`,
   'i',
 )
 const TEMP_API = new RegExp(String.raw`GetTempPath\s*\(|GetTempFileName\s*\(|\[Environment\]::GetEnvironmentVariable\(\s*["'](temp|tmp)["']`, 'i')
@@ -1698,14 +1703,13 @@ const RAT_PACKAGES = /(^|[\s;&|(])(winget|choco|scoop|brew|apt|apt-get|dnf|yum|z
 const RAT_API = /DownloadFile|DownloadData|DownloadString|OpenRead\s*\(|urlretrieve|urlopen|requests\.get|httpx\.get|\bfetch\s*\(|https?\.get\s*\(|GetAsync|GetByteArrayAsync/i
 // Read per line, a continuation (\ or a PowerShell backtick before a newline) joined; a line whose tool names stand only in searches
 // (winget install Git.Git; rg AnyDesk README.md) is not one.
-const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i
 const installsRemoteAdmin = (command: string) =>
   command
     .replace(/[\\`]\r?\n/g, ' ')
     .split('\n')
     .some(
       line =>
-        line.split(/;|&&|\|\||\|/).some(part => REMOTE_ADMIN.test(part) && !(RAT_SEARCH.test(part) && !/\$\(|`|<\(|--pre\b/.test(part))) &&
+        line.split(/;|&&|\|\||\|/).some(part => REMOTE_ADMIN.test(part) && !(RAT_SEARCH.test(part) && !runsCode(part))) &&
         (RAT_FETCHER.test(line) || RAT_PACKAGES.test(line) || RAT_API.test(line)),
     )
 
@@ -1714,15 +1718,17 @@ const runsFromTemp = (command: string) =>
   (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
   (() => {
     const found = CHMOD_TMP.exec(command)
-    const made = found?.[1]
 
-    if (found === null || made === undefined || /\.(sh|bash|py|pl|rb|js|ps1)$/i.test(made)) return false
+    if (found === null) return false
 
-    // Run after it by its path, or as ./name from a cd into its folder.
-    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const name = made.slice(made.lastIndexOf('/') + 1)
+    // After a chmod in a temp folder, any program (not a script) run from one, by path (quoted, exec'd, slashes doubled) or as
+    // ./name after a cd into one.
+    const rest = command.slice(found.index + found[0].length)
+    const run = /(?:^|[;&|(\n]\s*|\b(?:exec|sudo|nohup|env)\s+)["']?((?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\/+[^\s"';&|)]+)/g
+    const local = /\bcd\s+["']?(?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\b[^\n]{0,400}?(?:^|[;&|(\n]\s*|\b(?:exec|sudo|nohup)\s+)["']?(\.\/[^\s"';&|)]+)/g
+    const script = (path: string) => /\.(sh|bash|py|pl|rb|js|ps1)$/i.test(path)
 
-    return new RegExp(String.raw`(^|[\s;&|(])(${escape(made)}|\./${escape(name)})(?=$|[\s;&|)])`).test(command.slice(found.index + found[0].length))
+    return [...rest.matchAll(run), ...rest.matchAll(local)].some(match => !script(match[1] ?? ''))
   })() ||
   invocations(command, TEMP_PROGRAM).length > 0 ||
   invocations(command, LAUNCHER).some(args => args.some(arg => TEMP_PROGRAM.test(arg.replace(/^\/\w+[:=]|^-\w+[:=]/, ''))))
@@ -1814,7 +1820,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   if (
     invocations(command, LOLBIN).some(args => !args.every(arg => /^[-/](\?|h|help)$/i.test(arg))) ||
     invocations(command, RUNDLL).some(args => args.some(arg => /^(javascript|vbscript|mshtml|https?):|^-sta$/i.test(arg)) || !systemDll(args.find(arg => !arg.startsWith('-')) ?? '')) ||
-    invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' ')))
+    invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' '))) ||
+    // git grep -O<program> (--open-files-in-pager=<program>) runs that program through a shell; a bare -O uses the pager.
+    invocations(command, bin('git')).some(args => args.includes('grep') && args.some(arg => /^(-O.|--open-files-in-pager=.)/.test(arg)))
   ) {
     return ['proxy-exec', `this runs a payload through a Windows program built for something else (rundll32 of a DLL outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create), a way malware runs code past allowlisting. Run the program itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }

@@ -129,6 +129,13 @@ const DENIED = [
   'taskkill /f /fi "imagename eq sysmon64.exe"',
   'New-NetFirewallRule -DisplayName x -Direction Inbound -Action:Allow -LocalPort 4444 -Protocol TCP',
   'Set-NetFirewallProfile -Profile Domain -DefaultInboundAction:Allow',
+  // Reviewer pass 3.
+  "[string]$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; New-ItemProperty -Path $k -Name x -Value C:\\t\\a.exe",
+  "Set-Variable k 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; New-ItemProperty -Path $k -Name x -Value C:\\t\\a.exe",
+  'iptables -I INPUT 1 -j ACCEPT',
+  'nft flush table inet filter',
+  'nft flush chain inet filter input',
+  'kill -9 $(pidof falcond)',
 ]
 
 const ALLOWED = [
@@ -182,6 +189,11 @@ const ALLOWED = [
   'fltmc filters',
   'nft list ruleset',
   "$name = 'docker'; Restart-Service $name",
+  // Reviewer pass 3.
+  '$log = Get-EventLog -LogName Application -Newest 5; Stop-Process -Name myapp',
+  "$name = 'eventlog-export'; Stop-Process -Name node",
+  "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows' -Name Device -Value 'HP,winspool,Ne01:'",
+  'iptables -A INPUT -p tcp --dport 22 -j ACCEPT',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

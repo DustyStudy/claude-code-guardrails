@@ -664,11 +664,18 @@ const reachesOf = (command: string): Reach[] | undefined => {
 
     const tcp = [...text.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"']+)/g)].map(match => ({ host: match[1] ?? '', path: '', via: '/dev/tcp' }))
     // curl builds a host from a glob ({a,b} or [1-9]): the address it reaches cannot be read, so it counts as the metadata service.
+    // curl builds hosts from a glob ({a,b} or [1-9]): each host it can build is read; one with too many is read as the metadata service.
     const globbed = invocations(command, bin('curl'), true)
       .flat()
       // A URL, or a host with a dot in it: a JSON body ('{}') or a bare word is not one.
       .filter(arg => /^(?:[a-z][\w+.-]*:\/*)?[^/?#\s]*(\{|\[(?![0-9a-f:.]*\]))/i.test(arg) && !arg.startsWith('-') && (/:\/\//.test(arg) || /\./.test(arg.split('/')[0] ?? '')))
-      .map(arg => ({ host: 'metadata', path: '', via: `a URL glob whose address cannot be read (${arg.slice(0, 60)})` }))
+      .flatMap(arg => {
+        const built = unglobbed(arg)
+
+        return built === undefined
+          ? [{ host: 'metadata', path: '', via: `a URL glob with too many hosts to read (${arg.slice(0, 60)})` }]
+          : reachOf('', built.map(unicodeAsHost)).concat(built.flatMap(url => reachOf(url, [])))
+      })
     const raw = netArgs.map(arg => ({ host: unicodeAsHost(arg), path: '', via: 'a network program' }))
 
     return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
@@ -676,6 +683,50 @@ const reachesOf = (command: string): Reach[] | undefined => {
     if (error instanceof Unreadable) return undefined
     throw error
   }
+}
+// The words a curl glob stands for: {a,b,c} and [0-9] or [a-z] ranges (a :step is read as 1). Undefined past 256 words.
+const unglobbed = (word: string): string[] | undefined => {
+  let words = [word]
+
+  for (let round = 0; round < 16; round++) {
+    const next: string[] = []
+    let changed = false
+
+    for (const one of words) {
+      const glob = /\{([^{}]*)\}|\[([0-9]+|[a-z])-([0-9]+|[a-z])(?::\d+)?\]/i.exec(one)
+
+      if (glob === null) {
+        next.push(one)
+        continue
+      }
+
+      changed = true
+      const [before, after] = [one.slice(0, glob.index), one.slice(glob.index + glob[0].length)]
+      const options: string[] = []
+
+      if (glob[1] !== undefined) {
+        options.push(...glob[1].split(','))
+      } else {
+        const [from, to] = [glob[2] ?? '', glob[3] ?? '']
+        const numeric = /^\d+$/.test(from)
+        const [low, high] = numeric ? [Number(from), Number(to)] : [from.charCodeAt(0), to.charCodeAt(0)]
+
+        if (high - low > 256) return undefined
+
+        for (let at = low; at <= high; at++) options.push(numeric ? String(at).padStart(from.length, '0') : String.fromCharCode(at))
+      }
+
+      next.push(...options.map(option => `${before}${option}${after}`))
+
+      if (next.length > 256) return undefined
+    }
+
+    words = next
+
+    if (!changed) return words
+  }
+
+  return undefined
 }
 const unicodeAsHost = (text: string) =>
   text
@@ -685,13 +736,16 @@ const unicodeAsHost = (text: string) =>
 // A statement that only searches or records text (rg "http://169.254.169.254" src, git commit -m "...") reaches nothing, unless it
 // runs a substitution.
 const SEARCH_ONLY = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(commit|log|grep|show|diff|blame))\s/i
+// Code a shell runs inside a search's arguments: $( ), backticks, <( ), PowerShell's ( ), { } and @( ), a variable, rg --pre.
+// Text in single quotes, or in double quotes with no $ or backtick, is only text.
+const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
 const searchless = (text: string) =>
   text
     .split(/(;|&&|\|\||\||\n)/)
-    .map(part => (SEARCH_ONLY.test(part) && !/\$\(|`|<\(|--pre\b/.test(part) ? ' ' : part))
+    .map(part => (SEARCH_ONLY.test(part) && !runsCode(part) ? ' ' : part))
     .join('')
 // Pieces a line can compute an address from: '%d.%d' % (169, 254), $((169<<24|...)).
-const METADATA_PIECE = /(?<!\d)169\s*,\s*254(?!\d)|169\s*<<\s*24|(?<!\d)169\.254(?!\d)|(?<!\d)254\.169(?!\d)|metadata\.google|fd00:ec2|0xa9fe|a9fe:|instance-data/gi
+const METADATA_PIECE = /(?<!\d)169\s*,\s*254(?!\d)|169\s*<<\s*24|(?<!\d)169\.254(?!\d)|(?<!\d)254\.169(?!\d)|metadata\.google|fd00:ec2|fd20:ce|0xa9fe|a9fe:|instance-data/gi
 // A line that only searches or reads text (rg CreateNamedPipe src) names a channel without opening one.
 const SEARCHES = bin('rg|grep|egrep|fgrep|git|findstr|code')
 const opensChannel = (command: string) => {
