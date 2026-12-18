@@ -15,7 +15,7 @@ export type Decision = {
   input?: string
 }
 
-// A line holds at most 2 KB: the two free-text fields are cut after non-ASCII is escaped, and JSON at most doubles them. A file
+// A line holds about 2 KB: the two free-text fields are cut after non-ASCII is escaped, and JSON at most doubles them. A file
 // holds MAX_FILE bytes before it moves to .1.jsonl; the folder keeps the MAX_FILES newest of the log's own files. Only the first
 // MAX_READ characters of a text are read, so no pattern below runs on more.
 const MAX_REASON = 500
@@ -159,10 +159,95 @@ const clean = (text: string, max: number) => {
   return one.length > max ? `${one.slice(0, max)}...` : one
 }
 
+// Each line ends with "prev_hash", the hash of the line before it (GENESIS for a file's first line, and the line before a
+// rotation for a new file's first line), and "hash", the SHA-256 of the line's exact text up to ,"hash" closed by }. The hash is
+// over the bytes as written, after every cut and mask, so no canonical form can disagree with them. See verifyLog.
+const GENESIS = '0'.repeat(64)
+const TAIL = /,"hash":"([0-9a-f]{64})"\}$/
+const sha256 = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
+// The last line's hash, which the next line chains to; a file with no chained last line starts over.
+const headOf = (text: string) => TAIL.exec(text.trimEnd().slice(text.trimEnd().lastIndexOf('\n') + 1))?.[1] ?? GENESIS
+
+export type Verdict = {
+  /** False at the first line that breaks the chain: see line and problem. */
+  ok: boolean
+  /** Lines read, and how many at the start carry no hash (written before the chain, which must then start at GENESIS). */
+  lines: number
+  legacy: number
+  /** The prev_hash the chain starts from (GENESIS unless lines before it were rotated away or removed), and its last hash. */
+  start: string
+  head: string
+  /** The first broken line, counted from 1, and what is wrong with it. */
+  line?: number
+  problem?: string
+}
+
+/**
+ * Checks one log file's chain. Pass `prev`, the head of the file before it (its .1.jsonl), to check the splice across a rotation.
+ * A good chain proves no line was edited, reordered, inserted or removed between start and head. It does not prove nothing came
+ * after head (a cut at a line end) or that the whole file was not rewritten with fresh hashes: the hash has no key, so whoever can
+ * write the file can recompute it. Compare head with a copy kept where the agent cannot write to catch those.
+ */
+export async function verifyLog(text: string, prev?: string): Promise<Verdict> {
+  const all = text.split('\n')
+  const cut = all.pop() !== ''
+  const verdict: Verdict = { ok: true, lines: all.length, legacy: 0, start: prev ?? GENESIS, head: prev ?? GENESIS }
+  const fail = (line: number, problem: string) => Object.assign(verdict, { ok: false, line, problem })
+  let chained = false
+
+  for (const [i, line] of all.entries()) {
+    const tail = TAIL.exec(line)
+
+    // The writer writes printable ASCII only, so a look-alike character or a stray \r is an edit.
+    if (!/^[\x20-\x7e]+$/.test(line)) {
+      return fail(i + 1, 'a character the writer never writes')
+    }
+
+    // Lines with no hash are taken only before the chain starts, and counted: whoever strips them is not caught here.
+    if (!tail && !chained && prev === undefined) {
+      verdict.legacy++
+      continue
+    }
+
+    if (!tail) {
+      return fail(i + 1, 'no hash')
+    }
+
+    let claimed: unknown
+
+    try {
+      claimed = (JSON.parse(line) as { prev_hash?: unknown }).prev_hash
+    } catch {
+      return fail(i + 1, 'not JSON')
+    }
+
+    if (!chained && prev === undefined) {
+      // Lines from before the chain are followed by a chain that starts afresh.
+      verdict.start = verdict.legacy > 0 ? GENESIS : String(claimed)
+      verdict.head = verdict.start
+    }
+
+    chained = true
+
+    if (claimed !== verdict.head) {
+      return fail(i + 1, i === 0 && prev !== undefined ? 'does not continue the file before it' : 'prev_hash is not the hash of the line before')
+    }
+
+    if ((await sha256(`${line.slice(0, tail.index)}}`)) !== tail[1]) {
+      return fail(i + 1, 'hash does not match the line')
+    }
+
+    verdict.head = tail[1]
+  }
+
+  return cut ? fail(all.length + 1, 'the last line is cut off (no newline)') : verdict
+}
+
 // One writer per file: each session and mod has its own, and this module chains its own writes, so no two writers race.
 // shortcut: two processes resuming one session id share a file and can drop a line; split by process if that bites.
 let chain: Promise<void> = Promise.resolve()
-let held: { file: string; text: string } | undefined
+let held: { file: string; text: string; head: string } | undefined
 let version: string | undefined
 // Bumped when a write is given up on, so a late one changes nothing.
 let generation = 0
@@ -208,8 +293,8 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
     }
 
     const session = (await $.session.id()).replace(/[^\w-]/g, '_').slice(0, 64)
-    version ??= String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '')
-    const line = `${JSON.stringify({
+    version ??= clean(String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? ''), 32)
+    const fields = {
       ts: new Date().toISOString(),
       session_id: session,
       mod: $.plugin.name,
@@ -219,7 +304,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
       decision: entry.decision,
       reason: clean(redact(entry.reason), MAX_REASON),
       ...(entry.input === undefined ? {} : { input: clean(shape(entry.input), MAX_INPUT) }),
-    })}\n`
+    }
     const file = `${dir}/${session}.${$.plugin.name}.jsonl`
     // Only this mod's own files are pruned, never another .jsonl in the folder (a transcript is <uuid>.jsonl).
     const own = (name: string) => /^[\w-]{1,64}\.([a-z][a-z0-9-]*?)(?:\.1)?\.jsonl$/.exec(name)?.[1] === $.plugin.name
@@ -240,8 +325,17 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
             return
           }
 
-          held = { file, text }
+          held = { file, text, head: headOf(text) }
         }
+
+        const body = JSON.stringify({ ...fields, prev_hash: held.head })
+        const hash = await sha256(body)
+
+        if (mine !== generation) {
+          return
+        }
+
+        const line = `${body.slice(0, -1)},"hash":"${hash}"}\n`
 
         // The lines are ASCII, so length is bytes; a file another writer left with non-ASCII is over by at most that much.
         if (held.text.length + line.length > MAX_FILE) {
@@ -255,6 +349,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
         }
 
         held.text += line
+        held.head = hash
         await $.fs.write(file, held.text)
       } catch {
         // A failed write drops the line; the next one rereads the file.
