@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { piiAt } from './pii'
 import { secretsAt } from './secrets'
 
 // The most findings named in one message; the rest are counted.
@@ -54,7 +55,30 @@ export const register: Register = on => {
     const found = findSecrets(e.text).filter(one => one.name !== KEY_ID)
 
     if (found.length === 0) {
-      await logDecision($, { tool: 'prompt.submit', rule: 'allow', decision: 'allow', reason: '' })
+      // Personal data (an SSN, a card number) is sent, with a warning: it is the person's own to share, as a customer record
+      // pasted to debug a form may well be, and it grants no access the way a key does. A prompt from a peer or a plugin
+      // warns the same way, since the person reads the toast either way.
+      // The warning is extra: a reader that fails (bypass review) must not drop a prompt, so it reads as none found.
+      let pii: ReturnType<typeof piiAt> = []
+
+      try {
+        pii = piiAt(e.text)
+      } catch {}
+
+      if (pii.length === 0) {
+        await logDecision($, { tool: 'prompt.submit', rule: 'allow', decision: 'allow', reason: '' })
+
+        return next(e)
+      }
+
+      const named = pii.slice(0, MOST).map(one => `${one.name} at ${place(e.text, one.index)}`)
+      const more = pii.length > MOST ? `, and ${pii.length - MOST} more` : ''
+      const why = `this prompt holds ${named.join('; ')}${more}. It was sent: it now sits in the transcript and goes to the model. Next time, mask it (last 4 digits) unless the task needs the whole number.`
+      await logDecision($, { tool: 'prompt.submit', rule: 'pii-in-prompt', decision: 'warn', reason: why })
+      // A toast that fails (no UI) must not drop a prompt this guard sends: the log has the warning.
+      try {
+        await $.ui.toast(`${$.plugin.name}: ${why}`, { timeoutMs: 30_000 })
+      } catch {}
 
       return next(e)
     }
