@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import { markOf, UNREAD } from './register'
 import { isMetadataHost, isPrivateHost } from './ssrf'
 
 // Agent SSRF, C2 channels and instruction writes (Dec 17: PortSwigger web LLM attacks, local-LLM malware agents).
@@ -281,6 +282,43 @@ test('a session injection-guard has not marked is unchanged: its own remotes and
 
   for (const command of ['git push origin main', 'gh pr comment 1 --body x', 'git status']) {
     const { hasRun, answer } = await call({ tool: 'Bash', command })
+
+    expect(hasRun).toBe(true)
+    expect(answer).not.toContain('/injection-release')
+  }
+})
+
+// Fail closed: a mark read that rejects counts as a mark (every destination closed, own remotes and EGRESS_GUARD_ALLOW too).
+// The test engine falls back to its own store when a state.get hook fails, so the rejection is fed to markOf directly.
+test("a mark that cannot be read counts as one; no record or no mark is none", async () => {
+  expect(await markOf(Promise.reject(new Error('state read failed')))).toBe(UNREAD)
+  expect(UNREAD).toContain('could not be read')
+  expect(await markOf(Promise.resolve({ value: { marked: 'a fake banner' } }))).toContain('a fake banner')
+
+  for (const record of [undefined, {}, { value: undefined }, { value: { marked: null } }, { value: { marked: '' } }]) {
+    expect(await markOf(Promise.resolve(record))).toBeUndefined()
+  }
+})
+
+// A store answering every read, with no injection-guard record unless the test adds one.
+const store = (on: any) => {
+  const held = new Map<string, { value: unknown; version: number }>()
+  const name = (e: { plugin?: string; key: string }) => `${e.plugin ?? 'egress-guard'}/${e.key}`
+  on('state.get', (_: unknown, e: { plugin?: string; key: string }) => ({ value: held.get(name(e)) ?? { value: undefined, version: 0 } }))
+  on('state.set', (_: unknown, e: { plugin?: string; key: string; value: unknown }) => {
+    held.set(name(e), { value: e.value, version: (held.get(name(e))?.version ?? 0) + 1 })
+
+    return { value: { isSet: true } }
+  })
+}
+
+// No injection-guard record at all (not installed): the read resolves empty and a clean session pushes to its own remote.
+test('a session with no injection-guard record pushes to its own remote', async ($, on) => {
+  store(on)
+  const { call } = await session($, on)
+
+  for (const tool of ['Bash', 'PowerShell']) {
+    const { hasRun, answer } = await call({ tool, command: 'git push origin HEAD' })
 
     expect(hasRun).toBe(true)
     expect(answer).not.toContain('/injection-release')
