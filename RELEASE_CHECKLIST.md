@@ -10,7 +10,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 
 | # | Criterion (pass/fail check) | Status | Evidence / blocker |
 |---|---|---|---|
-| C1 | `npm ci && npm test` passes on Windows on the release candidate | C1_STATUS | C1_EVIDENCE |
+| C1 | `npm ci && npm test` passes on Windows on the release candidate | OPEN | 243f096 (merge of origin/main 14812df), Node 24.22.1, Claude Code 2.1.341: 14 mods, 24,194 tests, 24,193 pass, 1 fail; copies match. Per mod (all/timed): aws 3,248/3, commit-secret 591/2, config 1,340/13, config-pin 40/2, destructive 2,722/11, done-check 193/2, egress 965/11, injection 212/14, prompt-secret 94/1, secret-allow 652/46, secret-read 4,506/148, supply-chain 4,526/20, terraform 3,208/30, tf-lint 1,897/52. The fail: secret-read-guard speed test "with the folder listed, Bash runs: cat big/*a*a*..." at 3,006 ms, and 2,991 ms rerun alone, vs its 2 s limit, with the machine at 100% CPU (about 40 node/claude processes from other sessions). secret-read-guard is unchanged since 67dfb11, where the full suite passed (24,060 pass, 0 fail). Needs a quiet-machine rerun or Linux CI green to close |
 | C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | Release PR; branch protection requires it before merge |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor, CodeQL | OPEN | Release PR; branch protection requires them before merge |
 | C4 | Claude Code dev dependency 2.1.341 passes on Linux CI | PASS | Unchanged since v0.13.0 (`package.json`); main CI green on every PR #145-#154 before merge (required check) |
