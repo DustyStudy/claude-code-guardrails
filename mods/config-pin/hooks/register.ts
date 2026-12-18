@@ -32,13 +32,18 @@ const INSTRUCTION_PREFIXES = ['.roorules-', '.clinerules-', '.kilocoderules-']
 const CONFIG_NAMES = new Set(['.mcp.json', '.claude.json', 'opencode.json', 'opencode.jsonc', 'crush.json', '.crush.json', '.aider.conf.yml', '.aider.model.settings.yml', '.aider.model.metadata.json'])
 const VSCODE_CONFIG = new Set(['mcp.json', 'settings.json', 'tasks.json'])
 // Files a setting may name and an agent runs: a hook, a status line, an MCP server, a helper.
-const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|py|js|mjs|cjs|ts|rb|pl|php|bat|cmd|exe|jar)$/i
-const PROJECT_DIR = /\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$env:CLAUDE_PROJECT_DIR/gi
+const SCRIPT = /\.(sh|bash|zsh|fish|nu|ps1|psm1|psd1|py|js|mjs|cjs|ts|mts|cts|tsx|jsx|rb|pl|php|lua|awk|r|go|bat|cmd|vbs|wsf|exe|jar)$/i
+// The ways a command spells the project's folder: Claude Code's variable in each shell's form, $PWD and git's top level.
+const PROJECT_DIR = /\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$\{?env:CLAUDE_PROJECT_DIR\}?|\$\{?PWD\}?|\$\(git rev-parse --show-toplevel\)/gi
 
 // The walk stops after this many entries and says so: past it a file would go unchecked.
 export const MAX_ENTRIES = 50_000
 const MAX_DEPTH = 40
-const BUDGET_MS = 6_000
+// The walk's time, then the time left for the files steering files name; the report's scans come after, inside the engine's 10 s.
+const BUDGET_MS = 5_000
+const NAMED_MS = 2_000
+// A file a steering file names (an import, a script) is read up to this size; past it, it is named as not read.
+const MAX_NAMED_BYTES = 1024 * 1024
 // A file is fingerprinted whole; past this many characters it is too long to scan for injection, which padding could hide.
 const MAX_SCANNED = 200_000
 const MAX_SCRIPTS = 200
@@ -120,7 +125,10 @@ const readFile = async ($: Engine, scan: Scan, path: string, id: string) => {
 
     const read = await $.fs.read(path, { as: 'bytes' })
 
-    bytes = Uint8Array.from(atob((read as { base64: string }).base64), ch => ch.charCodeAt(0))
+    const { base64 } = read as { base64: string }
+    const fromBase64 = (Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array }).fromBase64
+
+    bytes = fromBase64 ? fromBase64(base64) : Uint8Array.from(atob(base64), ch => ch.charCodeAt(0))
   } catch {
     scan.items.set(id, 'unreadable')
     scan.problems.set(id, 'could not be read (gone, over 4 MiB, or refused)')
@@ -173,7 +181,14 @@ const scriptsOf = (text: string, root: string) => {
   try {
     walk(JSON.parse(text))
   } catch {
-    return []
+    // JSONC (comments, trailing commas: VS Code's files, opencode.jsonc): every string literal, unescaped one by one.
+    for (const [, literal = ''] of text.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)) {
+      try {
+        strings.push(String(JSON.parse(`"${literal}"`)))
+      } catch {
+        strings.push(literal)
+      }
+    }
   }
 
   return strings.flatMap(value =>
@@ -201,7 +216,8 @@ const importsIn = (id: string) => {
   return name === 'claude.md' || name === 'claude.local.md' || (folded.includes('.claude') && name.endsWith('.md'))
 }
 
-export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
+// `known`: the ids pinned last time, read even when the walk is cut short.
+export const scanTree = async ($: Engine, root: string, known: readonly string[] = []): Promise<Scan> => {
   const scan: Scan = { items: new Map(), texts: new Map(), problems: new Map() }
   const followed = new Set<string>()
   const pending: [string, string[]][] = [[slash(root), []]]
@@ -290,51 +306,77 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
     pending.push(...later, ...first)
   }
 
-  // What steering files name, pinned like them: the scripts JSON settings run, and the files instruction files import with
-  // @path, five imports deep as Claude Code follows them (an import outside the project is pinned by its full path).
-  const queue: [string, number][] = [...scan.texts].flatMap(([id, text]) => [
-    ...(/\.json$/i.test(id) ? scriptsOf(text, root) : []).map(ref => [ref, 1] as [string, number]),
-    ...(importsIn(id) ? importsOf(text, root, id) : []).map(ref => [ref, 1] as [string, number]),
-  ])
-  const looked = new Set(scan.items.keys())
-  let named = 0
+  const top = keyOf(root)
+  const above = new Set<string>()
+  const stop = deadline + NAMED_MS
+  const pathOf = (id: string) => (isAbsolute(id) ? id : `${slash(root)}/${id}`)
 
-  for (let at = 0; at < queue.length; at += 1) {
-    const [id, depth] = queue[at] ?? ['', 0]
-
-    if (looked.has(id)) continue
-    if ((named += 1) > MAX_SCRIPTS) {
-      scan.problems.set('(files that steering files name)', `over ${MAX_SCRIPTS}: the rest were not checked`)
-      break
-    }
-
-    looked.add(id)
-
-    const path = isAbsolute(id) ? id : `${slash(root)}/${id}`
-
-    if ((await $.fs.stat(path).catch(() => undefined))?.kind !== 'file') continue
-
-    await readFile($, scan, path, id)
-
-    const text = scan.texts.get(id)
-
-    if (text !== undefined && depth < 5 && /\.md$/i.test(id)) queue.push(...importsOf(text, root, id).map(ref => [ref, depth + 1] as [string, number]))
-  }
-
-  // CLAUDE.md files in the folders above the project, which Claude Code also loads (each with its imports after it).
+  // CLAUDE.md files in the folders above the project, which Claude Code also loads; first, so their imports are followed too.
   try {
-    const top = keyOf(root)
-
-    for (const { dir, name, content } of await $.fs.ancestors({ names: ['CLAUDE.md', 'CLAUDE.local.md'] })) {
+    for (const { dir, name, content } of await $.fs.ancestors({ names: ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'], of: `${slash(root)}/CLAUDE.md` })) {
       const id = `${slash(dir)}/${name}`
 
       if (!keyOf(id).startsWith(`${top}/`)) {
+        above.add(id)
         scan.items.set(id, await sha256(content))
         scan.texts.set(id, content)
       }
     }
   } catch {
     scan.problems.set('(CLAUDE.md files above the project)', 'could not be read')
+  }
+
+  // A walk cut short still reads the files pinned last time, so a change to one is named (a removal is not claimed).
+  if (scan.incomplete !== undefined) {
+    for (const id of known.filter(one => !scan.items.has(one))) {
+      if ((await $.clock.now()) > stop) break
+      if ((await $.fs.stat(pathOf(id)).catch(() => undefined))?.kind === 'file') await readFile($, scan, pathOf(id), id)
+    }
+  }
+
+  // What steering files name, pinned like them: the scripts JSON settings run, and the files instruction files import with
+  // @path, five imports deep as Claude Code follows them (an import outside the project is pinned by its full path). A file the
+  // walk found is still followed for its own imports when an import reaches it.
+  const importing = (id: string) => importsIn(id) || above.has(id)
+  const queue: [string, number][] = [...scan.texts].flatMap(([id, text]) =>
+    [...(/\.jsonc?$/i.test(id) ? scriptsOf(text, root) : []), ...(importing(id) ? importsOf(text, root, id) : [])].map(ref => [ref, 1] as [string, number]),
+  )
+  const expanded = new Set([...scan.texts.keys()].filter(importing))
+  let named = 0
+
+  for (let at = 0; at < queue.length; at += 1) {
+    const [id, depth] = queue[at] ?? ['', 0]
+
+    if (!scan.items.has(id)) {
+      if ((await $.clock.now()) > stop) {
+        scan.problems.set('(files that steering files name)', 'the scan ran out of time: the rest were not checked')
+        break
+      }
+
+      const stat = await $.fs.stat(pathOf(id)).catch(() => undefined)
+
+      // Only a file that is there counts toward the cap: a permission rule naming src/** is no script.
+      if (stat?.kind !== 'file') continue
+      if ((named += 1) > MAX_SCRIPTS) {
+        scan.problems.set('(files that steering files name)', `over ${MAX_SCRIPTS}: the rest were not checked`)
+        break
+      }
+
+      if (stat.size > MAX_NAMED_BYTES) {
+        scan.items.set(id, `unreadable:size:${stat.size}`)
+        scan.problems.set(id, `over ${MAX_NAMED_BYTES} bytes: not read`)
+        continue
+      }
+
+      await readFile($, scan, pathOf(id), id)
+    }
+
+    const text = scan.texts.get(id)
+
+    if (text === undefined || expanded.has(id) || depth >= 5 || !/\.md$/i.test(id)) continue
+
+    expanded.add(id)
+    queue.push(...importsOf(text, root, id).map(ref => [ref, depth + 1] as [string, number]))
   }
 
   return scan
@@ -397,16 +439,17 @@ const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: R
 
     return { flagged: notes.length > 0, text: `${notes.map(note => ` (${note})`).join('')}${since !== null && since[id] !== scan.items.get(id) ? ', during this session' : ''}` }
   }
-  // In order of weight, so the cut drops plain new files first: what could not be checked, flagged changes, plain changes and
-  // removals, flagged new files, plain new files.
+  // In order of weight, so the cut drops plain new files first: flagged changes, what could not be checked (five lines at most,
+  // so cheap unreadable folders cannot fill the list), plain changes and removals, flagged new files, plain new files.
   const groups: string[][] = [[], [], [], [], []]
-  const [unchecked = [], flaggedChange = [], change = [], flaggedNew = [], plainNew = []] = groups
+  const [flaggedChange = [], unchecked = [], change = [], flaggedNew = [], plainNew = []] = groups
+  const problems = [...scan.problems].filter(([id]) => !scan.items.has(id))
 
   if (scan.incomplete !== undefined) unchecked.push(`- ${scan.incomplete}`)
 
-  for (const [id, problem] of scan.problems) {
-    if (!scan.items.has(id)) unchecked.push(`- not checked: ${show(id)} (${problem})`)
-  }
+  for (const [id, problem] of problems.slice(0, 5)) unchecked.push(`- not checked: ${show(id)} (${problem})`)
+
+  if (problems.length > 5) unchecked.push(`- and ${problems.length - 5} more not checked`)
 
   for (const [id, fingerprint] of scan.items) {
     if (id in pinned && pinned[id] === fingerprint) continue
@@ -466,8 +509,8 @@ const warningOf = ($: Engine, report: Report, pins: Record<string, string> | und
 // the user (a transcript line and the status line).
 const check = async ($: Engine, source: 'start' | 'prompt'): Promise<string[]> => {
   const root = await $.session.root()
-  const scan = await scanTree($, root)
   const pins = await loadPins($, await pinKeyOf($, root))
+  const scan = await scanTree($, root, Object.keys(pins ?? {}))
   const { value } = await $.state.get(STATE)
   const seen = source === 'start' ? null : (value?.seen ?? null)
 
@@ -535,10 +578,10 @@ export const register: Register = on => {
     }
 
     const root = await $.session.root()
-    const scan = await scanTree($, root)
-    const { value } = await $.state.get(STATE)
     const key = await pinKeyOf($, root)
     const pins = await loadPins($, key)
+    const scan = await scanTree($, root, Object.keys(pins ?? {}))
+    const { value } = await $.state.get(STATE)
 
     const changed = !sameScan(scan, value?.seen ?? null)
 

@@ -7,7 +7,8 @@ test('a huge tree stops at the entry cap and says so, quickly', async ($, on) =>
   const files = 300
   const dirs = Math.ceil(MAX_ENTRIES / files) + 5
 
-  mock.store(on)
+  // A file pinned last time that the cut walk never reaches is still read, so its change is named.
+  mock.store(on, { 'pins:/repo': { version: 1, items: { 'zz/CLAUDE.md': '0' } } })
   mock.clock(on)
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', () => ({ value: undefined }))
@@ -30,6 +31,7 @@ test('a huge tree stops at the entry cap and says so, quickly', async ($, on) =>
 
   expect(out).toContain(`stopped after ${MAX_ENTRIES} entries`)
   expect(out).toContain('.claude/settings.json')
+  expect(out).toContain('changed: \\"zz/CLAUDE.md\\"')
   expect(Date.now() - started).toBeLessThan(8_000)
 })
 
