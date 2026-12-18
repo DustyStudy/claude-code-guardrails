@@ -10,6 +10,7 @@ for (const big of [
   `reg add ${'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\'.repeat(1_300)}`,
   `Start-Process ${'C:\\Users\\a b\\'.repeat(4_500)}x.exe`,
   `find ${'-r '.repeat(10_000)} | openssl enc ${'x '.repeat(10_000)}`,
+  `${'chmod a '.repeat(8_000)}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

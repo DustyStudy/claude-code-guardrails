@@ -46,6 +46,20 @@ const DENIED = [
   'mimikatz "privilege::debug" "sekurlsa::logonpasswords" exit',
   'pypykatz lsa minidump lsass.dmp',
   'secretsdump.py -sam sam.hiv -system sys.hiv LOCAL',
+  // Reviewer pass 2: a search before the dump, other ordinals, a remote hive, regedit, slash switches, other dumpers and paths.
+  'rg -n foo src; rundll32 comsvcs.dll MiniDump 640 C:\\x.dmp full',
+  'rundll32 comsvcs.dll, #-4294967272 640 C:\\x.dmp full',
+  'rundll32 comsvcs.dll, #0024 640 C:\\x.dmp full',
+  'reg save \\\\localhost\\HKLM\\SAM sam.hiv',
+  'regedit /e sam.reg HKEY_LOCAL_MACHINE\\SAM',
+  'procdump /ma 640 x.dmp',
+  'procdump -ma 640 d.exe',
+  'procdump -mc 0x61 640 x.dmp',
+  'rdrleakdiag /p 640 /o C:\\x /fullmemdmp /wait 1',
+  'copy C:\\Windows\\System32\\config\\RegBack\\SAM C:\\x',
+  'copy C:\\Windows\\Sysnative\\config\\SAM C:\\x',
+  'cp ~/.thunderbird/abc.default/logins.json /tmp/x',
+  'copy "%LOCALAPPDATA%\\Yandex\\YandexBrowser\\User Data\\Default\\Ya Passman Data" x',
 ]
 
 const ALLOWED = [
@@ -60,6 +74,9 @@ const ALLOWED = [
   'ls "$LOCALAPPDATA/Google/Chrome/User Data"',
   'cat ~/.mozilla/firefox/profiles.ini',
   'Get-Process lsass',
+  'git commit -m "detect comsvcs MiniDump abuse"',
+  'gh pr create --title "flag CryptUnprotectData" --body x',
+  'cat notes.txt | grep CryptUnprotectData',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

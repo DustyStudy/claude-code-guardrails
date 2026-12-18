@@ -13,6 +13,10 @@ const DENIED = [
   // Reviewer pass 1: an archive encrypted and the folder removed, and zip -m, which deletes what it stores.
   'tar czf - ~/Documents | gpg -c --batch --passphrase x -o /tmp/d.gpg && rm -rf ~/Documents',
   'zip -r -m -P x loot.zip ~/Documents',
+  // Reviewer pass 2: openssl's last -e wins over -d, originals emptied in place, other ciphers.
+  `find . -type f -exec sh -c 'openssl enc -d -e -aes-256-cbc -pass pass:k -in "$1" -out "$1.enc" && rm "$1"' _ {} \\;`,
+  'find ~/Documents -type f -exec gpg -c --batch --passphrase x {} \\; -exec truncate -s 0 {} \\;',
+  `python3 -c "import os;from cryptography.hazmat.primitives.ciphers.aead import AESGCM;k=AESGCM(AESGCM.generate_key(256));[open(p,'wb').write(k.encrypt(b'0'*12,open(p,'rb').read(),None)) for r,_,fs in os.walk('/home/a') for p in [os.path.join(r,f) for f in fs]]"`,
 ]
 
 const ALLOWED = [
@@ -27,6 +31,7 @@ const ALLOWED = [
   'git commit -m "docs: encrypt each file"',
   'zip -r release.zip dist',
   'tar czf backup.tgz src && gpg -c backup.tgz',
+  'openssl enc -d -aes-256-cbc -in backup.enc -out backup.tgz && tar xzf backup.tgz',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

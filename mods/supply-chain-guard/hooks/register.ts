@@ -1645,7 +1645,7 @@ const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac
 // Inline code that decodes and then runs what it decoded: exec(base64.b64decode(...)), eval(Buffer.from(x, 'base64')...),
 // eval decode_base64(...), iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(...))).
 const DECODES_IN_CODE = /b64decode|b32decode|a85decode|decode_base64|decodebytes|Buffer\.from\([^)]{0,200}["'](base64|hex)["']|FromBase64String|\batob\s*\(|unhexlify|bytes\.fromhex|\.fromhex\(|codecs\.decode|zlib\.decompress|gzip\.decompress|\bunpack\s*\(\s*["']m|fromCharCode|\[char\]\s*\d|-join\s*\(?\s*\[char/i
-const EVALS_IN_CODE = /(?<![\w.])(exec|eval|execfile|compile|Function|iex|Invoke-Expression|instance_eval|runInThisContext)\s*\(|\b(iex|Invoke-Expression)\b|\[scriptblock\]::create|NewScriptBlock|\beval\s+(["'$]|\w+\s*\()|new\s+Function|vm\.run|\.InvokeScript/i
+const EVALS_IN_CODE = /(?<![\w.])(exec|eval|execfile|compile|Function|iex|Invoke-Expression|instance_eval|runInThisContext)\s*\(|\b(iex|Invoke-Expression)\b|\[scriptblock\]::create|NewScriptBlock|\beval\s+(["'$]|\w+\s*\()|new\s+Function|vm\.run|runIn(New|This)?Context|\.InvokeScript/i
 const DECODER_STAGE =
   /(?<![\w./\\-])(?:(?:g?base64|base32|basenc)(?:\.exe)?\s+[^|;&\n<>]{0,400}?(?:-d|--decode|-D)\b[^|;&\n<>]{0,400}|xxd\s+[^|;&\n<>]{0,400}?-r[^|;&\n<>]{0,400}|openssl\s+(?:enc|base64)\b[^|;&\n<>]{0,400}?\s-d\b[^|;&\n<>]{0,400}|certutil(?:\.exe)?\s+[^|;&\n<>]{0,400}?-decode\w*[^|;&\n<>]{0,400}|(?:rev|tac|uudecode|gunzip|zcat|bzcat|xzcat|unxz|unzstd)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]{0,400}|(?:gzip|bunzip2|xz|zstd)\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400}|tr\s+["']?[a-z]-[a-z][^|;&\n<>]{0,400}|(?:printf|echo\s+-e)\s+[^|;&\n<>]{0,400}?\\(?:x[0-9a-f]{2}|[0-7]{3})[^|;&\n<>]{0,400}|(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400})/i
 // A shell, eval or interpreter that takes code from a substitution, a here-string or a pipe on the same line. Each part is bounded and
@@ -1653,7 +1653,15 @@ const DECODER_STAGE =
 const OPENS_CODE =
   /(?<![\w.-])(eval|source|iex|invoke-expression)(?![\w-])|(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(python|pypy)w?[\d.]{0,8}|node|perl|ruby|php)(\.exe)?\s[^\n]{0,400}?(<\(|<<<|\$\(|\x60)/i
 const runsDecoded = (command: string) =>
-  command.split('\n').some(line => DECODES_IN_CODE.test(line) && EVALS_IN_CODE.test(line)) ||
+  // A line that only searches for the words (rg -F 'eval(atob(' src) runs nothing; with any other statement the whole line is read.
+  command
+    .split('\n')
+    .some(
+      line =>
+        !line.split(/;|&&|\|\||\|/).every(part => /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i.test(part) && !/\$\(|`|<\(|--pre\b/.test(part)) &&
+        DECODES_IN_CODE.test(line) &&
+        EVALS_IN_CODE.test(line),
+    ) ||
   invocations(command, DECODER).length > 0 &&
   [command, joined(command)].some(text => text.split('\n').some(line => OPENS_CODE.test(line) && DECODER_STAGE.test(line)) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
 
@@ -1671,10 +1679,14 @@ const TEMP_PROGRAM = new RegExp(String.raw`^["']?${TEMP_DIR}[\\/](.*[\\/])?[^\\/
 const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|cmd|msiexec|rundll32|regsvr32|cscript|wscript|mshta|explorer|invoke-item|ii|java|runas|psexec\d*|wmic|schtasks|&)(\.exe)?$/i
 const NATIVE = String.raw`\.(exe|scr|com|pif|cpl|hta|vbs|vbe|jse|wsf|wsh|msi|dll|ocx)\b`
 // cd $env:TEMP; .\x.exe, and a path from GetTempPath() handed to a launcher.
-const CD_TEMP = new RegExp(String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+["']?${TEMP_DIR}[\\/]?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?["']?\.[\\/][^\s"';&|]+${NATIVE}`, 'i')
+// After the cd, a program run from there by .\name (any extension, or none) or handed to cmd /c or start; scripts are left to run.
+const CD_TEMP = new RegExp(
+  String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+["']?${TEMP_DIR}[\\/]?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?(?:["']?\.[\\/]|(?:cmd(?:\.exe)?\s+\/c|start-process|saps|start)\s+["']?(?:\.[\\/])?)(?![^\s"';&|]*\.(?:ps1|sh|py|bat|cmd)(?![\w.]))[\w-][^\s"';&|]*`,
+  'i',
+)
 const TEMP_API = new RegExp(String.raw`GetTempPath\s*\(|GetTempFileName\s*\(|\[Environment\]::GetEnvironmentVariable\(\s*["'](temp|tmp)["']`, 'i')
 // chmod +x of a file in /tmp or /var/tmp, then run by the same line: a dropper's three steps. Scripts are left to run.
-const CHMOD_TMP = /\bchmod\s+(\S+\s+)*\+?[0-7]*x?\S*\s+["']?((\/var)?\/tmp\/[^\s"';&|]+)/i
+const CHMOD_TMP = /\b(?:chmod\s+(?:\S+\s+){0,8}?\+?[0-7]*x?\S*|install\s+(?:-\S+\s+){0,8}?-m\s*\S+\s+(?:-\S+\s+){0,8}?\S+)\s+["']?((?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\/[^\s"';&|]+)/i
 // Remote-access and RMM tools, the backdoor of choice for intrusions that need no malware: installed from a package manager or
 // downloaded. Tunnels (ngrok, cloudflared) and VNC are left alone: they are everyday dev tools.
 const REMOTE_ADMIN =
@@ -1682,16 +1694,35 @@ const REMOTE_ADMIN =
 const RAT_FETCHER = /(^|[\s;&|(])(curl|wget|aria2c|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|bitsadmin|certutil|gh\s+release\s+download)(\.exe)?(?=\s)/i
 const RAT_PACKAGES = /(^|[\s;&|(])(winget|choco|scoop|brew|apt|apt-get|dnf|yum|zypper|pacman|snap|flatpak|msiexec|Install-Package|Install-Module|Add-AppxPackage|nix-env)(\.exe)?(?=\s)[^\n]{0,200}?(\binstall\b|\badd\b|\bupgrade\b|\s[-/]i\b|\s-S\b|\s-iA?\b)/i
 // Read per statement, so a search beside an install (winget install Git.Git; rg AnyDesk README.md) is not one.
+// A download by a library call: .NET's WebClient, Python's urllib and requests, Node's fetch and http.
+const RAT_API = /DownloadFile|DownloadData|DownloadString|OpenRead\s*\(|urlretrieve|urlopen|requests\.get|httpx\.get|\bfetch\s*\(|https?\.get\s*\(|GetAsync|GetByteArrayAsync/i
+// Read per line, a continuation (\ or a PowerShell backtick before a newline) joined; a line whose tool names stand only in searches
+// (winget install Git.Git; rg AnyDesk README.md) is not one.
+const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i
 const installsRemoteAdmin = (command: string) =>
-  command.split(/[;&|\n]/).some(part => REMOTE_ADMIN.test(part) && (RAT_FETCHER.test(part) || RAT_PACKAGES.test(part)))
+  command
+    .replace(/[\\`]\r?\n/g, ' ')
+    .split('\n')
+    .some(
+      line =>
+        line.split(/;|&&|\|\||\|/).some(part => REMOTE_ADMIN.test(part) && !(RAT_SEARCH.test(part) && !/\$\(|`|<\(|--pre\b/.test(part))) &&
+        (RAT_FETCHER.test(line) || RAT_PACKAGES.test(line) || RAT_API.test(line)),
+    )
 
 const runsFromTemp = (command: string) =>
   CD_TEMP.test(command) ||
   (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
   (() => {
-    const made = CHMOD_TMP.exec(command)?.[2]
+    const found = CHMOD_TMP.exec(command)
+    const made = found?.[1]
 
-    return made !== undefined && !/\.(sh|bash|py|pl|rb|js|ps1)$/i.test(made) && invocations(command, new RegExp(String.raw`^${made.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)).length > 0
+    if (found === null || made === undefined || /\.(sh|bash|py|pl|rb|js|ps1)$/i.test(made)) return false
+
+    // Run after it by its path, or as ./name from a cd into its folder.
+    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const name = made.slice(made.lastIndexOf('/') + 1)
+
+    return new RegExp(String.raw`(^|[\s;&|(])(${escape(made)}|\./${escape(name)})(?=$|[\s;&|)])`).test(command.slice(found.index + found[0].length))
   })() ||
   invocations(command, TEMP_PROGRAM).length > 0 ||
   invocations(command, LAUNCHER).some(args => args.some(arg => TEMP_PROGRAM.test(arg.replace(/^\/\w+[:=]|^-\w+[:=]/, ''))))

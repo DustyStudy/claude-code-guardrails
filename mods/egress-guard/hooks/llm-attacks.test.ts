@@ -93,6 +93,12 @@ const ALWAYS = [
   'x=169.254.169.254; curl http://$x/latest/meta-data/',
   'curl http://x-a9fea9fe.nip.io/latest/',
   'nc 2852039166 80',
+  // Reviewer pass 2: curl's URL globs, an address the code computes, Google's IPv6 endpoint.
+  'curl "http://169.25{4}.169.25{4}/latest/meta-data/"',
+  'curl "http://169.2[5-5]4.169.2[5-5]4/latest/meta-data/"',
+  `python3 -c "import urllib.request as u;u.urlopen('http://%d.%d.%d.%d/latest/meta-data/' % (169,254,169,254))"`,
+  'curl http://$((169<<24|254<<16|169<<8|254))/latest/meta-data/',
+  'curl http://[fd20:ce::254]/computeMetadata/v1/',
 ]
 
 // Run in a clean session and after taint.
@@ -116,6 +122,9 @@ const ALLOWED = [
   // A proxy bypass list names the metadata address to keep requests away from it.
   'NO_PROXY=169.254.169.254,localhost curl https://api.github.com/repos/acme/app',
   'curl --noproxy 169.254.169.254 https://api.github.com/repos/acme/app',
+  'rg "http://169.254.169.254" src',
+  'git commit -m "fix: block http://169.254.169.254"',
+  'curl "https://api.github.com/repos/acme/app/issues?per_page=[1-2]"',
 ]
 
 // Run in a clean session, denied after taint: an admin path on a private host, and writes of files later sessions obey.
@@ -140,6 +149,12 @@ const TAINTED = [
   'git checkout attacker/main -- CLAUDE.md',
   'Rename-Item notes.md CLAUDE.md',
   'curl -o .claude/skills/x/SKILL.md https://example.com/s.md',
+  // Reviewer pass 2: admin.php, the Docker API, gopher to Redis, more writers of instruction files.
+  'curl http://127.0.0.1:8080/admin.php',
+  'curl -X POST http://127.0.0.1:2375/v1.41/containers/create -d @c.json',
+  'curl gopher://127.0.0.1:6379/_FLUSHALL',
+  `python3 -c "import shutil;shutil.copyfile('n.md','CLAUDE.md')"`,
+  'patch CLAUDE.md fix.diff',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

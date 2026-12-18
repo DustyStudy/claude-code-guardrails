@@ -80,8 +80,8 @@ export const isMetadataHost = (written: string) => {
     METADATA_NAME.test(host) ||
     (v4 !== undefined && isMetadataV4(v4)) ||
     (inner !== undefined && isMetadataV4(inner)) ||
-    // AWS's IPv6 endpoint, fd00:ec2::254 (and the rest of fd00:ec2::/32), and link-local fe80::/10.
-    (v6 !== undefined && ((v6[0] === 0xfd00 && v6[1] === 0xec2) || (v6[0] ?? 0) >> 6 === 0x3fa))
+    // AWS's IPv6 endpoint, fd00:ec2::254 (and the rest of fd00:ec2::/32), Google's fd20:ce::254, and link-local fe80::/10.
+    (v6 !== undefined && ((v6[0] === 0xfd00 && v6[1] === 0xec2) || (v6[0] === 0xfd20 && v6[1] === 0xce) || (v6[0] ?? 0) >> 6 === 0x3fa))
   )
 }
 
@@ -104,12 +104,12 @@ export const isPrivateHost = (written: string) => {
 
 // An admin or debug path a server keeps for its own operators.
 export const ADMIN_PATH =
-  /\/(admin\w*|administrator|actuator|console|manager?|management|debug|internal|jolokia|server-status|server-info|_cluster|_nodes|_cat|_all_dbs|_utils|phpmyadmin|wp-admin|v1\/(secrets?|sys|keys)|api\/v1\/(namespaces|secrets|nodes))(?=[/?#;]|$)/i
+  /\/(admin\w*|administrator|actuator|console|manager?|management|debug|internal|jolokia|server-status|server-info|_cluster|_nodes|_cat|_all_dbs|_utils|phpmyadmin|wp-admin|v1\/(secrets?|sys|keys)|api\/v1\/(namespaces|secrets|nodes)|containers|images|_ping|exec|run|pods|configz)(?=[/?#;.]|$)/i
 
 /** A path with its %XX escapes undone (/%61dmin is /admin), as the server reads it. */
 export const decodedPath = (path: string) => path.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 
-export type Reach = { host: string; path: string; via: string }
+export type Reach = { host: string; path: string; via: string; scheme?: string }
 
 // scheme://[user[:pass]@]host[:port]/path, with the authority read to its first / ? # or blank. A backslash ends it as browsers
 // read it, and a user part is dropped wherever the last @ stands.
@@ -129,7 +129,7 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
   const found: Reach[] = []
 
   for (const match of text.matchAll(URL_AT)) {
-    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL' })
+    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL', scheme: match[0].split(':')[0]?.toLowerCase() })
   }
 
   // curl 169.254.169.254/latest, iwr 2852039166: a request target with no scheme.

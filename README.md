@@ -941,6 +941,30 @@ when it would be worth lifting.
   transcript without it is read from the last prompt the person typed, so a
   reminder the session injects as a user message can cut the turn short.
 
+### Residual risk after the Dec 17 review
+
+The Dec 17 review (agent-driven attacks: cloud metadata SSRF, write-back exfiltration, persistence, credential theft,
+remote-access installs, encoded and unicode-disguised commands) ran three passes, each with an independent bypass review and a
+Codex review. What it left open:
+
+- **Matched by name:** the remote-access rule knows a list of tools (AnyDesk, TeamViewer, RustDesk, ScreenConnect and common RMM
+  agents) and download calls; the credential-dump rule knows listed tools and API spellings (`MiniDump`, `comsvcs`,
+  `ProtectedData]::Unprotect`, `CryptUnprotectData`). A tool by another name, a renamed binary, or a call the code builds from
+  pieces at run time is not read. A renamed `comsvcs.dll` outside System32 is still denied by supply-chain-guard's rundll32 rule.
+- **Not read:** a file a command runs or hands over (`curl -K cfg`, `wget -i list`, a script); an alias or function defined
+  earlier in the session; a host spelled with percent escapes in the URL's host part; `cmd.exe` caret escapes inside a word.
+- **Allowed by design:** loopback and private addresses in a clean session (dev servers), and only a list of admin, Docker and
+  kubelet paths on them once tainted; tunnels (`ngrok`, `cloudflared`) and VNC; `createdump` and `procdump -ma <name>.exe` of a
+  named program; Credential Manager listings (`cmdkey /list`, `vaultcmd`), which show names, not secrets; `.ps1`, `.sh`, `.py` and
+  `.bat` scripts in temp folders.
+- **Known over-denials** (fail safe, left denied): all of 169.254.0.0/16 counts as metadata, so `ssh` or `ping` to a link-local
+  device is denied; mass-encrypt reads a whole command, so `rm -rf build && tar czf out.tgz src && gpg -c out.tgz` is denied;
+  a download that only names a remote-access project (`curl https://api.github.com/repos/rustdesk/rustdesk/releases`); a
+  security service or autostart key named in a variable assignment before an unrelated stop or registry write.
+- **Not live-tested:** every rule was checked through Claude Code's test engine with mocked tool calls, not against real
+  Windows, Defender, cloud metadata endpoints or remote-access installers. config-guard takes 2 to 5 seconds on a 64 KB
+  adversarial line, as it did before this review.
+
 ### Residual risk after the Dec 16 audit
 
 What the Dec 16 review left open across mods, each detailed in the entries

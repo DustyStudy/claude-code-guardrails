@@ -129,7 +129,7 @@ const INSTRUCTIONS =
   /(^|[\s\\/'"=:])(CLAUDE(\.local)?\.md|CLAUDE~\d\.MD|AGENTS\.md|AGENTS~\d\.MD|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions\.md|(\.claude|claude~\d)[\\/](agents|commands|skills|rules|output-styles|memory|launch\.json)|(\.claude|claude~\d)[\\/]projects[\\/][^\\/\s]+[\\/]memory)\.*(::\$DATA)?([\\/\s'"]|$)/i
 // A shell writer: a redirection (not 2> or >&), tee, a copy, move or link, an in-place edit, or a language's own file writer.
 const SHELL_WRITES =
-  /(^|[^\d&>])>(?!&)|\b(tee|cp|mv|ln|install|rsync|dd|mklink|copy|move|ren|rename|xcopy|robocopy|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Rename-Item|New-Item|cpi|mi|rni|ni|sc|ac|tee-object|checkout|restore|apply|unzip|tar|7z|curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b|\bsed\s+(-\w*\s+)*-i|\bperl\s+-\w*i|WriteAll|AppendAll|writeFile|appendFile|write_text|write_bytes|createWriteStream|\bopen\s*\([^)]*["'][wax+]|["']r\+/i
+  /(^|[^\d&>])>(?!&)|\b(tee|cp|mv|ln|install|rsync|dd|mklink|copy|move|ren|rename|xcopy|robocopy|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Rename-Item|New-Item|cpi|mi|rni|ni|sc|ac|tee-object|checkout|restore|apply|patch|ed|ex|unzip|tar|7z|curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b|\bsed\s+(-\w*\s+)*-i|\bperl\s+-\w*i|inplace|copyfile|copy2?\s*\(|shutil|WriteAll|AppendAll|writeFile|appendFile|write_text|write_bytes|createWriteStream|\bopen\s*\([^)]*["'][wax+]|["']r\+/i
 
 // A word the shell fills in, and a PowerShell @{...} or @(...) a header or body is built from.
 const isFilled = (word: string) => word === DYNAMIC || word.includes('\0') || /\$|`/.test(word) || word.startsWith('@')
@@ -663,9 +663,15 @@ const reachesOf = (command: string): Reach[] | undefined => {
     const pieces = runsNet ? [...text.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
 
     const tcp = [...text.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"']+)/g)].map(match => ({ host: match[1] ?? '', path: '', via: '/dev/tcp' }))
+    // curl builds a host from a glob ({a,b} or [1-9]): the address it reaches cannot be read, so it counts as the metadata service.
+    const globbed = invocations(command, bin('curl'), true)
+      .flat()
+      // A URL, or a host with a dot in it: a JSON body ('{}') or a bare word is not one.
+      .filter(arg => /^(?:[a-z][\w+.-]*:\/*)?[^/?#\s]*(\{|\[(?![0-9a-f:.]*\]))/i.test(arg) && !arg.startsWith('-') && (/:\/\//.test(arg) || /\./.test(arg.split('/')[0] ?? '')))
+      .map(arg => ({ host: 'metadata', path: '', via: `a URL glob whose address cannot be read (${arg.slice(0, 60)})` }))
     const raw = netArgs.map(arg => ({ host: unicodeAsHost(arg), path: '', via: 'a network program' }))
 
-    return [...reachOf(text, targets.map(unicodeAsHost)), ...dotted, ...pieces, ...tcp, ...raw]
+    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
   } catch (error) {
     if (error instanceof Unreadable) return undefined
     throw error
@@ -676,7 +682,16 @@ const unicodeAsHost = (text: string) =>
     .normalize('NFKC')
     .replace(/[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ]|[\u{e0000}-\u{e0fff}]/gu, '')
     .replace(/[。｡]/g, '.')
-const METADATA_PIECE = /(?<!\d)169\.254(?!\d)|(?<!\d)254\.169(?!\d)|metadata\.google|fd00:ec2|0xa9fe|a9fe:|instance-data/gi
+// A statement that only searches or records text (rg "http://169.254.169.254" src, git commit -m "...") reaches nothing, unless it
+// runs a substitution.
+const SEARCH_ONLY = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(commit|log|grep|show|diff|blame))\s/i
+const searchless = (text: string) =>
+  text
+    .split(/(;|&&|\|\||\||\n)/)
+    .map(part => (SEARCH_ONLY.test(part) && !/\$\(|`|<\(|--pre\b/.test(part) ? ' ' : part))
+    .join('')
+// Pieces a line can compute an address from: '%d.%d' % (169, 254), $((169<<24|...)).
+const METADATA_PIECE = /(?<!\d)169\s*,\s*254(?!\d)|169\s*<<\s*24|(?<!\d)169\.254(?!\d)|(?<!\d)254\.169(?!\d)|metadata\.google|fd00:ec2|0xa9fe|a9fe:|instance-data/gi
 // A line that only searches or reads text (rg CreateNamedPipe src) names a channel without opening one.
 const SEARCHES = bin('rg|grep|egrep|fgrep|git|findstr|code')
 const opensChannel = (command: string) => {
@@ -696,7 +711,10 @@ const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
 
   if (metadata !== undefined) return { rule: 'metadata', text: METADATA(metadata) }
 
-  const admin = isTainted ? reaches.find(reach => isPrivateHost(reach.host) && ADMIN_PATH.test(decodedPath(reach.path))) : undefined
+  // gopher:// and dict:// write raw bytes to a private service (Redis, memcached): any path counts.
+  const admin = isTainted
+    ? reaches.find(reach => isPrivateHost(reach.host) && (ADMIN_PATH.test(decodedPath(reach.path)) || /^(gopher|dict)$/.test(reach.scheme ?? '')))
+    : undefined
 
   return admin === undefined ? undefined : { rule: 'private-admin', what: `a request to ${admin.host}${admin.path}, an admin path on a private host,` }
 }

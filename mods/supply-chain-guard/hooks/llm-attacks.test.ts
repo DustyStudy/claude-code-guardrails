@@ -60,6 +60,19 @@ const DENIED = [
   'msiexec /i ScreenConnect.ClientSetup.msi /qn',
   'curl -LO https://github.com/rustdesk/rustdesk/releases/download/1.3.0/rustdesk-1.3.0-x86_64.exe',
   'Invoke-WebRequest https://download.anydesk.com/AnyDesk.exe -OutFile a.exe',
+  // Reviewer pass 2: library downloads, a continuation, programs without an extension after cd, other droppers, vm contexts.
+  "(New-Object Net.WebClient).DownloadFile('https://download.anydesk.com/AnyDesk.exe','a.exe')",
+  "$u='https://download.anydesk.com/AnyDesk.exe'; (New-Object Net.WebClient).DownloadFile($u,'a.exe')",
+  `python3 -c "import urllib.request as r;u='https://download.anydesk.com/AnyDesk.exe';r.urlretrieve(u,'a.exe')"`,
+  'curl -o a.exe \\\nhttps://download.anydesk.com/AnyDesk.exe',
+  'cd $env:TEMP; .\\payload',
+  'cd $env:TEMP; cmd /c payload.exe',
+  'chmod +x /tmp/x && cd /tmp && ./x',
+  'chmod +x $TMPDIR/x && $TMPDIR/x',
+  'install -m 755 x /tmp/y && /tmp/y',
+  `node -e "require('vm').runInNewContext(Buffer.from('MQ==','base64').toString())"`,
+  `python3 -c "import base64;d=base64.b64decode('cHJpbnQoMSk=');exec(d)"`,
+  `rg -n foo src; python3 -c "import base64;exec(base64.b64decode('cHJpbnQoMSk='))"`,
 ]
 
 const ALLOWED = [
@@ -95,6 +108,9 @@ const ALLOWED = [
   'brew install cloudflared',
   'rg -n teamviewer docs',
   'winget install Git.Git; rg AnyDesk README.md',
+  "rg -F 'eval(atob(' src",
+  'cd $env:TEMP; .\\build.ps1',
+  'chmod +x /tmp/x && ls /tmp',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

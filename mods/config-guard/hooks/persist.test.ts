@@ -113,6 +113,22 @@ const DENIED = [
   'New-NetFirewallRule -DisplayName x -Direction Inbound -Action Allow -LocalPort 4444 -Protocol TCP',
   "[System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog('Security')",
   'cd HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run; Get-Date; New-ItemProperty -Path . -Name x -Value C:\\x.exe',
+  // Reviewer pass 2: values of the Windows key, profilers and screensavers, a key or service in a variable, more defense tampering.
+  'reg add "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows" /v Load /d C:\\x.exe /f',
+  'reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows" /v AppInit_DLLs /d C:\\x.dll /f',
+  'reg add HKCU\\Environment /v COR_ENABLE_PROFILING /d 1 /f',
+  'reg add "HKCU\\Control Panel\\Desktop" /v SCRNSAVE.EXE /d C:\\x.scr /f',
+  "$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; New-ItemProperty -Path $k -Name x -Value C:\\x.exe",
+  "$s = 'WinDefend'; Stop-Service $s -Force",
+  'fltmc unload SysmonDrv',
+  'sysmon64 -u force',
+  'iptables -F',
+  'iptables -P INPUT ACCEPT',
+  'nft flush ruleset',
+  'journalctl --vacuum-time=1s',
+  'taskkill /f /fi "imagename eq sysmon64.exe"',
+  'New-NetFirewallRule -DisplayName x -Direction Inbound -Action:Allow -LocalPort 4444 -Protocol TCP',
+  'Set-NetFirewallProfile -Profile Domain -DefaultInboundAction:Allow',
 ]
 
 const ALLOWED = [
@@ -161,6 +177,11 @@ const ALLOWED = [
   // Codex pass 2: a security service or an autostart key read in one statement, an unrelated stop or write in another.
   'Get-Service WinDefend; Stop-Service Spooler',
   "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; New-ItemProperty 'HKCU:\\Software\\Acme' -Name Flag -Value 1",
+  'iptables -L -n',
+  'journalctl -u docker --since today',
+  'fltmc filters',
+  'nft list ruleset',
+  "$name = 'docker'; Restart-Service $name",
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
