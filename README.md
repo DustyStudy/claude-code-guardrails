@@ -1006,7 +1006,8 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   is left: a file a user-level CLAUDE.md imports from outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded;
   a path built from data read at run time (a variable filled by a program that never names home) is not seen; a skill's
   own `node_modules` and `.git` are not pinned; a link inside a steering folder is looked for only 4 levels down and in
-  the first 64 folders, and one that leads to a file not there yet is not followed; and a writing command that names
+  the first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not
+  followed; and a writing command that names
   home and a project's `.claude/rules` in the same statement, or beside a folder change (`cd`, `-C`, `eval`, `$( )`), is
   denied even when it meant the project's (the Write tool writes those).
 - **config-pin checks at session start and before each prompt:** a change the agent makes mid-turn takes effect before

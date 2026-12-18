@@ -284,8 +284,17 @@ export const scanTree = async (
     try {
       entries = await $.fs.list(dir)
     } catch {
-      // The user-level folder may not exist yet: nothing there is nothing to pin. One that is there but refused is a problem.
-      const absent = top !== undefined && rel.length === 0 && (await $.fs.stat(dir).then(() => false, () => true))
+      // The user-level folder may not exist yet: nothing there is nothing to pin. It is absent only when its parent lists without
+      // it; a refused stat or parent says nothing, so one that is there but refused is a problem.
+      const cut = dir.lastIndexOf('/')
+      const name = fold(dir.slice(cut + 1))
+      const absent =
+        top !== undefined &&
+        rel.length === 0 &&
+        (await $.fs.list(dir.slice(0, cut) || '/').then(
+          all => !all.some(entry => fold(entry.name) === name),
+          () => false,
+        ))
 
       if (!absent) scan.problems.set(top === undefined ? rel.join('/') || '.' : [top, ...rel].join('/'), 'a folder that could not be listed')
       continue

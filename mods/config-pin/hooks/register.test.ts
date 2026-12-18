@@ -676,7 +676,7 @@ test('CLAUDE_CONFIG_DIR is the user-level folder when set', async ($, on) => {
 })
 
 test('a user-level folder that is not there is nothing to pin, not a problem', async ($, on) => {
-  const { start } = setup(on, repo(BASE), {}, { HOME: '/nobody' })
+  const { start } = setup(on, new Map([...repo(BASE), ['/home/me/notes.txt', 'x']] as [string, Node][]), {}, { HOME: '/home/me' })
 
   expect(await start($)).not.toContain('not checked')
 })
@@ -712,4 +712,8 @@ test('a user-level folder that is there but cannot be listed is named and blocks
   expect(await start($)).toContain('- not checked: "/home/me/.claude" (a folder that could not be listed)')
   await pin($)
   expect(await pin($)).toContain('could not be read whole')
+
+  // Codex, confirm pass: home refused too says nothing about whether the folder is there.
+  where.unlisted.push('/home/me')
+  expect(await start($)).toContain('- not checked: "/home/me/.claude" (a folder that could not be listed)')
 })
