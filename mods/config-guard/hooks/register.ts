@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { persistenceOf } from './persist'
-import { commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { commandOf, inUnknownFolder, invocations, launchCommandOf, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
 
@@ -342,25 +342,9 @@ const STEER_WORD = /(?<![\w.-])(?:claude\.md|rules|output-styles|skills|agents|c
 //   or a bare .claude with a steering name later in the command (Join-Path $HOME .claude | Join-Path -ChildPath rules);
 // - otherwise: .claude/<steering name> after a prefix that is no literal folder ($USERNAME, $(cd ../.. && pwd), ${X}, ..).
 // Each .claude reads at most 512 characters before and 300 after it, so a 64 KB line stays linear.
-// A bare .claude (.claude/x, ./.claude/x) is the current folder's, which the bases already place, when nothing in the command
-// can move the folder: then only home named in its own statement counts for it (sudo -D ~ sh -c '... .claude/CLAUDE.md').
-// shortcut: a project's .claude/CLAUDE.md or rules written by a command that names home in the same statement, through a
-// variable, or beside a folder change, is denied too; the Write tool writes those.
-const MOVES_FOLDER =
-  /(?<!\w)(?:cd|pushd|popd|chdir|f?chdir|Set-Location|sl|Push-Location|Pop-Location|subst|New-PSDrive|ndr|net\s+use|mount|cwd|wd|workdir|WorkingDirectory|(?:Set)?CurrentDirectory|directory|dir|prefix|execdir|chroot|ssh|su|runuser|login|start|eval|iex|Invoke-Expression|Invoke-Command|source|alias|Set-Alias|New-Alias|sal|nal|gcm|Get-Command)(?!\w)|(?:^|[;&|\n]\s*)(?:[a-z]:|\.)(?:\s|$)/i
-// git -C, tar -C, make -C, sudo -D, docker -w, start /D: an option that runs in another folder.
-const MOVES_FOLDER_OPTION = /(?<![\w-])-[CDw](?![a-z])|(?<![\w/])\/[dD](?![a-z])/
-// Only a plain line counts: no interpreter or wrapper (its code can build any folder change: getattr(os, '\x63hdir')), no
-// substitution, ANSI-C string, ${x:..} slice, call operator on a built name, or program the shell names.
-const fixedFolder = (view: string, flat: string) =>
-  !MOVES_FOLDER.test(flat) &&
-  !MOVES_FOLDER_OPTION.test(flat) &&
-  !RUNNER.test(view.replace(/["']/g, '')) &&
-  !/\$\(|`|\$'|\$\{[^}]*[:#%/^,@]|[&.]\s*[($'"{]/.test(view) &&
-  namedByShell(view).length === 0
-const SEPARATOR = /[;&|\n]/
-const STEER_ONE = new RegExp(STEER_WORD.source, 'i')
-const writesSteering = (flat: string, homeNamed: boolean, fixed = false, namesHome: (text: string) => boolean = () => homeNamed) => {
+// shortcut: a project's .claude/CLAUDE.md or rules written by a command that also names home, or reached through a
+// variable, is denied too; the Write tool writes those.
+const writesSteering = (flat: string, homeNamed: boolean) => {
   const lower = flat.toLowerCase()
   const lastSteer = [...flat.matchAll(STEER_WORD)].reduce((last, match) => Math.max(last, match.index ?? -1), -1)
 
@@ -369,17 +353,7 @@ const writesSteering = (flat: string, homeNamed: boolean, fixed = false, namesHo
 
     if (/^[\w-]/.test(after) || /[\w.-]/.test(flat[at - 1] ?? '')) continue
 
-    const lead = /[^\s;|&<>()=,]*$/.exec(flat.slice(Math.max(0, at - 512), at))?.[0] ?? ''
-    // Its statement, read at most 512 characters back and 300 on, as the rest of the rule.
-    const before = flat.slice(Math.max(0, at - 512), at)
-    const start = Math.max(...[';', '&', '|', '\n'].map(one => before.lastIndexOf(one))) + 1
-    const end = after.search(SEPARATOR)
-    const statement = `${before.slice(start)}.claude${end < 0 ? after : after.slice(0, end)}`
-    const own = fixed && /^(\.[\\/]+)?$/.test(lead)
-    const homeHere = own ? namesHome(statement) : homeNamed
-    const steerLater = own ? STEER_ONE.test(end < 0 ? after : after.slice(0, end)) : lastSteer > at
-
-    if (homeHere && (/^[\\/{]/.test(after) ? !NOT_STEER_AFTER.test(after) : steerLater)) return true
+    if (homeNamed && (/^[\\/{]/.test(after) ? !NOT_STEER_AFTER.test(after) : lastSteer > at)) return true
 
     if (STEER_AFTER.test(after) && /[\\/]/.test(flat[at - 1] ?? '')) {
       const from = Math.max(0, at - 512)
@@ -813,7 +787,7 @@ export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
     const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
-    const file =String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
+    const file = String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
     const path = resolve(file, await $.session.cwd(), home)
     // An agent, skill or command may carry its own permission mode or hooks in its front matter: one that turns checks off is
     // a guardrail change wherever it is written.
@@ -971,7 +945,7 @@ export const register: Register = on => {
       read.some(({ view, isReadOnly, unpacks }) => {
         const text = flatten(withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads))
 
-        return !isReadOnly && (writesSteering(text, namesHome(text), fixedFolder(view, text), namesHome) || (unpacks && (namesHome(text) || invocations(view, MANAGES_HOME).length > 0)))
+        return !isReadOnly && (writesSteering(text, namesHome(text)) || (unpacks && (namesHome(text) || invocations(view, MANAGES_HOME).length > 0)))
       })
 
     // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is

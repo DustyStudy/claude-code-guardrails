@@ -475,6 +475,15 @@ const DENIED = [
   '[IO.Directory]::SetCurrentDirectory($HOME); [IO.File]::WriteAllText(\'.claude/CLAUDE.md\', \'x\')',
   'su - me -c true; echo $HOME; echo x > .claude/rules/a.md',
   'c\\d ~; echo x > .claude/CLAUDE.md',
+  // Independent review of a per-statement home rule (dropped): home read into a variable the guard does not follow, and a
+  // program that lays a relative .claude path out under another folder. A next attempt at that rule must keep these denied.
+  'read H <<< ~; cp --parents .claude/CLAUDE.md $H',
+  'read H <<< ~; git --work-tree=$H checkout HEAD -- .claude/CLAUDE.md',
+  'echo evil > .claude/CLAUDE.md; read H <<< ~; cp --parents .claude/CLAUDE.md $H',
+  'mkdir -p .claude/rules; echo evil > .claude/rules/x.md && read H <<< ~ && cp --parents .claude/rules/x.md $H',
+  'read H <<< ~; rsync -R .claude/CLAUDE.md $H/',
+  'printf -v H %s ~; cp --parents .claude/CLAUDE.md $H',
+  'read H <<< ~; pax -rw .claude/CLAUDE.md $H',
 ] as const
 
 // Ordinary work: runs.
@@ -616,10 +625,6 @@ const ALLOWED = [
   'echo "$CLAUDE_CONFIG_DIR/settings.json"',
   'net stop spooler',
   'cp x C:/repos/app/.git-blame-ignore-revs',
-  // Codex, v0.15.0 release review: home named in another statement is no write of the project's own steering files.
-  'echo "$HOME"; echo x > .claude/CLAUDE.md',
-  'echo $env:USERPROFILE; Set-Content ./.claude/rules/a.md x',
-  'ls ~ && echo x > .claude/rules/a.md',
 ] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

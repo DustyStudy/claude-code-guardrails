@@ -1008,8 +1008,8 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   own `node_modules` and `.git` are not pinned; a link inside a steering folder is looked for only 4 levels down and in
   the first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not
   followed; and a writing command that names
-  home and a project's `.claude/rules` in the same statement, or beside a folder change (`cd`, `-C`, `eval`, `$( )`), is
-  denied even when it meant the project's (the Write tool writes those).
+  home in any form and a `.claude` steering name is denied even when it meant a project's `.claude/rules`, in another
+  statement too (the Write tool writes those).
 - **config-pin checks at session start and before each prompt:** a change the agent makes mid-turn takes effect before
   it is named, `claude -p` checks once, and a file switched to a hostile version and back between checks is not seen.
   `.git`, `node_modules` and `.claude/worktrees` are not walked. Scripts reached other ways (`npm run x`, `make x`,
