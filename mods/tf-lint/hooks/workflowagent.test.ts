@@ -83,7 +83,7 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['an agent name split by shell quoting', '.github/workflows/a.yml', WF('on: issues', '', "      - run: cl'a'ude -p triage\n"), AGENT],
   ['an agent name split by an empty expansion', '.github/workflows/a.yml', WF('on: issues', '', '      - run: co"de"x exec x && cl${EMPTY:-}aude -p x\n'), AGENT],
   ['a computed index into github', '.github/workflows/a.yml', WF('on: issues', '', "      - run: echo \"${{ github[format('event')].issue.title }}\"\n"), /straight into a run: script/],
-  ['outsider text in an anchor an agent input aliases', '.github/actions/triage/action.yml', 'runs:\n  using: composite\n  steps:\n    - uses: anthropics/claude-code-action@v1\n      env:\n        PROMPT: &prompt ${{ github.event.issue.body }}\n      with:\n        prompt: *prompt\n', /into a YAML anchor/],
+  ['outsider text in an anchor an agent input aliases', '.github/actions/triage/action.yml', 'runs:\n  using: composite\n  steps:\n    - uses: anthropics/claude-code-action@v1\n      env:\n        PROMPT: &prompt ${{ github.event.issue.body }}\n      with:\n        prompt: *prompt\n', /cannot tell how the YAML fits together/],
   // Found by the pass-1 hostile review.
   ['a trigger with a trailing comment', '.github/workflows/a.yml', WF('on: issue_comment # outsiders'), UNGATED],
   ['a listed trigger with a trailing comment', '.github/workflows/a.yml', WF('on:\n  - issue_comment # x'), UNGATED],
@@ -109,7 +109,7 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
   // Found by the pass-2 Codex review.
   ['an agent name split by a line continuation', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: |\n          cla\\\n          ude -p triage\n'), AGENT],
   ["an agent name in bash's octal quoting", '.github/workflows/a.yml', WF('on: issues', '', "      - run: $'cl\\141ude' -p triage\n"), AGENT],
-  ['a tag before an anchor of outsider text', '.github/workflows/a.yml', 'on: issue_comment\nenv:\n  TITLE: !!str &title ${{ github.event.issue.title }}\njobs:\n  triage:\n    steps:\n      - run: *title\n', /into a YAML anchor/],
+  ['a tag before an anchor of outsider text', '.github/workflows/a.yml', 'on: issue_comment\nenv:\n  TITLE: !!str &title ${{ github.event.issue.title }}\njobs:\n  triage:\n    steps:\n      - run: *title\n', /cannot tell how the YAML fits together/],
   // Found by the pass-2 hostile review.
   ['an agent name split by a double-quoted line break', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: "cla\\\n          ude -p hi"\n'), AGENT],
   ['an expression split by a double-quoted line break', '.github/workflows/a.yml', WF('on: push', '', '      - run: "echo $\\\n          {{ github.event.issue.title }}"\n'), /straight into a run: script/],
@@ -126,6 +126,18 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
     run => [`run: ${run}`, '.github/workflows/a.yml', WF('on: issue_comment', '', `      - run: ${run}\n`), AGENT] as const,
   ),
   ["outsider text in a docker action's args", '.github/workflows/a.yml', WF('on: issues', '', '      - uses: docker://alpine:3\n        with:\n          args: sh -c "echo ${{ github.event.issue.title }}"\n'), /straight into a run: script/],
+  // Found by the pass-3 hostile review.
+  ...["toJSON(github.actor == 'alice')", "(github.actor == 'alice') < 1", "1 > (github.actor == 'alice')", "0 >= (github.actor == 'alice')"].map(
+    gate => [`a gate turned true: ${gate}`, '.github/workflows/a.yml', WF('on: issue_comment', `    if: ${gate}\n`), AGENT] as const,
+  ),
+  ['a gate whose || is folded over a line', '.github/workflows/a.yml', WF('on: issue_comment', '    if: "true |\\\n      | (github.actor == \'alice\')"\n'), AGENT],
+  ['a gate in a group after &&', '.github/workflows/a.yml', WF('on: issue_comment', "    if: always() && (github.actor == 'alice' || github.actor == 'bob')\n"), null],
+  ['an expression after a \\t escape', '.github/workflows/a.yml', WF('on: push', '', '      - run: "echo ${{\\tgithub.event.issue.title }}"\n'), /straight into a run: script/],
+  ['an agent name after a \\t escape', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: "goose\\trun -t x"\n'), AGENT],
+  ["an index into a job's outputs", '.github/workflows/a.yml', "on: issues\njobs:\n  a:\n    outputs:\n      t: ${{ github.event.issue.title }}\n    steps:\n      - run: echo\n  b:\n    needs: a\n    steps:\n      - run: echo \"${{ needs.a.outputs['t'] }}\"\n", /needs\.a\.outputs/],
+  ['an explicit with key on an agent step', '.github/workflows/a.yml', WF('on: issue_comment', "    if: github.event.comment.author_association == 'OWNER'\n", '      - uses: anthropics/claude-code-action@v1\n        ? with\n        : prompt: Triage ${{ github.event.issue.body }}\n'), /cannot tell how the YAML fits together/],
+  ['outsider text carried through GITHUB_OUTPUT', '.github/workflows/a.yml', WF('on: issues', '', '      - id: x\n        env:\n          TITLE: ${{ github.event.issue.title }}\n        run: echo "o=$TITLE" >> "$GITHUB_OUTPUT"\n      - run: echo "${{ steps.x.outputs.o }}"\n'), /steps\.x\.outputs\.o/],
+  ...['cl$()aude -p x', 'cl$@aude -p x'].map(run => [`run: ${run}`, '.github/workflows/a.yml', WF('on: issue_comment', '', `      - run: ${run}\n`), AGENT] as const),
 ]
 
 for (const [name, file_path, content, expected] of ROWS) {

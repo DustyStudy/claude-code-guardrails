@@ -107,3 +107,16 @@ test('a workflow line of many spaces or anchors is read at once', async ($, on) 
 
   expect(Date.now() - started).toBeLessThan(2000)
 })
+
+// Found by the pass-3 hostile review: many outsider inputs under an agent step's with:, beside many other keys.
+test('an agent step with many keys and many outsider inputs is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const keys = Array.from({ length: 4000 }, (_, n) => `        k${n}: v\n`).join('')
+  const inputs = Array.from({ length: 4000 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
+  const content = `on: push\njobs:\n  a:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n${keys}        with:\n${inputs}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})

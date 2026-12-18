@@ -26,7 +26,7 @@ const shellJoined = (text: string) =>
   text
     .replace(/\\\r?\n\s*/g, '')
     .replace(/\\(?:x([0-9a-f]{1,2})|u([0-9a-f]{1,4})|([0-7]{1,3}))/gi, (_, x, u, o) => String.fromCharCode(parseInt(x ?? u ?? o, x ?? u ? 16 : 8)))
-    .replace(/\$\{[^}]{0,80}\}|["'\\\x60]/g, '')
+    .replace(/\$\{[^}]{0,80}\}|\$\(\s*\)|\$[@*]|["'\\\x60]/g, '')
 const AGENT = { test: (text: string) => AGENT_NAME.test(text) || AGENT_NAME.test(shellJoined(text)) }
 
 type Node = {
@@ -44,8 +44,13 @@ type Node = {
 const unquote = (key: string) => (/^(["']).*\1$/.test(key) ? key.slice(1, -1) : key)
 // YAML's double-quoted escapes, so "\x69ssues" is read as issues. A plain or single-quoted value keeps them as written, so
 // the file is read both ways and a finding from either stands.
+// A whitespace or control escape (\t, \n, \L, \0) is read as a space, so a line stays one line.
 const decode = (text: string) =>
-  text.replace(/\\x([0-9a-f]{2})|\\u([0-9a-f]{4})|\\U([0-9a-f]{8})/gi, (all, x, u, w) => {
+  text.replace(/\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|([0abtnvfreNLP_\t ])|(\/))/g, (all, x, u, w, space, slash) => {
+    if (space !== undefined || slash !== undefined) {
+      return space === undefined ? '/' : ' '
+    }
+
     const code = parseInt(x ?? u ?? w, 16)
 
     return code <= 0x10ffff ? String.fromCodePoint(code) : all
@@ -172,7 +177,7 @@ const parse = (source: string, dec: (text: string) => string): Parsed => {
     stack.push(node)
     nodes.push(node)
     owner[i] = node
-    isUnsure ||= key === '<<' || /^\*|[[{,]\s*\*[\w-]/.test(value)
+    isUnsure ||= /^[?:](?:\s|$)/.test(raw.slice(keyIndent)) || key === '<<' || /^\*|[[{,]\s*\*[\w-]/.test(value)
 
     if (value !== '') {
       const state = /^["'[{]/.test(value) ? scanValue(value, { quote: '', depth: 0, last: '' }) : undefined
@@ -234,7 +239,7 @@ const isGate = (condition: string, check: RegExp) => {
   const literals: string[] = []
   const expression = (wrapped?.[1] ?? text).replace(/'(?:[^']|'')*'/g, literal => `'L${literals.push(literal.slice(1, -1)) - 1}'`)
 
-  if (/![\s(]*(?:\(|contains|github)|[=!]=\s*\(|\)\s*[=!]=/i.test(expression)) {
+  if (/![\s(]*(?:\(|contains|github)|[=!<>]=?\s*\(|\)\s*[=!<>]/i.test(expression)) {
     return false
   }
 
@@ -260,7 +265,8 @@ const isGate = (condition: string, check: RegExp) => {
       const words = (items ?? []).flatMap(value => value.match(/[A-Za-z_]+/g) ?? [])
 
       return (
-        /(?:^|&&|\()$/.test(before) &&
+        // A ( that opens a group, not a call such as toJSON(...).
+        /(?:^|&&|(?:^|[^\w.\s])\s*\()$/.test(before) &&
         /^(?:$|&&|\))/.test(after) &&
         items !== undefined &&
         (!/author_association/i.test(found) || (words.length > 0 && words.every(word => TRUSTED.has(word.toUpperCase()))))
@@ -276,7 +282,9 @@ const outsiderText = (expression: string, tainted: Set<string>) => {
   const code = expression.replace(/'(?:[^']|'')*'/g, "''")
 
   // An env value set from outsider text carries it on.
-  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*\.)|\b(?:env|matrix|needs|steps)\s*\[/i.test(code) || [...code.matchAll(/\b(?:env|matrix|(?:needs|steps)\s*\.\s*[\w-]+\s*\.\s*outputs)\s*\.\s*([\w-]+)/gi)].some(([, name]) => tainted.has(name.toLowerCase()))) {
+  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*\.)|\b(?:env|matrix|needs|steps)\s*\[|\b(?:needs|steps)\s*\.\s*[\w-]+\s*(?:\[|\.\s*outputs\s*\[)/i.test(code) || [...code.matchAll(/\b(env|matrix|(?:needs|steps)\s*\.\s*[\w-]+\s*\.\s*outputs)\s*\.\s*([\w-]+)/gi)].some(
+      ([, kind, name]) => tainted.has(name.toLowerCase()) || tainted.has(/^env$/i.test(kind) ? '*env' : /^steps/i.test(kind) ? '*outputs' : ''),
+    )) {
     return true
   }
 
@@ -338,6 +346,8 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
     under.set(up(one), under.get(up(one)) ?? []).get(up(one))?.push(one)
   })
   const keyIn = (map: number, key: string) => (byMap.get(map) ?? []).filter(one => one.key === key)
+  const usesByMap = new Map<number, string[]>()
+  const usesOf = (map: number) => usesByMap.set(map, usesByMap.get(map) ?? keyIn(map, 'uses').map(one => one.text.join(' '))).get(map) ?? []
   const ownText = (i: number) => (isBlock[i] ? lines[i] : dec(lines[i]))
   const findings: string[] = []
 
@@ -371,6 +381,14 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
     })
   }
 
+  const carries = tainted.size > 0 || nodes.some(node => expressionsIn(folded(node)).some(one => outsiderText(one, tainted)))
+  if (carries && /\bGITHUB_OUTPUT\b/.test(source)) {
+    tainted.add('*outputs')
+  }
+  if (carries && /\bGITHUB_ENV\b/.test(source)) {
+    tainted.add('*env')
+  }
+
   // Outsider text in a ${{ }}: in a run: or script: it runs as code; in an agent step's with: it is the agent's prompt;
   // in a local action's or reusable workflow's with: its run: steps may do either.
   nodes.forEach(node => {
@@ -392,9 +410,10 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
         continue
       }
 
-      if (isUnsure && node.isAnchored) {
+      // An alias, a merge key or an explicit key can carry any value anywhere, so outsider text outside an if: may be a sink.
+      if (isUnsure && node.key !== 'if') {
         findings.push(
-          `puts outsider-written text (${show(expression, 60)}) into a YAML anchor, which an alias can carry into a run: script or an AI agent's prompt; pass it through env: and check the author first`,
+          `puts outsider-written text (${show(expression, 60)}) where tf-lint cannot tell how the YAML fits together (an alias, a merge key or an explicit ? key), so it may reach a run: script or an AI agent's prompt; pass it through env: and check the author first`,
         )
         continue
       }
@@ -403,7 +422,7 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
 
       for (let at: Node | undefined = node; uses.length === 0 && at !== undefined; at = up(at)) {
         const step = at.key === 'with' ? at : undefined
-        uses = step === undefined ? [] : keyIn(step.map, 'uses').map(one => one.text.join(' '))
+        uses = step === undefined ? [] : usesOf(step.map)
       }
 
       if (uses.some(one => AGENT.test(one))) {
@@ -429,7 +448,7 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
   const isGated = (node: Node) => {
     if (!gated.has(node.map)) {
       const conditions = keyIn(node.map, 'if')
-      gated.set(node.map, conditions.length > 0 && conditions.every(one => isGate(one.text.join('\n'), check)))
+      gated.set(node.map, conditions.length > 0 && conditions.every(one => isGate(folded(one), check)))
     }
 
     return gated.get(node.map) === true
@@ -491,4 +510,4 @@ const scan = (source: string, dec: (text: string) => string): string[] => {
 
 // Read with YAML's double-quoted escapes decoded and as written: a gate must hold both ways, and a finding from either stands.
 export const agentFindings = (source: string): string[] =>
-  /\\[xuU]/.test(source) ? [...new Set([...scan(source, decode), ...scan(source, text => text)])] : scan(source, text => text)
+  source.includes('\\') ? [...new Set([...scan(source, decode), ...scan(source, text => text)])] : scan(source, text => text)
