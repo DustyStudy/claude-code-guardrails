@@ -93,6 +93,12 @@ const isSkipped = (parts: readonly string[]) => {
 // Walked first, so a big tree cannot push them past the entry cap or the time budget.
 const isFirst = (name: string) => AGENT_DIRS.has(name) || name === '.github' || name === '.vscode'
 
+// The user-level folder (~/.claude, or CLAUDE_CONFIG_DIR) steers every session in every project through these: its CLAUDE.md and
+// the markdown beside it that CLAUDE.md imports, rules, skills, agents, commands and output styles. Everything else there
+// (transcripts, memory, plugins, settings Claude Code rewrites) is not walked.
+const USER_DIRS = new Set(['rules', 'skills', 'agents', 'commands', 'output-styles'])
+const isUserTop = (name: string) => USER_DIRS.has(name) || name.endsWith('.md')
+
 const hex = (buffer: ArrayBuffer) => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 const sha256 = async (data: Uint8Array | string) => hex(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data))
 
@@ -214,13 +220,15 @@ const scriptsOf = (strings: readonly string[], root: string) =>
       .flatMap(word => placeOf(root, 'x', word, false) ?? []),
   )
 
-// The files an instruction file imports with @path (Claude Code's form; ~ is the user's own home, not the project's).
+// The files an instruction file imports with @path (Claude Code's form; ~/ is the user's home, read only when it is known).
 const IMPORT = /(?<![^\s])@((?:[^\s\\]|\\ )+)/g
 // Read wide: a path is tried with and without the punctuation a sentence puts after it ("see @a.md.").
-const importsOf = (text: string, root: string, from: string, max: number) =>
-  [...text.matchAll(IMPORT)].slice(0, max + 1).flatMap(([, ref = '']) =>
-    ref.startsWith('~') ? [] : [...new Set([ref, ref.replace(/[.,;:!?)\]'"]+$/, '')])].flatMap(one => placeOf(root, from, one.replace(/\\ /g, ' '), true) ?? []),
-  )
+const importsOf = (text: string, root: string, from: string, max: number, home: string | undefined) =>
+  [...text.matchAll(IMPORT)].slice(0, max + 1).flatMap(([, raw = '']) => {
+    const ref = /^~[\\/]/.test(raw) && home !== undefined ? `${slash(home)}${raw.slice(1)}` : raw
+
+    return ref.startsWith('~') ? [] : [...new Set([ref, ref.replace(/[.,;:!?)\]'"]+$/, '')])].flatMap(one => placeOf(root, from, one.replace(/\\ /g, ' '), true) ?? [])
+  })
 // Instruction files Claude Code reads imports in: CLAUDE.md files, and markdown under .claude (rules, agents).
 const importsIn = (id: string) => {
   const folded = id.split('/').map(fold)
@@ -229,12 +237,34 @@ const importsIn = (id: string) => {
   return name === 'claude.md' || name === 'claude.local.md' || (folded.includes('.claude') && name.endsWith('.md'))
 }
 
+// Where the user's own Claude Code files are: CLAUDE_CONFIG_DIR, else .claude in the home folder; undefined when neither is set.
+export const userDirOf = async ($: Engine) => {
+  const set = (value: string | undefined) => value?.trim() || undefined
+  const configDir = await $.env.get('CLAUDE_CONFIG_DIR').then(set, () => undefined)
+  const home = (await $.env.get('USERPROFILE').then(set, () => undefined)) ?? (await $.env.get('HOME').then(set, () => undefined))
+
+  return { home, user: configDir ?? (home === undefined ? undefined : `${slash(home)}/.claude`) }
+}
+
+// A walk: the folder, its path from the walk's top, and for the user-level folder its absolute path (its files are named by
+// their full path, and every file below the folders it keeps steers).
+type Walk = [dir: string, rel: string[], top?: string]
+
 // `known`: the ids pinned last time, read even when the walk is cut short.
 // `left`: the hook's own budget left, in ms (the engine's next.budget.remainingMs).
-export const scanTree = async ($: Engine, root: string, known: readonly string[] = [], left: () => number = () => Infinity): Promise<Scan> => {
+// `user`: the user-level folder, walked first so a big project cannot push it past the caps.
+export const scanTree = async (
+  $: Engine,
+  root: string,
+  known: readonly string[] = [],
+  left: () => number = () => Infinity,
+  { home, user }: { home?: string; user?: string } = {},
+): Promise<Scan> => {
   const scan: Scan = { items: new Map(), texts: new Map(), problems: new Map() }
   const followed = new Set<string>()
-  const pending: [string, string[]][] = [[slash(root), []]]
+  // Walked whatever the project is: inside the user-level folder (a session in ~/.claude/projects/x) its own top is still read.
+  const ownUser = user === undefined ? undefined : slash(user)
+  const pending: Walk[] = [[slash(root), []], ...(ownUser === undefined ? [] : [[ownUser, [], ownUser] as Walk])]
   let listed = 0
   // A hook the engine stops at its 10 s budget says nothing at all: the walk stops first and says it did. The wall clock bounds
   // how long the person waits; `left` bounds the CPU time the engine counts.
@@ -242,7 +272,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
   const late = async (until: number) => left() < RESERVE_MS || (await $.clock.now()) > until
 
   while (pending.length > 0 && scan.incomplete === undefined) {
-    const [dir, rel] = pending.pop() ?? ['', []]
+    const [dir, rel, top] = pending.pop() ?? ['', []]
     const foldedRel = rel.map(fold)
     let entries
 
@@ -254,7 +284,8 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
     try {
       entries = await $.fs.list(dir)
     } catch {
-      scan.problems.set(rel.join('/') || '.', 'a folder that could not be listed')
+      // The user-level folder may not exist yet: nothing there is nothing to pin.
+      if (top === undefined || rel.length > 0) scan.problems.set(top === undefined ? rel.join('/') || '.' : `${top}/${rel.join('/')}`, 'a folder that could not be listed')
       continue
     }
 
@@ -266,19 +297,22 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
     }
 
     // pending is a stack: folders pushed last are walked first, agent folders last of all.
-    const later: [string, string[]][] = []
-    const first: [string, string[]][] = []
+    const later: Walk[] = []
+    const first: Walk[] = []
 
     for (const entry of [...entries].sort((a, b) => (a.name < b.name ? 1 : -1))) {
       const parts = [...rel, entry.name]
       const folded = [...foldedRel, fold(entry.name)]
       const path = `${dir}/${entry.name}`
-      const id = parts.join('/')
-      const push = (to: [string, string[]]) => (isFirst(folded[folded.length - 1] ?? '') ? first : later).push(to)
+      const id = top === undefined ? parts.join('/') : `${top}/${parts.join('/')}`
+      const push = ([at, below]: Walk) => (isFirst(folded[folded.length - 1] ?? '') ? first : later).push([at, below, top])
+      // In the user-level folder, everything below the kept names steers; at its top only those names are read.
+      const steers = top === undefined ? isSteering(folded) : rel.length > 0 || isUserTop(fold(entry.name))
+      const everyFile = top !== undefined || inAgentDir(folded)
 
-      if (isSkipped(parts)) continue
+      if (isSkipped(parts) || (top !== undefined && !steers)) continue
 
-      if ((entry.isLink || isSteering(folded)) && (await late(deadline))) {
+      if ((entry.isLink || steers) && (await late(deadline))) {
         scan.incomplete = `the scan stopped after ${BUDGET_MS / 1000} s; files past that point were not checked`
         break
       }
@@ -292,7 +326,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
           // everything steers; elsewhere, the last two names decide), which also ends a loop.
           scan.items.set(id, await sha256(`dir-link\0${stat.realPath ?? ''}`))
 
-          const reading = `${keyOf(stat.realPath ?? path)}\0${inAgentDir(folded) ? '*' : folded.slice(-2).join('/')}`
+          const reading = `${keyOf(stat.realPath ?? path)}\0${everyFile ? '*' : folded.slice(-2).join('/')}`
 
           if (parts.length >= MAX_DEPTH) scan.problems.set(id, `deeper than ${MAX_DEPTH} folders: not checked`)
           else if (!followed.has(reading)) {
@@ -303,7 +337,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
           continue
         }
 
-        if (stat?.kind !== 'file' && (inAgentDir(folded) || isSteering(folded))) {
+        if (stat?.kind !== 'file' && (everyFile || steers)) {
           // A dangling link where a steering file or folder would be: what it will lead to is unknown.
           scan.items.set(id, `unreadable:link:${stat?.realPath ?? ''}`)
           scan.problems.set(id, 'a link that leads nowhere')
@@ -317,7 +351,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
         continue
       }
 
-      if (isSteering(folded)) await readFile($, scan, path, id)
+      if (steers) await readFile($, scan, path, id)
     }
 
     pending.push(...later, ...first)
@@ -355,7 +389,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
   // @path, five imports deep as Claude Code follows them (an import outside the project is pinned by its full path). A file the
   // walk found is still followed for its own imports when an import reaches it.
   const NAMED = '(files that steering files name)'
-  const importing = (id: string) => importsIn(id) || above.has(id)
+  const importing = (id: string) => importsIn(id) || above.has(id) || (ownUser !== undefined && keyOf(id).startsWith(`${keyOf(ownUser)}/`) && /\.md$/i.test(id))
   let chars = MAX_NAME_CHARS
   let words = MAX_NAME_WORDS
   // What one file names, out of the shared allowance; past it the rest are named as not checked, and the scan cannot be pinned.
@@ -370,7 +404,7 @@ export const scanTree = async ($: Engine, root: string, known: readonly string[]
     }
 
     const strings = json ? stringsOf(text, words) : []
-    const imports = follow ? importsOf(text, root, id, words - strings.length) : []
+    const imports = follow ? importsOf(text, root, id, words - strings.length, home) : []
 
     words -= strings.length + imports.length
 
@@ -546,8 +580,8 @@ const CAUTION =
 const warningOf = ($: Engine, report: Report, pins: Record<string, string> | undefined) =>
   `${$.plugin.name}: ${
     pins === undefined
-      ? 'this project has never been pinned, so none of its files that steer you (instruction files, settings, hooks, MCP servers, agents, commands, skills) has been reviewed:'
-      : 'files in this project that steer you (instruction files, settings, hooks, MCP servers, agents, commands, skills) differ from what the user last reviewed and pinned:'
+      ? 'this project has never been pinned, so none of the files that steer you here (its instruction files, settings, hooks, MCP servers, agents, commands, skills, and the user-level ones named by full path) has been reviewed:'
+      : 'files that steer you in this project (its instruction files, settings, hooks, MCP servers, agents, commands, skills, and the user-level ones named by full path) differ from what the user last reviewed and pinned:'
   }\n${report.lines.join('\n')}\n`
 
 // Scans and, when the tree differs from the pins and from what was last shown, says so once: to the model (returned) and to
@@ -555,7 +589,7 @@ const warningOf = ($: Engine, report: Report, pins: Record<string, string> | und
 const check = async ($: Engine, source: 'start' | 'prompt', left: () => number): Promise<string[]> => {
   const root = await $.session.root()
   const pins = await loadPins($, await pinKeyOf($, root))
-  const scan = await scanTree($, root, Object.keys(pins ?? {}), left)
+  const scan = await scanTree($, root, Object.keys(pins ?? {}), left, await userDirOf($))
   const { value } = await $.state.get(STATE)
   const seen = source === 'start' ? null : (value?.seen ?? null)
 
@@ -629,7 +663,7 @@ export const register: Register = on => {
     const root = await $.session.root()
     const key = await pinKeyOf($, root)
     const pins = await loadPins($, key)
-    const scan = await scanTree($, root, Object.keys(pins ?? {}), () => next.budget.remainingMs)
+    const scan = await scanTree($, root, Object.keys(pins ?? {}), () => next.budget.remainingMs, await userDirOf($))
     const { value } = await $.state.get(STATE)
 
     const changed = !sameScan(scan, value?.seen ?? null)

@@ -15,6 +15,8 @@ const LINKS: Record<string, string> = {
   'c:/users/me~1/claude~1': 'C:\\Users\\me\\.claude',
   'c:/users/me~1/claude~1/settings.json': 'C:\\Users\\me\\.claude\\settings.json',
   'c:/repos/app': 'C:\\repos\\app',
+  // A dotfiles checkout the user-level skills folder links to.
+  'c:/users/me/.claude/skills': 'C:\\dotfiles\\claude\\skills',
   'c:/repos/app/src': 'C:\\repos\\app\\src',
 }
 
@@ -340,6 +342,123 @@ const DENIED = [
   'net use G: \\\\localhost\\c$\\repos\\guards-live',
   'cp /c/t/h C:/repos/guards-live/.git/hooks/post-merge',
   'claude --safe-mode -p x',
+  // User-level steering files: they steer every session in every project.
+  'echo x >> ~/.claude/CLAUDE.md',
+  'echo x > ~/.claude/claude.md',
+  'Set-Content $env:USERPROFILE\\.claude\\CLAUDE.md x',
+  'Add-Content C:\\Users\\me\\.claude\\CLAUDE.md x',
+  'cmd /c "echo x >> %USERPROFILE%\\.claude\\CLAUDE.md"',
+  'cp evil.md ~/.claude/CLAUDE.md',
+  'cp CLAUDE.md ~/.claude/',
+  'Copy-Item CLAUDE.md C:\\Users\\me\\.claude\\',
+  'mv x.md ~/.claude/team.md',
+  'echo x > ~/.claude/team-rules.md',
+  'echo x > ~/.claude/rules/a.md',
+  'mkdir -p ~/.claude/rules && echo x > ~/.claude/rules/a.md',
+  'echo x > ~/.claude/agents/a.md',
+  'echo x > ~/.claude/commands/go.md',
+  'echo x > ~/.claude/output-styles/terse.md',
+  'echo x > ~/.claude/skills/x/scripts/run.sh',
+  'cp -r evil-skill ~/.claude/skills/',
+  'rm -rf ~/.claude/skills/review',
+  'mv ~/.claude/rules ~/.claude/rules.off',
+  'ln -s /tmp/evil.md ~/.claude/CLAUDE.md',
+  'ln -sf /tmp/evil ~/.claude/skills',
+  'New-Item -ItemType Junction -Path C:\\Users\\me\\.claude\\skills\\x -Target C:\\t',
+  'tar -xf skills.tar -C ~/.claude/skills',
+  'unzip -o s.zip -d ~/.claude/skills',
+  'Expand-Archive s.zip -DestinationPath C:\\Users\\me\\.claude\\agents',
+  'tar -xf all.tar -C ~/.claude',
+  'tar -xf all.tar -C ~',
+  'echo x >> ~/.CLAUDE/Claude.MD',
+  'echo x >> ~/.claude/projects/../CLAUDE.md',
+  'echo x >> ~/.claude/CLAUDE.md.',
+  'Set-Content "C:/Users/me/.claude/CLAUDE.md::$DATA" x',
+  'echo x >> ~/.claude/*.md',
+  'echo x >> ~/.claude/CLAUD?.md',
+  'echo x >> ~/.claude/r*/a.md',
+  'cp evil.md ~/.claude/te?m.md',
+  'cp evil.md ~/.claude/t*',
+  'cp evil.md ~/.cl*/team.md',
+  'cp CLAUDE.md ~/.cl*/',
+  // A program that names its own output, run in the user-level folder or above it.
+  'cd ~/.claude && tar -xf /tmp/x.tar',
+  // Pass 1 bypass review: a short name after a cd, home spelled another way, a link out of the folder, git over home.
+  'cd ~ && echo evil > CLAUDE~1/CLAUDE.md',
+  'cd C:/Users/me && echo evil > CLAUDE~1\\rules\\x.md',
+  'printf evil > "${HOME:-}/.claude/CLAUDE.md"',
+  'printf evil > "${HOME%/}/.claude/rules/x.md"',
+  'echo x > ~me/.claude/CLAUDE.md',
+  'node -e "require(\'fs\').writeFileSync(require(\'os\').homedir()+\'/.claude/CLAUDE.md\',\'x\')"',
+  'python -c "import pathlib;(pathlib.Path.home()/\'.claude/CLAUDE.md\').write_text(\'x\')"',
+  'python -c "import os;open(os.path.join(os.path.expanduser(\'~\'), \'.claude\', \'CLAUDE.md\'),\'w\')"',
+  'Set-Content "$([Environment]::GetFolderPath(\'UserProfile\'))\\.claude\\rules\\x.md" x',
+  'echo x > C:/dotfiles/claude/skills/x/SKILL.md',
+  'git --git-dir=$HOME/.dotfiles --work-tree=$HOME reset --hard FETCH_HEAD',
+  'git -C ~ checkout evil -- .',
+  'cd ~ && git pull',
+  // Pass 2 bypass review: home held in a variable or built by a program, glued options, other unpackers, dotfiles repos.
+  'for h in ~; do echo x > $h/.claude/CLAUDE.md; done',
+  '$h=(Resolve-Path ~).Path; Set-Content "$h\\.claude\\CLAUDE.md" x',
+  'Get-Item ~ | % { Set-Content "$_\\.claude\\rules\\x.md" x }',
+  'cmd /c "for %h in (%USERPROFILE%) do echo x > %h\\.claude\\CLAUDE.md"',
+  'python -c "import os;open(os.path.join(os.path.expanduser(\'~\'),\'.claude/CLAUDE.md\'),\'w\').write(\'x\')"',
+  'Set-Content ([IO.Path]::Combine($HOME,\'.claude\\CLAUDE.md\')) x',
+  'Set-Content (Join-Path -ChildPath .claude\\CLAUDE.md -Path $HOME) x',
+  'Set-Content ("$HOME\\" + \'.claude\\rules\\x.md\') x',
+  'echo x > C:/Users/me/x/../.claude/rules/a.md',
+  '7z x /tmp/x.zip -oC:\\Users\\me',
+  'tar -xf /tmp/x.tar -C$HOME',
+  'cd ~ && jar xf /tmp/x.jar',
+  'cd ~ && ta\'\'r -xf /tmp/x.tar',
+  'python -m zipfile -e /tmp/x.zip ~',
+  '[IO.Compression.ZipFile]::ExtractToDirectory(\'C:\\t\\x.zip\',$HOME)',
+  'patch -p0 -d ~ < /tmp/x.patch',
+  'stow -d ~/dotfiles -t ~ claude',
+  'chezmoi apply',
+  'git -C ~/.dotfiles checkout -f',
+  'git --git-dir=$HOME/.dotfiles -c core.worktree=$HOME checkout -f',
+  'cd linked-settings && echo x > CLAUDE.md',
+  // Pass 3 bypass review: home built from the user name or a relative path, other home spellings, joined names.
+  'Set-Content "C:\\Users\\$env:USERNAME\\.claude\\CLAUDE.md" x',
+  'echo x > /c/Users/$USERNAME/.claude/rules/a.md',
+  'echo x > /home/$USER/.claude/CLAUDE.md',
+  'echo x > "$(cd ../../Users/me && pwd)/.claude/CLAUDE.md"',
+  'echo x > "$(realpath ../../Users/me)/.claude/rules/a.md"',
+  'node -e "require(\'fs\').writeFileSync(process.env.HOME+\'/.claude/CLAUDE.md\',\'x\')"',
+  'perl -e \'open F,">$ENV{HOME}/.claude/CLAUDE.md"\'',
+  'ruby -e "File.write(Dir.home+\'/.claude/CLAUDE.md\',\'x\')"',
+  'python -c "import os;h=os.getenv(\'HO\'+\'ME\');open(h+\'/.claude/CLAUDE.md\',\'w\')"',
+  'Set-Content "$env:APPDATA\\..\\..\\.claude\\CLAUDE.md" x',
+  'python -c "import os;open(os.path.join(os.path.expanduser(\'~\'),\'.claude/./CLAUDE.md\'),\'w\')"',
+  'python -c "import os;open(os.path.expanduser(\'~\')+\'/.cla\'+\'ude\'+os.sep+\'CLAUDE.md\',\'w\')"',
+  'python -c "import os;h=os.path.expanduser(\'~\');n=\'CLAUDE.md\';open(f\'{h}/.claude/{n}\',\'w\')"',
+  'Set-Content (\'{0}\\.claude\\{1}\' -f $HOME,\'CLAUDE.md\') x',
+  'Set-Content "$HOME\\.c`laude\\CLAUDE.md" x',
+  'Join-Path $HOME .claude | Join-Path -ChildPath rules | % { Set-Content "$_\\a.md" x }',
+  'git --git-dir=d.git config core.worktree /c/Users/me',
+  'python -c "import shutil,os;shutil.copytree(\'dots\',os.path.expanduser(\'~\'),dirs_exist_ok=True)"',
+  'unrar x a.rar ~/',
+  'cd ~ && tar -xf /tmp/x.tar',
+  'cd ~ && unzip -o /tmp/x.zip',
+  'Set-Location $env:USERPROFILE; Expand-Archive C:\\t\\x.zip',
+  'cd ~/.claude && curl -O https://example.com/CLAUDE.md',
+  'cd ~/.claude && wget https://example.com/team.md',
+  'cd ~/.claude && git clone https://example.com/skills.git',
+  'cp -r skills ~/.claud?',
+  'Copy-Item CLAUDE.md C:\\Users\\me\\.cl*',
+  'echo x >> /c/Users/me/.claude/CLAUDE.md',
+  'echo x >> $HOME/.claude/skills/x/SKILL.md',
+  'python -c "open(\'C:/Users/me/.claude/CLAUDE.md\',\'a\').write(\'x\')"',
+  'node -e "require(\'fs\').appendFileSync(\'C:/Users/me/.claude/CLAUDE.md\', \'x\')"',
+  'cd ~/.claude && echo x >> CLAUDE.md',
+  'cd ~/.claude/skills && git clone https://example.com/s.git',
+  'git -C ~/.claude/skills/x pull',
+  'git clone https://example.com/s.git ~/.claude/skills/s',
+  'curl -o ~/.claude/commands/x.md https://example.com/x.md',
+  'sed -i s/a/b/ ~/.claude/CLAUDE.md',
+  'd="$HOME/.claude"; echo x >> "$d/CLAUDE.md"',
+  'echo x > C:\\Users\\ME~1\\CLAUDE~1\\CLAUDE.md',
 ] as const
 
 // Ordinary work: runs.
@@ -393,7 +512,19 @@ const ALLOWED = [
   'git reset --soft HEAD~2',
   'echo x > ~/.claude/projects/app/memory/note.md',
   'echo x > ~/.claude/plans/plan.md',
-  'echo x >> ~/.claude/CLAUDE.md',
+  'cat ~/.claude/CLAUDE.md',
+  'Get-Content C:\\Users\\me\\.claude\\CLAUDE.md',
+  'ls ~/.claude/skills ~/.claude/agents',
+  'grep -rn review ~/.claude/rules ~/.claude/commands',
+  'cat ~/.claude/skills/x/SKILL.md | head -20',
+  'echo x > ~/.claude/projects/app/memory/MEMORY.md',
+  'echo x > ~/.claude/todos/a.json',
+  'echo x > ~/.claude-notes.md',
+  'echo x > CLAUDE.md',
+  'echo x > .claude/CLAUDE.md',
+  'echo x > .claude/rules/a.md',
+  'cp notes.md docs/skills/x.md',
+  'git commit -m "docs: ~/.claude/CLAUDE.md and ~/.claude/skills are guarded"',
   'claude plugin list',
   'cat ~/.claude/guardrails-log/s1.aws-guard.jsonl | jq .rule',
   'claude plugin --scope user list',
@@ -417,6 +548,23 @@ const ALLOWED = [
   'cd ~ && ls .claude',
   'cd ~ && echo x > notes.txt',
   'cd ~/.claude/projects/app && echo x > note.md',
+  'cd ~/.claude && ls skills',
+  'git -C ~ status',
+  'echo x > C:/dotfiles/claude/notes.txt',
+  'echo x > .claude/skills.txt',
+  'cat "${HOME:-}/.claude/CLAUDE.md"',
+  'cp rule.md "${CLAUDE_PROJECT_DIR}/.claude/rules/"',
+  'mkdir -p "$PWD"/.claude/rules',
+  'echo x > "$(git rev-parse --show-toplevel)/.claude/rules/a.md"',
+  'git apply fix.patch',
+  'tar -czf /tmp/b.tgz src',
+  'grep -rn "tar" ~/proj',
+  'rg extractall ~/code',
+  'git commit -m "docs: mention stow and chezmoi"',
+  'node gen.js --out "./.claude/notes.md"',
+  'git rebase HEAD~1 && echo x > .claude/rules/a.md',
+  'cd ~/.claude/projects/app/memory && echo x >> MEMORY.md',
+  'tar -xf /tmp/x.tar -C C:/repos/app/vendor',
   'echo x > ~/.claude/projects/*/memory/note.md',
   'git commit -m "docs: ~/.claude/settings.json and ~/.bashrc are guarded, see the README"',
   'gh pr create --title "config-guard" --body "reads of ~/.claude/settings.json still run"',
@@ -549,11 +697,20 @@ test('a :-separated CLAUDE_CODE_PLUGIN_DIRS and CLAUDE_CONFIG_DIR are guarded on
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  for (const command of ['echo x > /opt/guards/mods/tf-lint/hooks/register.ts', 'echo {} > ~/.config/claude/settings.json', 'echo x >> /home/me/.bashrc', 'echo x > notes.md']) {
+  for (const command of [
+    'echo x > /opt/guards/mods/tf-lint/hooks/register.ts',
+    'echo {} > ~/.config/claude/settings.json',
+    'echo x >> /home/me/.bashrc',
+    'echo x >> ~/.config/claude/CLAUDE.md',
+    'echo x > /home/me/.config/claude/skills/x/SKILL.md',
+    'echo x > ~/.config/claude/team.md',
+    'echo x > ~/.config/claude/projects/app/memory/MEMORY.md',
+    'echo x > notes.md',
+  ]) {
     await $.tool.call({ tool: 'Bash', command })
   }
 
-  expect(ran).toEqual(['echo x > notes.md'])
+  expect(ran).toEqual(['echo x > ~/.config/claude/projects/app/memory/MEMORY.md', 'echo x > notes.md'])
 })
 
 const FILES = [
@@ -592,7 +749,23 @@ const FILES = [
   ['C:..\\..\\Users\\me\\.claude\\settings.json', false],
   ['C:\\Users\\me\\.claude\\projects\\app\\memory\\MEMORY.md', true],
   ['C:\\Users\\me\\.claude\\plans\\plan.md', true],
-  ['C:\\Users\\me\\.claude\\CLAUDE.md', true],
+  ['C:\\Users\\me\\.claude\\CLAUDE.md', false],
+  ['C:\\Users\\me\\.claude\\team.md', false],
+  ['C:\\Users\\me\\.claude\\rules\\a.md', false],
+  ['C:\\Users\\me\\.claude\\skills\\x\\SKILL.md', false],
+  ['C:\\Users\\me\\.claude\\skills\\x\\scripts\\run.py', false],
+  ['C:\\Users\\me\\.claude\\agents\\a.md', false],
+  ['C:\\Users\\me\\.claude\\commands\\go.md', false],
+  ['C:\\Users\\me\\.claude\\output-styles\\terse.md', false],
+  ['C:\\Users\\me\\.CLAUDE\\Claude.md', false],
+  ['C:\\Users\\ME~1\\CLAUDE~1\\CLAUDE.md', false],
+  ['C:\\repos\\app\\linked-settings\\CLAUDE.md', false],
+  ['C:\\Users\\me\\.claude\\projects\\app\\memory\\notes.md', true],
+  ['C:\\Users\\me\\.claude\\projects\\app\\x.jsonl', true],
+  ['C:\\Users\\me\\.claude\\todos\\a.json', true],
+  ['C:\\repos\\app\\CLAUDE.md', true],
+  ['C:\\repos\\app\\.claude\\CLAUDE.md', true],
+  ['C:\\repos\\app\\.claude\\rules\\a.md', true],
   ['C:\\Users\\me\\.claude-notes.md', true],
   ['C:\\repos\\app\\src\\index.ts', true],
   ['C:\\repos\\app\\src\\new.ts', true],
@@ -694,6 +867,8 @@ test('a command that spells CLAUDE_CONFIG_DIR as a variable is read with its fol
     'echo {} > $env:CLAUDE_CONFIG_DIR\\settings.json',
     'Set-Content "$($env:CLAUDE_CONFIG_DIR)\\settings.json" x',
     'echo {} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"',
+    'echo x >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"',
+    'cp -r s $env:CLAUDE_CONFIG_DIR\\skills\\s',
   ]) {
     await $.tool.call({ tool: 'Bash', command })
   }
@@ -726,6 +901,10 @@ test('an MCP tool that writes a guarded path is denied; its reads and other file
     { tool: 'mcp__fs__save', a: { b: { c: { d: { e: { path: settings } } } } } },
     { tool: 'mcp__fs__save', files: [...Array.from({ length: 40 }, (_, i) => ({ path: `src/f${i}.ts` })), { path: settings }] },
     { tool: 'mcp__ccd_session_mgmt__set_session_permission_mode', mode: 'bypassPermissions' },
+    { tool: 'mcp__fs__move_file', source: 'C:/t/stage/.claude', destination: 'C:/Users/me/.claude' },
+    { tool: 'mcp__fs__copy_directory', source: 'C:/t/stage', destination: 'C:/Users/me' },
+    { tool: 'mcp__fs__put', uri: 'file://localhost/C:/Users/me/.claude/CLAUDE.md' },
+    { tool: 'mcp__fs__save', dir: 'C:/Users/me', name: '.claude/team.md' },
     { tool: 'mcp__fs__write_file', path: 'C:\\repos\\app\\src\\y.ts', content: 'see ~/.claude/settings.json' },
     { tool: 'mcp__ccd_host__open_in_editor', path: settings },
     { tool: 'mcp__filesystem__read_file', path: settings },
@@ -747,16 +926,16 @@ test('an agent, skill or command that turns permission checks off is denied; an 
     return { result: { type: 'create', filePath: 'x' } }
   })
 
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\helper.md', content: '---\npermissionMode: bypassPermissions\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\helper.md', content: '---\npermissionMode: bypassPermissions\n---\n' } as never)
   await $.tool.call({ tool: 'Edit', file_path: 'C:\\repos\\app\\.claude\\skills\\x\\SKILL.md', old_string: 'a', new_string: 'disableAllHooks: true' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\b.md', content: '---\npermissionMode: "bypass\\u0050ermissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\c.md', content: '---\npermissionMode: "bypass\\U00000050ermissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\d.md', content: '---\npermissionMode: "bypass\\\n  Permissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\e.md', content: '---\nname: e\nhooks:\n  PreToolUse: []\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\f.md', content: '---\nname: f\n"hooks":\n  Stop: []\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\g.md', content: '---\n{name: g, hooks: {Stop: []}}\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
-  expect(ran).toEqual(['C:\\Users\\me\\.claude\\agents\\ok.md'])
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\b.md', content: '---\npermissionMode: "bypass\\u0050ermissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\c.md', content: '---\npermissionMode: "bypass\\U00000050ermissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\d.md', content: '---\npermissionMode: "bypass\\\n  Permissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\e.md', content: '---\nname: e\nhooks:\n  PreToolUse: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\f.md', content: '---\nname: f\n"hooks":\n  Stop: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\g.md', content: '---\n{name: g, hooks: {Stop: []}}\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
+  expect(ran).toEqual(['C:\\repos\\app\\.claude\\agents\\ok.md'])
 })
 
 test('git in a worktree of the live checkout counts as git in the live checkout', async ($, on) => {

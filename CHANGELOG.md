@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- config-guard 0.14.0: denies the agent writing the user-level files that steer every session: `~/.claude/CLAUDE.md` and the other markdown at the top of `~/.claude` (CLAUDE.md imports it), `~/.claude/rules`, `skills`, `agents`, `commands` and `output-styles`, the same under `CLAUDE_CONFIG_DIR`, and where any of them links to. Every route it already guards counts (file tools, MCP write tools, shell writes, copies, links, archives unpacked in or above the folder, git over home, a `cd` through a link), and so does a writing command that names home in any form (`~`, `$HOME`, `homedir()`, `expanduser`, `GetFolderPath`) together with a `.claude` steering name. Memory, plans, todos and transcripts under `~/.claude` stay writable. The user edits these files themselves.
+- config-pin 0.2.0: also pins the user-level steering files (`CLAUDE.md` and other top-level markdown, `rules`, `skills`, `agents`, `commands`, `output-styles` in `~/.claude` or `CLAUDE_CONFIG_DIR`) by full path, walked before the project, and follows `@~/` imports. They are pinned with each project's pins, so after upgrading every pinned project names them as new once.
 - repo: RELEASE_CHECKLIST.md marks v0.14.0 released.
 
 ## 0.14.0 (2026-12-18)
