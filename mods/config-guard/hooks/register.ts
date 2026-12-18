@@ -165,7 +165,13 @@ const isGuarded = (written: string, guarded: Guarded) => {
 
   return (
     SAMPLES.some(sample => parts.length >= sample.split('/').length && pattern(parts.slice(-sample.split('/').length)).test(sample)) ||
-    guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root)))
+    guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
+    // ~/.claude/te?m.md, ~/.cl*/team.md: any name at the top of a user-level folder that could be markdown.
+    guarded.claudeDirs.some(dir =>
+      [parts, bare.split('/')].some(
+        all => all.length === dir.split('/').length + 1 && pattern(all.slice(0, -1)).test(dir) && /\.md$|[*?[]/.test(all[all.length - 1] ?? ''),
+      ),
+    )
   )
 }
 
