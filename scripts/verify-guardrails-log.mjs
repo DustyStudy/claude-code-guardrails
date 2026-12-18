@@ -1,9 +1,11 @@
 // Checks the hash chain of the decision log (GUARDRAILS_LOG) and reports the first broken line of each file.
 //   node scripts/verify-guardrails-log.mjs [file.jsonl | folder ...] [--anchor <hash>]
 // With no path it checks ~/.claude/guardrails-log. A file's .1.jsonl, when there, is checked first and must chain into it.
-// --anchor names a line hash you copied earlier to a place the agent cannot write. It passes only if a file's chain still holds
-// that line and starts at GENESIS, which proves that line and every line before it were neither rewritten nor removed. Once the
-// file has rotated twice its start is gone, and so is the proof: anchor a newer head. Exit 0 when every file passes, 1 otherwise.
+// --anchor names a line hash you copied earlier, with its file's name, to a place the agent cannot write; give that one file. It
+// passes only if the file's chain (with its .1.jsonl) still holds that line and starts at GENESIS, which proves that line and every
+// line before it were neither rewritten nor removed. Once the file has rotated twice its start is gone, and so is the proof: anchor
+// a newer head. A file whose chain began after lines with no hash (written before the chain) loses them unnoticed if they are
+// stripped. Exit 0 when every file passes, 1 otherwise.
 // Needs Node 22.18 or later, which loads the TypeScript decision log as is.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -18,6 +20,12 @@ const anchor = at === -1 ? undefined : String(args.splice(at, 2)[1])
 
 if (anchor !== undefined && !/^[0-9a-f]{64}$/.test(anchor)) {
   console.error('--anchor takes a 64-character hex hash')
+  process.exit(1)
+}
+
+// An anchor belongs to one file: in a folder, a copy of the file kept under another name would hold it after the file was rewritten.
+if (anchor !== undefined && (args.length !== 1 || statSync(args[0]).isDirectory())) {
+  console.error('--anchor checks one log file: name the file the hash was copied from')
   process.exit(1)
 }
 
@@ -82,7 +90,7 @@ for (const file of files) {
   console.log(`${file}: ok, ${note}, head ${prev}`)
 }
 
-if (anchor !== undefined && !anchored) {
+if (anchor !== undefined && !anchored && !failed) {
   console.log(`BROKEN: no file holds the anchor ${anchor} (its file was removed, renamed or rewritten)`)
   failed = true
 }

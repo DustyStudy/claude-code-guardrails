@@ -12,6 +12,7 @@ type On = Parameters<Parameters<typeof test>[1]>[1]
 // read; while stall.on is set, a write waits until the test calls stall.release.
 const unreadable = new Set<string>()
 const stall: { on: boolean; release?: () => void } = { on: false }
+const listing = { fails: false }
 const setup = (on: On, session: string) => {
   const files = new Map<string, string>()
   // The host may put a drive before the folder or write backslashes.
@@ -23,10 +24,10 @@ const setup = (on: On, session: string) => {
     const path = key(e.path)
     const text = files.get(path)
 
-    return /plugin\.json$/.test(path) ? { value: '{"version":"1.2.3"}' } : text === undefined || unreadable.has(path) ? { deny: 'EACCES' } : { value: text }
+    return /plugin\.json$/.test(path) ? { value: '{"version":"1.2.3"}' } : text === undefined ? { deny: 'ENOENT: no such file' } : unreadable.has(path) ? { deny: 'EACCES' } : { value: text }
   })
   on('session.cwd', () => ({ value: '/work' }))
-  on('fs.list', () => ({ value: [...files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }))
+  on('fs.list', () => listing.fails ? { deny: 'EACCES' } : { value: [...files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }))
   on('fs.remove', () => ({ value: undefined }))
   on('fs.write', (_, e) => {
     const land = () => files.set(key(e.path), e.text)
@@ -200,9 +201,23 @@ test('a log file that is listed but cannot be read is left alone, not started ov
   files.set(FILE('chain-i'), old)
   unreadable.add(FILE('chain-i'))
   await $.tool.call(CALL as never)
-  unreadable.clear()
-
   expect(files.get(FILE('chain-i'))).toBe(old)
+
+  // With no listing either, only a not-found error starts a file: EACCES leaves it alone.
+  listing.fails = true
+  await $.tool.call(CALL as never)
+  unreadable.clear()
+  expect(files.get(FILE('chain-i'))).toBe(old)
+  listing.fails = false
+})
+
+test('with no listing, a missing log file is still started', async ($, on) => {
+  const files = setup(on, 'chain-l')
+  listing.fails = true
+  await $.tool.call(CALL as never)
+  listing.fails = false
+
+  expect(await verifyLog(files.get(FILE('chain-l')) ?? '')).toMatchObject({ ok: true, lines: 1 })
 })
 
 // One 2 s wait: the write given up on lands after the cap, and must not overwrite a newer line.

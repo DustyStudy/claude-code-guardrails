@@ -344,10 +344,11 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
             .sort((a, b) => b.mtimeMs - a.mtimeMs)
             .slice(MAX_FILES)
           await Promise.all(old.map(one => $.fs.remove(`${dir}/${one.name}`).catch(() => undefined)))
-          // A file the folder lists that cannot be read is not started over, which would wipe its lines: the line is dropped.
+          // A file that cannot be read is started over only when it is known to be missing: not listed, or, with no listing, a
+          // not-found error. Any other failure drops the line rather than wipe the file's lines.
           const there = listed?.some(one => file.endsWith(`/${one.name}`))
           const text = await $.fs.read(file).then(String, error => {
-            if (there) throw error
+            if (there || (listed === undefined && !/ENOENT|not found|no such file|cannot find/i.test(String(error)))) throw error
             return ''
           })
 
