@@ -10,11 +10,13 @@
 const EVENTS = 'discussion|discussion_comment|gollum|issue_comment|issues|pull_request_review|pull_request_review_comment|pull_request_target|workflow_run|workflow_call'
 // An event where a trigger list names one: a key (not a permission scope's read/write/none), a list item, or a scalar.
 const EVENT = new RegExp(
-  String.raw`(?:^|[\[{,]|-\s|:\s)\s*["']?(${EVENTS})["']?\s*(?=$|[,\]}]|:(?!\s*["']?(?:read|write|none)\b))`,
+  String.raw`(?:^|[\[{,]|-\s|:\s|&\S+\s)\s*["']?(${EVENTS})["']?\s*(?=$|[,\]}]|:(?!\s*["']?(?:read|write|none)\b))`,
   'gi',
 )
 // Agent actions and command-line agents by the name in uses:, run: or anywhere else. Goose only by its agent subcommands.
-const AGENT = /\b(?:aider|claude|cline|codex|copilot|crush|cursor-agent|gemini|opencode|openhands|goose\s+(?:run|session)|block\/goose)\b/i
+const AGENT_NAME = /\b(?:aider|claude|cline|codex|copilot|crush|cursor-agent|gemini|opencode|openhands|goose\s+(?:run|session)|block\/goose)\b/i
+
+const AGENT = { test: (text: string) => AGENT_NAME.test(text) || AGENT_NAME.test(text.replace(/\$\{[^}]{0,80}\}|["'\\\x60]/g, '')) }
 
 type Node = {
   key?: string
@@ -24,6 +26,7 @@ type Node = {
   map: number
   parent?: Node
   isBare: boolean
+  isAnchored: boolean
 }
 
 const unquote = (key: string) => (/^(["']).*\1$/.test(key) ? key.slice(1, -1) : key)
@@ -85,7 +88,7 @@ const parse = (source: string): Parsed => {
     const value = uncomment(bare((pair === null ? rest : pair[2] ?? '').trim())).trim()
     const isBareDash = dashes !== '' && key === undefined && value === ''
     // A bare - puts its keys on the lines below, one deeper.
-    const node: Node = { key, keyIndent: isBareDash ? indent + 1 : keyIndent, value, text: [value], map: 0, isBare: isBareDash }
+    const node: Node = { key, keyIndent: isBareDash ? indent + 1 : keyIndent, value, text: [value], map: 0, isBare: isBareDash, isAnchored: /^&/.test((pair === null ? rest : pair[2] ?? '').trim()) }
     // A keyed item's siblings sit at its key's indent; a bare item's value runs on below its dash.
     const above = dashes === '' || key !== undefined ? keyIndent : indent
 
@@ -185,7 +188,7 @@ const SAFE = /^(?:number|id|node_id|action|author_association|sha|login|full_nam
 const outsiderText = (expression: string) => {
   const code = expression.replace(/'(?:[^']|'')*'/g, "''")
 
-  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*[.[])/i.test(code)) {
+  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*\.)/i.test(code)) {
     return true
   }
 
@@ -235,6 +238,13 @@ export const agentFindings = (source: string): string[] => {
       if (RUNS.has(node.key ?? (node.isBare ? '' : node.parent?.key ?? '')) || /(?:^|[{,\s])["']?(?:run|script)["']?\s*:/.test(flow)) {
         findings.push(
           `puts outsider-written text (${show(expression, 60)}) straight into a run: script, where it runs as code; pass it through env: and quote the variable ("$TITLE")`,
+        )
+        continue
+      }
+
+      if (hasAlias && node.isAnchored) {
+        findings.push(
+          `puts outsider-written text (${show(expression, 60)}) into a YAML anchor, which an alias can carry into a run: script or an AI agent's prompt; pass it through env: and check the author first`,
         )
         continue
       }

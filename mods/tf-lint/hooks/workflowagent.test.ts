@@ -78,6 +78,12 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['an issue number in a run script', '.github/workflows/a.yml', WF('on: push', '', '      - run: gh issue view ${{ github.event.issue.number }} --repo ${{ github.event.repository.full_name }}\n'), null],
   ['an issue title in an if', '.github/workflows/a.yml', WF('on: push', "    if: contains(github.event.issue.title, 'bug')\n", '      - run: echo\n'), null],
   ['a run script whose value starts on the next line', '.github/workflows/a.yml', WF('on: push', '', '      - run:\n          echo ${{ github.event.issue.title }}\n'), SCRIPT],
+  // Found by the pass-1 Codex review.
+  ['a trigger carried by an alias', '.github/workflows/a.yml', 'name: &trigger issues\non: *trigger\njobs:\n  triage:\n    steps:\n      - run: claude -p triage\n', AGENT],
+  ['an agent name split by shell quoting', '.github/workflows/a.yml', WF('on: issues', '', "      - run: cl'a'ude -p triage\n"), AGENT],
+  ['an agent name split by an empty expansion', '.github/workflows/a.yml', WF('on: issues', '', '      - run: co"de"x exec x && cl${EMPTY:-}aude -p x\n'), AGENT],
+  ['a computed index into github', '.github/workflows/a.yml', WF('on: issues', '', "      - run: echo \"${{ github[format('event')].issue.title }}\"\n"), /straight into a run: script/],
+  ['outsider text in an anchor an agent input aliases', '.github/actions/triage/action.yml', 'runs:\n  using: composite\n  steps:\n    - uses: anthropics/claude-code-action@v1\n      env:\n        PROMPT: &prompt ${{ github.event.issue.body }}\n      with:\n        prompt: *prompt\n', /into a YAML anchor/],
 ]
 
 for (const [name, file_path, content, expected] of ROWS) {
