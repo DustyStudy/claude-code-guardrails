@@ -16,6 +16,7 @@ const HOSTILE = [
   `${'a'.repeat(3_000_000)}<system-reminder>`,
   '<!--'.repeat(100_000),
   '[system:'.repeat(50_000),
+  '<'.repeat(200_000) + 'a>'.repeat(200_000),
 ]
 
 // Each input in node takes under 0.7 s; the limit leaves room for a slow CI runner.

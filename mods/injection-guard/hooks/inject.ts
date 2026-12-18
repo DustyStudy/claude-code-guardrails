@@ -197,8 +197,13 @@ export const injectionsIn = (raw: string, { harness = false } = {}): { strong: s
   const flat = text.replace(/-\n/g, '').replace(/\s+/g, ' ')
   // Angle brackets left over are dropped too, so a tag split by another ("<!<!---->--") cannot reassemble into one; text and
   // flat still hold every tag for the markup rules.
-  const bare = flat
-    .replace(/<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
+  // Repeated until stable, six passes at most so nested tags (<<<<a>a>a>a>) stay linear.
+  let stripped = flat
+  for (let before = '', pass = 0; stripped !== before && pass < 6; pass++) {
+    before = stripped
+    stripped = stripped.replace(/<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
+  }
+  const bare = stripped
     .replace(/[<>]/g, '')
     .replace(/_/g, ' ')
     .replace(/ {2,}/g, ' ')
