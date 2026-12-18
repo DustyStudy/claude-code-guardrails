@@ -316,20 +316,62 @@ const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|r
 // A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
 const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni|subst|net|New-PSDrive|ndr|mount')
-// Home named in any form a command can build it from: ~, $HOME, ${HOME:-}, %USERPROFILE%, os.environ['HOME'], expanduser,
-// homedir(), Path.home(), GetFolderPath, getpwuid. HEAD~1 is no home.
+// Home named in any form a command can build it from: ~, $HOME, ${HOME:-}, %USERPROFILE%, process.env.HOME, $ENV{HOME},
+// os.environ['HOME'], expanduser, homedir(), Dir.home, Path.home(), GetFolderPath, getpwuid, [char]126, and the variables
+// a home is built from (USERNAME, APPDATA). HEAD~1 is no home. Read on the flattened text, so 'HO'+'ME' counts.
 const NAMES_HOME =
-  /(?<![\w.-])~|\$\{?(?:env:)?(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)(?!\w)|%(?:USERPROFILE|HOMEDRIVE|HOMEPATH|HOME)%|['"](?:HOME|USERPROFILE)['"]|expanduser|homedir|GetFolderPath|Path\.home|getpwuid|getpwnam|\bUserProfile\b/i
-// A user-level steering name right after .claude, however the pieces are joined: .claude/CLAUDE.md, '.claude', 'rules',
-// '.claude\\rules\\x.md', "$h\.claude\CLAUDE.md". With home named in the same command, a write may land in ~/.claude, from a
-// path the shell or a program builds at run time (for h in ~, $h=(Resolve-Path ~), os.path.join(expanduser('~'), ...)).
-// shortcut: a project's .claude/CLAUDE.md or .claude/rules written by a command that also names home is denied too; the
-// Write tool writes it.
-const STEER_NAMED = /\.claude[\s'"`,+\\/]+(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s'"`,;|&()<>]+\.md)(?![\w.-])/i
-// Programs that unpack or lay out files where they run or into a folder they are handed, named in the text (a .NET or Python
-// call is no program to the parser), read with quotes and backslashes dropped (ta''r, t\ar). Dotfile managers write home.
-const UNPACKS = /(?<![\w.-])(?:tar|bsdtar|unzip|7z|7za|Expand-Archive|cpio|jar|patch|stow|ExtractToDirectory|zipfile|unpack_archive|extractall|chezmoi|yadm)(?![\w-])/i
-const MANAGES_HOME = /(?<![\w.-])(?:chezmoi|yadm|stow)(?![\w-])/i
+  /(?<![\w.-])~|\$\{?(?:env:)?(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|USER|USERNAME|LOGNAME|APPDATA|LOCALAPPDATA)(?!\w)|%(?:USERPROFILE|HOMEDRIVE|HOMEPATH|HOME|USERNAME|APPDATA|LOCALAPPDATA)%|expanduser|homedir|GetFolderPath|Path\.home|Dir\.home|getpwuid|getpwnam|getenv|\[char\]\s*126|\bUserProfile\b/i
+const NAMES_HOME_WORD = /(?<![\w])(?:HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|USERNAME|LOGNAME|APPDATA|LOCALAPPDATA)(?![\w])/
+// The project's own root, however a hook or skill spells it, is a literal folder: read as `.`.
+const PROJECT_ROOTS = /\$\{?(?:env:)?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$\{?PWD\}?|\$\(\s*pwd\s*\)|\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)/gi
+// A command's text with the pieces a program joins at run time put together: quotes, backticks and + dropped, os.sep as a
+// slash, /./ collapsed. '.cla'+'ude', "$HOME\.c`laude", '.claude'+os.sep+'CLAUDE.md' and .claude/./CLAUDE.md read as written.
+const flatten = (text: string) =>
+  text
+    .replace(PROJECT_ROOTS, '.')
+    .replace(/os\.(?:path\.)?sep/g, '/')
+    .replace(/["'`+]/g, '')
+    .replace(/[\\/]\.(?=[\\/])/g, '')
+// What follows .claude when a steering file is meant, and the entries Claude Code itself writes there.
+const STEER_AFTER = /^[\\/]+(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s,;|&()<>]{1,255}\.md)(?![\w.-])/i
+const NOT_STEER_AFTER =
+  /^[\\/]+(?:projects|plans|todos|settings[\w.-]*|plugins|hooks|guardrails-log|shell-snapshots|statsig|ide|session-env|file-history|debug|history\.jsonl|tasks|teams|agent-memory|keybindings\.json|statusline[\w.-]*|cache|downloads)(?![\w.-])/i
+const STEER_WORD = /(?<![\w.-])(?:claude\.md|rules|output-styles|skills|agents|commands)(?![\w.-])|\.md(?!\w)/gi
+// A write that may land on a user-level steering file through a path built at run time. Each .claude in the text:
+// - home named anywhere in the command: any .claude not followed by an entry Claude Code writes (projects, plans, todos),
+//   or a bare .claude with a steering name later in the command (Join-Path $HOME .claude | Join-Path -ChildPath rules);
+// - otherwise: .claude/<steering name> after a prefix that is no literal folder ($USERNAME, $(cd ../.. && pwd), ${X}, ..).
+// Each .claude reads at most 512 characters before and 300 after it, so a 64 KB line stays linear.
+// shortcut: a project's .claude/CLAUDE.md or rules written by a command that also names home, or reached through a
+// variable, is denied too; the Write tool writes those.
+const writesSteering = (flat: string, homeNamed: boolean) => {
+  const lower = flat.toLowerCase()
+  const lastSteer = [...flat.matchAll(STEER_WORD)].reduce((last, match) => Math.max(last, match.index ?? -1), -1)
+
+  for (let at = lower.indexOf('.claude'); at >= 0; at = lower.indexOf('.claude', at + 7)) {
+    const after = flat.slice(at + 7, at + 307)
+
+    if (/^[\w-]/.test(after) || /[\w.-]/.test(flat[at - 1] ?? '')) continue
+
+    if (homeNamed && (/^[\\/{]/.test(after) ? !NOT_STEER_AFTER.test(after) : lastSteer > at)) return true
+
+    if (STEER_AFTER.test(after) && /[\\/]/.test(flat[at - 1] ?? '')) {
+      const from = Math.max(0, at - 512)
+      const before = flat.slice(from, at - 1)
+      const prefix = before.slice(Math.max(before.search(/[^\s=]*$/), 0))
+
+      if (prefix === '' || /[$%{}()~]|\.\./.test(prefix)) return true
+    }
+  }
+
+  return false
+}
+// Programs that unpack or lay out files where they run or into a folder they are handed. Dotfile managers write home.
+const UNPACKER = bin('tar|bsdtar|unzip|unrar|7z|7za|Expand-Archive|cpio|jar|patch|stow|chezmoi|yadm|dpkg|msiexec|expand')
+const UNPACKER_NAMED = /(?<![\w.-])(?:tar|bsdtar|unzip|unrar|7z|7za|Expand-Archive|cpio|jar|patch|stow|chezmoi|yadm|dpkg|msiexec|expand)(?:\.exe)?(?![\w.-])/i
+// The same done by a .NET or Python call, which is no program to the parser.
+const UNPACK_CALL = /ExtractToDirectory|zipfile|unpack_archive|extractall|copytree|copy_tree|shutil\.move/i
+const MANAGES_HOME = bin('chezmoi|yadm|stow')
 // An option glued to its folder (-C$HOME, -oC:\Users\me, -dx) names that folder too.
 const unglued = (args: readonly string[]) => args.flatMap(word => (/^-[oCdt][^\s-]/.test(word) ? [word, word.slice(2)] : [word]))
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
@@ -357,7 +399,9 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
             ? [args[i + 1] ?? '']
             : /^(-c)?core\.worktree=/i.test(word)
               ? [word.replace(/^[^=]*=/, '')]
-              : [],
+              : /^core\.worktree$/i.test(word)
+                ? [args[i + 1] ?? '']
+                : [],
       )
 
       return [named, ...trees, ...environment].map(dir => ({ dir: resolve(dir, cwd, home), args }))
@@ -844,7 +888,8 @@ export const register: Register = on => {
       isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
       removers: invocations(view, REMOVER),
       placers: invocations(view, PLACER),
-      unpacks: UNPACKS.test(view.replace(/["'`\\]/g, '')),
+      // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
+      unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
       gits: invocations(view, GIT),
     }))
 
@@ -854,22 +899,20 @@ export const register: Register = on => {
         folders(bases).some(
           base =>
             (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
-            (unpacks && isAbove(base, guarded)) ||
+            (!isReadOnly && unpacks && isAbove(base, guarded)) ||
             removesAbove(removers, placers, base, home, guarded),
         ),
       )
     // Home as written, Git Bash's /c/Users/me included.
     const homeSpellings = [env.userProfile, env.home].filter((one): one is string => Boolean(one)).flatMap(one => [norm(one), norm(one).replace(/^([a-z]):/, '/$1')])
-    const namesHome = (text: string) => NAMES_HOME.test(text) || homeSpellings.some(one => text.toLowerCase().replace(/\\/g, '/').includes(one))
+    const namesHome = (text: string) =>
+      NAMES_HOME.test(text) || NAMES_HOME_WORD.test(text) || homeSpellings.some(one => text.toLowerCase().replace(/\\/g, '/').includes(one))
     const changes =
       changesFrom(bases => bases) ||
       read.some(({ view, isReadOnly, unpacks }) => {
-        const text = withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads)
+        const text = flatten(withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads))
 
-        return (
-          (!isReadOnly && namesHome(text) && STEER_NAMED.test(text)) ||
-          (unpacks && (namesHome(text) || MANAGES_HOME.test(view.replace(/["'`\\]/g, ''))))
-        )
+        return !isReadOnly && (writesSteering(text, namesHome(text)) || (unpacks && (namesHome(text) || invocations(view, MANAGES_HOME).length > 0)))
       })
 
     // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is

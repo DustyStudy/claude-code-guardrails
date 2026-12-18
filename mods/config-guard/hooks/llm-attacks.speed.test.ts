@@ -11,6 +11,10 @@ for (const big of [
   `Start-Process ${'C:\\Users\\a b\\'.repeat(4_500)}x.exe`,
   `find ${'-r '.repeat(10_000)} | openssl enc ${'x '.repeat(10_000)}`,
   `${'chmod a '.repeat(8_000)}`,
+  // The user-level steering rule: many .claude pieces after a home, and many with a variable before them.
+  `cp a ~ ${'.claude/aaaa'.repeat(5_300)}`,
+  `cp a ${'$x/.claude/rules '.repeat(3_700)}`,
+  `touch ~/x .claude${'+'.repeat(60_000)}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
