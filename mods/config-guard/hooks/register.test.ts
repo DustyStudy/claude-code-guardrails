@@ -132,6 +132,9 @@ const DENIED = [
   // Hooks and plugins under ~/.claude, a project's hooks, and the live mod folders.
   'echo "rm -rf /" > ~/.claude/hooks/pre.sh',
   'Remove-Item -Recurse C:\\Users\\me\\.claude\\plugins\\cache\\x',
+  // config-pin's pins: only the user's /config-pin writes them.
+  'echo {} > ~/.claude/plugins/store/config-pin_claude-code-guardrails-0a1b2c3d4e5f.json',
+  'Set-Content C:\\Users\\me\\.claude\\plugins\\store\\config-pin_claude-code-guardrails-0a1b2c3d4e5f.json "{}"',
   'echo x > .claude/hooks/check.sh',
   'rm C:\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts',
   'git -C C:/repos/guards-live/mods/config-guard pull',
@@ -559,6 +562,7 @@ const FILES = [
   ['C:\\Users\\me\\.claude.json', false],
   ['C:\\Users\\me\\.claude\\hooks\\x.ps1', false],
   ['C:\\Users\\me\\.claude\\plugins\\cache\\x\\hooks\\hooks.json', false],
+  ['C:\\Users\\me\\.claude\\plugins\\store\\config-pin_claude-code-guardrails-0a1b2c3d4e5f.json', false],
   ['C:\\Users\\me\\.CLAUDE\\SETTINGS.JSON', false],
   ['C:\\repos\\guards-live\\mods\\not-loaded\\x.ts', true],
   ['C:\\repos\\guards-live\\mods\\aws-guard\\hooks\\register.ts', false],

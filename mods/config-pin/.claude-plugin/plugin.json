@@ -1,0 +1,11 @@
+{
+  "name": "config-pin",
+  "version": "0.1.0",
+  "description": "At session start and before each prompt, fingerprints the project's files that steer the agent (CLAUDE.md, AGENTS.md and other agents' instruction files, .claude/ settings, agents, commands, skills and hooks, .mcp.json, and the scripts settings name) and compares them with the user's last review; anything added, changed or removed since is named to the user and the model, with an injection and secret scan of the changed files, until the user types /config-pin",
+  "author": {
+    "name": "Dustin Arrington",
+    "url": "https://github.com/DustyStudy"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
