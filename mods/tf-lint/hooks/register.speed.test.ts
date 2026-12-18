@@ -83,3 +83,40 @@ test('a 64 KB slash-separated run beside the secret key name is read quickly', a
   expect(ran.deny).toBe(undefined)
   expect(Date.now() - started).toBeLessThan(5_000)
 })
+
+// The workflow-agent rule reads a workflow line by line: many jobs, and many outsider expressions in one agent step's with:.
+test('a workflow of many gated agent jobs is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const job = (n: number) => `  j${n}:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n          prompt: x\n`
+  const inputs = Array.from({ length: 2500 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
+  const content = `on: issue_comment\njobs:\n${Array.from({ length: 2500 }, (_, n) => job(n)).join('')}  last:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n${inputs}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
+
+// Found by the pass-1 hostile review: a long line with no colon, or of anchors, is read in linear time.
+test('a workflow line of many spaces or anchors is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const content = `on: issues\nx${' '.repeat(200_000)}b\n- ${'&'.repeat(200_000)}\non: ${'&a '.repeat(50_000)}\n`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
+
+// Found by the pass-3 hostile review: many outsider inputs under an agent step's with:, beside many other keys.
+test('an agent step with many keys and many outsider inputs is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const keys = Array.from({ length: 4000 }, (_, n) => `        k${n}: v\n`).join('')
+  const inputs = Array.from({ length: 4000 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
+  const content = `on: push\njobs:\n  a:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n${keys}        with:\n${inputs}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
