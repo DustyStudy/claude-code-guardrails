@@ -41,12 +41,8 @@ jobs:
         with:
           node-version: "24"
 
-      # The Claude Code release pinned in package-lock.json, checked against its lockfile hash.
+      # npm ci (the Claude Code release pinned in package-lock.json, checked against its
+      # lockfile hash), then npm test: the same check the Claude Code Stop hook runs.
       # The tests run offline: no sign-in, no model calls.
-      - name: Install Claude Code
-        run: npm ci
-
-      - name: Test every mod
-        run: npm test
-        env:
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      - name: Install Claude Code and test every mod
+        run: bash scripts/check.sh

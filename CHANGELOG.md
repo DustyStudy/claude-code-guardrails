@@ -4,6 +4,7 @@
 
 - injection-guard 0.1.0 (new): scans untrusted tool results (web, MCP, network shell output, files outside the project or fetched into it) for injected instructions after unicode and escape normalization, adds a note the model reads after the result, and on a strong marker marks the session until the user types `/injection-release`, for egress-guard to close the session's own remotes. examples/managed-settings.json now also locks on destructive-guard, commit-secret-guard, prompt-secret-guard, egress-guard and injection-guard.
 - repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
+- repo: `scripts/check.sh` runs the checks that define done (`npm ci`, then `npm test`), quiet on success; the required `Mod tests` job now calls it. In Claude Code cloud sessions a Stop hook (`.claude/hooks/on-stop.sh`) runs it and sends failures back to Claude, giving up after 3 tries; the hook's timeout is 20 minutes because the suite takes 8-13. `.claude/settings.json` denies Claude's Edit tool on the hook, the settings and `scripts/check.sh`; that covers the Edit tool only, so `Mod tests` is the gate. Adds `REVIEW.md` for Claude Code Review and `.github/CODEOWNERS` listing the mods, the marketplace and managed-settings files, the test runner, the release checklist, the workflows, `.claude/` and the dependency manifests.
 - repo: README, CLAUDE.md and the guards' comments give a reason for deny-not-ask that matches the Claude Code docs: in auto mode a hook's ask normally goes to the person's prompt, not the classifier.
 
 ## 0.13.0 (2026-12-17)
