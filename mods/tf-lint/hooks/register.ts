@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { agentFindings } from './workflowagent'
 
 // Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
 const TERRAFORM = /\.(tf|tfvars|hcl|tofu)(\.json)?(::\$DATA)?[. ]*$/i
@@ -640,7 +641,7 @@ const workflowFindings = (source: string): string[] => {
   // shortcut: only "double" quotes are read as strings; a # after a space inside 'single' quotes still cuts the line.
   const text = uncomment(source, YAML_COMMENT)
 
-  return WORKFLOW_RULES.flatMap(([pattern, finding]) => (pattern.test(text) ? [finding] : []))
+  return [...WORKFLOW_RULES.flatMap(([pattern, finding]) => (pattern.test(text) ? [finding] : [])), ...agentFindings(source)]
 }
 
 const UNREAD = 'could not be read in full by tf-lint, so some of its rules did not run; review it by hand'
