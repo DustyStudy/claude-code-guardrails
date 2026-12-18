@@ -316,34 +316,53 @@ const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|r
 // A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
 const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni|subst|net|New-PSDrive|ndr|mount')
-// A user-level steering file reached through a home this guard does not spell: "${HOME:-}/.claude/CLAUDE.md", ~me/.claude/rules,
-// homedir()+'/.claude/CLAUDE.md', $(...)\.claude\rules. What comes before .claude is no plain folder name, so it may be home.
-const UNSPELLED_USER = /(?:[$})+'"`]|~\w*|(?:^|[\s=(,]))[\\/]+['"]?\.claude[\\/]+['"]?(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s"'`;|&()]+\.md)(?![\w.-])/i
-// An archive unpacked with no folder named lands where it runs (cd ~ && tar -xf x.tar can write .claude/CLAUDE.md), and a
-// program run in a user-level folder names its own output there (curl -O, wget, git clone).
-const EXTRACTOR = bin('tar|bsdtar|unzip|7z|7za|Expand-Archive|cpio')
+// Home named in any form a command can build it from: ~, $HOME, ${HOME:-}, %USERPROFILE%, os.environ['HOME'], expanduser,
+// homedir(), Path.home(), GetFolderPath, getpwuid. HEAD~1 is no home.
+const NAMES_HOME =
+  /(?<![\w.-])~|\$\{?(?:env:)?(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)(?!\w)|%(?:USERPROFILE|HOMEDRIVE|HOMEPATH|HOME)%|['"](?:HOME|USERPROFILE)['"]|expanduser|homedir|GetFolderPath|Path\.home|getpwuid|getpwnam|\bUserProfile\b/i
+// A user-level steering name right after .claude, however the pieces are joined: .claude/CLAUDE.md, '.claude', 'rules',
+// '.claude\\rules\\x.md', "$h\.claude\CLAUDE.md". With home named in the same command, a write may land in ~/.claude, from a
+// path the shell or a program builds at run time (for h in ~, $h=(Resolve-Path ~), os.path.join(expanduser('~'), ...)).
+// shortcut: a project's .claude/CLAUDE.md or .claude/rules written by a command that also names home is denied too; the
+// Write tool writes it.
+const STEER_NAMED = /\.claude[\s'"`,+\\/]+(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s'"`,;|&()<>]+\.md)(?![\w.-])/i
+// Programs that unpack or lay out files where they run or into a folder they are handed, named in the text (a .NET or Python
+// call is no program to the parser), read with quotes and backslashes dropped (ta''r, t\ar). Dotfile managers write home.
+const UNPACKS = /(?<![\w.-])(?:tar|bsdtar|unzip|7z|7za|Expand-Archive|cpio|jar|patch|stow|ExtractToDirectory|zipfile|unpack_archive|extractall|chezmoi|yadm)(?![\w-])/i
+const MANAGES_HOME = /(?<![\w.-])(?:chezmoi|yadm|stow)(?![\w-])/i
+// An option glued to its folder (-C$HOME, -oC:\Users\me, -dx) names that folder too.
+const unglued = (args: readonly string[]) => args.flatMap(word => (/^-[oCdt][^\s-]/.test(word) ? [word, word.slice(2)] : [word]))
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
   removers.some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
-  placers.some(args => paths(args.join(' '), cwd, home).some(path => isAbove(path, guarded)))
+  placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)))
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
-const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) =>
-  gits
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) => {
+  const environment = gits.length === 0 ? [] : [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
+
+  return gits
     .filter(args => !isGitRead(args))
     .flatMap(args => {
       // -C dir, and -Cdir as git also takes it.
       const at = args.findIndex(word => /^-C/.test(word))
       const named = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
+      // -c core.worktree=x names a work tree too, as a bare dotfiles repository's own config does.
       const trees = args.flatMap((word, i) =>
-        /^--(git-dir|work-tree)=/.test(word) ? [word.replace(/^[^=]*=/, '')] : /^--(git-dir|work-tree)$/.test(word) ? [args[i + 1] ?? ''] : [],
+        /^--(git-dir|work-tree)=/.test(word)
+          ? [word.replace(/^[^=]*=/, '')]
+          : /^--(git-dir|work-tree)$/.test(word)
+            ? [args[i + 1] ?? '']
+            : /^(-c)?core\.worktree=/i.test(word)
+              ? [word.replace(/^[^=]*=/, '')]
+              : [],
       )
-      const environment = [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
       return [named, ...trees, ...environment].map(dir => ({ dir: resolve(dir, cwd, home), args }))
     })
+}
 
 // git that changes what every worktree of a repository shares: its config (hooks, remotes, aliases), refs written directly,
 // object replacements, history rewrites, and another worktree's folder. A commit, branch or checkout in a dev worktree is not one.
@@ -602,9 +621,12 @@ const pathValues = (value: unknown, depth: number): string[] => {
   }
 
   const entries = Object.entries(value as Record<string, unknown>).filter(([key]) => !CONTENT_KEY.test(key))
-  const strings = entries.flatMap(([, item]) => (typeof item === 'string' && item !== '' ? [item.replace(/^file:\/\/\/?/i, '')] : []))
+  // file:///C:/x, file://localhost/C:/x and file:///home/x are their paths.
+  const strings = entries.flatMap(([, item]) =>
+    typeof item === 'string' && item !== '' ? [item.replace(/^file:\/\/[^/]*/i, '').replace(/^\/(?=[a-z]:)/i, '')] : [],
+  )
   const dirs = strings.filter(item => /[\\/]/.test(item))
-  const names = strings.filter(item => !/[\\/]/.test(item) && item.length < 128)
+  const names = strings.filter(item => !/^([\\/~]|[a-z]:)/i.test(item) && item.length < 128)
 
   return [
     ...strings,
@@ -734,7 +756,8 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: ${tool} is handed too many paths to check, so it is not run unread.` }
     }
 
-    const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded))
+    // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
+    const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded))
     const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
     const found = named ?? files[hits.indexOf(true)]
 
@@ -821,26 +844,33 @@ export const register: Register = on => {
       isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
       removers: invocations(view, REMOVER),
       placers: invocations(view, PLACER),
-      // Parsed only when one is named: a 64 KB line is read once more otherwise.
-      extractors: /(tar|unzip|7za?|Expand-Archive|cpio)(\.exe)?(\s|$)/i.test(view) ? invocations(view, EXTRACTOR) : [],
+      unpacks: UNPACKS.test(view.replace(/["'`\\]/g, '')),
       gits: invocations(view, GIT),
     }))
 
     // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
     const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
-      read.some(({ view, bases, isReadOnly, removers, placers, extractors }) =>
+      read.some(({ view, bases, isReadOnly, removers, placers, unpacks }) =>
         folders(bases).some(
           base =>
             (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
-            (extractors.length > 0 && isAbove(base, guarded)) ||
+            (unpacks && isAbove(base, guarded)) ||
             removesAbove(removers, placers, base, home, guarded),
         ),
       )
+    // Home as written, Git Bash's /c/Users/me included.
+    const homeSpellings = [env.userProfile, env.home].filter((one): one is string => Boolean(one)).flatMap(one => [norm(one), norm(one).replace(/^([a-z]):/, '/$1')])
+    const namesHome = (text: string) => NAMES_HOME.test(text) || homeSpellings.some(one => text.toLowerCase().replace(/\\/g, '/').includes(one))
     const changes =
       changesFrom(bases => bases) ||
-      read.some(({ view, isReadOnly }) => !isReadOnly && UNSPELLED_USER.test(withoutMessages(view))) ||
-      // git that writes a work tree holding a user-level folder (a dotfiles repository over home).
-      read.some(({ view, bases, gits }) => bases.some(base => gitDirs(view, gits, base, home).some(({ dir }) => guarded.claudeDirs.some(user => isAt(user, norm(dir))))))
+      read.some(({ view, isReadOnly, unpacks }) => {
+        const text = withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads)
+
+        return (
+          (!isReadOnly && namesHome(text) && STEER_NAMED.test(text)) ||
+          (unpacks && (namesHome(text) || MANAGES_HOME.test(view.replace(/["'`\\]/g, ''))))
+        )
+      })
 
     // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
     // denied until the folder is named.
@@ -866,7 +896,15 @@ export const register: Register = on => {
         (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
       )
     }
-    const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+    // git that writes a work tree holding a user-level folder, or a repository kept in home itself (a dotfiles one: its own
+    // config can name home as its work tree).
+    const homeParents = guarded.claudeDirs.map(dir => dir.slice(0, dir.lastIndexOf('/')))
+    const overUser = gits.some(({ dir }) => {
+      const at = norm(dir)
+
+      return guarded.claudeDirs.some(user => isAt(user, at)) || homeParents.some(parent => at.startsWith(`${parent}/.`) && !at.slice(parent.length + 1).includes('/'))
+    })
+    const changesLive = overUser || (await Promise.all(gits.map(isLiveGit))).some(Boolean)
 
     // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
     if (changes || changesLive) {
@@ -895,6 +933,17 @@ export const register: Register = on => {
     }
     if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
       return { deny: `${$.plugin.name}: this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
+    const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, MOST_BASES)
+    const landed = await Promise.all(reached.map(base => lookup(base).then(stat => stat.realPath, () => undefined)))
+
+    if (
+      landed.some(
+        (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
+      )
+    ) {
+      return { deny: `${$.plugin.name}: this command changes folder through a link into a guarded folder and writes there, ${DENY}` }
     }
 
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
