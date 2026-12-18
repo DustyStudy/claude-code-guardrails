@@ -221,13 +221,16 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
         const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
 
         if (stat?.kind === 'dir') {
-          // A folder link is pinned by where it leads, and followed where everything an agent reads through it steers it.
+          // A folder link is pinned by where it leads, and followed: an agent reads a CLAUDE.md or a .claude folder through it.
+          // Its files are named by the link's path, so a target is walked once per reading of it (inside an agent folder,
+          // everything steers; elsewhere, the last two names decide), which also ends a loop.
           scan.items.set(id, await sha256(`dir-link\0${stat.realPath ?? ''}`))
 
-          const target = keyOf(stat.realPath ?? path)
+          const reading = `${keyOf(stat.realPath ?? path)}\0${inAgentDir(folded) ? '*' : folded.slice(-2).join('/')}`
 
-          if (inAgentDir(folded) && parts.length < MAX_DEPTH && !followed.has(target)) {
-            followed.add(target)
+          if (parts.length >= MAX_DEPTH) scan.problems.set(id, `deeper than ${MAX_DEPTH} folders: not checked`)
+          else if (!followed.has(reading)) {
+            followed.add(reading)
             pending.push([path, parts])
           }
 
@@ -255,7 +258,13 @@ export const scanTree = async ($: Engine, root: string): Promise<Scan> => {
   // The scripts JSON settings name, pinned like the settings themselves.
   const named = new Set([...scan.texts].filter(([id]) => /\.json$/i.test(id)).flatMap(([, text]) => scriptsOf(text, root)))
 
-  for (const id of [...named].filter(one => !scan.items.has(one)).slice(0, MAX_SCRIPTS)) {
+  const unpinned = [...named].filter(one => !scan.items.has(one))
+
+  if (unpinned.length > MAX_SCRIPTS) {
+    scan.problems.set('(scripts named in settings)', `over ${MAX_SCRIPTS}: the rest were not checked`)
+  }
+
+  for (const id of unpinned.slice(0, MAX_SCRIPTS)) {
     const stat = await $.fs.stat(`${slash(root)}/${id}`).catch(() => undefined)
 
     if (stat?.kind === 'file') await readFile($, scan, `${slash(root)}/${id}`, id)
@@ -294,7 +303,7 @@ const kindsOf = (text: string | undefined) => {
 
 type Report = { lines: string[]; count: number }
 
-const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: Record<string, string> | null): Report => {
+const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: Record<string, string> | null, limit = MAX_LINES): Report => {
   const lines: string[] = []
   const pinned = pins ?? {}
   const flag = (id: string) => {
@@ -303,6 +312,13 @@ const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: R
     const during = since !== null && since[id] !== scan.items.get(id) ? ', during this session' : ''
 
     return `${kinds.length > 0 ? ` (holds ${kinds.join('; ')})` : ''}${problem ? ` (${problem})` : ''}${during}`
+  }
+
+  // What could not be checked comes first, so a long list cannot push it past the cut.
+  if (scan.incomplete !== undefined) lines.push(`- ${scan.incomplete}`)
+
+  for (const [id, problem] of scan.problems) {
+    if (!scan.items.has(id)) lines.push(`- not checked: ${show(id)} (${problem})`)
   }
 
   for (const [id, fingerprint] of scan.items) {
@@ -317,22 +333,28 @@ const reportOf = (scan: Scan, pins: Record<string, string> | undefined, since: R
     }
   }
 
-  for (const [id, problem] of scan.problems) {
-    if (!scan.items.has(id)) lines.push(`- not checked: ${show(id)} (${problem})`)
-  }
-
-  if (scan.incomplete !== undefined) lines.push(`- ${scan.incomplete}`)
-
   const count = lines.length
 
-  return { lines: count > MAX_LINES ? [...lines.slice(0, MAX_LINES), `- and ${count - MAX_LINES} more`] : lines, count }
+  return { lines: count > limit ? [...lines.slice(0, limit), `- and ${count - limit} more: type /config-pin to see them all`] : lines, count }
 }
 
-const sameScan = (scan: Scan, seen: Record<string, string> | null) =>
-  seen !== null && scan.items.size === Object.keys(seen).length && [...scan.items].every(([id, fingerprint]) => seen[id] === fingerprint)
+// A scan as it was shown: its fingerprints, and its problems under keys no file name can take (a NUL), so a folder that becomes
+// unreadable is news too.
+const shownOf = (scan: Scan): Record<string, string> => ({
+  ...Object.fromEntries(scan.items),
+  ...Object.fromEntries([...scan.problems].map(([id, problem]) => [`\0${id}`, problem])),
+  ...(scan.incomplete === undefined ? {} : { '\0': scan.incomplete }),
+})
 
-const rememberSeen = async ($: Engine, scan: Scan) => {
-  await $.state.set(STATE, { seen: Object.fromEntries(scan.items) })
+const sameScan = (scan: Scan, seen: Record<string, string> | null) => {
+  const now = shownOf(scan)
+
+  return seen !== null && Object.keys(now).length === Object.keys(seen).length && Object.entries(now).every(([id, value]) => seen[id] === value)
+}
+
+// `full`: whether every entry was listed; a list cut at MAX_LINES does not count as shown for /config-pin.
+const rememberSeen = async ($: Engine, scan: Scan, full: boolean) => {
+  await $.state.set(STATE, { seen: shownOf(scan), full })
 }
 
 const CAUTION =
@@ -359,9 +381,9 @@ const check = async ($: Engine, source: 'start' | 'prompt'): Promise<string[]> =
 
   if (sameScan(scan, seen)) return []
 
-  await rememberSeen($, scan)
-
   const report = reportOf(scan, pins, seen)
+
+  await rememberSeen($, scan, report.count <= MAX_LINES)
 
   if (report.count === 0) {
     $.ui.status(undefined)
@@ -423,17 +445,19 @@ export const register: Register = on => {
     const key = await pinKeyOf($, root)
     const pins = await loadPins($, key)
 
-    if (!sameScan(scan, value?.seen ?? null)) {
-      // Pinned only over what the user was shown: a file changed since then would otherwise be approved unseen.
-      await rememberSeen($, scan)
+    const changed = !sameScan(scan, value?.seen ?? null)
 
-      const report = reportOf(scan, pins, null)
+    if (changed || value?.full !== true) {
+      // Pinned only over what the user was shown in full: a file changed since, or one past a cut list, would be approved unseen.
+      const report = reportOf(scan, pins, null, Infinity)
+
+      await rememberSeen($, scan, true)
 
       return {
         text:
           report.count === 0
-            ? `${$.plugin.name}: the steering files changed since they were last shown, back to the pinned state. Nothing to pin.`
-            : `${warningOf($, report, pins)}These changed since they were last shown, so nothing was pinned. Review them, then type /config-pin again.`,
+            ? `${$.plugin.name}: the steering files match the pins. Nothing to pin.`
+            : `${warningOf($, report, pins)}${changed ? 'These changed since they were last shown' : 'This is the full list'}, so nothing was pinned yet. Review them, then type /config-pin again.`,
       }
     }
 
