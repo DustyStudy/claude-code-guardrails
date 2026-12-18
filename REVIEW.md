@@ -29,7 +29,7 @@ Mark a finding **Important** only when it is one of these:
   the copy check.
 - A marketplace or manifest change that installs or updates something unpinned: a
   `.claude-plugin/marketplace.json` entry that points outside `./mods/`, an
-  `examples/managed-settings.json` marketplace source without a fixed ref, `strictKnownMarketplaces` that no longer matches
+  `examples/managed-settings.json` marketplace source whose `ref` is not a full commit SHA, `strictKnownMarketplaces` that no longer matches
   `extraKnownMarketplaces`, a mod dropped from `prependPlugins`, `sec-default@builtin` removed, a
   change to what a mod ships without a `version` bump in its `plugin.json`, or a
   `package.json` dependency not pinned to an exact version in `package-lock.json`.
