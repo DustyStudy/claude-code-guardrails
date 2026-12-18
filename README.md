@@ -450,16 +450,17 @@ commit-secret-guard and prompt-secret-guard; CI checks those copies too.
 
 ### Latest test results (v0.15.0)
 
-The figures below are for v0.15.0 (release candidate 42ae0de, origin/main 5885562 plus the release edits), Windows 11,
-Node 24.22.1, Claude Code 2.1.341 (the pinned dev release), `npm test`: 14 mods, 24,534 tests, all pass; the
+The figures below are for v0.15.0 (release candidate ba17d61, origin/main 3975038 plus the release edits), Windows 11,
+Node 24.22.1, Claude Code 2.1.341 (the pinned dev release), `npm test`: 14 mods, 24,581 tests, all pass but one speed
+test under machine load (below); the
 `shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
 |---|---|---|
 | aws-guard | 3,248 | 3 |
 | commit-secret-guard | 591 | 2 |
-| config-guard | 1,673 | 16 |
-| config-pin | 45 | 2 |
+| config-guard | 1,719 | 16 |
+| config-pin | 46 | 2 |
 | destructive-guard | 2,722 | 11 |
 | done-check | 193 | 2 |
 | egress-guard | 967 | 11 |
