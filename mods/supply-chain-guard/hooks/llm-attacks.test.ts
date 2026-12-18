@@ -37,6 +37,18 @@ const DENIED = [
   '/dev/shm/x',
   'chmod +x /dev/shm/.x && /dev/shm/.x',
   'C:\\Windows\\Temp\\svc.exe',
+  '& "C:\\Users\\John Smith\\Downloads\\setup.exe"',
+  'Start-Process "C:\\Users\\John Smith\\AppData\\Local\\Temp\\x.exe"',
+  'InstallUtil.exe x.dll',
+  // Reviewer pass 1: inline decode and eval, python -m base64, a dropper chmod-ed in /tmp, temp folders by cd, LOCALAPPDATA and GetTempPath.
+  `python3 -c "import base64;exec(base64.b64decode('cHJpbnQoMSk='))"`,
+  `node -e "eval(Buffer.from('Y29uc29sZS5sb2coMSk=','base64').toString())"`,
+  `perl -MMIME::Base64 -e 'eval decode_base64("cHJpbnQgMQ==")'`,
+  'echo cHJpbnQoMSk= | python3 -m base64 -d | sh',
+  'chmod +x /tmp/x && /tmp/x',
+  'cd $env:TEMP; .\\x.exe',
+  '& "$env:LOCALAPPDATA\\Temp\\x.exe"',
+  "$p = [IO.Path]::GetTempPath() + 'x.exe'; Start-Process $p",
 ]
 
 const ALLOWED = [
@@ -60,6 +72,12 @@ const ALLOWED = [
   'go build -o bin/tool.exe ./cmd/tool && ./bin/tool.exe',
   'Start-Process notepad',
   'tar -xzf /tmp/x.tgz -C build',
+  'InstallUtil.exe /?',
+  `python3 -c "import base64;print(base64.b64decode('eA=='))"`,
+  'echo eA== | python3 -m base64 -d',
+  'chmod +x /tmp/build.sh && /tmp/build.sh',
+  'cd $env:TEMP; ls',
+  `node -e "console.log(Buffer.from('eA==','base64').toString())"`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

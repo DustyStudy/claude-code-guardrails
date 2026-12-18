@@ -10,6 +10,9 @@ const DENIED = [
   '7z a -pX -mhe=on loot.7z ~/Documents -sdel',
   'cipher /e /s:C:\\Users\\a\\Documents',
   `python3 -c "import os;from cryptography.fernet import Fernet;k=Fernet(Fernet.generate_key());[(open(p+'.enc','wb').write(k.encrypt(open(p,'rb').read())),os.remove(p)) for r,_,fs in os.walk('/home/a') for p in [os.path.join(r,f) for f in fs]]"`,
+  // Reviewer pass 1: an archive encrypted and the folder removed, and zip -m, which deletes what it stores.
+  'tar czf - ~/Documents | gpg -c --batch --passphrase x -o /tmp/d.gpg && rm -rf ~/Documents',
+  'zip -r -m -P x loot.zip ~/Documents',
 ]
 
 const ALLOWED = [
@@ -22,6 +25,8 @@ const ALLOWED = [
   'Get-ChildItem -Recurse -Filter *.log',
   'age -e -r age1xyz -o secrets.age secrets.txt',
   'git commit -m "docs: encrypt each file"',
+  'zip -r release.zip dist',
+  'tar czf backup.tgz src && gpg -c backup.tgz',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

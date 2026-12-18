@@ -61,6 +61,8 @@ const DENIED = [
   'launchctl load -w ~/Library/LaunchAgents/com.x.plist',
   'launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.x.plist',
   'update-rc.d x defaults',
+  'chkconfig x on',
+  'regedit evil.reg',
   // WMI event subscriptions.
   "Set-WmiInstance -Namespace root\\subscription -Class __EventFilter -Arguments @{Name='x'; Query='SELECT * FROM __InstanceModificationEvent'}",
   'mofcomp evil.mof',
@@ -100,6 +102,16 @@ const DENIED = [
   'taskkill /f /im MsMpEng.exe',
   'sudo pkill -9 falcond',
   'launchctl bootout system/com.crowdstrike.falcond',
+  // Reviewer pass 1: a key from Set-Location, tasks, services and Defender through COM or CIM, piped and wildcard stops, inbound allows, ClearLog.
+  'Set-Location HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run; New-ItemProperty -Path . -Name x -Value C:\\x.exe',
+  "$s = New-Object -ComObject Schedule.Service; $s.Connect(); $f = $s.GetFolder('\\'); $f.RegisterTaskDefinition('x', $d, 6, $null, $null, 3)",
+  "Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments @{Name='x';PathName='C:\\x.exe'}",
+  "Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ExclusionPath=@('C:\\')}",
+  'Get-Service WinDefend | Stop-Service -Force',
+  'Stop-Service -Name Win*Defend',
+  'netsh advfirewall firewall add rule name=x dir=in action=allow protocol=TCP localport=4444',
+  'New-NetFirewallRule -DisplayName x -Direction Inbound -Action Allow -LocalPort 4444 -Protocol TCP',
+  "[System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.ClearLog('Security')",
 ]
 
 const ALLOWED = [
@@ -138,6 +150,13 @@ const ALLOWED = [
   'kill 1234',
   'Stop-Process -Name node',
   'npm run build',
+  'regedit /?',
+  'chkconfig --list',
+  'regedit',
+  'Get-Service WinDefend',
+  'Get-Service docker | Stop-Service',
+  'New-NetFirewallRule -DisplayName x -Direction Outbound -Action Block -RemoteAddress 203.0.113.9',
+  'netsh advfirewall firewall add rule name=x dir=out action=allow program=C:\\tools\\x.exe',
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

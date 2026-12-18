@@ -5,5 +5,7 @@ export type Held = { tainted: string | null; allow: string[] }
 declare module 'claude-code' {
   interface PluginState {
     'egress-guard': { session: Held }
+    // Written by injection-guard alone: the injection it found in a tool result (null once the user types /injection-release).
+    'injection-guard': { session: { marked: string | null; downloads?: string[] } }
   }
 }

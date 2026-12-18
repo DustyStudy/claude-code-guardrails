@@ -65,7 +65,7 @@ const isMetadataV4 = (address: number) =>
 
 // Names that resolve to a metadata service, and wildcard-DNS names that carry its address (169.254.169.254.nip.io,
 // 169-254-169-254.sslip.io, a9fea9fe.nip.io).
-const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|\.)a9fe[0-9a-f]{4}\./
+const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\./
 
 const clean = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
 
@@ -94,7 +94,9 @@ export const isPrivateHost = (written: string) => {
   const address = v4 ?? inner
 
   return (
-    /^(localhost|.*\.localhost|.*\.internal|.*\.local|.*\.lan|.*\.home\.arpa|.*\.svc(\.cluster\.local)?)$/.test(host) ||
+    /^(localhost|.*\.localhost|.*\.internal|.*\.local|.*\.lan|.*\.home\.arpa|.*\.svc(\.cluster\.local)?|(.*\.)?(localtest\.me|lvh\.me))$/.test(host) ||
+    // A wildcard-DNS name that carries a private address (127.0.0.1.nip.io, 10-0-0-5.sslip.io).
+    /(^|[.-])(127|10|0)[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3}\.|(^|[.-])(192[.-]168|172[.-](1[6-9]|2\d|3[01]))[.-]\d{1,3}[.-]\d{1,3}\./.test(host) ||
     (address !== undefined && ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '0.0.0.0/8', '100.64.0.0/10'].some(range => inV4(address, range.split('/')[0] ?? '', Number(range.split('/')[1])))) ||
     (v6 !== undefined && (v6.every((group, i) => group === (i === 7 ? 1 : 0)) || v6.every(group => group === 0) || (v6[0] ?? 0) >> 9 === 0x7e))
   )
@@ -104,11 +106,15 @@ export const isPrivateHost = (written: string) => {
 export const ADMIN_PATH =
   /\/(admin\w*|administrator|actuator|console|manager?|management|debug|internal|jolokia|server-status|server-info|_cluster|_nodes|_cat|_all_dbs|_utils|phpmyadmin|wp-admin|v1\/(secrets?|sys|keys)|api\/v1\/(namespaces|secrets|nodes))(?=[/?#;]|$)/i
 
+/** A path with its %XX escapes undone (/%61dmin is /admin), as the server reads it. */
+export const decodedPath = (path: string) => path.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+
 export type Reach = { host: string; path: string; via: string }
 
 // scheme://[user[:pass]@]host[:port]/path, with the authority read to its first / ? # or blank. A backslash ends it as browsers
 // read it, and a user part is dropped wherever the last @ stands.
-const URL_AT = /\b[a-z][\w+.-]*:(?:\/\/|\\\\)([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
+// curl and URL parsers take one to three slashes (http:/x, http:///x), and http: with none.
+const URL_AT = /\b(?:https?:[\\/]{0,3}|[a-z][\w+.-]*:[\\/]{1,3})([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
 
 const split = (authority: string) => {
   const at = authority.lastIndexOf('@')
@@ -130,7 +136,7 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
   for (const word of bareTargets) {
     const plain = word.replace(/^["']|["']$/g, '')
 
-    if (!/^[a-z][\w+.-]*:\/\//i.test(plain) && !plain.startsWith('-')) {
+    if (!/^[a-z][\w+.-]*:/i.test(plain) && !plain.startsWith('-')) {
       const slash = plain.search(/[/?#]/)
       found.push({ host: split(slash < 0 ? plain : plain.slice(0, slash)), path: slash < 0 ? '' : plain.slice(slash), via: 'a request target' })
     }
@@ -152,7 +158,8 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
 }
 
 // A dotted IPv4 word anywhere on a line that runs a network program or code (socket.connect(('169.254.169.254', 80))).
-export const dottedIn = (text: string) => [...text.matchAll(/(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])/g)].map(match => match[1] ?? '')
+export const dottedIn = (text: string) =>
+  [...text.matchAll(/(?<![\w.])((?:0x[0-9a-f]{1,8}|\d{1,10})(?:\.(?:0x[0-9a-f]{1,8}|\d{1,10})){0,3})(?![\w.])/gi)].map(match => match[1] ?? '')
 
 // A channel between processes that malware uses for command and control: a mailslot, a named pipe server, or a pipe on another
 // host (\\host\pipe\x). A client of a local pipe (\\.\pipe\docker_engine) still runs.

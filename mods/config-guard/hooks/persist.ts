@@ -9,11 +9,11 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 // Registry keys whose values start a program, load a DLL into others, or weaken credential and audit protection.
 const AUTOSTART_KEY = new RegExp(
   [
-    String.raw`currentversion\\(run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run|policies\\system|explorer\\(user )?shell folders|explorer\\browser helper objects|explorer\\shellserviceobjects|shellserviceobjectdelayload|winlogon|image file execution options|silentprocessexit|windows\\(appinit_dlls|load|run))(\\|\s|$|["'])`,
-    String.raw`control\\(lsa|securityproviders|session manager|safeboot|terminal server|print\\monitors|networkprovider)(\\|\s|$|["'])`,
+    String.raw`currentversion\\(run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run|policies\\system|explorer\\(user )?shell folders|explorer\\browser helper objects|explorer\\shellserviceobjects|shellserviceobjectdelayload|winlogon|image file execution options|silentprocessexit|windows\\(appinit_dlls|load|run))(\\|\s|$|["';])`,
+    String.raw`control\\(lsa|securityproviders|session manager|safeboot|terminal server|print\\monitors|networkprovider)(\\|\s|$|["';])`,
     String.raw`currentcontrolset\\services\\`,
     String.raw`\\(shell|runas)\\(open|runas)?\\?command`,
-    String.raw`\\(inprocserver32|localserver32|treatas)(\\|\s|$|["'])`,
+    String.raw`\\(inprocserver32|localserver32|treatas)(\\|\s|$|["';])`,
     String.raw`command processor|active setup\\installed components|windows defender|microsoft\\amsi|userinitmprlogonscript|wdigest|bootexecute|policies\\microsoft\\windows\\(system|powershell|windowsupdate|safer)|software\\classes\\(exefile|mscfile|ms-settings|folder|\*)\\shell`,
   ].join('|'),
   'i',
@@ -34,6 +34,7 @@ const SC = bin('sc')
 const SYSTEMCTL = bin('systemctl')
 const LAUNCHCTL = bin('launchctl')
 const UPDATE_RC = bin('update-rc\\.d|chkconfig|rc-update')
+const ENABLES = /^(on|--add|add|defaults|enable|start)$/i
 const WMI_SUBSCRIPTION = /\b(__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding|__EventConsumer)\b/i
 const MOFCOMP = bin('mofcomp')
 
@@ -55,6 +56,7 @@ const SETENFORCE = bin('setenforce')
 const SPCTL = bin('spctl')
 const CSRUTIL = bin('csrutil')
 // Programs that stop whatever they name, and managers that stop it given a verb (systemctl stop x, service x stop, net stop x).
+const PIPED_STOP = bin('stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps')
 const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps')
 const SERVICE_MANAGER = bin('set-service|net|net1|sc|systemctl|service|launchctl|svcadm|rc-service')
 const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|config|-startuptype|-st|-status|start=)$/
@@ -76,7 +78,11 @@ export const persistenceOf = (text: string): string | undefined => {
     return 'writes a registry key that starts a program or weakens a protection'
   }
 
-  if (calls(REGEDIT).some(args => args.length > 0) || calls(REGISTRY_WRITER).some(args => AUTOSTART_KEY.test(joined(args)))) {
+  // A writer's key may come from the line's earlier Set-Location (cd HKCU:\...\Run; New-ItemProperty -Path . ...): the whole line counts.
+  if (
+    calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
+    (calls(REGISTRY_WRITER).length > 0 && AUTOSTART_KEY.test(text.replace(/\//g, '\\').replace(/\\{2,}/g, '\\')))
+  ) {
     return 'writes a registry key that starts a program or weakens a protection'
   }
 
@@ -103,9 +109,22 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(SC).some(args => /^(create|config|failure|sdset|description)$/i.test(args.find(arg => !arg.startsWith('\\\\')) ?? '')) ||
     calls(SYSTEMCTL).some(args => lower(args).some(arg => /^(enable|reenable|link|edit|preset|preset-all|add-wants|add-requires|set-default|revert)$/.test(arg))) ||
     calls(LAUNCHCTL).some(args => /^(load|bootstrap|submit|enable|kickstart)$/i.test(args.find(arg => !arg.startsWith('-')) ?? '')) ||
-    calls(UPDATE_RC).length > 0
+    calls(UPDATE_RC).some(args => args.some(arg => ENABLES.test(arg)))
   ) {
     return 'installs or enables a service or agent that starts on its own'
+  }
+
+  // A task or service made through CIM, WMI or COM instead of schtasks or New-Service.
+  if (/Schedule\.Service|RegisterTaskDefinition|PS_ScheduledTask|MSFT_ScheduledTask|Win32_ScheduledJob/i.test(text) && /Register|Create|Invoke-CimMethod|Invoke-WmiMethod|\.Put\(/i.test(text)) {
+    return 'schedules a program to run later'
+  }
+
+  if (/Win32_(Base)?Service/i.test(text) && /\bCreate\b|Change\b|Invoke-CimMethod|Invoke-WmiMethod/i.test(text)) {
+    return 'installs or enables a service or agent that starts on its own'
+  }
+
+  if (/MSFT_MpPreference|MSFT_MpPreference/i.test(text) && /Invoke-CimMethod|Invoke-WmiMethod|Set-CimInstance|Set-WmiInstance|\.Put\(|\b(Add|Set)\b/i.test(text)) {
+    return 'changes Microsoft Defender (an exclusion, or a protection turned off)'
   }
 
   if ((WMI_SUBSCRIPTION.test(text) && /Set-WmiInstance|swmi|New-CimInstance|\.Put\(|\bcreate\b|CreateInstance|SpawnInstance/i.test(text)) || calls(MOFCOMP).length > 0) {
@@ -125,7 +144,11 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(NETSH).some(args => /\b(state\s+off|opmode\s+(mode=)?disable|mode=disable|firewallpolicy\s+\w*,?allow\w*inbound|portproxy\s+add)\b/i.test(args.join(' '))) ||
     calls(FIREWALL_PROFILE).some(args => /-e\w*\s*:?\s*["']?(false|0|\$false)\b/i.test(args.join(' '))) ||
     calls(FIREWALL_RULE_OFF).length > 0 ||
-    calls(UFW).some(args => /^(disable|reset)$/i.test(args[0] ?? ''))
+    calls(UFW).some(args => /^(disable|reset)$/i.test(args[0] ?? '')) ||
+    // An inbound allow rule, or inbound allowed by default: a listener for whoever connects.
+    calls(NETSH).some(args => /\badd\s+rule\b/i.test(args.join(' ')) && /\baction=allow\b/i.test(args.join(' ')) && !/\bdir=out\b/i.test(args.join(' '))) ||
+    calls(bin('new-netfirewallrule')).some(args => /-a\w*\s+allow\b/i.test(args.join(' ')) && !/-d\w*\s+outbound\b/i.test(args.join(' '))) ||
+    calls(FIREWALL_PROFILE).some(args => /-defaultinboundaction\s+allow\b/i.test(args.join(' ')))
   ) {
     return 'turns the firewall off or opens it'
   }
@@ -133,6 +156,7 @@ export const persistenceOf = (text: string): string | undefined => {
   if (
     calls(WEVTUTIL).some(args => /^(cl|clear-log|sl|set-log|um|uninstall-manifest)$/i.test(args[0] ?? '')) ||
     calls(LOG_CMDLET).length > 0 ||
+    /\bClearLog\s*\(|EventLog\]::Delete|\[System\.Diagnostics\.EventLog\][^\n]{0,80}\.Clear\(/i.test(text) ||
     calls(AUDITPOL).some(args => has(args, 'clear', 'remove', 'set', 'restore')) ||
     calls(AUDITCTL).some(args => args.includes('-D') || args.some((arg, i) => arg === '-e' && args[i + 1] === '0')) ||
     calls(FSUTIL).some(args => /^usn$/i.test(args[0] ?? '') && /^deletejournal$/i.test(args[1] ?? ''))
@@ -150,6 +174,8 @@ export const persistenceOf = (text: string): string | undefined => {
 
   if (
     calls(KILLER).some(names => names.some(isSecurity)) ||
+    // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
+    (calls(PIPED_STOP).length > 0 && /windefend|defend\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|eventlog|mpssvc|wscsvc|securityhealth/i.test(text)) ||
     calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
   ) {
     return 'stops or disables a security or logging service'

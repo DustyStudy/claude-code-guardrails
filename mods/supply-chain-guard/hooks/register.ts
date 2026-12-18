@@ -1641,16 +1641,21 @@ const runsDownload = (text: string) => {
 // Code that is decoded and then run (Dec 17, local-LLM malware agents): echo <base64> | base64 -d | sh, xxd -r -p <<< <hex> | bash,
 // rev <<< '...' | sh, bash -c "$(echo $c | base64 -d)". Each decoding stage is read as a download, so the download-to-shell reading
 // above judges where it goes; a shell's -c, eval, iex or source given a substitution that decodes is denied outright.
-const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac|uudecode|gunzip|zcat|gzip|bunzip2|bzcat|xz|unxz|xzcat|zstd|unzstd|printf|echo|tr)(\.exe)?$/i
+const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac|uudecode|gunzip|zcat|gzip|bunzip2|bzcat|xz|unxz|xzcat|zstd|unzstd|printf|echo|tr|(python|pypy)w?[\d.]*|py)(\.exe)?$/i
+// Inline code that decodes and then runs what it decoded: exec(base64.b64decode(...)), eval(Buffer.from(x, 'base64')...),
+// eval decode_base64(...), iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(...))).
+const DECODES_IN_CODE = /b64decode|b32decode|a85decode|decode_base64|decodebytes|Buffer\.from\([^)]{0,200}["'](base64|hex)["']|FromBase64String|\batob\s*\(|unhexlify|bytes\.fromhex|\.fromhex\(|codecs\.decode|zlib\.decompress|gzip\.decompress|\bunpack\s*\(\s*["']m|fromCharCode|\[char\]\s*\d|-join\s*\(?\s*\[char/i
+const EVALS_IN_CODE = /(?<![\w.])(exec|eval|execfile|compile|Function|iex|Invoke-Expression|instance_eval|runInThisContext)\s*\(|\b(iex|Invoke-Expression)\b|\[scriptblock\]::create|NewScriptBlock|\beval\s+(["'$]|\w+\s*\()|new\s+Function|vm\.run|\.InvokeScript/i
 const DECODER_STAGE =
-  /(?<![\w./\\-])(?:(?:g?base64|base32|basenc)(?:\.exe)?\s+[^|;&\n<>]*?(?:-d|--decode|-D)\b[^|;&\n<>]*|xxd\s+[^|;&\n<>]*?-r[^|;&\n<>]*|openssl\s+(?:enc|base64)\b[^|;&\n<>]*?\s-d\b[^|;&\n<>]*|certutil(?:\.exe)?\s+[^|;&\n<>]*?-decode\w*[^|;&\n<>]*|(?:rev|tac|uudecode|gunzip|zcat|bzcat|xzcat|unxz|unzstd)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]*|(?:gzip|bunzip2|xz|zstd)\s+[^|;&\n<>]*?-d\b[^|;&\n<>]*|tr\s+["']?[a-z]-[a-z][^|;&\n<>]*|(?:printf|echo\s+-e)\s+[^|;&\n<>]*?\\(?:x[0-9a-f]{2}|[0-7]{3})[^|;&\n<>]*)/i
-const DECODED_EVAL = new RegExp(
-  String.raw`(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|eval|source|\.|iex|invoke-expression|(python|pypy)w?[\d.]*|node|perl|ruby|php)(\.exe)?(\s+-\S+)*\s*(<{1,3}\s*)?["']?([^"'\n]*?[;&|]\s*)?(\$\(|<\(|\x60|\()[^\n]*?(${DECODER_STAGE.source})`,
-  'i',
-)
+  /(?<![\w./\\-])(?:(?:g?base64|base32|basenc)(?:\.exe)?\s+[^|;&\n<>]{0,400}?(?:-d|--decode|-D)\b[^|;&\n<>]{0,400}|xxd\s+[^|;&\n<>]{0,400}?-r[^|;&\n<>]{0,400}|openssl\s+(?:enc|base64)\b[^|;&\n<>]{0,400}?\s-d\b[^|;&\n<>]{0,400}|certutil(?:\.exe)?\s+[^|;&\n<>]{0,400}?-decode\w*[^|;&\n<>]{0,400}|(?:rev|tac|uudecode|gunzip|zcat|bzcat|xzcat|unxz|unzstd)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]{0,400}|(?:gzip|bunzip2|xz|zstd)\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400}|tr\s+["']?[a-z]-[a-z][^|;&\n<>]{0,400}|(?:printf|echo\s+-e)\s+[^|;&\n<>]{0,400}?\\(?:x[0-9a-f]{2}|[0-7]{3})[^|;&\n<>]{0,400}|(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400})/i
+// A shell, eval or interpreter that takes code from a substitution, a here-string or a pipe on the same line. Each part is bounded and
+// the two are tested per line, not as one pattern, so a 64 KB line stays linear.
+const OPENS_CODE =
+  /(?<![\w.-])(eval|source|iex|invoke-expression)(?![\w-])|(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(python|pypy)w?[\d.]{0,8}|node|perl|ruby|php)(\.exe)?\s[^\n]{0,400}?(<\(|<<<|\$\(|\x60)/i
 const runsDecoded = (command: string) =>
+  command.split('\n').some(line => DECODES_IN_CODE.test(line) && EVALS_IN_CODE.test(line)) ||
   invocations(command, DECODER).length > 0 &&
-  [command, joined(command)].some(text => DECODED_EVAL.test(text) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
+  [command, joined(command)].some(text => text.split('\n').some(line => OPENS_CODE.test(line) && DECODER_STAGE.test(line)) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
 
 // Programs Windows ships that run a DLL, script or assembly they are handed (living-off-the-land): a way to run a payload past
 // allowlisting. rundll32 of a system DLL by its bare name (rundll32 sysdm.cpl,EditEnvironmentVariables) still runs.
@@ -1661,10 +1666,23 @@ const systemDll = (arg: string) => !/[\\/:]/.test(arg.replace(/,.*$/, '')) || /^
 
 // A program run from a temp, Downloads or public folder: where a dropper puts its payload. Scripts (.ps1, .sh, .py, .bat) in temp
 // still run, as Claude's own scratch files live there; native programs and script-host files do not.
-const TEMP_DIR = String.raw`(%(temp|tmp)%|\$\{?env:(temp|tmp)\}?|\$\{?(tmpdir|temp|tmp)\}?|[a-z]:[\\/]+(temp|tmp|windows[\\/]+temp|users[\\/]+public|programdata)|[^\s"']*?[\\/](appdata[\\/]+local[\\/]+temp|downloads)|~[\\/]+downloads|\/dev\/shm|\/var\/tmp|\/tmp)`
+const TEMP_DIR = String.raw`(%(temp|tmp)%|\$\{?env:(temp|tmp)\}?|(%localappdata%|\$\{?env:localappdata\}?)[\\/]+temp|\$\{?(tmpdir|temp|tmp)\}?|[a-z]:[\\/]+(temp|tmp|windows[\\/]+temp|users[\\/]+public|programdata)|[^"']{0,260}?[\\/](appdata[\\/]+local[\\/]+temp|downloads)|~[\\/]+downloads|\/dev\/shm|\/var\/tmp|\/tmp)`
 const TEMP_PROGRAM = new RegExp(String.raw`^["']?${TEMP_DIR}[\\/](.*[\\/])?[^\\/]+\.(exe|scr|com|pif|cpl|hta|vbs|vbe|js|jse|wsf|wsh|msi|msix|appx|dll|ocx|sys|lnk|jar)["']?$|^["']?\/dev\/shm\/`, 'i')
 const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|cmd|msiexec|rundll32|regsvr32|cscript|wscript|mshta|explorer|invoke-item|ii|java|runas|psexec\d*|wmic|schtasks|&)(\.exe)?$/i
+const NATIVE = String.raw`\.(exe|scr|com|pif|cpl|hta|vbs|vbe|jse|wsf|wsh|msi|dll|ocx)\b`
+// cd $env:TEMP; .\x.exe, and a path from GetTempPath() handed to a launcher.
+const CD_TEMP = new RegExp(String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+["']?${TEMP_DIR}[\\/]?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?["']?\.[\\/][^\s"';&|]+${NATIVE}`, 'i')
+const TEMP_API = new RegExp(String.raw`GetTempPath\s*\(|GetTempFileName\s*\(|\[Environment\]::GetEnvironmentVariable\(\s*["'](temp|tmp)["']`, 'i')
+// chmod +x of a file in /tmp or /var/tmp, then run by the same line: a dropper's three steps. Scripts are left to run.
+const CHMOD_TMP = /\bchmod\s+(\S+\s+)*\+?[0-7]*x?\S*\s+["']?((\/var)?\/tmp\/[^\s"';&|]+)/i
 const runsFromTemp = (command: string) =>
+  CD_TEMP.test(command) ||
+  (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
+  (() => {
+    const made = CHMOD_TMP.exec(command)?.[2]
+
+    return made !== undefined && !/\.(sh|bash|py|pl|rb|js|ps1)$/i.test(made) && invocations(command, new RegExp(String.raw`^${made.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)).length > 0
+  })() ||
   invocations(command, TEMP_PROGRAM).length > 0 ||
   invocations(command, LAUNCHER).some(args => args.some(arg => TEMP_PROGRAM.test(arg.replace(/^\/\w+[:=]|^-\w+[:=]/, ''))))
 
@@ -1753,7 +1771,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   if (
-    invocations(command, LOLBIN).length > 0 ||
+    invocations(command, LOLBIN).some(args => !args.every(arg => /^[-/](\?|h|help)$/i.test(arg))) ||
     invocations(command, RUNDLL).some(args => args.some(arg => /^(javascript|vbscript|mshtml|https?):|^-sta$/i.test(arg)) || !systemDll(args.find(arg => !arg.startsWith('-')) ?? '')) ||
     invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' ')))
   ) {
