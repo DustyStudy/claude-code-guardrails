@@ -37,7 +37,8 @@ const clean = (path: string) => {
 const norm = (path: string) => clean(path).toLowerCase()
 
 const isAbsolute = (path: string) => /^([\\/]|[a-z]:([\\/]|$))/i.test(path)
-const isAt = (path: string, root: string) => path === root || path.startsWith(`${root.replace(/\/$/, '')}/`)
+// Run for every path against every root, so no regex here: a 64 KB line can hold tens of thousands of words.
+const isAt = (path: string, root: string) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
 
 // Git Bash carries Windows' USERPROFILE too, and HOMEDRIVE with HOMEPATH spells the same folder.
 const HOME_VAR =
@@ -214,13 +215,16 @@ const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log)|(windows)?powers
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
   const read = withoutDataHeredocs(command, cwd, home, guarded, preloads)
+  // Each word is placed and checked once: a long line repeats words, and every check walks all the guarded roots.
+  const pathsOnce = (text: string) => [...new Set([...new Set(words(text, home))].map(word => resolve(word, cwd, home)))]
+  const named = pathsOnce(read)
+  const used = pathsOnce(read.replace(ASSIGNMENT, (_, lead: string) => lead))
 
   return (
     isGuarded(cwd, guarded) ||
-    paths(read, cwd, home).some(path => isGuarded(path, guarded)) ||
-    paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => HOLDER.test(path.toLowerCase())) ||
-    (paths(read.replace(ASSIGNMENT, (_, lead: string) => lead), cwd, home).some(path => /\/\.claude$/i.test(path)) &&
-      !keepsClaudeFolder(read, cwd, home, guarded))
+    named.some(path => isGuarded(path, guarded)) ||
+    used.some(path => HOLDER.test(path.toLowerCase())) ||
+    (used.some(path => /\/\.claude$/i.test(path)) && !keepsClaudeFolder(read, cwd, home, guarded))
   )
 }
 
