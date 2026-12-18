@@ -2,6 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { secretsIn } from './secrets'
+import { isPii, piiIn } from './pii'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
 
 // Every tool that hands a command line to a shell.
@@ -168,6 +169,16 @@ const merge = (a: Scope, b: Scope): Scope => ({
 
 type Found = { file: string; names: string[] }
 
+// Secrets and personal data (an SSN, a card number): a commit carries both to everyone who can read the repo, for good.
+const sensitiveIn = (text: string) => [...secretsIn(text), ...piiIn(text)]
+// What to do instead, by what was found: a secret is rotated, personal data is replaced. No allow switch: the session could
+// set it too. A fixture uses a value no person has, and a person who means to commit one does it from their own terminal.
+const SECRET_FIX = 'Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.'
+const PII_FIX =
+  'Remove it, or for a test fixture use a value no person has: a published test card number (4111 1111 1111 1111, 4242 4242 4242 4242) ' +
+  'or an SSN that cannot be issued (area 000, 666 or 900-999). If it was ever pushed, tell whoever owns the data.'
+const whatIn = (names: string[]) => (names.every(isPii) ? ['personal data', PII_FIX] : ['a secret', SECRET_FIX])
+
 // The added lines of a diff, per file: only what the commit adds is read, so a secret committed before is not told again.
 const addedLines = (diff: string): Found[] => {
   const found: Found[] = []
@@ -175,7 +186,7 @@ const addedLines = (diff: string): Found[] => {
   let lines: string[] = []
   let isHeader = false
   const flush = () => {
-    const names = lines.length > 0 ? secretsIn(asText(lines.join('\n'))) : []
+    const names = lines.length > 0 ? sensitiveIn(asText(lines.join('\n'))) : []
     names.length > 0 && found.push({ file, names })
     lines = []
   }
@@ -284,7 +295,7 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
           throw new Refusal(`could not read a symlink git add would stage in ${target.at(-1)}`)
         }
 
-        const names = secretsIn(link.stdout)
+        const names = sensitiveIn(link.stdout)
         names.length > 0 && found.push({ file, names })
         continue
       }
@@ -303,7 +314,7 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
 
       const text = asText(await $.fs.read(path).then(String, unreadable))
       // A binary file is not read.
-      const names = text.includes('\0') ? [] : secretsIn(text)
+      const names = text.includes('\0') ? [] : sensitiveIn(text)
       names.length > 0 && found.push({ file, names })
     }
   }
@@ -451,14 +462,15 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const names = secretsIn(asText(stringsOf(input).join('\n')))
+    const names = sensitiveIn(asText(stringsOf(input).join('\n')))
 
     if (names.length === 0) {
       return next(e)
     }
 
-    const why = `this call would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`
-    await logDecision($, { tool, rule: 'secret-in-mcp-commit', decision: 'deny', reason: why })
+    const [what, fix] = whatIn(names)
+    const why = `this call would commit ${what} (${names.join(', ')}). ${fix}`
+    await logDecision($, { tool, rule: names.every(isPii) ? 'pii-in-mcp-commit' : 'secret-in-mcp-commit', decision: 'deny', reason: why })
 
     return { deny: `${$.plugin.name}: ${why}` }
   }).catch(async ($, e, next) => {
@@ -693,11 +705,13 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     texts.push(asText(text))
   }
 
-  const names = [...new Set(texts.flatMap(text => [text, unescaped(text)]).flatMap(text => [...secretsIn(text), ...secretsIn(decoded(text))]))]
+  const names = [...new Set(texts.flatMap(text => [text, unescaped(text)]).flatMap(text => [...sensitiveIn(text), ...sensitiveIn(decoded(text))]))]
+
+  const [what, fix] = whatIn(names)
 
   return names.length === 0
     ? undefined
-    : ['secret-in-api-commit', `this API call to a git host would commit a secret (${names.join(', ')}). Remove it from the content and read it from a secret store or the environment instead. If the value was ever pushed, rotate it.`]
+    : [names.every(isPii) ? 'pii-in-api-commit' : 'secret-in-api-commit', `this API call to a git host would commit ${what} (${names.join(', ')}). ${fix}`]
 }
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
@@ -772,7 +786,7 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
 
   // The message is committed and pushed too: -m's text (and a heredoc's) is in the command, a -F file is read. A file is looked
   // for in each folder the commit may run in; one that is not there fails the commit too. - is stdin, which the command holds.
-  const inMessage = secretsIn(command)
+  const inMessage = sensitiveIn(command)
   inMessage.length > 0 && found.push({ file: 'the commit message', names: inMessage })
 
   // -F - reads stdin: a redirected file is read, a pipe cannot be (reviewer). A message from $(cat msg.txt) is that file's text.
@@ -799,7 +813,7 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
     // shortcut: a file that cannot be read is taken as missing (git fails too); stat it if a guard-unreadable file is seen.
     for (const path of paths) {
       const text = await $.fs.read(path).then(String, () => undefined)
-      const names = text === undefined ? [] : secretsIn(asText(text))
+      const names = text === undefined ? [] : sensitiveIn(asText(text))
       names.length > 0 && found.push({ file, names })
     }
   }
@@ -811,6 +825,12 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
   // The file and the format, never the value; a file name that itself looks like a secret is not shown.
   const named = (file: string) => (secretsIn(file).length > 0 ? 'a file whose name looks like a secret' : file)
   const where = [...new Set(found.map(one => `${named(one.file)}: ${one.names.join(', ')}`))].slice(0, 10).join('; ')
+
+  const names = found.flatMap(one => one.names)
+
+  if (names.every(isPii)) {
+    return ['pii-in-commit', `this commit would add personal data (${where}). Unstage the file (git restore --staged <file>) and ${PII_FIX.replace(/^R/, 'r')}`]
+  }
 
   return ['secret-in-commit', `this commit would add a secret (${where}). Remove it from the file and read it from a secret store or the environment instead, unstage the file (git restore --staged <file>), add a file that only holds secrets to .gitignore, then commit again. If the value was ever pushed, rotate it.`]
 }
