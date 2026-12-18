@@ -1,6 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
+import { piiIn } from './pii'
 import { secretsIn } from './secrets'
 
 // Fake values built at run time, so no fixture reads as a real key to a scanner. mix gives varied characters, as a real key has.
@@ -498,7 +499,7 @@ test('names the file and the format, never the value', async ($, on) => {
 
 test('does not show a file name that looks like a secret', async ($, on) => {
   const named = await run($, on, 'Bash', 'git commit -m x', { repos: staged(AWS, `keys/${GITHUB}.txt`), calls: [] })
-  expect(named.deny).toMatch(/a file whose name looks like a secret: an AWS access key id/)
+  expect(named.deny).toMatch(/a file whose name looks like a secret or personal data: an AWS access key id/)
   expect(named.deny?.includes(GITHUB)).toBe(false)
 })
 
@@ -625,3 +626,143 @@ for (const PREVIEW of PREVIEWS) for (const [extra, repos, denial] of PREVIEW_CAS
     }
   })
 }
+
+// Personal data (agentsec port): an SSN or a card number in what a commit adds. Built at run time, so the fixtures are no
+// person's data to a scanner: luhn adds the check digit that makes a card number valid.
+const luhn = (head: string) => {
+  const sum = [...head].reverse().reduce((total, c, i) => total + (i % 2 === 0 ? (+c * 2 > 9 ? +c * 2 - 9 : +c * 2) : +c), 0)
+
+  return `${head}${(10 - (sum % 10)) % 10}`
+}
+const VISA = luhn(['4532', '0151', '1283', '036'].join(''))
+const MASTERCARD = luhn(['5425', '2334', '3010', '910'].join(''))
+const AMEX = luhn(['3765', '841209', '3715'].join(''))
+const grouped = (card: string, sep: string) => card.match(/.{1,4}/g)?.join(sep) ?? card
+const SSN = ['536', '22', '8741'].join('-')
+const FULLWIDTH = [...VISA].map(digit => String.fromCharCode(0xff10 + +digit)).join('')
+const pii = (line: string, file = 'test/fixtures/customer.json') => ({ '/repo': { staged: diff(file, line) } })
+
+const PII_CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefined])[] = [
+  // Must deny: each spelling of a card and an SSN, in each place a commit takes text from.
+  ['git commit -m x', pii(`"card": "${VISA}"`), /customer\.json: a payment card number/],
+  ['git commit -m x', pii(`card ${grouped(MASTERCARD, ' ')}`), /a payment card number/],
+  ['git commit -m x', pii(`card ${grouped(VISA, '-')}`), /a payment card number/],
+  ['git commit -m x', pii(`card ${grouped(VISA, '.')}`), /a payment card number/],
+  ['git commit -m x', pii(`card ${grouped(VISA, ' - ')}`), /a payment card number/],
+  ['git commit -m x', pii(`amex ${AMEX.slice(0, 4)} ${AMEX.slice(4, 10)} ${AMEX.slice(10)}`), /a payment card number/],
+  ['git commit -m x', pii(`card ${FULLWIDTH}`), /a payment card number/],
+  ['git commit -m x', pii(`card ${[...VISA].join('\u200b')}`), /a payment card number/],
+  ['git commit -m x', pii(`n = 1 ${VISA}`), /a payment card number/],
+  ['git commit -m x', pii(`"ssn": "${SSN}"`), /customer\.json: a US Social Security number/],
+  ['git commit -m x', pii(`ssn: ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`userSsn = '${SSN.replace(/-/g, ' ')}'`), /a US Social Security number/],
+  ['git commit -m x', pii(`Social Security No. ${SSN.replace(/-/g, '.')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`id ${SSN.replace(/-/g, '\u2011')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`id ${SSN.replace(/-/g, '\u200b-')}`), /a US Social Security number/],
+  ['git commit -am x', { '/repo': { unstaged: diff('a.csv', `jane,${SSN}`) } }, /a\.csv: a US Social Security number/],
+  ['git commit --amend --no-edit', pii(VISA), /a payment card number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'export.csv': `jane,${VISA}\n` } } }, /export\.csv: a payment card number/],
+  [`git commit -m "refund card ${VISA}"`, clean, /the commit message: a payment card number/],
+  ['git commit -F msg.txt', body('msg.txt', `customer ssn ${SSN}\n`), /msg\.txt: a US Social Security number/],
+  ['git commit -m x', { '/repo': { staged: diff('a.ts', `k = '${GITHUB}'`, `ssn = '${SSN}'`) } }, /a secret.*a GitHub token, a US Social Security number/],
+  // Codex review, pass 1: tabs between groups, and a NUL in a new file (a binary is read as git diff --text reads it).
+  ['git commit -m x', pii(`card\t${grouped(VISA, '\t')}`), /a payment card number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'export.csv': `jane,${SSN}\0` } } }, /export\.csv: a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'db.bin': `\0\0\x01${VISA}\0\0` } } }, /db\.bin: a payment card number/],
+  // Bypass review, pass 1: other scripts' digits, a CSV column headed ssn, more labels, a label on the line above, mixed separators.
+  ['git commit -m x', pii(`card ${[...VISA].map(digit => String.fromCharCode(0x660 + +digit)).join('')}`), /a payment card number/],
+  ['git commit -m x', pii(`id ${SSN.replace(/\d/g, digit => String.fromCharCode(0x966 + +digit))}`), /a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,ssn\njane,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  ['git commit -m x', pii(`social_security_number: ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`SocSecNo = ${SSN.replace(/-/g, '')}`), /a US Social Security number/],
+  ['git commit -m x', { '/repo': { staged: diff('a.yml', 'ssn:', `  ${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
+  ['git commit -m x', pii(`ssn ${SSN.replace(/-(?=\d{4})/, ' ')}`), /a US Social Security number/],
+  ['git commit -m x', pii(`${grouped(VISA, ' ')} 123 12/29`), /a payment card number/],
+  // Codex review, pass 2: tabs in a labelled SSN, and a short row inside a CSV headed ssn.
+  ['git commit -m x', pii(`ssn: ${SSN.replace(/-/g, '\t')}`), /a US Social Security number/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,ssn\nshort\n\njane,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  // Bypass review, pass 2: quoted CSV cells, the right ssn column, mixed card separators, an expiry after a card, No.<card>.
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'people.csv': `name,has_ssn,SSN #\nBob,n,n/a\n"Doe, John",y,${SSN.replace(/-/g, '')}\n` } } }, /people\.csv: a US Social Security number/],
+  ['git commit -m x', pii(`card ${VISA.slice(0, 4)} ${VISA.slice(4, 8)}-${VISA.slice(8, 12)}  ${VISA.slice(12)}`), /a payment card number/],
+  ['git commit -m x', pii(`Card: ${grouped(VISA, ' ')} 0127 123`), /a payment card number/],
+  ['git commit -m x', pii(`No.${VISA}`), /a payment card number/],
+  // Bypass review, pass 3: a key/value row, a data row that names ssn, a card between a TSV's 4-digit fields, header spellings.
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', 'name,id_type,id_number', `Doe,SSN,${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', 'name,ssn,remark', 'Bob,n/a,x', `Roe,${SSN.replace(/-/g, '')},verify ssn later`) } }, /a US Social Security number/],
+  ['git commit -m x', pii(`1042\t${grouped(VISA, ' ')}\t2027`), /a payment card number/],
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', "name,Employee's SSN/TIN:", `Doe,${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
+  // Must run: published test numbers, numbers that cannot be issued, and the shapes that look like them.
+  ['git commit -m x', pii('1111 2222 4000 4001 4002 4005'), undefined],
+  ['git commit -m x', pii('{"ssn": null, "id": 536228741}; name,tax_id\nAcme,536228741'), undefined],
+  ['git commit -m x', pii(`x = .${VISA}; y = 1.${VISA}`), undefined],
+  ['git commit -m x', pii(`{"score": 0.${VISA}, "lat": 43.${VISA.slice(1)}, "x": .${VISA}}`), undefined],
+  ['git commit -m x', pii('id: 308966699443247000, 4532015112830366123, 4532015112830'), undefined],
+  ['git commit -m x', pii('ports: 4000 4001 4002 4005 4006 4007; matrix 3001 3002 3003 3000 3004 3005'), undefined],
+  ['git commit -m x', pii('itin: 912-70-1234; a,b\n1,536228741'), undefined],
+  ['git commit -m x', pii('cards: 4111111111111111, 4242 4242 4242 4242, 5555-5555-5555-4444, 378282246310005'), undefined],
+  ['git commit -m x', pii('ssn: 078-05-1120 123-45-6789 900-12-3456 000-12-3456 666-12-3456 536-00-1234 536-22-0000'), undefined],
+  ['git commit -m x', pii(`card ${VISA.slice(0, -1)}${(+VISA.slice(-1) + 1) % 10}`), undefined],
+  ['git commit -m x', pii(`id ${SSN.replace(/-/g, ' ')} and ${SSN.replace(/-/g, '')}`), undefined],
+  ['git commit -m x', pii(`part ${SSN}-01, v${SSN}`), undefined],
+  ['git commit -m x', pii('1234567890123456 9999999999999995 1734567890123 1734567890123456 17345678901234567'), undefined],
+  ['git commit -m x', pii('uuid 12345678-1234-1234-1234-123456789012 sha 4532015112830366ab 2026-12-18T10:00:00Z'), undefined],
+  ['git commit -m x', pii('call (415) 555-2671 or +1-415-555-2671 or +44 20 7946 0958; v1.2.3.4; 192.168.10.254'), undefined],
+  ['git commit -m x', pii('sizes [256 32 4096] [4096 8192 1024 2048] className 536228741 testing 536228741'), undefined],
+]
+
+for (const tool of ['Bash', 'PowerShell'] as const) {
+  for (const [command, repos, denial] of PII_CASES) {
+    test(`${tool} pii ${denial === undefined ? 'runs' : 'is denied'}: ${short(command)} ${short(JSON.stringify(repos))}`, async ($, on) => {
+      const { deny, hasRun } = await run($, on, tool, command, { repos, calls: [] })
+
+      if (denial === undefined) {
+        expect(deny).toBeUndefined()
+        expect(hasRun).toBe(true)
+      } else {
+        expect(deny ?? '').toMatch(denial)
+        expect(hasRun).toBe(false)
+      }
+    })
+  }
+}
+
+test('personal data: the deny says what to do, never the value', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: pii(`${VISA} ${SSN}`), calls: [] })
+  expect(deny).toMatch(/would add personal data/)
+  expect(deny).toMatch(/4111 1111 1111 1111/)
+  expect(deny).not.toMatch(/rotate/)
+  expect(deny?.includes(VISA) || deny?.includes(SSN) || deny?.includes(VISA.slice(4, 12))).toBe(false)
+})
+
+test('personal data in an MCP commit is denied', async ($, on) => {
+  let hasRun = false
+  on('tool.call', { tool: ['mcp__github__push_files'] }, () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+
+  const ran = await $.tool.call({ tool: 'mcp__github__push_files', owner: 'o', repo: 'r', branch: 'main', files: [{ path: 'a.csv', content: `jane,${SSN}` }], message: 'add' } as never)
+  expect(hasRun).toBe(false)
+  expect((ran as { deny?: string }).deny).toMatch(/would commit personal data \(a US Social Security number\)/)
+})
+
+test('piiIn names kinds and passes samples', () => {
+  expect(piiIn(`${SSN} ${VISA}`)).toEqual(['a US Social Security number', 'a payment card number'])
+  expect(piiIn('4111 1111 1111 1111 and 078-05-1120')).toEqual([])
+  expect(piiIn(`x\n${'1 '.repeat(50_000)}`)).toEqual([])
+})
+
+test('a file named for personal data is not shown', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -m x', { repos: pii(VISA, `reports/${SSN}.csv`), calls: [] })
+  expect(deny).toMatch(/a file whose name looks like a secret or personal data: a payment card number/)
+  expect(deny?.includes(SSN)).toBe(false)
+})
+
+test('a header cell of 100 KB of spaces is read quickly', () => {
+  expect(piiIn(`${' '.repeat(100_000)},x\nssn${' '.repeat(40_000)}!,x`)).toEqual([])
+})
+
+test('a header of a thousand ssn columns over 4 MB of lines is read quickly', () => {
+  expect(piiIn(`${'ssn,'.repeat(1000)}ssn${'\n'.repeat(4_000_000)}`)).toEqual([])
+})
