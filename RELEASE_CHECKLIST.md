@@ -10,7 +10,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 
 | # | Criterion (pass/fail check) | Status | Evidence / blocker |
 |---|---|---|---|
-| C1 | `npm ci && npm test` passes on Windows on the release candidate | C1_STATUS | C1_EVIDENCE |
+| C1 | `npm ci && npm test` passes on Windows on the release candidate | PASS | 42ae0de (origin/main 5885562 plus the changelog and README edits; the checklist commit after it changes no code), Node 24.22.1, Claude Code 2.1.341: 14 mods, 24,534 tests, all pass, 0 fail; copies match. Per mod (all/timed): aws 3,248/3, commit-secret 591/2, config 1,673/16, config-pin 45/2, destructive 2,722/11, done-check 193/2, egress 967/11, injection 212/14, prompt-secret 94/1, secret-allow 652/46, secret-read 4,506/148, supply-chain 4,526/20, terraform 3,208/30, tf-lint 1,897/52. Changed mods: config-guard 1,340→1,673, config-pin 40→45 |
 | C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | Release PR; branch protection requires it before merge |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor, CodeQL | OPEN | Release PR; branch protection requires them before merge |
 | C4 | Claude Code dev dependency 2.1.341 passes on Linux CI | PASS | Unchanged since v0.13.0 (`package.json`); main CI green on #157 and #160 before merge (required check) |
