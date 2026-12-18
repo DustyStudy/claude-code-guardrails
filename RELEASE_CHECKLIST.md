@@ -1,6 +1,6 @@
 # Release checklist: v0.15.0
 
-Release branch: `release-v0.15.0` (from `origin/main` 5885562, the squash merge of PR #160), worktree
+Release branch: `release-v0.15.0` (from `origin/main` 5885562, the squash merge of PR #160, then `origin/main` 3975038 merged in to take PR #162), worktree
 `C:\repos\claude-code-guardrails\.claude\worktrees\agent-aff521f2115e66244`. The v0.14.0 checklist is in git history
 (`git show v0.14.0:RELEASE_CHECKLIST.md`).
 
@@ -14,8 +14,8 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C2 | CI "Mod tests" (Linux) passes on the release PR | OPEN | Release PR; branch protection requires it before merge |
 | C3 | Required scans pass on the release PR: Gitleaks, Checkov, Trivy, zizmor, CodeQL | OPEN | Release PR; branch protection requires them before merge |
 | C4 | Claude Code dev dependency 2.1.341 passes on Linux CI | PASS | Unchanged since v0.13.0 (`package.json`); main CI green on #157 and #160 before merge (required check) |
-| C5 | Hostile review of every change, confirmed findings fixed with must-deny tests | OPEN | Per-PR review: #160 three bypass passes (Opus reviewer each pass, Codex Daybreak on pass 1): pass 1 2 Codex + 6 Opus findings, pass 2 8 Opus findings, pass 3 replaced the enumerated home rule with the inverted one; all fixed with tests. The Codex confirm pass on pass 3 did not run (usage limit). #157 is docs only. Release Codex review of v0.14.0..release candidate: open (main) |
-| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.15.0 | PASS | Changed mods above their v0.14.0 version: config-guard 0.13.1→0.14.0, config-pin 0.1.0→0.2.0. No other mod changed in range (`git diff --stat v0.14.0..5885562`). Each version matches its CHANGELOG line; the 0.15.0 heading lists all 14 mods |
+| C5 | Hostile review of every change, confirmed findings fixed with must-deny tests | PASS | #160: three bypass passes (Opus each pass, Codex Daybreak on pass 1), all findings fixed with tests. Release review (Codex Daybreak gpt-6-sol, v0.14.0..5885562): 2 High + 2 Medium, all Codex-only. Reproduced and fixed in #162 (3975038): links inside steering folders (High), an unlistable user-level folder pinned as empty (Medium), plus a refused-stat gap from #162's Codex confirm pass. Not reproduced: `$CLAUDE_CONFIG_DIR` as a variable (already expanded; test added). The `$HOME`-in-another-statement false positive (Medium) was fixed by a per-statement rule, then dropped: an independent Opus review got 7 High writes to `~/.claude` through it (`read H <<< ~` / `printf -v H` with `cp --parents`, `rsync -R`, `pax`, `git --work-tree`); all 7 are must-deny tests and the false positive stays a README limit. #157 is docs only |
+| C6 | `plugin.json` bump for each changed mod matches CHANGELOG; Unreleased becomes 0.15.0 | PASS | Changed mods above their v0.14.0 version: config-guard 0.13.1→0.14.1, config-pin 0.1.0→0.2.1. No other mod changed in range (`git diff --stat v0.14.0..3975038`). Each version matches its CHANGELOG line; the 0.15.0 heading lists all 14 mods |
 | C7 | `shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies byte-identical; fail-closed `.catch` and 5-tool coverage intact | PASS | `npm test` copy check (C1). No shared copy changed in range; `.catch`/tool coverage: re-check in the C5 release review |
 | C8 | README updated (install pins, what's new, known limits, test results) | PASS | Pins v0.15.0; "What's new in 0.15.0"; "Residual risk after the Dec 18 review" user-level bullet rewritten with #160's limits and how the user edits their own skills, agents, rules and CLAUDE.md; test results for this candidate (C1) |
 | C9 | `v*` tags protected and releases immutable | PASS | Ruleset `protect-release-tags` and immutable releases, unchanged since v0.11.0 |
@@ -29,7 +29,9 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 
 ## Still open
 
-- #160's pass-3 rule (home named in any form plus a `.claude` steering name) had no Codex confirm pass.
+- #160's pass-3 rule (home named in any form plus a `.claude` steering name) had no Codex confirm pass of its own; the
+  release review covered it.
+- The user-level link walk stops at 4 levels and 64 listings and skips a folder it cannot list (documented).
 - The tf-lint workflow-agent rule's last bypass pass still found Highs; it warns only.
 - The README's "Residual risk after the Dec 18 review", "after the Dec 17 review", "after the Dec 16 audit" and the
   earlier audit sections list what a text guard cannot close.

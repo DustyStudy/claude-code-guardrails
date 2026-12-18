@@ -986,16 +986,19 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   a gate is judged by its shape, not proven. About 40 bypasses were found and closed over three passes, but the last
   bypass pass still found High findings: treat the rule as a prompt to look, not a gate.
 - **User-level files (v0.15.0):** config-guard denies the agent writing `~/.claude/CLAUDE.md`, the other top-level
-  markdown there, `rules`, `skills`, `agents`, `commands` and `output-styles`, and config-pin pins them. The agent can
-  no longer create or edit the user's own skills, agents, rules or user-level CLAUDE.md: the user edits them in an
-  editor or a terminal, with `/memory`, or with a `!` command; a skill or agent Claude drafts goes in the project's
-  `.claude` folder, or Claude prints it for the user to save. What is left: a file a user-level CLAUDE.md imports from
-  outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded; a path built from data read at run time (a
-  variable filled by a program that never names home) is not seen; a skill's own `node_modules` and `.git` are not
-  pinned. Over-denied: a writing command that names home in any form and `.claude/rules` (or a variable prefix before
-  `.claude/<steering name>`) is denied even when it meant a project file (the Write tool writes those), and an archive
-  listing that names home (`tar -tf ~/x.tar`) is denied. The last bypass pass replaced an enumerated home rule with the
-  broader one above; its Codex confirm pass did not run (usage limit).
+  markdown there, `rules`, `skills`, `agents`, `commands` and `output-styles`, and where a link in any of them leads;
+  config-pin pins them. The agent can no longer create or edit the user's own skills, agents, rules or user-level
+  CLAUDE.md: the user edits them in an editor or a terminal, with `/memory`, or with a `!` command; a skill or agent
+  Claude drafts goes in the project's `.claude` folder, or Claude prints it for the user to save. What is left: a file a
+  user-level CLAUDE.md imports from outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded; a path built
+  from data read at run time (a variable filled by a program that never names home) is not seen; a skill's own
+  `node_modules` and `.git` are not pinned; a link inside a steering folder is looked for only 4 levels down and in the
+  first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not followed.
+  Over-denied: a writing command that names home in any form and a `.claude` steering name is denied even when it meant
+  a project's `.claude/rules` or `.claude/CLAUDE.md`, in another statement too (the Write tool writes those), and an
+  archive listing that names home (`tar -tf ~/x.tar`) is denied. A narrower per-statement home rule was tried in
+  config-guard 0.14.1 and dropped: an independent review got 7 writes to `~/.claude` through it (`read H <<< ~` or
+  `printf -v H` with `cp --parents`, `rsync -R`, `pax` or `git --work-tree`); they are must-deny tests now.
 - **config-pin checks at session start and before each prompt:** a change the agent makes mid-turn takes effect before
   it is named, `claude -p` checks once, and a file switched to a hostile version and back between checks is not seen.
   `.git`, `node_modules` and `.claude/worktrees` are not walked. Scripts reached other ways (`npm run x`, `make x`,
