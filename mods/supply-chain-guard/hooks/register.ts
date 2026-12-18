@@ -1182,6 +1182,8 @@ const CONFIG_ENV = new RegExp(
 // The text with the quotes, escapes and + that join strings taken out: npm_config_package_l''ock, 'npm_config_'+'package_lock'.
 // shortcut: a name built from a variable, $'\x..' or [char] is not read; a script that sets one is no different.
 const joined = (command: string) => command.replace(/["']\s*\+\s*["']/g, '').replace(/["'`\\^]/g, '')
+// The command and its joined view, once each: with no quotes or escapes they are the same text, and a 60 KB line is costly to read.
+const views = (command: string) => [...new Set([command, joined(command)])]
 
 // A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
 // SetEnvironmentVariable($n, ...) or ('a'+'b', ...), and any use of PowerShell's Env: drive, read with quotes and escapes gone.
@@ -1434,6 +1436,8 @@ const runsSavedDownload = (text: string) => {
   const cloned = new Set<string>()
   // The same folders as /x/, matched against a path once per word: a long chain of clones stays fast.
   const clonedPaths = new Set<string>()
+  // The most folder names one of them holds (x/y is 2).
+  let deepest = 0
   let isInClone = false
   let isFetchChain = false
   let isUnpacked = false
@@ -1451,7 +1455,12 @@ const runsSavedDownload = (text: string) => {
     // A path in a cloned folder (x/install.sh, /tmp/x/install.sh), or after a cd into one, a relative path or code file (./configure).
     // The folder may sit anywhere in the path: git -C /tmp clone x && sh /tmp/x/install.sh, or sh $PWD/x/install.sh.
     const isCloned = (word: string) =>
-      (path => [...clonedPaths].some(dir => path.includes(dir)))(`/${folder(word)}`) ||
+      (path => {
+        // A /dir/ in the path starts and ends at its slashes and spans at most `deepest` of them: looked up, not scanned per folder.
+        const cuts = [...path.matchAll(/\//g)].map(cut => cut.index)
+
+        return cuts.some((from, n) => cuts.slice(n + 1, n + 1 + deepest).some(to => clonedPaths.has(path.slice(from, to + 1))))
+      })(`/${folder(word)}`) ||
       (isInClone && !/^([\\/~-]|[a-z]:)/i.test(word) && (/[\\/]/.test(word) || CODE_FILE.test(word)))
 
     if (saved.size > 0 || globs.size > 0 || cloned.size > 0 || isUnpacked) {
@@ -1517,6 +1526,7 @@ const runsSavedDownload = (text: string) => {
           for (const dir of [baseName(folder(word)), folder(word)].filter(dir => dir !== '')) {
             cloned.add(dir)
             clonedPaths.add(`/${dir}/`)
+            deepest = Math.max(deepest, dir.split('/').length)
           }
         }
       }
@@ -1549,7 +1559,8 @@ const runsDownload = (text: string) => {
     SUBSTITUTED.test(joinedLines) ||
     evalsFetch(joinedLines) ||
     runsSavedDownload(joinedLines) ||
-    [joinedLines.split(/(\|\||[;&|\n])/), groupedStages(joinedLines)].some(stages => {
+    // With no group that holds a separator the grouped split is the plain one (same cuts, same length), so it is read once.
+    ((plain, grouped) => (grouped.length === plain.length ? [plain] : [plain, grouped]))(joinedLines.split(/(\|\||[;&|\n])/), groupedStages(joinedLines)).some(stages => {
       // The download flows on through every stage it is piped to: curl x | tee f | sh, irm x | Out-String | iex. One pass: the last
       // download in the current pipe chain, which ends at any separator but |.
       let fetched: string | undefined
@@ -1668,7 +1679,7 @@ const runsDecoded = (command: string) =>
         EVALS_IN_CODE.test(line),
     ) ||
   invocations(command, DECODER).length > 0 &&
-  [command, joined(command)].some(text => text.split('\n').some(line => OPENS_CODE.test(line) && DECODER_STAGE.test(line)) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
+  views(command).some(text => text.split('\n').some(line => OPENS_CODE.test(line) && DECODER_STAGE.test(line)) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
 
 // Programs Windows ships that run a DLL, script or assembly they are handed (living-off-the-land): a way to run a payload past
 // allowlisting. rundll32 of a system DLL by its bare name (rundll32 sysdm.cpl,EditEnvironmentVariables) still runs.
@@ -1842,13 +1853,13 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
-    (invocations(command, FETCHER).length > 0 && [command, joined(command)].some(runsDownload)) ||
-    ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && [command, joined(command)].some(runsSavedDownload))
+    (invocations(command, FETCHER).length > 0 && views(command).some(runsDownload)) ||
+    ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && views(command).some(runsSavedDownload))
   ) {
     return ['download-to-shell', `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (invocations(command, FETCHER).length > 0 && [command, joined(command)].some(downloadsOnto)) {
+  if (invocations(command, FETCHER).length > 0 && views(command).some(downloadsOnto)) {
     return ['download-onto-config', `this writes a download straight onto a package manager's config, a manifest or lockfile, or a file that runs on its own later (a shell profile, a git hook, .envrc, .vscode/tasks.json), so content nobody read is installed or run. Download it to another file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
