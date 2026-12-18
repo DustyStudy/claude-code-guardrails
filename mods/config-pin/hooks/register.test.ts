@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { show } from './register'
+import { scanTree, show } from './register'
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 type $ = Parameters<Parameters<typeof test>[1]>[0]
@@ -415,6 +415,23 @@ test('more scripts named in settings than are checked is said, and blocks /confi
   expect(await start($)).toContain('over 200: the rest were not checked')
   await pin($)
   expect(await pin($)).toContain('could not be read whole')
+})
+
+// Reviewer, pass 3: the engine's 10 s counts the hook's CPU time, which the wall clock does not bound.
+test('more names in settings than are read is said, and blocks /config-pin', async ($, on) => {
+  const disk = repo({ '.mcp.json': JSON.stringify(Array.from({ length: 20_005 }, () => 'a/b')) })
+  const { start, pin } = setup(on, disk)
+
+  expect(await start($)).toContain('names: the rest were not checked')
+  await pin($)
+  expect(await pin($)).toContain('could not be read whole')
+})
+
+test('a walk with too little of the hook budget left stops and says so', async () => {
+  const engine = { clock: { now: async () => 0 }, fs: { ancestors: async () => [] } }
+  const scan = await scanTree(engine as never, ROOT, [], () => 0)
+
+  expect(scan.incomplete).toContain('the scan stopped')
 })
 
 test('a folder that becomes unreadable during the session is news', async ($, on) => {
