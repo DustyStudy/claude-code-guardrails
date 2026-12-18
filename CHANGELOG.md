@@ -7,7 +7,7 @@
 - supply-chain-guard 0.17.0: denies decoded code handed to a shell, eval or an interpreter, Windows proxy execution (rundll32 outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create, git grep -O with a program), programs run from temp, Downloads and public folders, and installing or downloading remote-access tools (AnyDesk, TeamViewer, RustDesk, ScreenConnect, other RMM agents).
 - secret-read-guard 0.19.0: guards browser password, cookie and key stores, Firefox logins, DPAPI master keys, Credential Manager and Vault files, keychains, the SAM, SECURITY and SYSTEM hives and `ntds.dit`; denies `reg save` of those hives, lsass dumps (procdump, comsvcs MiniDump), `ntdsutil ifm`, mimikatz-family tools and DPAPI decryption.
 - destructive-guard 0.10.0: denies mass encryption that removes or overwrites the originals.
-
+- injection-guard 0.1.0 (new): scans untrusted tool results (web, MCP, network shell output, files outside the project or fetched into it) for injected instructions after unicode and escape normalization, adds a note the model reads after the result, and on a strong marker marks the session until the user types `/injection-release`, for egress-guard to close the session's own remotes. examples/managed-settings.json now also locks on destructive-guard, commit-secret-guard, prompt-secret-guard, egress-guard and injection-guard.
 - repo: RELEASE_CHECKLIST.md marks v0.13.0 released.
 - repo: README, CLAUDE.md and the guards' comments give a reason for deny-not-ask that matches the Claude Code docs: in auto mode a hook's ask normally goes to the person's prompt, not the classifier.
 
