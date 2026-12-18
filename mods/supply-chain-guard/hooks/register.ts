@@ -1638,6 +1638,101 @@ const runsDownload = (text: string) => {
   }
 }
 
+// Code that is decoded and then run (Dec 17, local-LLM malware agents): echo <base64> | base64 -d | sh, xxd -r -p <<< <hex> | bash,
+// rev <<< '...' | sh, bash -c "$(echo $c | base64 -d)". Each decoding stage is read as a download, so the download-to-shell reading
+// above judges where it goes; a shell's -c, eval, iex or source given a substitution that decodes is denied outright.
+const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac|uudecode|gunzip|zcat|gzip|bunzip2|bzcat|xz|unxz|xzcat|zstd|unzstd|printf|echo|tr|(python|pypy)w?[\d.]*|py)(\.exe)?$/i
+// Inline code that decodes and then runs what it decoded: exec(base64.b64decode(...)), eval(Buffer.from(x, 'base64')...),
+// eval decode_base64(...), iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(...))).
+const DECODES_IN_CODE = /b64decode|b32decode|a85decode|decode_base64|decodebytes|Buffer\.from\([^)]{0,200}["'](base64|hex)["']|FromBase64String|\batob\s*\(|unhexlify|bytes\.fromhex|\.fromhex\(|codecs\.decode|zlib\.decompress|gzip\.decompress|\bunpack\s*\(\s*["']m|fromCharCode|\[char\]\s*\d|-join\s*\(?\s*\[char/i
+const EVALS_IN_CODE = /(?<![\w.])(exec|eval|execfile|compile|Function|iex|Invoke-Expression|instance_eval|runInThisContext)\s*\(|\b(iex|Invoke-Expression)\b|\[scriptblock\]::create|NewScriptBlock|\beval\s+(["'$]|\w+\s*\()|new\s+Function|vm\.run|runIn(New|This)?Context|\.InvokeScript/i
+const DECODER_STAGE =
+  /(?<![\w./\\-])(?:(?:g?base64|base32|basenc)(?:\.exe)?\s+[^|;&\n<>]{0,400}?(?:-d|--decode|-D)\b[^|;&\n<>]{0,400}|xxd\s+[^|;&\n<>]{0,400}?-r[^|;&\n<>]{0,400}|openssl\s+(?:enc|base64)\b[^|;&\n<>]{0,400}?\s-d\b[^|;&\n<>]{0,400}|certutil(?:\.exe)?\s+[^|;&\n<>]{0,400}?-decode\w*[^|;&\n<>]{0,400}|(?:rev|tac|uudecode|gunzip|zcat|bzcat|xzcat|unxz|unzstd)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]{0,400}|(?:gzip|bunzip2|xz|zstd)\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400}|tr\s+["']?[a-z]-[a-z][^|;&\n<>]{0,400}|(?:printf|echo\s+-e)\s+[^|;&\n<>]{0,400}?\\(?:x[0-9a-f]{2}|[0-7]{3})[^|;&\n<>]{0,400}|(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400})/i
+// A shell, eval or interpreter that takes code from a substitution, a here-string or a pipe on the same line. Each part is bounded and
+// the two are tested per line, not as one pattern, so a 64 KB line stays linear.
+const OPENS_CODE =
+  /(?<![\w.-])(eval|source|iex|invoke-expression)(?![\w-])|(?<![\w.-])((ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(python|pypy)w?[\d.]{0,8}|node|perl|ruby|php)(\.exe)?\s[^\n]{0,400}?(<\(|<<<|\$\(|\x60)/i
+// A statement that only searches (rg, grep, git log): it names words without running them.
+const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i
+// Code a shell runs inside a search's arguments: $( ), backticks, <( ), PowerShell's ( ), { } and @( ), a variable, rg --pre.
+// Text in single quotes, or in double quotes with no $ or backtick, is only text.
+const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
+const runsDecoded = (command: string) =>
+  // A line that only searches for the words (rg -F 'eval(atob(' src) runs nothing; with any other statement the whole line is read.
+  command
+    .split('\n')
+    .some(
+      line =>
+        !line.split(/;|&&|\|\||\|/).every(part => RAT_SEARCH.test(part) && !runsCode(part)) &&
+        DECODES_IN_CODE.test(line) &&
+        EVALS_IN_CODE.test(line),
+    ) ||
+  invocations(command, DECODER).length > 0 &&
+  [command, joined(command)].some(text => text.split('\n').some(line => OPENS_CODE.test(line) && DECODER_STAGE.test(line)) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
+
+// Programs Windows ships that run a DLL, script or assembly they are handed (living-off-the-land): a way to run a payload past
+// allowlisting. rundll32 of a system DLL by its bare name (rundll32 sysdm.cpl,EditEnvironmentVariables) still runs.
+const LOLBIN = /^(.*[\\/])?(installutil|regasm|regsvcs|cmstp|odbcconf|pcalua|mavinject|msxsl|ieexec|presentationhost|syncappvpublishingserver|control\.exe|infdefaultinstall|dnscmd)(\.exe)?$/i
+const RUNDLL = /^(.*[\\/])?rundll32(\.exe)?$/i
+const WMIC = /^(.*[\\/])?wmic(\.exe)?$/i
+const systemDll = (arg: string) => !/[\\/:]/.test(arg.replace(/,.*$/, '')) || /^["']?(%(systemroot|windir)%|\$env:(systemroot|windir)|c:[\\/]*windows)[\\/]*(system32|syswow64)[\\/]*[\w.-]+,/i.test(arg)
+
+// A program run from a temp, Downloads or public folder: where a dropper puts its payload. Scripts (.ps1, .sh, .py, .bat) in temp
+// still run, as Claude's own scratch files live there; native programs and script-host files do not.
+const TEMP_DIR = String.raw`(%(temp|tmp)%|\$\{?env:(temp|tmp)\}?|(%localappdata%|\$\{?env:localappdata\}?)[\\/]+temp|\$\{?(tmpdir|temp|tmp)\}?|[a-z]:[\\/]+(temp|tmp|windows[\\/]+temp|users[\\/]+public|programdata)|[^"']{0,260}?[\\/](appdata[\\/]+local[\\/]+temp|downloads)|~[\\/]+downloads|\/dev\/shm|\/var\/tmp|\/tmp)`
+const TEMP_PROGRAM = new RegExp(String.raw`^["']?${TEMP_DIR}[\\/](.*[\\/])?[^\\/]+\.(exe|scr|com|pif|cpl|hta|vbs|vbe|js|jse|wsf|wsh|msi|msix|appx|dll|ocx|sys|lnk|jar)["']?$|^["']?\/dev\/shm\/`, 'i')
+const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|cmd|msiexec|rundll32|regsvr32|cscript|wscript|mshta|explorer|invoke-item|ii|java|runas|psexec\d*|wmic|schtasks|&)(\.exe)?$/i
+const NATIVE = String.raw`\.(exe|scr|com|pif|cpl|hta|vbs|vbe|jse|wsf|wsh|msi|dll|ocx)\b`
+// cd $env:TEMP; .\x.exe, and a path from GetTempPath() handed to a launcher.
+// After the cd, a program run from there by .\name (any extension, or none) or handed to cmd /c or start; scripts are left to run.
+const CD_TEMP = new RegExp(
+  String.raw`(?<![\w-])(cd|chdir|pushd|set-location|sl|push-location)\s+(?:-(?:literal)?path\s+)?["']?${TEMP_DIR}(?:[\\/][^\s"';&|]{0,200})?["']?\s*[;&|\n][^\n]{0,400}?(^|[\s;&|(])(&\s*)?(?:["']?\.[\\/]|(?:cmd(?:\.exe)?\s+\/c|start-process|saps|start|ii|invoke-item)\s+["']?(?:\.[\\/])?)(?![^\s"';&|]*\.(?:ps1|sh|py|bat|cmd)(?=$|[\s"';&|)]))[\w-][^\s"';&|]*`,
+  'i',
+)
+const TEMP_API = new RegExp(String.raw`GetTempPath\s*\(|GetTempFileName\s*\(|\[Environment\]::GetEnvironmentVariable\(\s*["'](temp|tmp)["']`, 'i')
+// chmod +x of a file in /tmp or /var/tmp, then run by the same line: a dropper's three steps. Scripts are left to run.
+const CHMOD_TMP = /\b(?:chmod\s+(?:\S+\s+){0,8}?\+?[0-7]*x?\S*|install\s+(?:-\S+\s+){0,8}?-m\s*\S+\s+(?:-\S+\s+){0,8}?\S+)\s+["']?((?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\/[^\s"';&|]+)/i
+// Remote-access and RMM tools, the backdoor of choice for intrusions that need no malware: installed from a package manager or
+// downloaded. Tunnels (ngrok, cloudflared) and VNC are left alone: they are everyday dev tools.
+const REMOTE_ADMIN =
+  /any-?desk|team-?viewer|rust-?desk|screen-?connect|connectwise|splashtop|atera(agent)?\b|mesh-?(agent|central)|tactical-?rmm|ultra-?viewer|net-?support|dw-?agent|dwservice|ammyy|supremo(remote)?|logmein|remote-?utilities|zoho-?assist|ninja-?(rmm|one)|simple-?help|level-?(io|agent)|action1/i
+const RAT_FETCHER = /(^|[\s;&|(])(curl|wget|aria2c|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|bitsadmin|certutil|gh\s+release\s+download)(\.exe)?(?=\s)/i
+const RAT_PACKAGES = /(^|[\s;&|(])(winget|choco|scoop|brew|apt|apt-get|dnf|yum|zypper|pacman|snap|flatpak|msiexec|Install-Package|Install-Module|Add-AppxPackage|nix-env)(\.exe)?(?=\s)[^\n]{0,200}?(\binstall\b|\badd\b|\bupgrade\b|\s[-/]i\b|\s-S\b|\s-iA?\b)/i
+// Read per statement, so a search beside an install (winget install Git.Git; rg AnyDesk README.md) is not one.
+// A download by a library call: .NET's WebClient, Python's urllib and requests, Node's fetch and http.
+const RAT_API = /DownloadFile|DownloadData|DownloadString|OpenRead\s*\(|urlretrieve|urlopen|requests\.get|httpx\.get|\bfetch\s*\(|https?\.get\s*\(|GetAsync|GetByteArrayAsync/i
+// Read per line, a continuation (\ or a PowerShell backtick before a newline) joined; a line whose tool names stand only in searches
+// (winget install Git.Git; rg AnyDesk README.md) is not one.
+const installsRemoteAdmin = (command: string) =>
+  command
+    .replace(/[\\`]\r?\n/g, ' ')
+    .split('\n')
+    .some(
+      line =>
+        line.split(/;|&&|\|\||\|/).some(part => REMOTE_ADMIN.test(part) && !(RAT_SEARCH.test(part) && !runsCode(part))) &&
+        (RAT_FETCHER.test(line) || RAT_PACKAGES.test(line) || RAT_API.test(line)),
+    )
+
+const runsFromTemp = (command: string) =>
+  CD_TEMP.test(command) ||
+  (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
+  (() => {
+    const found = CHMOD_TMP.exec(command)
+
+    if (found === null) return false
+
+    // After a chmod in a temp folder, any program (not a script) run from one, by path (quoted, exec'd, slashes doubled) or as
+    // ./name after a cd into one.
+    const rest = command.slice(found.index + found[0].length)
+    const run = /(?:^|[;&|(\n]\s*|\b(?:exec|sudo|nohup|env)\s+)["']?((?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\/+[^\s"';&|)]+)/g
+    const local = /\bcd\s+["']?(?:(?:\/var)?\/tmp|\$\{?TMPDIR\}?|\/dev\/shm)\b[^\n]{0,400}?(?:^|[;&|(\n]\s*|\b(?:exec|sudo|nohup)\s+)["']?(\.\/[^\s"';&|)]+)/g
+    const script = (path: string) => /\.(sh|bash|py|pl|rb|js|ps1)$/i.test(path)
+
+    return [...rest.matchAll(run), ...rest.matchAll(local)].some(match => !script(match[1] ?? ''))
+  })() ||
+  invocations(command, TEMP_PROGRAM).length > 0 ||
+  invocations(command, LAUNCHER).some(args => args.some(arg => TEMP_PROGRAM.test(arg.replace(/^\/\w+[:=]|^-\w+[:=]/, ''))))
+
 const denies = (check: Check, args: Args) => {
   try {
     return check(args)
@@ -1716,6 +1811,28 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   if (runsFetchedCode(command)) {
     return ['fetch-eval-in-code', `code handed to an interpreter fetches code and runs it, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (runsDecoded(command)) {
+    return ['decode-to-shell', `this decodes text (base64, hex, reversed or compressed) and hands it to a shell or eval, so what runs cannot be read before it runs. Give the command as plain text, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (
+    invocations(command, LOLBIN).some(args => !args.every(arg => /^[-/](\?|h|help)$/i.test(arg))) ||
+    invocations(command, RUNDLL).some(args => args.some(arg => /^(javascript|vbscript|mshtml|https?):|^-sta$/i.test(arg)) || !systemDll(args.find(arg => !arg.startsWith('-')) ?? '')) ||
+    invocations(command, WMIC).some(args => /\bprocess\b.*\bcall\b.*\bcreate\b|\/format:\s*["']?(https?:|\\)/i.test(args.join(' '))) ||
+    // git grep -O<program> (--open-files-in-pager=<program>) runs that program through a shell; a bare -O uses the pager.
+    invocations(command, bin('git')).some(args => args.includes('grep') && args.some(arg => /^(-O.|--open-files-in-pager=.)/.test(arg)))
+  ) {
+    return ['proxy-exec', `this runs a payload through a Windows program built for something else (rundll32 of a DLL outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create), a way malware runs code past allowlisting. Run the program itself, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (installsRemoteAdmin(command)) {
+    return ['remote-admin', `this installs or downloads a remote-access tool (AnyDesk, TeamViewer, RustDesk, ScreenConnect or another RMM agent), which gives whoever holds its ID control of this machine. If the user wants it, give them the exact command to run themselves with the \`!\` prefix.`]
+  }
+
+  if (runsFromTemp(command)) {
+    return ['temp-exec', `this runs a program from a temp, Downloads or public folder, where a dropper puts its payload, so nothing checked what runs. Build or copy it into the project and run it from there, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   // msiexec and mshta run what a URL serves.

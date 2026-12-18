@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 
+import { persistenceOf } from './persist'
 import { commandOf, inUnknownFolder, invocations, launchCommandOf, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
@@ -46,7 +47,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell|claude\/claude_desktop_config\.json)(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -76,6 +77,26 @@ const SYSTEM = [
   '/etc/zshenv',
   '/etc/zsh',
   '/etc/environment',
+  // Where the system starts programs from, and who may run as root.
+  '/etc/systemd',
+  '/lib/systemd/system',
+  '/usr/lib/systemd/system',
+  '/etc/crontab',
+  '/etc/cron.d',
+  '/etc/cron.hourly',
+  '/etc/cron.daily',
+  '/etc/cron.weekly',
+  '/etc/cron.monthly',
+  '/var/spool/cron',
+  '/etc/init.d',
+  '/etc/rc.local',
+  '/etc/xdg/autostart',
+  '/etc/ld.so.preload',
+  '/etc/sudoers',
+  '/etc/sudoers.d',
+  '/library/launchagents',
+  '/library/launchdaemons',
+  'c:/programdata/microsoft/windows/start menu/programs/startup',
 ]
 
 type Guarded = { roots: readonly string[]; plugins: readonly string[] }
@@ -519,6 +540,8 @@ const setsPersistently = (command: string) =>
 // A Windows 8.3 short name (C:\PROGRA~1, C:\Users\ME~1\CLAUDE~1) spells a guarded path no name check knows.
 const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
 
+const PERSIST =
+  "which keeps a program running or blinds the host's defenses after the session ends: what a hijacked or malicious agent does to keep a foothold. If the user wants this, give them the exact command to run themselves with the `!` prefix."
 const DENY = 'which changes the guardrails Claude Code loads in every later session. If the user wants this, give them the exact edit or command to make themselves.'
 
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's
@@ -723,6 +746,12 @@ export const register: Register = on => {
       return { deny: `${$.plugin.name}: this sets ${SETTING.exec(unmessaged)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
     }
 
+    const persists = persistenceOf(unmessaged) ?? persistenceOf(expandVariables(unmessaged))
+
+    if (persists !== undefined) {
+      return { deny: `${$.plugin.name}: this ${persists}, ${PERSIST}` }
+    }
+
     // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
     const expanded = command.replace(/(\S*)\{([^{}\s]*,[^{}\s]*)\}(\S*)/g, (_, pre: string, alternatives: string, post: string) =>
       alternatives.split(',').map(one => `${pre}${one}${post}`).join(' '),
@@ -797,7 +826,7 @@ export const register: Register = on => {
     }
 
     if (changes || changesLive) {
-      return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
+      return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
     }
 
     if (read[0]?.isReadOnly) {
@@ -815,7 +844,7 @@ export const register: Register = on => {
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
 
     return linked.some(Boolean)
-      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, hook or mod code, or a shell startup file, ${DENY}` }
+      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
       : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 }
