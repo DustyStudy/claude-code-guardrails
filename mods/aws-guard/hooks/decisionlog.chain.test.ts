@@ -8,7 +8,10 @@ const GENESIS = '0'.repeat(64)
 const FILE = (session: string) => `/home/me/.claude/guardrails-log/${session}.aws-guard.jsonl`
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
-// A disk in memory and one session id the test picks, so its calls share one file.
+// A disk in memory and one session id the test picks, so its calls share one file. A file in unreadable is listed but fails to
+// read; while stall.on is set, a write waits until the test calls stall.release.
+const unreadable = new Set<string>()
+const stall: { on: boolean; release?: () => void } = { on: false }
 const setup = (on: On, session: string) => {
   const files = new Map<string, string>()
   // The host may put a drive before the folder or write backslashes.
@@ -20,13 +23,21 @@ const setup = (on: On, session: string) => {
     const path = key(e.path)
     const text = files.get(path)
 
-    return /plugin\.json$/.test(path) ? { value: '{"version":"1.2.3"}' } : text === undefined ? { deny: 'ENOENT' } : { value: text }
+    return /plugin\.json$/.test(path) ? { value: '{"version":"1.2.3"}' } : text === undefined || unreadable.has(path) ? { deny: 'EACCES' } : { value: text }
   })
   on('session.cwd', () => ({ value: '/work' }))
-  on('fs.list', () => ({ value: [] }))
+  on('fs.list', () => ({ value: [...files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }))
   on('fs.remove', () => ({ value: undefined }))
   on('fs.write', (_, e) => {
-    files.set(key(e.path), e.text)
+    const land = () => files.set(key(e.path), e.text)
+
+    if (stall.on) {
+      return new Promise<{ value: undefined }>(done => {
+        stall.release = () => done({ value: void land() })
+      })
+    }
+
+    land()
 
     return { value: undefined }
   })
@@ -167,4 +178,44 @@ test('a capped line is hashed as written', async ($, on) => {
 
   expect(/^[\x20-\x7e\n]+$/.test(text)).toBe(true)
   expect(await verifyLog(text)).toMatchObject({ ok: true, lines: 2 })
+})
+
+test('a cut last line is reported, and the next line chains past it to the last whole one', async ($, on) => {
+  const files = setup(on, 'chain-k')
+  const old = await chainOf(2)
+  files.set(FILE('chain-k'), `${old}{"n":2,"prev`)
+  await $.tool.call(CALL as never)
+  const lines = (files.get(FILE('chain-k')) ?? '').trimEnd().split('\n')
+
+  expect(lines.length).toBe(4)
+  expect(JSON.parse(lines[3] ?? '').prev_hash).toBe(hashOf(old.trimEnd()))
+  expect(await verifyLog(`${lines.join('\n')}\n`)).toMatchObject({ ok: false, line: 3, problem: 'no hash' })
+  // The lines up to the cut removed: the chain shows it does not start at GENESIS.
+  expect((await verifyLog(`${lines[3]}\n`)).start).toBe(hashOf(old.trimEnd()))
+})
+
+test('a log file that is listed but cannot be read is left alone, not started over', async ($, on) => {
+  const files = setup(on, 'chain-i')
+  const old = await chainOf(3)
+  files.set(FILE('chain-i'), old)
+  unreadable.add(FILE('chain-i'))
+  await $.tool.call(CALL as never)
+  unreadable.clear()
+
+  expect(files.get(FILE('chain-i'))).toBe(old)
+})
+
+// One 2 s wait: the write given up on lands after the cap, and must not overwrite a newer line.
+test('a write given up on blocks its file until it lands, so it cannot overwrite a newer line', async ($, on) => {
+  const files = setup(on, 'chain-j')
+  stall.on = true
+  await $.tool.call(CALL as never)
+  stall.on = false
+  // While the late write is out, a new line for that file is dropped rather than written and then overwritten.
+  await $.tool.call(CALL as never)
+  expect(files.get(FILE('chain-j'))).toBeUndefined()
+
+  stall.release?.()
+  await $.tool.call(CALL as never)
+  expect(await verifyLog(files.get(FILE('chain-j')) ?? '')).toMatchObject({ ok: true, lines: 2 })
 })

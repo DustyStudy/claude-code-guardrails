@@ -166,8 +166,14 @@ const GENESIS = '0'.repeat(64)
 const TAIL = /,"hash":"([0-9a-f]{64})"\}$/
 const sha256 = async (text: string) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
-// The last line's hash, which the next line chains to; a file with no chained last line starts over.
-const headOf = (text: string) => TAIL.exec(text.trimEnd().slice(text.trimEnd().lastIndexOf('\n') + 1))?.[1] ?? GENESIS
+// The last chained line's hash, which the next line chains to, past a cut last line; a file with none starts at GENESIS. A cut
+// line in between still breaks the chain, and lines cut from the head still show as a start other than GENESIS.
+const headOf = (text: string) =>
+  text
+    .split('\n')
+    .reverse()
+    .map(line => TAIL.exec(line)?.[1])
+    .find(Boolean) ?? GENESIS
 
 export type Verdict = {
   /** False at the first line that breaks the chain: see line and problem. */
@@ -251,6 +257,9 @@ let held: { file: string; text: string; head: string } | undefined
 let version: string | undefined
 // Bumped when a write is given up on, so a late one changes nothing.
 let generation = 0
+// Disk writes not yet settled, by log file. One given up on may still land: until it does, that file takes no new line, which it
+// would overwrite with an older copy.
+const unsettled = new Map<string, number>()
 
 /** Appends one line for a deny or warning, or an allow under GUARDRAILS_LOG_VERBOSE. Never throws, never changes a result. */
 export async function logDecision($: EngineInterface, entry: Decision): Promise<void> {
@@ -310,22 +319,44 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
     const own = (name: string) => /^[\w-]{1,64}\.([a-z][a-z0-9-]*?)(?:\.1)?\.jsonl$/.exec(name)?.[1] === $.plugin.name
     const mine = generation
 
+    const put = async (path: string, text: string) => {
+      unsettled.set(file, (unsettled.get(file) ?? 0) + 1)
+
+      try {
+        await $.fs.write(path, text)
+      } finally {
+        const left = (unsettled.get(file) ?? 1) - 1
+        left > 0 ? unsettled.set(file, left) : unsettled.delete(file)
+      }
+    }
+
     const write = async () => {
+      if (unsettled.has(file)) {
+        return
+      }
+
       try {
         if (held?.file !== file) {
           // A new file: the folder is pruned to this mod's newest files, and a resumed session's lines are kept.
-          const old = (await $.fs.list(dir).catch(() => []))
+          const listed = await $.fs.list(dir).catch(() => undefined)
+          const old = (listed ?? [])
             .filter(one => one.kind === 'file' && own(one.name))
             .sort((a, b) => b.mtimeMs - a.mtimeMs)
             .slice(MAX_FILES)
           await Promise.all(old.map(one => $.fs.remove(`${dir}/${one.name}`).catch(() => undefined)))
-          const text = await $.fs.read(file).then(String, () => '')
+          // A file the folder lists that cannot be read is not started over, which would wipe its lines: the line is dropped.
+          const there = listed?.some(one => file.endsWith(`/${one.name}`))
+          const text = await $.fs.read(file).then(String, error => {
+            if (there) throw error
+            return ''
+          })
 
           if (mine !== generation) {
             return
           }
 
-          held = { file, text, head: headOf(text) }
+          // A last line cut short stays on its own line, where the verifier reports it, and is not glued to the next.
+          held = { file, text: text === '' || text.endsWith('\n') ? text : `${text}\n`, head: headOf(text) }
         }
 
         const body = JSON.stringify({ ...fields, prev_hash: held.head })
@@ -339,7 +370,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
         // The lines are ASCII, so length is bytes; a file another writer left with non-ASCII is over by at most that much.
         if (held.text.length + line.length > MAX_FILE) {
-          await $.fs.write(file.replace(/\.jsonl$/, '.1.jsonl'), held.text)
+          await put(file.replace(/\.jsonl$/, '.1.jsonl'), held.text)
 
           if (mine !== generation) {
             return
@@ -350,7 +381,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
         held.text += line
         held.head = hash
-        await $.fs.write(file, held.text)
+        await put(file, held.text)
       } catch {
         // A failed write drops the line; the next one rereads the file.
         if (mine === generation) {
