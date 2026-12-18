@@ -27,7 +27,7 @@ const setup = (on: On, session: string) => {
     return /plugin\.json$/.test(path) ? { value: '{"version":"1.2.3"}' } : text === undefined ? { deny: 'ENOENT: no such file' } : unreadable.has(path) ? { deny: 'EACCES' } : { value: text }
   })
   on('session.cwd', () => ({ value: '/work' }))
-  on('fs.list', () => listing.fails ? { deny: 'EACCES' } : { value: [...files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }))
+  on('fs.list', () => listing.fails ? { deny: 'EACCES' } : { value: [...files.keys()].map(path => ({ name: path.replace(/^.*\//, ''), kind: 'file', size: 0, mtimeMs: 0, isLink: false })) })
   on('fs.remove', () => ({ value: undefined }))
   on('fs.write', (_, e) => {
     const land = () => files.set(key(e.path), e.text)
