@@ -1,8 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-18)
 
+Two new mods (injection-guard, config-pin), attack-shape denies from the Dec 17
+review in egress-guard, config-guard, supply-chain-guard, secret-read-guard and
+destructive-guard, a SHA-256 hash chain on every decision-log line with a
+verifier script, SSN and payment card detection in commit-secret-guard and
+prompt-secret-guard, a tf-lint warning for AI agents in GitHub Actions
+workflows, and speed fixes in config-guard and supply-chain-guard. Versions at
+this release: aws-guard 0.21.0, commit-secret-guard 0.11.0, config-guard
+0.13.1, config-pin 0.1.0, destructive-guard 0.11.0, done-check 0.11.0,
+egress-guard 0.13.1, injection-guard 0.2.0, prompt-secret-guard 0.4.0,
+secret-allow-guard 0.12.0, secret-read-guard 0.20.0, supply-chain-guard 0.18.1,
+terraform-guard 0.18.0, tf-lint 0.18.0. A mod's version in an entry is the one
+that change shipped in.
+
+- repo: RELEASE_CHECKLIST.md, README and this changelog updated for v0.14.0.
 - egress-guard 0.13.1: fails closed when injection-guard's session mark cannot be read: a state read that throws now counts as marked, so every send is denied, the session's own remotes and `EGRESS_GUARD_ALLOW` included, with a reason that says the mark could not be read. No injection-guard record (not installed) is unchanged.
+- tf-lint 0.18.0: warns when a GitHub Actions workflow runs an AI agent (claude-code-action, codex-action, run-gemini-cli, aider, `claude -p`, `codex exec`, `gemini`, goose, opencode, cursor-agent, copilot, qwen-code, kiro-cli, amp, droid and others) on an event an outsider can trigger (issues, issue_comment, pull_request_target, discussion, discussion_comment, pull_request_review, pull_request_review_comment, workflow_run, gollum, workflow_call) with no `if:` check on the author; and when outsider-written `github.event` text or `github.head_ref` (directly, or carried through env, matrix, job or step outputs, `$GITHUB_OUTPUT` or `$GITHUB_ENV`) goes into a `run:`/`script:` step, a docker action's `args`/`entrypoint`, an agent step's `with:`, or a local action's or reusable workflow's `with:`. Also carries the decision-log hash chain below.
+- config-pin 0.1.0 (new): pins the files that steer the agent (CLAUDE.md and other agents' instruction files, `.claude/` settings, agents, commands, skills and hooks, `.mcp.json`, the scripts settings name, `@` imports, CLAUDE.md files above the project) and names anything added, changed or removed since the user's last `/config-pin`, with an injection and secret scan of the changed files. A project with no pins is not trusted on sight. `scripts/test-all.mjs` also checks the `inject.ts` and `pii.ts` copies match.
+- commit-secret-guard 0.11.0, prompt-secret-guard 0.4.0: detect US Social Security numbers and payment card numbers (new shared `hooks/pii.ts`; Luhn, network prefix and grouping for cards, dashed or labelled SSNs, text read as displayed). commit-secret-guard denies a commit whose added content holds one, wherever it already reads for secrets (rules `pii-in-commit`, `pii-in-mcp-commit`, `pii-in-api-commit`), naming the file and kind, never the value; an untracked file with NUL bytes is now read with NULs as line breaks. prompt-secret-guard sends such a prompt and shows a toast suggesting masking (`pii-in-prompt`, decision `warn`). Published test card numbers, unissuable SSNs and numbers failing Luhn pass. Both also carry the decision-log hash chain below.
+- decision log (aws-guard 0.21.0, commit-secret-guard 0.11.0, destructive-guard 0.11.0, done-check 0.11.0, egress-guard 0.13.0, injection-guard 0.2.0, prompt-secret-guard 0.4.0, secret-allow-guard 0.12.0, secret-read-guard 0.20.0, supply-chain-guard 0.18.0, terraform-guard 0.18.0, tf-lint 0.18.0): each line carries `prev_hash` and `hash`, a SHA-256 chain across rotation and resumed sessions; `scripts/verify-guardrails-log.mjs` reports the first broken line, and `--anchor` checks a head you kept elsewhere. The hash has no key: it catches edits, not a full rewrite. Two writer fixes: a write abandoned at the 2 s cap can no longer land later over a newer copy, and a read error on an existing file no longer starts it over.
 - egress-guard 0.12.0: denies cloud metadata access (169.254.0.0/16 in any IP spelling, `fd00:ec2::254`, `metadata.google.internal`, wildcard DNS, `--resolve`, `--connect-to`, a `Host` header, `/dev/tcp`, raw network programs, WebFetch) in every session, and mailslot, named-pipe and remote-pipe C2 channels. Once tainted it also denies admin paths on private hosts and writes to `CLAUDE.md`, `AGENTS.md`, memory and `.claude` agents, skills, commands and `launch.json`. It reads injection-guard's session mark: a marked session sends nowhere, its own remotes and `EGRESS_GUARD_ALLOW` included, until the user types `/injection-release`.
 - config-guard 0.13.0: denies persistence (Run and other autostart keys, scheduled tasks and services by any API, cron, at, launchd, systemd, WMI subscriptions, Startup folders, `authorized_keys`) and tampering with Defender, the firewall, audit and event logs, SELinux, Gatekeeper, SIP and security services.
 - supply-chain-guard 0.17.0: denies decoded code handed to a shell, eval or an interpreter, Windows proxy execution (rundll32 outside System32, InstallUtil, RegAsm, cmstp, odbcconf, wmic process call create, git grep -O with a program), programs run from temp, Downloads and public folders, and installing or downloading remote-access tools (AnyDesk, TeamViewer, RustDesk, ScreenConnect, other RMM agents).
