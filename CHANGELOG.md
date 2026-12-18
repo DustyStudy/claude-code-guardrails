@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- repo: RELEASE_CHECKLIST.md marks v0.14.0 released.
+
 ## 0.14.0 (2026-12-18)
 
 Two new mods (injection-guard, config-pin), attack-shape denies from the Dec 17
