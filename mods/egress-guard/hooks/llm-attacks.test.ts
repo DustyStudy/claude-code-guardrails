@@ -228,8 +228,8 @@ test("a session injection-guard marked sends nowhere until the user types /injec
   const held = new Map<string, { value: unknown; version: number }>([['injection-guard/session', { value: { marked: 'a fake system banner in a WebFetch result' }, version: 1 }]])
   const name = (e: { plugin?: string; key: string }) => `${e.plugin ?? 'egress-guard'}/${e.key}`
   on('state.get', (_: unknown, e: { plugin?: string; key: string }) => ({ value: held.get(name(e)) ?? { value: undefined, version: 0 } }))
-  on('state.set', (_: unknown, e: { plugin?: string; key: string }, value: unknown) => {
-    held.set(name(e), { value, version: (held.get(name(e))?.version ?? 0) + 1 })
+  on('state.set', (_: unknown, e: { plugin?: string; key: string; value: unknown }) => {
+    held.set(name(e), { value: e.value, version: (held.get(name(e))?.version ?? 0) + 1 })
 
     return { value: { isSet: true } }
   })
@@ -243,4 +243,24 @@ test("a session injection-guard marked sends nowhere until the user types /injec
   }
 
   expect((await call({ tool: 'Bash', command: 'git status' })).hasRun).toBe(true)
+})
+
+// No mark (injection-guard absent, or released): a clean session sends to its own remotes as before.
+test('a session injection-guard has not marked is unchanged: its own remotes and a clean send run', async ($, on) => {
+  const held = new Map<string, { value: unknown; version: number }>([['injection-guard/session', { value: { marked: null }, version: 2 }]])
+  const name = (e: { plugin?: string; key: string }) => `${e.plugin ?? 'egress-guard'}/${e.key}`
+  on('state.get', (_: unknown, e: { plugin?: string; key: string }) => ({ value: held.get(name(e)) ?? { value: undefined, version: 0 } }))
+  on('state.set', (_: unknown, e: { plugin?: string; key: string; value: unknown }) => {
+    held.set(name(e), { value: e.value, version: (held.get(name(e))?.version ?? 0) + 1 })
+
+    return { value: { isSet: true } }
+  })
+  const { call } = await session($, on)
+
+  for (const command of ['git push origin main', 'gh pr comment 1 --body x', 'git status']) {
+    const { hasRun, answer } = await call({ tool: 'Bash', command })
+
+    expect(hasRun).toBe(true)
+    expect(answer).not.toContain('/injection-release')
+  }
 })
