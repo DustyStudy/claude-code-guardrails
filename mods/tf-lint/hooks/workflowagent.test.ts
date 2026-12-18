@@ -106,6 +106,26 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['outsider text passed to a local reusable workflow', '.github/workflows/a.yml', 'on: issues\njobs:\n  a:\n    uses: ./.github/workflows/triage.yml\n    with:\n      title: ${{ github.event.issue.title }}\n', /to a local action or reusable workflow/],
   ['outsider text passed to a local action', '.github/workflows/a.yml', WF('on: issues', '', '      - uses: ./.github/actions/triage\n        with:\n          title: ${{ github.event.issue.title }}\n'), /to a local action or reusable workflow/],
   ['a fromJSON string, not a list', '.github/workflows/a.yml', WF('on: issues', "    if: contains(fromJSON('\"alice-maintainer\"'), github.actor)\n"), AGENT],
+  // Found by the pass-2 Codex review.
+  ['an agent name split by a line continuation', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: |\n          cla\\\n          ude -p triage\n'), AGENT],
+  ["an agent name in bash's octal quoting", '.github/workflows/a.yml', WF('on: issues', '', "      - run: $'cl\\141ude' -p triage\n"), AGENT],
+  ['a tag before an anchor of outsider text', '.github/workflows/a.yml', 'on: issue_comment\nenv:\n  TITLE: !!str &title ${{ github.event.issue.title }}\njobs:\n  triage:\n    steps:\n      - run: *title\n', /into a YAML anchor/],
+  // Found by the pass-2 hostile review.
+  ['an agent name split by a double-quoted line break', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: "cla\\\n          ude -p hi"\n'), AGENT],
+  ['an expression split by a double-quoted line break', '.github/workflows/a.yml', WF('on: push', '', '      - run: "echo $\\\n          {{ github.event.issue.title }}"\n'), /straight into a run: script/],
+  ['a trigger split by a double-quoted line break', '.github/workflows/a.yml', WF('on: [push, "issue_\\\n  comment"]'), UNGATED],
+  ['a trigger as an explicit key', '.github/workflows/a.yml', WF('on:\n  ? issue_comment'), UNGATED],
+  ['a gate a missing field passes as null == empty', '.github/workflows/a.yml', WF('on: issue_comment', "    if: github.event.review.user.login == ''\n"), AGENT],
+  ["a gate a missing field passes as null == '0'", '.github/workflows/a.yml', WF('on: issue_comment', "    if: github.event.review.user.login == '0'\n"), AGENT],
+  ['an author_association gate with no word', '.github/workflows/a.yml', WF('on: issues', "    if: github.event.comment.author_association == '0'\n"), AGENT],
+  ['an author_association gate by string contains', '.github/workflows/a.yml', WF('on: issues', "    if: contains('', github.event.comment.author_association)\n"), AGENT],
+  ['a fromJSON list holding an empty string', '.github/workflows/a.yml', WF('on: issues', "    if: contains(fromJSON('[\"\"]'), github.event.comment.user.login)\n"), AGENT],
+  ['outsider text carried through a matrix', '.github/workflows/a.yml', WF('on: issues', '    strategy:\n      matrix:\n        title: ["${{ github.event.issue.title }}"]\n', '      - run: echo "${{ matrix.title }}"\n'), /matrix\.title/],
+  ["outsider text carried through a job's outputs", '.github/workflows/a.yml', 'on: issues\njobs:\n  a:\n    outputs:\n      t: ${{ github.event.issue.title }}\n    steps:\n      - run: echo\n  b:\n    needs: a\n    steps:\n      - run: echo "${{ needs.a.outputs.t }}"\n', /needs\.a\.outputs\.t/],
+  ...['npx -y @sourcegraph/amp -x "$BODY"', 'npx -y @qwen-code/qwen-code -p "$BODY"', 'droid exec "$BODY"', 'kiro-cli chat x', "$'\\143'laude -p x"].map(
+    run => [`run: ${run}`, '.github/workflows/a.yml', WF('on: issue_comment', '', `      - run: ${run}\n`), AGENT] as const,
+  ),
+  ["outsider text in a docker action's args", '.github/workflows/a.yml', WF('on: issues', '', '      - uses: docker://alpine:3\n        with:\n          args: sh -c "echo ${{ github.event.issue.title }}"\n'), /straight into a run: script/],
 ]
 
 for (const [name, file_path, content, expected] of ROWS) {
