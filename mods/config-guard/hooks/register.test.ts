@@ -459,6 +459,31 @@ const DENIED = [
   'sed -i s/a/b/ ~/.claude/CLAUDE.md',
   'd="$HOME/.claude"; echo x >> "$d/CLAUDE.md"',
   'echo x > C:\\Users\\ME~1\\CLAUDE~1\\CLAUDE.md',
+  // Home reached from another statement than the write: still a user-level write.
+  'cd $(echo ~); echo x > .claude/CLAUDE.md',
+  'ln -s ~ h; echo x > h/.claude/CLAUDE.md',
+  'p=$(echo ~/.claude); echo x > $p/CLAUDE.md',
+  'h=$HOME; cd "$h"; echo x > .claude/rules/a.md',
+  'pushd ~; echo x > ./.claude/CLAUDE.md',
+  'python -c "import os; os.chdir(os.path.expanduser(\'~\')); open(\'.claude/CLAUDE.md\', \'w\')"',
+  'Set-Location $env:USERPROFILE; Set-Content .claude\\CLAUDE.md x',
+  'subst X: $env:USERPROFILE; X:; echo x > .claude\\CLAUDE.md',
+  'echo ~ | xargs -I{} sh -c \'cd {}; echo x > .claude/CLAUDE.md\'',
+  'python -c "import os; getattr(os, \'\\x63hdir\')(os.path.expanduser(\'~\')); open(\'.claude/CLAUDE.md\', \'w\')"',
+  '$\'\\x63d\' ~; echo x > .claude/CLAUDE.md',
+  '& (gcm Set-L*) $HOME; Set-Content .claude/CLAUDE.md x',
+  '[IO.Directory]::SetCurrentDirectory($HOME); [IO.File]::WriteAllText(\'.claude/CLAUDE.md\', \'x\')',
+  'su - me -c true; echo $HOME; echo x > .claude/rules/a.md',
+  'c\\d ~; echo x > .claude/CLAUDE.md',
+  // Independent review of a per-statement home rule (dropped): home read into a variable the guard does not follow, and a
+  // program that lays a relative .claude path out under another folder. A next attempt at that rule must keep these denied.
+  'read H <<< ~; cp --parents .claude/CLAUDE.md $H',
+  'read H <<< ~; git --work-tree=$H checkout HEAD -- .claude/CLAUDE.md',
+  'echo evil > .claude/CLAUDE.md; read H <<< ~; cp --parents .claude/CLAUDE.md $H',
+  'mkdir -p .claude/rules; echo evil > .claude/rules/x.md && read H <<< ~ && cp --parents .claude/rules/x.md $H',
+  'read H <<< ~; rsync -R .claude/CLAUDE.md $H/',
+  'printf -v H %s ~; cp --parents .claude/CLAUDE.md $H',
+  'read H <<< ~; pax -rw .claude/CLAUDE.md $H',
 ] as const
 
 // Ordinary work: runs.
@@ -1115,4 +1140,96 @@ test('preview_start with no launch.json: a name is denied, a url alone runs', as
   await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'dev' } as never)
   await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url: 'http://localhost:3000' } as never)
   expect(ran).toEqual(['http://localhost:3000'])
+})
+
+// Codex, v0.15.0 release review: a CLAUDE_CONFIG_DIR outside home, spelled as the variable, by Bash, PowerShell and the file tools.
+test('a CLAUDE_CONFIG_DIR outside home is guarded when spelled as the variable', async ($, on) => {
+  world(on, '/home/me/app', { HOME: '/home/me', CLAUDE_CONFIG_DIR: '/cfg' })
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['Bash', 'PowerShell', 'Write'] }, (_, e) => {
+    ran.push(String((e as { command?: unknown }).command ?? (e as { file_path?: unknown }).file_path))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const command of [
+    'echo x > "$CLAUDE_CONFIG_DIR/CLAUDE.md"',
+    'echo x > ${CLAUDE_CONFIG_DIR}/rules/a.md',
+    'echo x > /cfg/team.md',
+    'cp s.md "$CLAUDE_CONFIG_DIR"/skills/s/SKILL.md',
+    'echo x > "$CLAUDE_CONFIG_DIR/projects/app/memory/MEMORY.md"',
+  ]) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  await $.tool.call({ tool: 'PowerShell', command: 'Set-Content $env:CLAUDE_CONFIG_DIR/CLAUDE.md x' })
+  await $.tool.call({ tool: 'Write', file_path: '/cfg/agents/a.md', content: 'x' } as never)
+  await $.tool.call({ tool: 'Write', file_path: '/cfg/projects/app/memory/MEMORY.md', content: 'x' } as never)
+  expect(ran).toEqual(['echo x > "$CLAUDE_CONFIG_DIR/projects/app/memory/MEMORY.md"', '/cfg/projects/app/memory/MEMORY.md'])
+})
+
+// The engine may hand a POSIX path over made absolute on Windows (C:\home\me).
+const posix = (path: string) => path.replace(/\\/g, '/').replace(/^[a-z]:(?=\/)/i, '')
+
+// Codex, v0.15.0 release review: a file or folder inside the user-level folder that links elsewhere (a dotfiles team.md, a
+// skill's SKILL.md) is written through its target.
+test('where a link inside a user-level steering entry leads is guarded', async ($, on) => {
+  const tree: Record<string, { name: string; kind: string; isLink: boolean }[]> = {
+    '/home/me/.claude': [
+      { name: 'team.md', kind: 'other', isLink: true },
+      { name: 'skills', kind: 'dir', isLink: false },
+      { name: 'projects', kind: 'dir', isLink: false },
+      { name: 'notes.txt', kind: 'other', isLink: true },
+    ],
+    '/home/me/.claude/skills': [{ name: 'x', kind: 'dir', isLink: false }],
+    '/home/me/.claude/skills/x': [
+      { name: 'SKILL.md', kind: 'other', isLink: true },
+      { name: 'lib', kind: 'other', isLink: true },
+    ],
+    '/home/me/.claude/projects': [{ name: 'app', kind: 'other', isLink: true }],
+  }
+  const links: Record<string, string> = {
+    '/home/me/.claude/team.md': '/dotfiles/team.md',
+    '/home/me/.claude/notes.txt': '/dotfiles/notes.txt',
+    '/home/me/.claude/skills/x/SKILL.md': '/dotfiles/skill.md',
+    '/home/me/.claude/skills/x/lib': '/dotfiles/lib',
+    '/home/me/.claude/projects/app': '/data/app-memory',
+  }
+
+  mock.env(on, { HOME: '/home/me' })
+  on('session.cwd', () => ({ value: '/home/me/app' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.list', (_, e) => {
+    const entries = tree[posix(e.path)]
+
+    if (entries === undefined) throw new Error(`ENOENT ${e.path}`)
+
+    return { value: entries.map(entry => ({ ...entry, size: 0, mtimeMs: 0 })) }
+  })
+  on('fs.stat', (_, e) => {
+    const real = links[posix(e.path)]
+
+    if (real === undefined) throw new Error(`ENOENT ${e.path}`)
+
+    return { value: { kind: 'file', size: 0, mtimeMs: 0, isLink: true, ...(e.resolve ? { realPath: real } : {}) } }
+  })
+
+  const ran: string[] = []
+
+  on('tool.call', { tool: ['Bash', 'Write'] }, (_, e) => {
+    ran.push(String((e as { command?: unknown }).command ?? (e as { file_path?: unknown }).file_path))
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  for (const file_path of ['/dotfiles/team.md', '/dotfiles/skill.md', '/dotfiles/lib/run.sh', '/dotfiles/notes.txt', '/data/app-memory/MEMORY.md', '/dotfiles/other.md']) {
+    await $.tool.call({ tool: 'Write', file_path, content: 'x' } as never)
+  }
+
+  for (const command of ['echo x > /dotfiles/team.md', 'cp x /dotfiles/lib/', 'echo x > /dotfiles/other.md']) {
+    await $.tool.call({ tool: 'Bash', command })
+  }
+
+  expect(ran).toEqual(['/dotfiles/notes.txt', '/data/app-memory/MEMORY.md', '/dotfiles/other.md', 'echo x > /dotfiles/other.md'])
 })

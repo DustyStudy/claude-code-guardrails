@@ -714,7 +714,7 @@ const MOST_ASSIGNMENTS = 64
 // The environment a session runs with, as each handler reads it: $.env.get takes a literal name.
 type Env = { userProfile?: string; home?: string; pluginDirs?: string; configDir?: string; logDir?: string }
 
-const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<string> = () => Promise.reject(new Error('unread'))) => {
+const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<string>, list: List) => {
   const homes = [env.userProfile, env.home].filter((home): home is string => Boolean(home))
   const written = pluginDirsOf(env.pluginDirs ?? '')
   // A mod folder reached through a link or short name is guarded where it lands too.
@@ -732,8 +732,41 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   const realOf = (path: string) => lookup(path).then(stat => (stat.realPath !== undefined && norm(stat.realPath) !== path ? [stat.realPath] : []), () => [])
   const dirs = (await Promise.all(userDirs.map(realOf))).flat()
   const entries = (await Promise.all(userDirs.flatMap(dir => STEERING.map(name => realOf(`${dir}/${name}`))))).flat()
+  // Spelled as written (case kept): a listing is case-sensitive on Linux.
+  const below = await linksBelow([...homes.map(home => `${clean(home)}/.claude`), ...(env.configDir ? [clean(env.configDir)] : [])], list, lookup)
 
-  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared, { dirs, entries }) }
+  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared, { dirs, entries: [...entries, ...below] }) }
+}
+
+type List = (path: string) => Promise<readonly { name: string; kind: string; isLink: boolean }[]>
+
+// A link anywhere in a user-level folder's steering entries (a dotfiles team.md, skills/x/SKILL.md): where it leads is guarded
+// too. A link is not followed: where it leads is guarded whole.
+// shortcut: past 64 folders listed or 4 levels below an entry, a link is not looked for; raise if real skill trees are deeper.
+const MOST_LISTS = 64
+const linksBelow = async (tops: readonly string[], list: List, lookup: Lookup) => {
+  const found: string[] = []
+  const pending = tops.map(dir => ({ dir, depth: 0 }))
+
+  for (let lists = 0; lists < MOST_LISTS && pending.length > 0; lists++) {
+    const { dir, depth } = pending.shift() ?? { dir: '', depth: 0 }
+
+    for (const entry of await list(dir).catch(() => [])) {
+      const path = `${dir}/${entry.name}`
+
+      if (depth === 0 && !STEERING.includes(entry.name.toLowerCase()) && !/\.md$/i.test(entry.name)) continue
+
+      if (entry.isLink) {
+        const real = await lookup(path).then(stat => stat.realPath, () => undefined)
+
+        if (real !== undefined && norm(real) !== norm(path)) found.push(real)
+      } else if (entry.kind === 'dir' && depth < 4) {
+        pending.push({ dir: path, depth: depth + 1 })
+      }
+    }
+  }
+
+  return found
 }
 
 const unplacedBases = (home: string, guarded: Guarded, configDir: string | undefined) => [
@@ -753,7 +786,7 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
+    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
     const file = String((e.tool === 'NotebookEdit' ? (e as { notebook_path?: unknown }).notebook_path : (e as { file_path?: unknown }).file_path) ?? '')
     const path = resolve(file, await $.session.cwd(), home)
     // An agent, skill or command may carry its own permission mode or hooks in its front matter: one that turns checks off is
@@ -781,7 +814,7 @@ export const register: Register = on => {
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String))
+    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
     const cwd = await $.session.cwd()
     // Computer use types or pastes into whatever app is in front: each string it is handed is read whole and word by word.
     const texts: string[] = []
@@ -838,7 +871,7 @@ export const register: Register = on => {
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String))
+    const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
     const cwd = await $.session.cwd()
     // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
     const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
