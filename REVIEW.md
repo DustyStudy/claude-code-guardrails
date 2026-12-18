@@ -57,7 +57,8 @@ finding.
 - Generated files: `package-lock.json` hashes and `.claude-plugin/types/`.
 - Anything `scripts/check.sh` or CI already checks: the mod tests, the shared-file copy check,
   `plugin.json` fields, the marketplace listing and managed-settings consistency, Gitleaks,
-  Checkov, Trivy, zizmor and Scorecard.
+  Checkov, Trivy, zizmor and Scorecard. This does not cover a change to those checks themselves
+  (`scripts/check.sh`, `scripts/test-all.mjs`, a test file, a workflow): review that under Important.
 - Wording and style preferences in prose that is factually right.
 
 ## Nits
