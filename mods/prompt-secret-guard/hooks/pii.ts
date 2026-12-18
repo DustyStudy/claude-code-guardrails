@@ -14,7 +14,8 @@
 // - Spaced, dotted or bare 9-digit SSNs with no SSN label before them (on the line or the one above, or as the CSV/TSV
 //   column's header): a row of numbers (256 32 4096) is not one.
 // Not read: base64, hex or percent-encoded numbers, a number split across lines or glued to a letter (x4532...), email
-// addresses and phone numbers. Read as a card, wrongly: four or five lone 4-digit numbers in a row whose first four have a
+// addresses and phone numbers. A bare 9-digit SSN is missed where its label is out of reach: a SQL INSERT's column list
+// (INSERT INTO people (name, ssn) VALUES ('Doe', '234567891')), or CSV rows added under a header committed before. Read as a card, wrongly: four or five lone 4-digit numbers in a row whose first four have a
 // network's prefix and a valid Luhn sum.
 
 const SSN = 'a US Social Security number'
@@ -43,11 +44,16 @@ const isCard = (run: string, around: () => [string, string]) => {
   const last = groups.at(-1) ?? 0
   const isFours = groups.slice(0, -1).every(n => n === 4) && last >= 1 && last <= 4
   // A row of 4-digit numbers (ports, a matrix) goes on past the four groups a card has: a 4-digit group on both sides, or
-  // two on one. One alone is a card's expiry, year or zip (bypass review, pass 2).
+  // two on one, each set off by one of the card's own separators. One alone is a card's expiry, year or zip, and a group set
+  // off otherwise (a TSV's tab around a spaced card) is another field (bypass review, passes 2 and 3).
   const [before, after] = last === 4 && isFours ? around() : ['', '']
-  const ahead = (/^(?:[ \t.-]{1,3}\d{4}(?!\d)){1,2}/.exec(after)?.[0].replace(/\D/g, '').length ?? 0) / 4
-  const behind = (/(?:(?:^|[^\d.])\d{4}[ \t.-]{1,3}){1,2}$/.exec(before)?.[0].replace(/\D/g, '').length ?? 0) / 4
-  const isRow = last === 4 && ((ahead >= 1 && behind >= 1) || ahead >= 2 || behind >= 2)
+  const rows = [...new Set(run.match(/\D+/g) ?? [])].map(sep => {
+    const one = sep.replace(/[.-]/g, '\\$&')
+    const count = (pattern: string, text: string) => (new RegExp(pattern).exec(text)?.[0].replace(/\D/g, '').length ?? 0) / 4
+
+    return [count(`^(?:${one}\\d{4}(?!\\d)){1,2}`, after), count(`(?:^|[^\\d.])(?:\\d{4}${one}){1,2}$`, before)]
+  })
+  const isRow = rows.some(([ahead = 0, behind = 0]) => (ahead >= 1 && behind >= 1) || ahead >= 2 || behind >= 2)
   // Separators may differ (4532 0151-1283  0366): each is a run of at most 3 spaces, tabs, dots or dashes.
   const grouped = groups.length === 1 ? digits.length === 15 || digits.length === 16 : (isFours && !isRow) || ['4,6,5', '4,6,4'].includes(groups.join())
 
@@ -77,8 +83,9 @@ const LABEL = String.raw`(?:ssn|socsec|soc[\s_-]*sec(?:[\s_-]*(?:no|num))?|(?<![
 // After a label (ssn, userSsn, "social security no.") on the line or the one above, any spelling: dashed, dotted, spaced,
 // tabbed, mixed or bare. Not past a , or ; ({"ssn": null, "id": 234567891} is an id).
 const SSN_LABELLED = new RegExp(String.raw`${LABEL}[^\d\n,;]{0,20}?(?:\n[^\d\n,;]{0,20}?)?(?<!\d)(\d{3})[-. \t]?(\d{2})[-. \t]?(\d{4})(?!\d)`, 'dgi')
-// A header cell: short (a long run of spaces made this quadratic, bypass review), holding a label (SSN#, SSN (9)).
-const HEADER = new RegExp(String.raw`^["']?[\w .#()-]{0,40}["']?$`)
+// A header cell: short (a long run of spaces made this quadratic, bypass review), holding a label (SSN#, SSN (9), SSN/TIN,
+// Employee's SSN, SSN:).
+const HEADER = /^["']?[\p{L}\p{N} .#()/:*'&?_-]{0,40}["']?$/u
 const IN_HEADER = new RegExp(LABEL, 'i')
 const BARE = /^\s*["']?(\d{3})[-. \t]?(\d{2})[-. \t]?(\d{4})["']?\s*$/
 
@@ -100,28 +107,42 @@ const cellsOf = (line: string, sep: string) => {
   return cells
 }
 
-// The CSV or TSV columns headed by an SSN label: each bare value under them, by where it starts.
+const bareSsn = (cell: string) => {
+  const match = BARE.exec(cell)
+
+  return match !== null && isSsn(match[1] ?? '', match[2] ?? '', match[3] ?? '')
+}
+
+// The CSV or TSV columns headed by an SSN label: each bare value under them, by where it starts. Also a key/value row
+// (Doe,SSN,234567891): a label cell with a bare value right after it.
 const inColumn = (text: string) => {
   const found: number[] = []
   let columns: number[] = []
   let sep = ''
   let at = 0
 
-  // A header holds its columns until the next header: a short or blank row between (Codex review) does not end it.
+  // A header holds its columns until the next header: a short or blank row between (Codex review) does not end it. A row
+  // with a bare 9-digit value is data, not a header, whatever its other cells say (bypass review, pass 3).
   for (const line of text.split('\n')) {
     const own = line.includes('\t') ? '\t' : line.includes(',') ? ',' : line.includes(';') ? ';' : line.includes('|') ? '|' : ''
-    const headers =
-      own === '' || line.length > 4096 ? [] : cellsOf(line, own).flatMap(([cell], i) => (HEADER.test(cell.trim()) && IN_HEADER.test(cell) ? [i] : []))
+    const mine = own === '' || line.length > 4096 ? [] : cellsOf(line, own)
+    const labels = mine.flatMap(([cell], i) => (HEADER.test(cell.trim()) && IN_HEADER.test(cell) ? [i] : []))
+    const isData = mine.some(([cell]) => BARE.test(cell))
 
-    if (headers.length > 0) {
-      ;[sep, columns] = [own, headers]
-    } else if (columns.length > 0) {
+    labels.forEach(i => {
+      const [next = '', start = 0] = mine[i + 1] ?? []
+      bareSsn(next) && found.push(at + start)
+    })
+
+    if (labels.length > 0 && !isData) {
+      // At most 16 columns: a header of a thousand ssn cells must not make every later line slow.
+      ;[sep, columns] = [own, labels.slice(0, 16)]
+    } else if (columns.length > 0 && line !== '') {
       const cells = cellsOf(line, sep)
 
       for (const column of columns) {
         const [cell = '', start = 0] = cells[column] ?? []
-        const match = BARE.exec(cell)
-        match && isSsn(match[1] ?? '', match[2] ?? '', match[3] ?? '') && found.push(at + start)
+        bareSsn(cell) && found.push(at + start)
       }
     }
 

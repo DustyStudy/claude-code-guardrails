@@ -686,7 +686,13 @@ const PII_CASES: readonly (readonly [string, Record<string, Repo>, RegExp | unde
   ['git commit -m x', pii(`card ${VISA.slice(0, 4)} ${VISA.slice(4, 8)}-${VISA.slice(8, 12)}  ${VISA.slice(12)}`), /a payment card number/],
   ['git commit -m x', pii(`Card: ${grouped(VISA, ' ')} 0127 123`), /a payment card number/],
   ['git commit -m x', pii(`No.${VISA}`), /a payment card number/],
+  // Bypass review, pass 3: a key/value row, a data row that names ssn, a card between a TSV's 4-digit fields, header spellings.
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', 'name,id_type,id_number', `Doe,SSN,${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', 'name,ssn,remark', 'Bob,n/a,x', `Roe,${SSN.replace(/-/g, '')},verify ssn later`) } }, /a US Social Security number/],
+  ['git commit -m x', pii(`1042\t${grouped(VISA, ' ')}\t2027`), /a payment card number/],
+  ['git commit -m x', { '/repo': { staged: diff('p.csv', "name,Employee's SSN/TIN:", `Doe,${SSN.replace(/-/g, '')}`) } }, /a US Social Security number/],
   // Must run: published test numbers, numbers that cannot be issued, and the shapes that look like them.
+  ['git commit -m x', pii('1111 2222 4000 4001 4002 4005'), undefined],
   ['git commit -m x', pii('{"ssn": null, "id": 536228741}; name,tax_id\nAcme,536228741'), undefined],
   ['git commit -m x', pii(`x = .${VISA}; y = 1.${VISA}`), undefined],
   ['git commit -m x', pii(`{"score": 0.${VISA}, "lat": 43.${VISA.slice(1)}, "x": .${VISA}}`), undefined],
@@ -755,4 +761,8 @@ test('a file named for personal data is not shown', async ($, on) => {
 
 test('a header cell of 100 KB of spaces is read quickly', () => {
   expect(piiIn(`${' '.repeat(100_000)},x\nssn${' '.repeat(40_000)}!,x`)).toEqual([])
+})
+
+test('a header of a thousand ssn columns over 4 MB of lines is read quickly', () => {
+  expect(piiIn(`${'ssn,'.repeat(1000)}ssn${'\n'.repeat(4_000_000)}`)).toEqual([])
 })
