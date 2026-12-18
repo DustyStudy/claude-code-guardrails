@@ -1,0 +1,32 @@
+# Risky paths. The last matching pattern wins.
+# Solo repo: branch protection does not require code-owner review (the owner
+# can't approve their own PR), so this file documents the paths to read
+# closely. Require it once a second maintainer exists.
+* @DustyStudy
+
+# The mods: each guard's hooks, its tests and its plugin.json. A weaker guard,
+# or a weaker test, lets a risky command through on every machine that
+# installs the mod.
+/mods/                          @DustyStudy
+
+# What installs and locks on the mods: the marketplace listing and the
+# managed-settings example organizations copy.
+/.claude-plugin/marketplace.json @DustyStudy
+/examples/managed-settings.json  @DustyStudy
+
+# The test runner the suite trusts (shared-file copies, manifests, both passes),
+# the release checklist, and the Gitleaks allowlist.
+/scripts/test-all.mjs           @DustyStudy
+/RELEASE_CHECKLIST.md           @DustyStudy
+/.gitleaksignore                @DustyStudy
+
+# Workflows, Dependabot and this file.
+/.github/                       @DustyStudy
+
+# The checks that define done, the Claude Code hook and settings, the review
+# rules, and the dependency manifests.
+/.claude/                       @DustyStudy
+/scripts/check.sh               @DustyStudy
+/REVIEW.md                      @DustyStudy
+/package.json                   @DustyStudy
+/package-lock.json              @DustyStudy
