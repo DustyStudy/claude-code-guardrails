@@ -284,8 +284,10 @@ export const scanTree = async (
     try {
       entries = await $.fs.list(dir)
     } catch {
-      // The user-level folder may not exist yet: nothing there is nothing to pin.
-      if (top === undefined || rel.length > 0) scan.problems.set(top === undefined ? rel.join('/') || '.' : `${top}/${rel.join('/')}`, 'a folder that could not be listed')
+      // The user-level folder may not exist yet: nothing there is nothing to pin. One that is there but refused is a problem.
+      const absent = top !== undefined && rel.length === 0 && (await $.fs.stat(dir).then(() => false, () => true))
+
+      if (!absent) scan.problems.set(top === undefined ? rel.join('/') || '.' : [top, ...rel].join('/'), 'a folder that could not be listed')
       continue
     }
 

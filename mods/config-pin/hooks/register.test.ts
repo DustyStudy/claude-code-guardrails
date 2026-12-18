@@ -701,3 +701,15 @@ test('a project inside the user-level folder still has the user-level files pinn
   expect(out).toContain('- new: "/home/me/.claude/CLAUDE.md"')
   expect(out).toContain('- new: "/home/me/.claude/skills/s/run.sh"')
 })
+
+// Codex, v0.15.0 release review: a user-level folder that is there but refused (EACCES) was read as not there, so /config-pin
+// approved a scan that never read the steering files.
+test('a user-level folder that is there but cannot be listed is named and blocks /config-pin', async ($, on) => {
+  const disk = new Map([...repo(BASE), ...Object.entries(USER)])
+  const { start, pin, where } = setup(on, disk, {}, { HOME: '/home/me' })
+
+  where.unlisted.push('/home/me/.claude')
+  expect(await start($)).toContain('- not checked: "/home/me/.claude" (a folder that could not be listed)')
+  await pin($)
+  expect(await pin($)).toContain('could not be read whole')
+})
