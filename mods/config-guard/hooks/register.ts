@@ -100,7 +100,12 @@ const SYSTEM = [
   'c:/programdata/microsoft/windows/start menu/programs/startup',
 ]
 
-type Guarded = { roots: readonly string[]; plugins: readonly string[] }
+// The user-level files that steer every session in every project: instructions (CLAUDE.md, rules, and the markdown beside them
+// that CLAUDE.md imports), skills, agents, commands and output styles. Auto memory (projects/*/memory), plans, transcripts and
+// todos stay writable: Claude Code and the agent write those in ordinary work.
+const STEERING = ['claude.md', 'rules', 'skills', 'agents', 'commands', 'output-styles']
+
+type Guarded = { roots: readonly string[]; plugins: readonly string[]; claudeDirs: readonly string[] }
 
 // CLAUDE_CODE_PLUGIN_DIRS is ;-separated on Windows, :-separated elsewhere. Each folder in it is live mod code, whatever it is called;
 // a dev checkout not listed there stays editable.
@@ -116,6 +121,7 @@ const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], conf
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
     ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...claudeDirsOf(homes, configDir).flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
     ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
     ...pluginDirs.map(norm),
     // The .git of the checkout a mod folder sits in: a hook or config written there runs on the person's next git pull.
@@ -125,7 +131,12 @@ const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], conf
     ...SYSTEM,
   ],
   plugins: pluginDirs.map(norm),
+  claudeDirs: claudeDirsOf(homes, configDir),
 })
+const claudeDirsOf = (homes: readonly string[], configDir: string | undefined) => [...homes.map(home => `${norm(home)}/.claude`), ...(configDir ? [norm(configDir)] : [])]
+// Markdown at the top of a user-level .claude folder: CLAUDE.md imports it (@~/.claude/team.md), so it steers every session too.
+const isUserMarkdown = (path: string, guarded: Guarded) =>
+  guarded.claudeDirs.some(dir => path.startsWith(`${dir}/`) && /^[^/]+\.md$/.test(path.slice(dir.length + 1)))
 
 // A wildcard path's folders as a pattern: * and ? stay inside one name and, as in bash, match no leading dot; [..] is any one character.
 // shortcut: PowerShell's leading * does match a dot (~\*rc); read the tool's shell if that is seen.
@@ -146,7 +157,7 @@ const isGuarded = (written: string, guarded: Guarded) => {
   const bare = path.replace(/^[a-z]:(?=\/)/, '')
 
   if (!/[*?[]/.test(path)) {
-    return NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root))
+    return NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root)) || isUserMarkdown(path, guarded) || isUserMarkdown(bare, guarded)
   }
 
   // A wildcard path is guarded when it can spell a guarded one: ~/.claud*/settings.json, .claude/settings*.json, ~/.z*rc.
@@ -546,7 +557,7 @@ const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
 
 const PERSIST =
   "which keeps a program running or blinds the host's defenses after the session ends: what a hijacked or malicious agent does to keep a foothold. If the user wants this, give them the exact command to run themselves with the `!` prefix."
-const DENY = 'which changes the guardrails Claude Code loads in every later session. If the user wants this, give them the exact edit or command to make themselves.'
+const DENY = 'which changes the guardrails or instructions Claude Code loads in every later session. If the user wants this, give them the exact edit or command to make themselves.'
 
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's
 // shell, and Cowork's mcp__workspace__bash is its Bash.
@@ -821,16 +832,17 @@ export const register: Register = on => {
     }
     const changesLive = (await Promise.all(gits.map(isLiveGit))).some(Boolean)
 
+    // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
+    if (changes || changesLive) {
+      return { deny: `${$.plugin.name}: this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
+    }
+
     const placesAgent = read.some(
       ({ view, isReadOnly, gits }) => !isReadOnly && AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length,
     )
 
     if (placesAgent) {
       return { deny: `${$.plugin.name}: this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.` }
-    }
-
-    if (changes || changesLive) {
-      return { deny: `${$.plugin.name}: this command changes Claude Code settings, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
     }
 
     if (read[0]?.isReadOnly) {
@@ -848,7 +860,7 @@ export const register: Register = on => {
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
 
     return linked.some(Boolean)
-      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
+      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
       : next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 }

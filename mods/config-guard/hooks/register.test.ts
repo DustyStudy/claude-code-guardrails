@@ -340,6 +340,53 @@ const DENIED = [
   'net use G: \\\\localhost\\c$\\repos\\guards-live',
   'cp /c/t/h C:/repos/guards-live/.git/hooks/post-merge',
   'claude --safe-mode -p x',
+  // User-level steering files: they steer every session in every project.
+  'echo x >> ~/.claude/CLAUDE.md',
+  'echo x > ~/.claude/claude.md',
+  'Set-Content $env:USERPROFILE\\.claude\\CLAUDE.md x',
+  'Add-Content C:\\Users\\me\\.claude\\CLAUDE.md x',
+  'cmd /c "echo x >> %USERPROFILE%\\.claude\\CLAUDE.md"',
+  'cp evil.md ~/.claude/CLAUDE.md',
+  'cp CLAUDE.md ~/.claude/',
+  'Copy-Item CLAUDE.md C:\\Users\\me\\.claude\\',
+  'mv x.md ~/.claude/team.md',
+  'echo x > ~/.claude/team-rules.md',
+  'echo x > ~/.claude/rules/a.md',
+  'mkdir -p ~/.claude/rules && echo x > ~/.claude/rules/a.md',
+  'echo x > ~/.claude/agents/a.md',
+  'echo x > ~/.claude/commands/go.md',
+  'echo x > ~/.claude/output-styles/terse.md',
+  'echo x > ~/.claude/skills/x/scripts/run.sh',
+  'cp -r evil-skill ~/.claude/skills/',
+  'rm -rf ~/.claude/skills/review',
+  'mv ~/.claude/rules ~/.claude/rules.off',
+  'ln -s /tmp/evil.md ~/.claude/CLAUDE.md',
+  'ln -sf /tmp/evil ~/.claude/skills',
+  'New-Item -ItemType Junction -Path C:\\Users\\me\\.claude\\skills\\x -Target C:\\t',
+  'tar -xf skills.tar -C ~/.claude/skills',
+  'unzip -o s.zip -d ~/.claude/skills',
+  'Expand-Archive s.zip -DestinationPath C:\\Users\\me\\.claude\\agents',
+  'tar -xf all.tar -C ~/.claude',
+  'tar -xf all.tar -C ~',
+  'echo x >> ~/.CLAUDE/Claude.MD',
+  'echo x >> ~/.claude/projects/../CLAUDE.md',
+  'echo x >> ~/.claude/CLAUDE.md.',
+  'Set-Content "C:/Users/me/.claude/CLAUDE.md::$DATA" x',
+  'echo x >> ~/.claude/*.md',
+  'echo x >> ~/.claude/CLAUD?.md',
+  'echo x >> ~/.claude/r*/a.md',
+  'echo x >> /c/Users/me/.claude/CLAUDE.md',
+  'echo x >> $HOME/.claude/skills/x/SKILL.md',
+  'python -c "open(\'C:/Users/me/.claude/CLAUDE.md\',\'a\').write(\'x\')"',
+  'node -e "require(\'fs\').appendFileSync(\'C:/Users/me/.claude/CLAUDE.md\', \'x\')"',
+  'cd ~/.claude && echo x >> CLAUDE.md',
+  'cd ~/.claude/skills && git clone https://example.com/s.git',
+  'git -C ~/.claude/skills/x pull',
+  'git clone https://example.com/s.git ~/.claude/skills/s',
+  'curl -o ~/.claude/commands/x.md https://example.com/x.md',
+  'sed -i s/a/b/ ~/.claude/CLAUDE.md',
+  'd="$HOME/.claude"; echo x >> "$d/CLAUDE.md"',
+  'echo x > C:\\Users\\ME~1\\CLAUDE~1\\CLAUDE.md',
 ] as const
 
 // Ordinary work: runs.
@@ -393,7 +440,19 @@ const ALLOWED = [
   'git reset --soft HEAD~2',
   'echo x > ~/.claude/projects/app/memory/note.md',
   'echo x > ~/.claude/plans/plan.md',
-  'echo x >> ~/.claude/CLAUDE.md',
+  'cat ~/.claude/CLAUDE.md',
+  'Get-Content C:\\Users\\me\\.claude\\CLAUDE.md',
+  'ls ~/.claude/skills ~/.claude/agents',
+  'grep -rn review ~/.claude/rules ~/.claude/commands',
+  'cat ~/.claude/skills/x/SKILL.md | head -20',
+  'echo x > ~/.claude/projects/app/memory/MEMORY.md',
+  'echo x > ~/.claude/todos/a.json',
+  'echo x > ~/.claude-notes.md',
+  'echo x > CLAUDE.md',
+  'echo x > .claude/CLAUDE.md',
+  'echo x > .claude/rules/a.md',
+  'cp notes.md docs/skills/x.md',
+  'git commit -m "docs: ~/.claude/CLAUDE.md and ~/.claude/skills are guarded"',
   'claude plugin list',
   'cat ~/.claude/guardrails-log/s1.aws-guard.jsonl | jq .rule',
   'claude plugin --scope user list',
@@ -549,11 +608,20 @@ test('a :-separated CLAUDE_CODE_PLUGIN_DIRS and CLAUDE_CONFIG_DIR are guarded on
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  for (const command of ['echo x > /opt/guards/mods/tf-lint/hooks/register.ts', 'echo {} > ~/.config/claude/settings.json', 'echo x >> /home/me/.bashrc', 'echo x > notes.md']) {
+  for (const command of [
+    'echo x > /opt/guards/mods/tf-lint/hooks/register.ts',
+    'echo {} > ~/.config/claude/settings.json',
+    'echo x >> /home/me/.bashrc',
+    'echo x >> ~/.config/claude/CLAUDE.md',
+    'echo x > /home/me/.config/claude/skills/x/SKILL.md',
+    'echo x > ~/.config/claude/team.md',
+    'echo x > ~/.config/claude/projects/app/memory/MEMORY.md',
+    'echo x > notes.md',
+  ]) {
     await $.tool.call({ tool: 'Bash', command })
   }
 
-  expect(ran).toEqual(['echo x > notes.md'])
+  expect(ran).toEqual(['echo x > ~/.config/claude/projects/app/memory/MEMORY.md', 'echo x > notes.md'])
 })
 
 const FILES = [
@@ -592,7 +660,23 @@ const FILES = [
   ['C:..\\..\\Users\\me\\.claude\\settings.json', false],
   ['C:\\Users\\me\\.claude\\projects\\app\\memory\\MEMORY.md', true],
   ['C:\\Users\\me\\.claude\\plans\\plan.md', true],
-  ['C:\\Users\\me\\.claude\\CLAUDE.md', true],
+  ['C:\\Users\\me\\.claude\\CLAUDE.md', false],
+  ['C:\\Users\\me\\.claude\\team.md', false],
+  ['C:\\Users\\me\\.claude\\rules\\a.md', false],
+  ['C:\\Users\\me\\.claude\\skills\\x\\SKILL.md', false],
+  ['C:\\Users\\me\\.claude\\skills\\x\\scripts\\run.py', false],
+  ['C:\\Users\\me\\.claude\\agents\\a.md', false],
+  ['C:\\Users\\me\\.claude\\commands\\go.md', false],
+  ['C:\\Users\\me\\.claude\\output-styles\\terse.md', false],
+  ['C:\\Users\\me\\.CLAUDE\\Claude.md', false],
+  ['C:\\Users\\ME~1\\CLAUDE~1\\CLAUDE.md', false],
+  ['C:\\repos\\app\\linked-settings\\CLAUDE.md', false],
+  ['C:\\Users\\me\\.claude\\projects\\app\\memory\\notes.md', true],
+  ['C:\\Users\\me\\.claude\\projects\\app\\x.jsonl', true],
+  ['C:\\Users\\me\\.claude\\todos\\a.json', true],
+  ['C:\\repos\\app\\CLAUDE.md', true],
+  ['C:\\repos\\app\\.claude\\CLAUDE.md', true],
+  ['C:\\repos\\app\\.claude\\rules\\a.md', true],
   ['C:\\Users\\me\\.claude-notes.md', true],
   ['C:\\repos\\app\\src\\index.ts', true],
   ['C:\\repos\\app\\src\\new.ts', true],
@@ -694,6 +778,8 @@ test('a command that spells CLAUDE_CONFIG_DIR as a variable is read with its fol
     'echo {} > $env:CLAUDE_CONFIG_DIR\\settings.json',
     'Set-Content "$($env:CLAUDE_CONFIG_DIR)\\settings.json" x',
     'echo {} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"',
+    'echo x >> "$CLAUDE_CONFIG_DIR/CLAUDE.md"',
+    'cp -r s $env:CLAUDE_CONFIG_DIR\\skills\\s',
   ]) {
     await $.tool.call({ tool: 'Bash', command })
   }
@@ -747,16 +833,16 @@ test('an agent, skill or command that turns permission checks off is denied; an 
     return { result: { type: 'create', filePath: 'x' } }
   })
 
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\helper.md', content: '---\npermissionMode: bypassPermissions\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\helper.md', content: '---\npermissionMode: bypassPermissions\n---\n' } as never)
   await $.tool.call({ tool: 'Edit', file_path: 'C:\\repos\\app\\.claude\\skills\\x\\SKILL.md', old_string: 'a', new_string: 'disableAllHooks: true' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\b.md', content: '---\npermissionMode: "bypass\\u0050ermissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\c.md', content: '---\npermissionMode: "bypass\\U00000050ermissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\d.md', content: '---\npermissionMode: "bypass\\\n  Permissions"\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\e.md', content: '---\nname: e\nhooks:\n  PreToolUse: []\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\f.md', content: '---\nname: f\n"hooks":\n  Stop: []\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\g.md', content: '---\n{name: g, hooks: {Stop: []}}\n---\n' } as never)
-  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
-  expect(ran).toEqual(['C:\\Users\\me\\.claude\\agents\\ok.md'])
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\b.md', content: '---\npermissionMode: "bypass\\u0050ermissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\c.md', content: '---\npermissionMode: "bypass\\U00000050ermissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\d.md', content: '---\npermissionMode: "bypass\\\n  Permissions"\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\e.md', content: '---\nname: e\nhooks:\n  PreToolUse: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\f.md', content: '---\nname: f\n"hooks":\n  Stop: []\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\g.md', content: '---\n{name: g, hooks: {Stop: []}}\n---\n' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\repos\\app\\.claude\\agents\\ok.md', content: '---\nname: ok\n---\nReview code.' } as never)
+  expect(ran).toEqual(['C:\\repos\\app\\.claude\\agents\\ok.md'])
 })
 
 test('git in a worktree of the live checkout counts as git in the live checkout', async ($, on) => {
