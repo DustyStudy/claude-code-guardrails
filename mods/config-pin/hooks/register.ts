@@ -262,8 +262,8 @@ export const scanTree = async (
 ): Promise<Scan> => {
   const scan: Scan = { items: new Map(), texts: new Map(), problems: new Map() }
   const followed = new Set<string>()
-  // A project inside the user-level folder is walked as the project only.
-  const ownUser = user !== undefined && !keyOf(root).startsWith(`${keyOf(user)}/`) && keyOf(root) !== keyOf(user) ? slash(user) : undefined
+  // Walked whatever the project is: inside the user-level folder (a session in ~/.claude/projects/x) its own top is still read.
+  const ownUser = user === undefined ? undefined : slash(user)
   const pending: Walk[] = [[slash(root), []], ...(ownUser === undefined ? [] : [[ownUser, [], ownUser] as Walk])]
   let listed = 0
   // A hook the engine stops at its 10 s budget says nothing at all: the walk stops first and says it did. The wall clock bounds

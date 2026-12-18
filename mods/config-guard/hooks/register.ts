@@ -116,12 +116,21 @@ const pluginDirsOf = (pluginDirs: string) => {
 }
 
 // The guard decision log (GUARDRAILS_LOG): ~/.claude/guardrails-log by default, named above; a folder it names is guarded too.
-const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], configDir: string | undefined, logDir: string | undefined, shared: readonly string[] = []): Guarded => ({
+// userLinks: where a user-level folder or steering entry that is a link leads (a dotfiles checkout); guarded there too.
+const guardedOf = (
+  homes: readonly string[],
+  pluginDirs: readonly string[],
+  configDir: string | undefined,
+  logDir: string | undefined,
+  shared: readonly string[] = [],
+  userLinks: { dirs: readonly string[]; entries: readonly string[] } = { dirs: [], entries: [] },
+): Guarded => ({
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
     ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
-    ...claudeDirsOf(homes, configDir).flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
+    ...[...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)].flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
+    ...userLinks.entries.map(norm),
     ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
     ...pluginDirs.map(norm),
     // The .git of the checkout a mod folder sits in: a hook or config written there runs on the person's next git pull.
@@ -131,7 +140,7 @@ const guardedOf = (homes: readonly string[], pluginDirs: readonly string[], conf
     ...SYSTEM,
   ],
   plugins: pluginDirs.map(norm),
-  claudeDirs: claudeDirsOf(homes, configDir),
+  claudeDirs: [...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)],
 })
 const claudeDirsOf = (homes: readonly string[], configDir: string | undefined) => [...homes.map(home => `${norm(home)}/.claude`), ...(configDir ? [norm(configDir)] : [])]
 // Markdown at the top of a user-level .claude folder: CLAUDE.md imports it (@~/.claude/team.md), so it steers every session too.
@@ -166,6 +175,8 @@ const isGuarded = (written: string, guarded: Guarded) => {
   return (
     SAMPLES.some(sample => parts.length >= sample.split('/').length && pattern(parts.slice(-sample.split('/').length)).test(sample)) ||
     guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
+    // A wildcard that spells a folder above a guarded path (cp CLAUDE.md ~/.cl*/) puts files into it.
+    guarded.roots.some(root => [parts, bare.split('/')].some(all => all.length < root.split('/').length && pattern(all).test(root.split('/').slice(0, all.length).join('/')))) ||
     // ~/.claude/te?m.md, ~/.cl*/team.md: any name at the top of a user-level folder that could be markdown.
     guarded.claudeDirs.some(dir =>
       [parts, bare.split('/')].some(
@@ -305,6 +316,12 @@ const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|r
 // A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
 const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni|subst|net|New-PSDrive|ndr|mount')
+// A user-level steering file reached through a home this guard does not spell: "${HOME:-}/.claude/CLAUDE.md", ~me/.claude/rules,
+// homedir()+'/.claude/CLAUDE.md', $(...)\.claude\rules. What comes before .claude is no plain folder name, so it may be home.
+const UNSPELLED_USER = /(?:[$})+'"`]|~\w*|(?:^|[\s=(,]))[\\/]+['"]?\.claude[\\/]+['"]?(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s"'`;|&()]+\.md)(?![\w.-])/i
+// An archive unpacked with no folder named lands where it runs (cd ~ && tar -xf x.tar can write .claude/CLAUDE.md), and a
+// program run in a user-level folder names its own output there (curl -O, wget, git clone).
+const EXTRACTOR = bin('tar|bsdtar|unzip|7z|7za|Expand-Archive|cpio')
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
@@ -644,7 +661,13 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   const parents = pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean))
   const shared = links.flatMap((link, i) => (link === '' ? [] : [linkOf(link, parents[i] ?? '').common]))
 
-  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared) }
+  // A user-level folder or steering entry that is a link: where it lands is guarded too.
+  const userDirs = claudeDirsOf(homes, env.configDir)
+  const realOf = (path: string) => lookup(path).then(stat => (stat.realPath !== undefined && norm(stat.realPath) !== path ? [stat.realPath] : []), () => [])
+  const dirs = (await Promise.all(userDirs.map(realOf))).flat()
+  const entries = (await Promise.all(userDirs.flatMap(dir => STEERING.map(name => realOf(`${dir}/${name}`))))).flat()
+
+  return { home: homes[0] ?? '~', guarded: guardedOf(homes, pluginDirs, env.configDir, env.logDir, shared, { dirs, entries }) }
 }
 
 const unplacedBases = (home: string, guarded: Guarded, configDir: string | undefined) => [
@@ -798,19 +821,26 @@ export const register: Register = on => {
       isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
       removers: invocations(view, REMOVER),
       placers: invocations(view, PLACER),
+      // Parsed only when one is named: a 64 KB line is read once more otherwise.
+      extractors: /(tar|unzip|7za?|Expand-Archive|cpio)(\.exe)?(\s|$)/i.test(view) ? invocations(view, EXTRACTOR) : [],
       gits: invocations(view, GIT),
     }))
 
     // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
     const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
-      read.some(({ view, bases, isReadOnly, removers, placers }) =>
+      read.some(({ view, bases, isReadOnly, removers, placers, extractors }) =>
         folders(bases).some(
           base =>
-            (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)))) ||
+            (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
+            (extractors.length > 0 && isAbove(base, guarded)) ||
             removesAbove(removers, placers, base, home, guarded),
         ),
       )
-    const changes = changesFrom(bases => bases)
+    const changes =
+      changesFrom(bases => bases) ||
+      read.some(({ view, isReadOnly }) => !isReadOnly && UNSPELLED_USER.test(withoutMessages(view))) ||
+      // git that writes a work tree holding a user-level folder (a dotfiles repository over home).
+      read.some(({ view, bases, gits }) => bases.some(base => gitDirs(view, gits, base, home).some(({ dir }) => guarded.claudeDirs.some(user => isAt(user, norm(dir))))))
 
     // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
     // denied until the folder is named.
@@ -863,6 +893,10 @@ export const register: Register = on => {
     if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
       return { deny: `${$.plugin.name}: this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
     }
+    if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
+      return { deny: `${$.plugin.name}: this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
 
     return linked.some(Boolean)

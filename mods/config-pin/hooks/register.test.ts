@@ -689,3 +689,15 @@ test('a link at the top of the user-level folder is pinned by where it leads, an
   expect(out).toContain('- new: "/home/me/.claude/CLAUDE.md"')
   expect(out).toContain('"/home/me/.claude/skills" (a link that leads nowhere)')
 })
+
+test('a project inside the user-level folder still has the user-level files pinned', async ($, on) => {
+  const disk = new Map([['/home/me/.claude/projects/app/x.ts', 'x'], ['/home/me/.claude/CLAUDE.md', 'x'], ['/home/me/.claude/skills/s/run.sh', 'x']] as [string, Node][])
+  const { start, where } = setup(on, disk, {}, { HOME: '/home/me' })
+
+  where.root = '/home/me/.claude/projects/app'
+
+  const out = await start($)
+
+  expect(out).toContain('- new: "/home/me/.claude/CLAUDE.md"')
+  expect(out).toContain('- new: "/home/me/.claude/skills/s/run.sh"')
+})
