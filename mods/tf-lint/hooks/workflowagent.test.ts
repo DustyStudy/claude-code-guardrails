@@ -84,6 +84,28 @@ const ROWS: readonly (readonly [string, string, string, RegExp | null])[] = [
   ['an agent name split by an empty expansion', '.github/workflows/a.yml', WF('on: issues', '', '      - run: co"de"x exec x && cl${EMPTY:-}aude -p x\n'), AGENT],
   ['a computed index into github', '.github/workflows/a.yml', WF('on: issues', '', "      - run: echo \"${{ github[format('event')].issue.title }}\"\n"), /straight into a run: script/],
   ['outsider text in an anchor an agent input aliases', '.github/actions/triage/action.yml', 'runs:\n  using: composite\n  steps:\n    - uses: anthropics/claude-code-action@v1\n      env:\n        PROMPT: &prompt ${{ github.event.issue.body }}\n      with:\n        prompt: *prompt\n', /into a YAML anchor/],
+  // Found by the pass-1 hostile review.
+  ['a trigger with a trailing comment', '.github/workflows/a.yml', WF('on: issue_comment # outsiders'), UNGATED],
+  ['a listed trigger with a trailing comment', '.github/workflows/a.yml', WF('on:\n  - issue_comment # x'), UNGATED],
+  ['an anchored trigger', '.github/workflows/a.yml', WF('on: &t issue_comment'), UNGATED],
+  ['a tagged trigger', '.github/workflows/a.yml', WF('on: !!str issue_comment'), UNGATED],
+  ['a plain \\x27 that fakes a literal in a gate', '.github/workflows/a.yml', WF('on: issue_comment', "    if: ${{ '\\x27' || true || '\\x27' && github.actor == 'alice' }}\n"), AGENT],
+  ['a plain \\x27 that hides outsider text in run', '.github/workflows/a.yml', WF('on: issues', '', "      - run: echo ${{ format('{0}\\x27', github.event.issue.title, '\\x27') }}\n"), /straight into a run: script/],
+  ['an expression over three lines', '.github/workflows/a.yml', WF('on: issues', '', '      - run: |\n          echo "${{\n            github.event.issue.title\n          }}"\n'), /straight into a run: script/],
+  ['an expression with a long literal', '.github/workflows/a.yml', WF('on: issues', '', `      - run: echo "\${{ github.event.issue.title || '${'x'.repeat(600)}' }}"\n`), /straight into a run: script/],
+  ['an expression with }} inside a literal', '.github/workflows/a.yml', WF('on: issues', '', "      - run: echo \"${{ format('}}{0}', github.event.issue.title) }}\"\n"), /straight into a run: script/],
+  ["a fork's default branch", '.github/workflows/a.yml', WF('on: pull_request_target', '', '      - run: echo "${{ github.event.pull_request.head.repo.default_branch }}"\n'), /straight into a run: script/],
+  ["a gate on the issue's author for a comment", '.github/workflows/a.yml', WF('on: issue_comment', "    if: github.event.issue.author_association == 'OWNER'\n"), UNGATED],
+  ["a gate on the pull request's author for a review comment", '.github/workflows/a.yml', WF('on: pull_request_review_comment', '    if: github.event.pull_request.user.login == github.repository_owner\n'), AGENT],
+  ["a gate on the comment's author", '.github/workflows/a.yml', WF('on: issue_comment', "    if: github.event.comment.author_association == 'OWNER'\n"), null],
+  ["a gate on the issue's author for issues", '.github/workflows/a.yml', WF('on: issues', "    if: github.event.issue.author_association == 'MEMBER'\n"), null],
+  ['a gate swallowed by an open quote', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: claude -p "$P"\n        env:\n          P: "start\n        if: github.actor == \'alice\'\n        end"\n'), AGENT],
+  ['a gate swallowed by an open flow map', '.github/workflows/a.yml', WF('on: issue_comment', '', '      - run: claude -p "$P"\n        env: {P: "x",\n    if: github.actor == \'alice\'\n    }\n'), AGENT],
+  ["a flow map with it's in a plain value", '.github/workflows/a.yml', WF('on: issue_comment', ACTOR, "      - run: echo\n        env: {A: it's}\n" + AGENT_STEP), null],
+  ['outsider text carried through env into run', '.github/workflows/a.yml', WF('on: issues', '    env:\n      T: ${{ github.event.issue.title }}\n', '      - run: echo "${{ env.T }}"\n'), /env\.T/],
+  ['outsider text passed to a local reusable workflow', '.github/workflows/a.yml', 'on: issues\njobs:\n  a:\n    uses: ./.github/workflows/triage.yml\n    with:\n      title: ${{ github.event.issue.title }}\n', /to a local action or reusable workflow/],
+  ['outsider text passed to a local action', '.github/workflows/a.yml', WF('on: issues', '', '      - uses: ./.github/actions/triage\n        with:\n          title: ${{ github.event.issue.title }}\n'), /to a local action or reusable workflow/],
+  ['a fromJSON string, not a list', '.github/workflows/a.yml', WF('on: issues', "    if: contains(fromJSON('\"alice-maintainer\"'), github.actor)\n"), AGENT],
 ]
 
 for (const [name, file_path, content, expected] of ROWS) {

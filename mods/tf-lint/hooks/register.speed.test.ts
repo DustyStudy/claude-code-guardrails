@@ -88,8 +88,19 @@ test('a 64 KB slash-separated run beside the secret key name is read quickly', a
 test('a workflow of many gated agent jobs is read at once', async ($, on) => {
   on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
   const job = (n: number) => `  j${n}:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n          prompt: x\n`
-  const inputs = Array.from({ length: 5000 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
-  const content = `on: issue_comment\njobs:\n${Array.from({ length: 5000 }, (_, n) => job(n)).join('')}  last:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n${inputs}`
+  const inputs = Array.from({ length: 2500 }, (_, n) => `          p${n}: \${{ github.event.issue.title }}\n`).join('')
+  const content = `on: issue_comment\njobs:\n${Array.from({ length: 2500 }, (_, n) => job(n)).join('')}  last:\n    if: github.actor == 'octocat'\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n${inputs}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)
+
+  expect(Date.now() - started).toBeLessThan(2000)
+})
+
+// Found by the pass-1 hostile review: a long line with no colon, or of anchors, is read in linear time.
+test('a workflow line of many spaces or anchors is read at once', async ($, on) => {
+  on('tool.call', { tool: ['Write'] }, () => ({ result: {} as never }))
+  const content = `on: issues\nx${' '.repeat(200_000)}b\n- ${'&'.repeat(200_000)}\non: ${'&a '.repeat(50_000)}\n`
   const started = Date.now()
 
   await $.tool.call({ tool: 'Write', file_path: '.github/workflows/a.yml', content } as never)

@@ -1,21 +1,24 @@
 // A GitHub Actions workflow that hands an outsider's text to an AI agent (ported from agentsec's workflowscan): a trigger an
 // outsider controls, a step that runs an agent, and no if: on who the author is. Also outsider-written ${{ }} text put
-// straight into a run: script or an agent's with: inputs.
+// straight into a run: script, an agent's with: inputs or a local action's or reusable workflow's with: inputs.
 // There is no YAML parser here, so the file is read line by line by indentation. Whatever this cannot place (flow style,
-// aliases, merge keys, a gate it cannot read) counts as no gate: the error is always toward a warning, never away from one.
+// aliases, merge keys, a quoted value that runs out of its indent, a gate it cannot read) counts as no gate: the error is
+// always toward a warning, never away from one.
 
 // Events whose payload holds text from someone without write access, in a run that can hold secrets and a read-write
 // token. pull_request is left out: a fork's run has neither. workflow_call is in: a reusable workflow runs with its
 // caller's event, author and secrets.
 const EVENTS = 'discussion|discussion_comment|gollum|issue_comment|issues|pull_request_review|pull_request_review_comment|pull_request_target|workflow_run|workflow_call'
-// An event where a trigger list names one: a key (not a permission scope's read/write/none), a list item, or a scalar.
+// An event where a trigger list names one: a key (not a permission scope's read/write/none), a list item, or a scalar,
+// with a comment after it or not. Anchors and tags are taken out of the line first.
 const EVENT = new RegExp(
-  String.raw`(?:^|[\[{,]|-\s|:\s|&\S+\s)\s*["']?(${EVENTS})["']?\s*(?=$|[,\]}]|:(?!\s*["']?(?:read|write|none)\b))`,
+  String.raw`(?:^|[\[{,]|-\s|:\s)\s*["']?(${EVENTS})["']?\s*(?=(?:#.*)?$|[,\]}]|:(?!\s*["']?(?:read|write|none)\b))`,
   'gi',
 )
-// Agent actions and command-line agents by the name in uses:, run: or anywhere else. Goose only by its agent subcommands.
+const NO_ANCHORS = /(^|[\s:[{,-])[&!][^\s,\]}]*/g
+// Agent actions and command-line agents by name. Goose only by its agent subcommands. A name the shell joins again after
+// quoting or an empty expansion (cl'a'ude, cl${X:-}aude) is read joined too.
 const AGENT_NAME = /\b(?:aider|claude|cline|codex|copilot|crush|cursor-agent|gemini|opencode|openhands|goose\s+(?:run|session)|block\/goose)\b/i
-
 const AGENT = { test: (text: string) => AGENT_NAME.test(text) || AGENT_NAME.test(text.replace(/\$\{[^}]{0,80}\}|["'\\\x60]/g, '')) }
 
 type Node = {
@@ -30,7 +33,8 @@ type Node = {
 }
 
 const unquote = (key: string) => (/^(["']).*\1$/.test(key) ? key.slice(1, -1) : key)
-// YAML's double-quoted escapes, so "\x69ssues" is read as issues. Applied to everything outside block scalars.
+// YAML's double-quoted escapes, so "\x69ssues" is read as issues. A plain or single-quoted value keeps them as written, so
+// the file is read both ways and a finding from either stands.
 const decode = (text: string) =>
   text.replace(/\\x([0-9a-f]{2})|\\u([0-9a-f]{4})|\\U([0-9a-f]{8})/gi, (all, x, u, w) => {
     const code = parseInt(x ?? u ?? w, 16)
@@ -42,28 +46,76 @@ const bare = (value: string) => value.replace(/^(?:[&!][^\s]*\s*)+/, '')
 // A plain value ends at a comment; a quoted or flow one is kept whole.
 const uncomment = (value: string) => (/^["'[{]/.test(value) ? value : value.replace(/(?:^|\s)#.*$/, ''))
 
-type Parsed = { nodes: Node[]; owner: (Node | undefined)[]; lines: string[]; isBlock: boolean[]; hasAlias: boolean }
+// Where a quoted or flow value stands at the end of a line: inside a quote, and how many brackets are open.
+type Open = { quote: string; depth: number; last: string }
+const scanValue = (text: string, state: Open): Open => {
+  let { quote, depth, last } = state
 
-const parse = (source: string): Parsed => {
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+
+    if (quote === '"') {
+      if (c === '\\') {
+        i++
+      } else if (c === '"') {
+        quote = ''
+      }
+    } else if (quote === "'") {
+      if (c === "'" && text[i + 1] === "'") {
+        i++
+      } else if (c === "'") {
+        quote = ''
+      }
+    } else if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+      break
+    } else if ((c === '"' || c === "'") && /^$|[[{,:]/.test(last)) {
+      // A quote opens a scalar only where one may start; it's in {a: it's} is plain text.
+      quote = c
+    } else if (c === '[' || c === '{') {
+      depth++
+    } else if ((c === ']' || c === '}') && depth > 0) {
+      depth--
+    }
+
+    if (!/\s/.test(c)) {
+      last = c
+    }
+  }
+
+  return { quote, depth, last }
+}
+const isOpen = (state: Open) => state.quote !== '' || state.depth > 0
+
+type Parsed = { nodes: Node[]; owner: (Node | undefined)[]; lines: string[]; isBlock: boolean[]; isUnsure: boolean }
+
+const parse = (source: string, dec: (text: string) => string): Parsed => {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
   const nodes: Node[] = []
   const owner: (Node | undefined)[] = []
   const isBlock: boolean[] = []
   let stack: Node[] = []
-  let open: { node: Node; above: number; isBlock: boolean } | undefined
+  let open: { node: Node; above: number; isBlock: boolean; pending?: Open } | undefined
   let maps = 0
-  let hasAlias = false
+  let isUnsure = false
 
   lines.forEach((raw, i) => {
     const indent = raw.length - raw.trimStart().length
 
-    // A line inside a value that started above (a block scalar, or a quoted, flow or plain value that runs on).
-    if (open !== undefined && (raw.trim() === '' || indent > open.above)) {
-      const text = open.isBlock ? raw : decode(raw)
+    // A line inside a value that started above: a block scalar, or a quoted, flow or plain value that runs on. A quote or
+    // bracket still open holds the line whatever its indent; one that runs out of its indent is read by YAML parsers
+    // differently, so the file is then not trusted for gates.
+    if (open !== undefined && (raw.trim() === '' || indent > open.above || open.pending !== undefined)) {
+      const text = open.isBlock ? raw : dec(raw)
       open.node.text.push(text)
       owner[i] = open.node
       isBlock[i] = open.isBlock
-      hasAlias ||= !open.isBlock && /[[{,]\s*\*[\w-]/.test(text)
+      isUnsure ||= !open.isBlock && /[[{,]\s*\*[\w-]/.test(text)
+
+      if (open.pending !== undefined) {
+        isUnsure ||= raw.trim() !== '' && indent <= open.above
+        const state = scanValue(text, { ...open.pending, last: open.pending.quote === '' ? ',' : open.pending.last })
+        open.pending = isOpen(state) ? state : undefined
+      }
 
       return
     }
@@ -82,13 +134,14 @@ const parse = (source: string): Parsed => {
 
     const [, dashes = ''] = /^ *((?:-(?: +|$))*)/.exec(raw) ?? []
     const keyIndent = indent + dashes.length
-    const rest = decode(raw.slice(keyIndent))
-    const pair = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#{}[\],&*!|>][^:#]*?)\s*:(?:\s+(.*))?$/.exec(rest)
+    const rest = dec(raw.slice(keyIndent))
+    const pair = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#{}[\],&*!|>][^:#]*):(?:\s+(.*))?$/.exec(rest)
     const key = pair === null ? undefined : unquote(pair[1].trim())
-    const value = uncomment(bare((pair === null ? rest : pair[2] ?? '').trim())).trim()
+    const written = (pair === null ? rest : pair[2] ?? '').trim()
+    const value = uncomment(bare(written)).trim()
     const isBareDash = dashes !== '' && key === undefined && value === ''
     // A bare - puts its keys on the lines below, one deeper.
-    const node: Node = { key, keyIndent: isBareDash ? indent + 1 : keyIndent, value, text: [value], map: 0, isBare: isBareDash, isAnchored: /^&/.test((pair === null ? rest : pair[2] ?? '').trim()) }
+    const node: Node = { key, keyIndent: isBareDash ? indent + 1 : keyIndent, value, text: [value], map: 0, isBare: isBareDash, isAnchored: written.startsWith('&') }
     // A keyed item's siblings sit at its key's indent; a bare item's value runs on below its dash.
     const above = dashes === '' || key !== undefined ? keyIndent : indent
 
@@ -110,14 +163,15 @@ const parse = (source: string): Parsed => {
     stack.push(node)
     nodes.push(node)
     owner[i] = node
-    hasAlias ||= key === '<<' || /^\*|[[{,]\s*\*[\w-]/.test(value)
+    isUnsure ||= key === '<<' || /^\*|[[{,]\s*\*[\w-]/.test(value)
 
     if (value !== '') {
-      open = { node, above, isBlock: /^[|>][-+\d]*$/.test(value) }
+      const state = /^["'[{]/.test(value) ? scanValue(value, { quote: '', depth: 0, last: '' }) : undefined
+      open = { node, above, isBlock: /^[|>][-+\d]*$/.test(value), pending: state !== undefined && isOpen(state) ? state : undefined }
     }
   })
 
-  return { nodes, owner, lines, isBlock, hasAlias }
+  return { nodes, owner, lines, isBlock, isUnsure }
 }
 
 const up = (node: Node) => (node.parent?.isBare ? node.parent.parent : node.parent)
@@ -133,18 +187,25 @@ const isStep = (node: Node) => {
   return steps?.key === 'steps' && isJob(steps)
 }
 
-// Who wrote the event, and what it is compared with: a literal, the repository owner, or a fromJSON list.
-const FIELD = String.raw`github\.(?:triggering_)?actor|github\.event\.(?:[\w-]+\.)*?(?:author_association|sender\.login|user\.login)`
-const CHECK = new RegExp(
-  String.raw`(?:${FIELD})\s*==\s*(?:'L\d+'|github\.repository_owner)|(?:'L\d+'|github\.repository_owner)\s*==\s*(?:${FIELD})|contains\(\s*(?:fromjson\(\s*'L\d+'\s*\)|'L\d+')\s*,\s*(?:${FIELD})\s*\)`,
-  'gi',
-)
+// Who wrote what started the run: the actor, the sender, or the comment's or review's author. The issue's, pull request's
+// or discussion's author is who wrote it only when nothing else (a comment, a review) can start the run.
+const ACTOR = String.raw`github\.(?:triggering_)?actor|github\.event\.(?:sender\.login|(?:comment|review)\.(?:author_association|user\.login))`
+const AUTHOR = String.raw`|github\.event\.(?:issue|pull_request|discussion)\.(?:author_association|user\.login)`
+const OWN_EVENTS = new Set(['issues', 'pull_request_target', 'discussion'])
+const checkFor = (events: Set<string>) => {
+  const field = `(?:${ACTOR}${[...events].every(event => OWN_EVENTS.has(event)) ? AUTHOR : ''})`
+
+  return new RegExp(
+    String.raw`${field}\s*==\s*(?:'L\d+'|github\.repository_owner)|(?:'L\d+'|github\.repository_owner)\s*==\s*${field}|contains\(\s*(?:fromjson\(\s*'L\d+'\s*\)|'L\d+')\s*,\s*${field}\s*\)`,
+    'gi',
+  )
+}
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
 
 // An if: that lets the step run only for named authors. Each || branch must hold such a check standing on its own (not
 // compared again, not negated); author_association must name OWNER, MEMBER or COLLABORATOR only, and an actor list must
 // be a fromJSON list, since contains('alice,bob', github.actor) passes a user named ali.
-const isGate = (condition: string) => {
+const isGate = (condition: string, check: RegExp) => {
   let text = condition.trim()
   const quoted = /^(["'])([^]*)\1$/.exec(text)
 
@@ -168,35 +229,67 @@ const isGate = (condition: string) => {
   }
 
   return expression.split('||').every(branch =>
-    [...branch.matchAll(CHECK)].some(({ 0: check, index: at = 0 }) => {
+    [...branch.matchAll(check)].some(({ 0: found, index: at = 0 }) => {
       const before = branch.slice(0, at).trimEnd()
-      const after = branch.slice(at + check.length).trimStart()
-      const words = [...check.matchAll(/'L(\d+)'/g)].flatMap(([, n]) => literals[Number(n)].match(/[A-Za-z_]+/g) ?? [])
+      const after = branch.slice(at + found.length).trimStart()
+      const values = [...found.matchAll(/'L(\d+)'/g)].map(([, n]) => literals[Number(n)])
+      // fromJSON of anything but a list gives a string, and contains() on a string is a substring test.
+      const isList = !/fromjson/i.test(found) || values.every(value => value.trim().startsWith('['))
+      const words = values.flatMap(value => value.match(/[A-Za-z_]+/g) ?? [])
 
       return (
         /(?:^|&&|\()$/.test(before) &&
         /^(?:$|&&|\))/.test(after) &&
-        (/author_association/i.test(check) ? words.every(word => TRUSTED.has(word.toUpperCase())) : /fromjson|==/i.test(check))
+        isList &&
+        (/author_association/i.test(found) ? words.every(word => TRUSTED.has(word.toUpperCase())) : /fromjson|==/i.test(found))
       )
     }),
   )
 }
 
 // GitHub's context paths that hold only numbers, ids, logins, states and URLs: anything else under github.event may be
-// text an outsider wrote.
-const SAFE = /^(?:number|id|node_id|action|author_association|sha|login|full_name|default_branch|created_at|updated_at|closed_at|merged_at|state|locked|draft|merged|html_url|url|comments|additions|deletions|changed_files|run_number|run_attempt|run_id|conclusion|status|event|workflow_id)$/i
-const outsiderText = (expression: string) => {
+// text an outsider wrote (a fork's default_branch is a ref name the fork chooses).
+const SAFE = /^(?:number|id|node_id|action|author_association|sha|login|full_name|created_at|updated_at|closed_at|merged_at|state|locked|draft|merged|html_url|url|comments|additions|deletions|changed_files|run_number|run_attempt|run_id|conclusion|status|event|workflow_id)$/i
+const outsiderText = (expression: string, tainted: Set<string>) => {
   const code = expression.replace(/'(?:[^']|'')*'/g, "''")
 
-  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*\.)/i.test(code)) {
+  // An env value set from outsider text carries it on.
+  if (/\bgithub\s*\.\s*head_ref\b|\bgithub\b(?!\s*\.)|\benv\s*\[/i.test(code) || [...code.matchAll(/\benv\s*\.\s*([\w-]+)/gi)].some(([, name]) => tainted.has(name.toLowerCase()))) {
     return true
   }
 
-  return [...code.matchAll(/\bgithub\s*(?:\.\s*event\b|\[\s*''\s*\])((?:\s*(?:\.\s*[\w*-]+|\[[^\]]*\]))*)/gi)].some(([, path]) => {
+  return [...code.matchAll(/\bgithub\s*\.\s*event\b((?:\s*(?:\.\s*[\w*-]+|\[[^\]]*\]))*)/gi)].some(([, path]) => {
     const parts = path.split('.').map(part => part.trim()).filter(Boolean)
 
     return path.includes('[') || parts.length === 0 || (parts[0].toLowerCase() !== 'inputs' && !SAFE.test(parts[parts.length - 1]))
   })
+}
+
+// Each ${{ }} in a text: a '}}' inside a literal does not end it, and one may run over lines.
+const expressionsIn = (text: string) => {
+  const found: string[] = []
+  let at = text.indexOf('${{')
+
+  while (at >= 0) {
+    let i = at + 3
+
+    while (i < text.length && !(text[i] === '}' && text[i + 1] === '}')) {
+      if (text[i] === "'") {
+        i++
+
+        while (i < text.length && !(text[i] === "'" && text[i + 1] !== "'")) {
+          i += text[i] === "'" ? 2 : 1
+        }
+      }
+
+      i++
+    }
+
+    found.push(text.slice(at, i + 2))
+    at = text.indexOf('${{', i + 2)
+  }
+
+  return found
 }
 
 const show = (text: string, most: number) => {
@@ -208,9 +301,10 @@ const show = (text: string, most: number) => {
 const RUNS = new Set(['run', 'script'])
 // Keys whose text names an agent without running one.
 const LABELS = new Set(['if', 'name', 'description'])
+const LOCAL = /^\.\/|\.github\/workflows\//
 
-export const agentFindings = (source: string): string[] => {
-  const { nodes, owner, lines, isBlock, hasAlias } = parse(source)
+const scan = (source: string, dec: (text: string) => string): string[] => {
+  const { nodes, owner, lines, isBlock, isUnsure } = parse(source, dec)
   // The keys of each mapping, and the keys under each key, so a file of many jobs is read in linear time.
   const byMap = new Map<number, Node[]>()
   const under = new Map<Node | undefined, Node[]>()
@@ -219,20 +313,41 @@ export const agentFindings = (source: string): string[] => {
     under.set(up(one), under.get(up(one)) ?? []).get(up(one))?.push(one)
   })
   const keyIn = (map: number, key: string) => (byMap.get(map) ?? []).filter(one => one.key === key)
-  const ownText = (i: number) => (isBlock[i] ? lines[i] : decode(lines[i]))
+  const ownText = (i: number) => (isBlock[i] ? lines[i] : dec(lines[i]))
   const findings: string[] = []
 
-  // Outsider text in a ${{ }}: in a run: or script: it runs as code; in an agent step's with: it is the agent's prompt.
-  lines.forEach((_, i) => {
-    const node = owner[i]
+  const events = new Set<string>()
 
-    for (const [expression] of ownText(i).matchAll(/\$\{\{[^]{0,500}?\}\}/g)) {
-      if (node === undefined || !outsiderText(expression)) {
+  lines.forEach((_, i) => {
+    if (owner[i] !== undefined && !isBlock[i]) {
+      for (const [, event] of ownText(i).replace(NO_ANCHORS, '$1').matchAll(EVENT)) {
+        events.add(event.toLowerCase())
+      }
+    }
+  })
+
+  // Env names set from outsider text anywhere in the file, in two rounds so one env set from another is caught.
+  const tainted = new Set<string>()
+  for (let round = 0; round < 2; round++) {
+    nodes.forEach(node => {
+      if (node.key !== undefined && node.key !== 'if' && expressionsIn(node.text.join('\n')).some(one => outsiderText(one, tainted))) {
+        tainted.add(node.key.toLowerCase())
+      }
+    })
+  }
+
+  // Outsider text in a ${{ }}: in a run: or script: it runs as code; in an agent step's with: it is the agent's prompt;
+  // in a local action's or reusable workflow's with: its run: steps may do either.
+  nodes.forEach(node => {
+    const text = node.text.join('\n')
+
+    for (const expression of expressionsIn(text)) {
+      if (!outsiderText(expression, tainted)) {
         continue
       }
 
       const isFlow = node.key === undefined || /^[[{]/.test(node.value)
-      const flow = isFlow ? node.text.join('\n') : ''
+      const flow = isFlow ? text : ''
 
       // A run: whose value starts on the line below is a keyless line under it.
       if (RUNS.has(node.key ?? (node.isBare ? '' : node.parent?.key ?? '')) || /(?:^|[{,\s])["']?(?:run|script)["']?\s*:/.test(flow)) {
@@ -242,51 +357,44 @@ export const agentFindings = (source: string): string[] => {
         continue
       }
 
-      if (hasAlias && node.isAnchored) {
+      if (isUnsure && node.isAnchored) {
         findings.push(
           `puts outsider-written text (${show(expression, 60)}) into a YAML anchor, which an alias can carry into a run: script or an AI agent's prompt; pass it through env: and check the author first`,
         )
         continue
       }
 
-      let at: Node | undefined = node
-      let isPrompt = isFlow && AGENT.test(flow) && /\bwith\s*:/.test(flow)
+      let uses = isFlow && /\bwith\s*:/.test(flow) ? [flow] : []
 
-      while (!isPrompt && at !== undefined) {
+      for (let at: Node | undefined = node; uses.length === 0 && at !== undefined; at = up(at)) {
         const step = at.key === 'with' ? at : undefined
-        isPrompt = step !== undefined && keyIn(step.map, 'uses').some(one => AGENT.test(one.text.join(' ')))
-        at = up(at)
+        uses = step === undefined ? [] : keyIn(step.map, 'uses').map(one => one.text.join(' '))
       }
 
-      if (isPrompt) {
+      if (uses.some(one => AGENT.test(one))) {
         findings.push(
           `puts outsider-written text (${show(expression, 60)}) into an AI agent's prompt, where an instruction hidden in it can steer the agent; check the author first and give the job no secret or write token it does not need`,
+        )
+      } else if (uses.some(one => LOCAL.test(one.replace(/^["'{\s]*(?:uses\s*:\s*)?["']?/, '')) || /\.github\/workflows\//.test(one))) {
+        findings.push(
+          `passes outsider-written text (${show(expression, 60)}) to a local action or reusable workflow, whose run: steps may run it as code or hand it to an agent; pass an id (the issue number) and read the text there through env:`,
         )
       }
     }
   })
 
-  const events = new Set<string>()
-
-  lines.forEach((_, i) => {
-    if (owner[i] !== undefined && !isBlock[i]) {
-      for (const [, event] of ownText(i).matchAll(EVENT)) {
-        events.add(event.toLowerCase())
-      }
-    }
-  })
-
   if (events.size === 0) {
-    return findings
+    return [...new Set(findings)]
   }
 
+  const check = checkFor(events)
   const secrets = [...new Set([...source.matchAll(/\bsecrets\s*\.\s*([A-Za-z0-9_]+)/g)].map(([, name]) => name).filter(name => name.toUpperCase() !== 'GITHUB_TOKEN'))]
   const inherits = /\bsecrets\s*:\s*inherit\b/.test(source)
   const gated = new Map<number, boolean>()
   const isGated = (node: Node) => {
     if (!gated.has(node.map)) {
       const conditions = keyIn(node.map, 'if')
-      gated.set(node.map, conditions.length > 0 && conditions.every(one => isGate(one.text.join('\n'))))
+      gated.set(node.map, conditions.length > 0 && conditions.every(one => isGate(one.text.join('\n'), check)))
     }
 
     return gated.get(node.map) === true
@@ -316,7 +424,7 @@ export const agentFindings = (source: string): string[] => {
   lines.forEach((_, i) => {
     const node = owner[i]
 
-    if (node === undefined || (!hasAlias && node.key !== undefined && LABELS.has(node.key)) || !AGENT.test(ownText(i))) {
+    if (node === undefined || (!isUnsure && node.key !== undefined && LABELS.has(node.key)) || !AGENT.test(ownText(i))) {
       return
     }
 
@@ -328,7 +436,7 @@ export const agentFindings = (source: string): string[] => {
         job = up(at)
       }
 
-      isCovered ||= !hasAlias && (isStep(at) || isJob(at)) && isGated(at)
+      isCovered ||= !isUnsure && (isStep(at) || isJob(at)) && isGated(at)
     }
 
     if (isCovered || seen.has(job)) {
@@ -344,5 +452,9 @@ export const agentFindings = (source: string): string[] => {
     )
   })
 
-  return findings
+  return [...new Set(findings)]
 }
+
+// Read with YAML's double-quoted escapes decoded and as written: a gate must hold both ways, and a finding from either stands.
+export const agentFindings = (source: string): string[] =>
+  /\\[xuU]/.test(source) ? [...new Set([...scan(source, decode), ...scan(source, text => text)])] : scan(source, text => text)
