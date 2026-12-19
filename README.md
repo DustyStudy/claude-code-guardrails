@@ -1010,7 +1010,7 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   frontmatter `hooks:`, `!` commands, files a pinned script imports) and other agents' configurable instruction files
   are not followed. The pin store is as safe as config-guard: a script that builds its path at run time gets past a
   command-text guard. The injection and secret scans are heuristics; the pins are the control.
-- **Inline code handed its command (secret-read-guard 0.21.0):** the words inline code can reach (its arguments,
+- **Inline code handed its command (secret-read-guard 0.22.0):** the words inline code can reach (its arguments,
   `NAME=value` values, piped stages, its strings when it runs a command) are read as command lines. Not followed: a
   value the shell builds (`$X`, `$(...)`), a file of commands the code reads, a command the code assembles from pieces
   or decodes, code from a script file, and a value set by a call (`SetEnvironmentVariable`). Over-denied: such code

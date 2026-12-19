@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- secret-read-guard 0.21.0: inline code that can run a command (awk, perl, python, node, ruby, php, lua, R, osascript, a shell's `-c`) has the words it can reach read as command lines too: its later arguments, `NAME=value` values (awk `-v`, environment), stages piped into it and, when it runs a command, its strings. A lone `{` or `}` in an argument's place no longer ends the call for the file checks (bash reads it as a word).
+- secret-read-guard 0.22.0: inline code that can run a command (awk, perl, python, node, ruby, php, lua, R, osascript, a shell's `-c`) has the words it can reach read as command lines too: its later arguments, `NAME=value` values (awk `-v`, environment), stages piped into it and, when it runs a command, its strings. A lone `{` or `}` in an argument's place no longer ends the call for the file checks (bash reads it as a word).
 - repo: RELEASE_CHECKLIST.md marks v0.15.0 released.
 - terraform-guard 0.19.0 (shared shell parser, also aws-guard 0.22.0, commit-secret-guard 0.12.0, config-guard 0.15.0, destructive-guard 0.12.0, done-check 0.12.0, egress-guard 0.14.0, secret-read-guard 0.21.0, supply-chain-guard 0.19.0): when anything the line runs as a script (a here-string or heredoc fed to a shell, `sh -c`) runs a variable as code, the line's own strings are read as command lines too, so a value set by `read`, `printf -v` or `mapfile` and run by a child shell is checked (#164).
 
