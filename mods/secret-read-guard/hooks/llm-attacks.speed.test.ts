@@ -13,7 +13,10 @@ for (const big of [
   `${'chmod a '.repeat(8_000)}`,
   // Dec 18: inline code's words are read as commands; many program names in one call are denied unread, not read each.
   `${'sh '.repeat(8_000)}`,
-  `awk 'BEGIN{system(ARGV[1])}' ${'x '.repeat(1_000)}`,
+  `awk 'BEGIN{system(ARGV[1])}' ${'x '.repeat(30_000)}`,
+  `awk '{print $1}' ${'x '.repeat(30_000)}`,
+  `node -p 1 ${'x '.repeat(30_000)}`,
+  `${'echo "a b"; '.repeat(5_300)}`,
   `bash -c "${'bash -c \\"'.repeat(3_000)}"`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {

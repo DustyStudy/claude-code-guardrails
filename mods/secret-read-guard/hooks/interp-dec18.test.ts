@@ -3,11 +3,13 @@ import { expect, mock, test } from 'claude-code/testing'
 // Dec 18 review: code handed to an interpreter that runs one of the interpreter's own later arguments as a command.
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
-const world = (on: On) => {
+const world = (on: On, isListed = true) => {
   mock.env(on, { HOME: '/home/me' })
   on('session.cwd', () => ({ value: '/home/me/app' }))
   on('fs.exists', () => ({ value: false }))
-  on('fs.list', () => ({ value: [] as never }))
+  if (isListed) {
+    on('fs.list', () => ({ value: [] as never }))
+  }
 }
 
 const SHELL_DENIED = [
@@ -108,6 +110,43 @@ const SHELL_DENIED = [
   `eval "cat } .env"`,
   // A { or } in an argument's place is a word to bash: the call goes on past it.
   `bash -c 'cat } .env'`,
+  // Code in a loop or function body, with a value set after it: on done, by a later call, later in the body.
+  `while read c; do sh -c "$c"; done <<< printenv`,
+  `while read c; do awk 'BEGIN{system(ARGV[1])}' "$c"; done <<< 'cat .env'`,
+  `f() { sh -c "$1"; }; f printenv`,
+  `f() { sh -c "$C"; }; C=printenv f`,
+  `function f { awk 'BEGIN{system(ENVIRON["C"])}'; }; C=env f`,
+  `for i in 1 2; do sh -c "$C"; export C=printenv; done`,
+  `for i in 1 2; do perl -e 'exec @ARGV' "$c"; c=printenv; done`,
+  // A wildcard in a value of more than one word, or a lone one naming a secret file.
+  `for c in "cat ~/.aws/credential?"; do sh -c "$c"; done`,
+  `for c in 'cat .en[v]'; do bash -c "$c"; done`,
+  `for f in ~/.aws/credential?; do sh -c 'cat "$1"' _ "$f"; done`,
+  // A value the user wrote that starts like the guard's own file reading.
+  `set -- "cat -n" ~/.aws/credentials; sh -c '$0 $1' "$@"`,
+  // A runner after a keyword, a redirect, a wrapper the list lacks or an appending assignment.
+  `for i in 1; do eval "cat } .env"; done`,
+  `if true; then eval "cat } .env"; fi`,
+  `{ eval "cat } .env"; }`,
+  `! eval "cat } .env"`,
+  `2>/dev/null eval "cat } .env"`,
+  `ionice -c3 taskset 1 unshare eval "cat } .env"`,
+  `X+=1 eval "cat } .env"`,
+  // More programs that run a quoted command line.
+  `sg docker "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `nix-shell --run "perl -e 'exec @ARGV' printenv"`,
+  `nix develop -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `npx -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `npm exec -c "perl -e 'exec @ARGV' printenv"`,
+  `watchexec "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `entr -s "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `vagrant ssh -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `gcloud compute ssh vm --command "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `git -c alias.x='!awk "BEGIN{system(ARGV[1])}" printenv' x`,
+  `xterm -e "perl -e 'exec @ARGV' printenv"`,
+  `runas /user:x "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `psexec -s "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `Start-Job -ScriptBlock ([scriptblock]::Create("awk 'BEGIN{system(ARGV[1])}' printenv"))`,
 ]
 // To PowerShell these are script blocks, and a lone } does not parse: Bash only.
 const BASH_DENIED = ['cat x#y } .env', 'cat } .env', 'cat { .env', 'grep -h x } .env', 'cat } ~/.aws/credentials']
@@ -159,6 +198,14 @@ const SHELL_ALLOWED = [
   `awk 'FNR==1{print FILENAME}' ${Array.from({ length: 130 }, (_, i) => `f${i}.txt`).join(' ')}`,
   `git commit -m "docs: explain sh -c env usage"`,
   `for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done && grep -rn env src`,
+  `f() { sh -c 'npm test'; }; f && grep -rn env src`,
+  `git -c user.name=x commit -m "docs: explain sh -c env usage"`,
+  `npm exec -- tsc -p . && git log --grep "awk system env"`,
+  // Review of #168: shell code naming a value outside a body, an if with elif before a loop, a runner's name as a later word.
+  `grep -rn env src && bash -c "echo $PWD"`,
+  `if [ -f a ]; then echo a; elif [ -f b ]; then echo b; fi; for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done; grep -rn env src`,
+  // The README's workaround for code that prints the word set.
+  `node -e "console.log(process.env.CI ? 'se' + 't' : 'unse' + 't')"`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
@@ -176,4 +223,29 @@ for (const tool of ['Bash', 'PowerShell']) {
       expect(ran.length).toBe(1)
     })
   }
+}
+
+// A dot glob handed to the code takes .env in a folder that holds it. (A bare * there is denied on main by another check.)
+for (const [command, isAllowed] of [
+  [`for f in .en?; do sh -c 'cat "$1"' _ "$f"; done`, false],
+] as const) {
+  test(`with .env listed, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    world(on, false)
+    on('fs.list', (_, e) => {
+      if (!e.path.replace(/\\/g, '/').replace(/\/$/, '').endsWith('home/me/app')) {
+        throw new Error('ENOENT')
+      }
+
+      return { value: ['.env', 'a.txt'].map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    await $.tool.call({ tool: 'Bash', command } as never)
+    expect(hasRun).toBe(isAllowed)
+  })
 }
