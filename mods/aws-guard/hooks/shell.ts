@@ -2344,10 +2344,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
   }
 
   // A reading inside this line that runs a variable (bash <<< 'eval "$c"') may run any string the line holds, however it was set
-  // (read -r c <<< '...', printf -v c ...): the top level's strings are read as command lines too.
+  // (read -r c <<< '...', printf -v c ...): this reading's strings, at any depth (bash -c "read ...; bash <<< ..."), are read as
+  // command lines too.
   state.runsVariable ||= evaluates
 
-  if ((evaluates || (depth === 0 && state.runsVariable)) && !state.isEvaluated) {
+  if ((evaluates || state.runsVariable) && !state.isEvaluated) {
     state.isEvaluated = true
 
     // IFS set in the line splits the value too (IFS=_; c=prog_x; $c).

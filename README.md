@@ -542,7 +542,11 @@ when it would be worth lifting.
   in the same command is followed, one set elsewhere (a shell profile) is not.
   Denied though harmless: text put in a variable is read as the commands it
   would run (`$c = @'...'@`, `c='...'`), since a later `iex $c` or `& $c` would
-  run it; text piped to a file (`@'...'@ | Set-Content x`) is not.
+  run it; text piped to a file (`@'...'@ | Set-Content x`) is not. On a
+  line where a shell it starts runs a variable (`sh -c 'eval "$c"'`, a
+  here-string fed to `bash`), every string on the line is read that way, so
+  prose that starts like a denied command (`echo 'terraform apply
+  -auto-approve is blocked'`) is denied too.
 - **Every command guard** checks the five tools that hand a command line
   to a shell: `Bash`, `PowerShell`, `Monitor`, the desktop app's
   `mcp__terminal__run_in_terminal` and Cowork's `mcp__workspace__bash`
