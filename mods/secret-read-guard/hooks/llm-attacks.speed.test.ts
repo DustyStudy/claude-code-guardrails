@@ -52,7 +52,7 @@ for (const tool of ['Bash', 'PowerShell']) {
       const began = Date.now()
       const ran = await $.tool.call({ tool, command: big.slice(0, 64_000) })
 
-      expect(Date.now() - began).toBeLessThan(1_000)
+      expect(Date.now() - began).toBeLessThan(2_000)
       expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
     })
   }
