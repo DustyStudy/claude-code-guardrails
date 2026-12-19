@@ -651,6 +651,8 @@ type State = {
   isNamed: boolean
   isEvaluated: boolean
   isJoined: boolean
+  // runsVariable: some reading of the line so far runs a variable or string as code (eval "$c", $c, bash -c "$c").
+  runsVariable: boolean
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
@@ -2341,7 +2343,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
     }
   }
 
-  if (evaluates && !state.isEvaluated) {
+  // A reading inside this line that runs a variable (bash <<< 'eval "$c"') may run any string the line holds, however it was set
+  // (read -r c <<< '...', printf -v c ...): the top level's strings are read as command lines too.
+  state.runsVariable ||= evaluates
+
+  if ((evaluates || (depth === 0 && state.runsVariable)) && !state.isEvaluated) {
     state.isEvaluated = true
 
     // IFS set in the line splits the value too (IFS=_; c=prog_x; $c).
@@ -2392,7 +2398,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false, runsVariable: false }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
