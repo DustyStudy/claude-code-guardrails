@@ -102,6 +102,10 @@ const SHELL_DENIED = [
   // Codex review.
   `perl -0e 'exec $ARGV[0]' printenv`,
   `perl -0777e 'system $ARGV[0]' 'cat .env'`,
+  // A quoted command line handed to a program that runs it.
+  `eval "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `timeout 5 eval "perl -e 'exec @ARGV' printenv"`,
+  `eval "cat } .env"`,
   // A { or } in an argument's place is a word to bash: the call goes on past it.
   `bash -c 'cat } .env'`,
 ]
@@ -147,6 +151,14 @@ const SHELL_ALLOWED = [
   // Codex review: a regex alternation runs nothing.
   `awk '/foo|bar/ { print "env" }' file`,
   `grep -E 'a|b' log.txt | awk '{print $2}'`,
+  // Main's review: a pipe into code that runs nothing, many files, quoted text that only mentions code, a later statement.
+  `ps aux | grep env | awk '{print $2}'`,
+  `kubectl get pods -n env | awk '{print $1}'`,
+  `git grep -n printenv | awk -F: '{print $1}'`,
+  `history | grep set | awk '{print $2}'`,
+  `awk 'FNR==1{print FILENAME}' ${Array.from({ length: 130 }, (_, i) => `f${i}.txt`).join(' ')}`,
+  `git commit -m "docs: explain sh -c env usage"`,
+  `for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done && grep -rn env src`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

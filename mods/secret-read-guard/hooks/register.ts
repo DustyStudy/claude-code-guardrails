@@ -2324,6 +2324,9 @@ const runsTo = (words: readonly string[]) => {
 }
 
 type Stage = { raw: string[]; fed: string[] }
+// Programs that run their arguments as a command line, or a command with them; shells and code programs are read as code.
+const ARG_RUNNER =
+  /^(eval|ssh|sshpass|su|runuser|watch|script|tmux|screen|wsl|sudo|doas|gsudo|run0|xargs|parallel|nohup|timeout|nice|env|time|exec|command|builtin|busybox|setsid|stdbuf|unbuffer|chroot|flock|docker|podman|nerdctl|kubectl|oc|start-process|saps|invoke-expression|iex|invoke-command|icm|cmd|wt)$/
 /** The command lines inline code in the command may run, or undefined when there are too many to read. */
 const handedToCode = (command: string): string[] | undefined => {
   try {
@@ -2337,7 +2340,8 @@ const handedToCode = (command: string): string[] | undefined => {
 }
 const codeLines = (command: string): string[] => {
   const pipelines: Stage[][] = [[{ raw: [], fed: [] }]]
-  const quoted: string[] = []
+  // Each quoted word, and whether a program in its call runs its arguments.
+  const quoted: [text: string, isRun: boolean][] = []
   let isFed = false
 
   for (const [lexeme] of command.matchAll(LEXEME)) {
@@ -2354,7 +2358,7 @@ const codeLines = (command: string): string[] => {
         stage?.fed.push(unquoted(lexeme))
       }
       if (/["']/.test(lexeme)) {
-        quoted.push(unquoted(lexeme))
+        quoted.push([unquoted(lexeme), stage?.raw.some(word => ARG_RUNNER.test(nameOf(unquoted(word)))) ?? false])
       }
     }
     isFed = /^\d*<<<$/.test(lexeme)
@@ -2362,10 +2366,11 @@ const codeLines = (command: string): string[] => {
 
   const lines: string[] = []
   const codes = new Set<string>()
-  let isRun = false
-  let isShells = false
+  // The last statement with a call whose code runs a command, and with one handed a word the shell fills in: -1 if none.
+  let runAt = -1
+  let shellsAt = -1
 
-  for (const pipeline of pipelines) {
+  pipelines.forEach((pipeline, statement) => {
     pipeline.forEach(({ raw, fed }, i) => {
       const words = raw.map(unquoted)
       const upstream = pipeline.slice(0, i).map(stage => stage.raw.slice(1))
@@ -2435,38 +2440,53 @@ const codeLines = (command: string): string[] => {
                 ...[...text.matchAll(STRING)].map(groups => groups[1] ?? groups[2] ?? groups[3] ?? groups[5] ?? groups[6] ?? ''),
                 ...[...text.matchAll(RUN_TEXT)].map(({ groups }) => groups?.after ?? ''),
               ])
+        // Only code that runs a command has its arguments' runs, its input and what the shell set before it read: awk '{print $2}',
+        // and a pipe into it, run nothing.
+        const isRunning = isShell || texts.some(text => RUNS.test(text))
         const after = [args.slice(last + 1), raws.slice(last + 1)]
-        const runs = after.flatMap(runsTo)
+        const runs = isRunning ? after.flatMap(runsTo) : []
 
-        isRun ||= isShell || strings.length > 0
-        isShells ||= (isShell || strings.length > 0) && after.flat().some(word => /\$/.test(word))
+        if (isRunning) {
+          runAt = statement
+        }
+        if (isRunning && after.flat().some(word => /\$/.test(word))) {
+          shellsAt = statement
+        }
         lines.push(
           ...args.filter((_, k) => !code.includes(k)).flatMap(arg => [arg, ...braceSpellings(arg)]),
           ...raws.filter((_, k) => !code.includes(k)),
           ...runs,
           ...[...strings, strings.join(' ')].flatMap(text => [text, ...runs.map(run => `${text} ${run}`)]),
-          ...upstream.flatMap(stage => [...stage, ...runsTo(stage), ...stage.map(unquoted), ...runsTo(stage.map(unquoted))]),
+          ...(isRunning ? upstream.flatMap(stage => [...stage, ...runsTo(stage), ...stage.map(unquoted), ...runsTo(stage.map(unquoted))]) : []),
         )
       })
     })
-  }
+  })
 
-  const stages = pipelines.flat().map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word)))
+  const stagesTo = (end: number) =>
+    pipelines
+      .slice(0, end)
+      .flat()
+      .map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word)))
 
-  // Code that runs a command reads the environment and awk's -v too: NAME=value anywhere but in code (awk -vc=x, export C=x),
-  // and PowerShell's $env:NAME = value.
-  if (isRun) {
-    const words = stages.flat()
+  // Code that runs a command reads the environment and awk's -v too: NAME=value in its statement or one before it, but not in
+  // code (awk -vc=x, export C=x), and PowerShell's $env:NAME = value.
+  if (runAt >= 0) {
+    const words = stagesTo(runAt + 1).flat()
 
     lines.push(...words.flatMap(valuesOf), ...words.filter((_, k) => words[k - 1] === '='))
   }
-  // A word the shell fills in may hold any word of the command: set -- x, for c in x, read c <<< x, printf -v c x.
-  if (isShells) {
-    lines.push(...stages.flatMap(words => runsTo(words.slice(1)).concat(words.slice(1).filter(word => !BASH_KEYWORD.test(word)))))
+  // A word the shell fills in may hold any word of a statement before it: set -- x, for c in x, read c <<< x, printf -v c x.
+  if (shellsAt >= 0) {
+    // A wildcard is not read as a program: for f in *.txt hands the code file names.
+    const words = stagesTo(shellsAt).map(stage => stage.slice(1).filter(word => !BASH_KEYWORD.test(word) && !isWild(word)))
+
+    lines.push(...words.flatMap(stage => [...stage, ...runsTo(stage)]))
   }
 
-  // A quoted command line that holds a call with inline code, or a brace a call would end at.
-  lines.push(...quoted.filter(text => /\s/.test(text) && (codeLines(text).length > 0 || bracesQuoted(text) !== text)))
+  // A quoted command line handed to a program that runs its arguments (eval, ssh, sudo, xargs, docker exec), when it holds a call
+  // with inline code or a brace a call would end at. Text for other programs (git commit -m "...") is data.
+  lines.push(...quoted.filter(([text, isRun]) => isRun && /\s/.test(text) && (codeLines(text).length > 0 || bracesQuoted(text) !== text)).map(([text]) => text))
 
   return [...new Set(lines.map(line => line.trim()).filter(line => line !== '' && line !== command))]
 }
