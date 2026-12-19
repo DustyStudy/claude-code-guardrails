@@ -2562,17 +2562,18 @@ const codeLines = (command: string): string[] => {
   // Each call is checked once: a call with thousands of quoted words would otherwise be scanned once per word.
   const runsArgs = new Map<Stage | undefined, boolean>()
   const isScriptBlock = quoted.length > 0 && SCRIPT_BLOCK.test(command)
-  // The call's program, past NAME=value: a wrapper that runs its arguments (sudo, timeout) is itself on the list.
+  // Any word of the call: its program may follow keywords, redirects, NAME=value and wrappers (ionice, unshare). A runner's
+  // name as a plain word (git st) over-denies.
   const isRunsArgs = (stage: Stage | undefined) => {
     if (!runsArgs.has(stage)) {
       const words = stage?.raw.map(unquoted) ?? []
-      const name = nameOf(words.find(word => !/^\w+=/.test(word)))
+      const names = words.map(word => nameOf(word))
 
       runsArgs.set(
         stage,
         isScriptBlock ||
-          ARG_RUNNER.test(name) ||
-          ARG_RUNNER_WITH.some(([program, flag]) => program.test(name) && words.some(word => flag.test(word))),
+          names.some(name => ARG_RUNNER.test(name)) ||
+          ARG_RUNNER_WITH.some(([program, flag]) => names.some(name => program.test(name)) && words.some(word => flag.test(word))),
       )
     }
     return runsArgs.get(stage)

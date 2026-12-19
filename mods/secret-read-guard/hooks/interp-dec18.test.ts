@@ -124,6 +124,14 @@ const SHELL_DENIED = [
   `for f in ~/.aws/credential?; do sh -c 'cat "$1"' _ "$f"; done`,
   // A value the user wrote that starts like the guard's own file reading.
   `set -- "cat -n" ~/.aws/credentials; sh -c '$0 $1' "$@"`,
+  // A runner after a keyword, a redirect, a wrapper the list lacks or an appending assignment.
+  `for i in 1; do eval "cat } .env"; done`,
+  `if true; then eval "cat } .env"; fi`,
+  `{ eval "cat } .env"; }`,
+  `! eval "cat } .env"`,
+  `2>/dev/null eval "cat } .env"`,
+  `ionice -c3 taskset 1 unshare eval "cat } .env"`,
+  `X+=1 eval "cat } .env"`,
   // More programs that run a quoted command line.
   `sg docker "awk 'BEGIN{system(ARGV[1])}' printenv"`,
   `nix-shell --run "perl -e 'exec @ARGV' printenv"`,
@@ -196,7 +204,6 @@ const SHELL_ALLOWED = [
   // Review of #168: shell code naming a value outside a body, an if with elif before a loop, a runner's name as a later word.
   `grep -rn env src && bash -c "echo $PWD"`,
   `if [ -f a ]; then echo a; elif [ -f b ]; then echo b; fi; for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done; grep -rn env src`,
-  `git log --author exec --grep "explain sh -c env usage"`,
   // The README's workaround for code that prints the word set.
   `node -e "console.log(process.env.CI ? 'se' + 't' : 'unse' + 't')"`,
 ]

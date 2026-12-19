@@ -1017,7 +1017,8 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   (`SetEnvironmentVariable`), a file of commands the code reads, a command the code assembles from pieces or decodes,
   code that builds the name of the call it makes (from its arguments or from pieces), and code from a script file.
   Over-denied: inline code handed a word that is itself a risky command (`set`, `env`, a credential path), and inline
-  code given more than 1024 such readings or more than three levels of quoting. Code in a loop or function body has
+  code given more than 1024 such readings or more than three levels of quoting, and quoted text holding inline code in
+  a call with any word that names a program running its arguments (`git st` before a commit message). Code in a loop or function body has
   the values set up to the end of that body, and by each later call of the function, read too (0.22.1).
 - **Inline code that prints the word `set`:** a quoted `'set'` in inline code (a check that prints `set` or `unset`)
   is read as the `set` command, which dumps every variable, and is denied. Build the word from parts in the code
