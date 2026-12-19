@@ -67,6 +67,21 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["tmux new-session -d 'x; set > o'; grep 'x> set > o' f", false],
   ["$ExecutionContext.InvokeCommand.InvokeScript('1; gci env:'); grep '1> gci env:' f", false],
   ["grep 'x; set' f; script -qc 'x; set' /dev/null", false],
+  // Found in the third review: a redirection that takes a quote with it, and a program copied to a path named grep.
+  ["grep >'a 'true  set' 'z f; ./r -c 'true; set'", false],
+  ["grep >'a 'true  printenv' 'z f; ./r -c 'true; printenv'", false],
+  ["grep >'a 'true  declare -p' 'z f; ./r -c 'true; declare -p'", false],
+  ["grep >'a 'true  echo $AWS_SECRET_ACCESS_KEY' 'z f; ./r -c 'true; echo $AWS_SECRET_ACCESS_KEY'", false],
+  ["grep >>'a 'true  set' 'z f; ./r -c 'true; set'", false],
+  ["grep 2>'a 'true  set' 'z f; ./r -c 'true; set'", false],
+  ["grep <'a 'true  set' 'z f; ./r -c 'true; set'", false],
+  ["/tmp/g/grep -c 'true; set'", false],
+  ["/tmp/g/grep -c 'true; declare -p'", false],
+  ["/tmp/g/grep -c 'true; echo $AWS_SECRET_ACCESS_KEY'", false],
+  ["./grep -c 'true; export -p'", false],
+  ["C:/t/grep.exe -c 'true; set'", false],
+  ["grep.exe -c 'true; set'", false],
+  ["grep\u00a0'x; set' f; ./r -c 'x; set'", false],
 ]
 
 // rg searches a folder this test world cannot list, so it is denied for that; its pattern is no environment dump.

@@ -697,12 +697,14 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
   const visible = command.replace(QUOTED, quoted => (quoted.startsWith("'") ? "''" : quoted))
   const isAligned =
     !/\$['"]/.test(command) &&
-    !/[#`\\‘-„]|@["']|\$[({[]|\(\s*\)/.test(visible) &&
+    // A redirection (>'a 'b) can take a quote with it, and a blank bash does not split on can join words: both shift the words.
+    !/[#`\\‘-„<>]|[^\S \t\n]|@["']|\$[({[]|\(\s*\)/.test(visible) &&
     !/(?<![\w-])(eval|alias|function|set-alias|sal|new-alias|nal|set-item|si|new-item|ni|hash|enable|path|source|bash|sh|zsh|dash|ksh|fish|wsl|pwsh|powershell|cmd|ssh|iex|invoke-expression|invoke-command|icm|start-process|saps|start|sudo|doas|su|xargs|parallel|watch|env|exec|command|builtin|trap)(\.exe)?(?![\w-])/i.test(visible)
   const data = new Map<string, number>()
 
   for (const words of depth === 0 && isAligned ? stages.flat() : []) {
-    if (/^(grep|egrep|fgrep|rg)$/.test(nameOf(words[0])) && !words.some(word => /^--pre(=|$)/.test(word))) {
+    // Written bare: a path (./grep, /tmp/g/grep.exe) may be any program copied there.
+    if (/^(grep|egrep|fgrep|rg)$/.test(words[0] ?? '') &&!words.some(word => /^--pre(=|$)/.test(word))) {
       words.forEach((word, i) => {
         if (i > 0 && /^'[^']*'$/.test(word) && !/<<<$/.test(words[i - 1] ?? '')) {
           data.set(word, (data.get(word) ?? 0) + 1)
