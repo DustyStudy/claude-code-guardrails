@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- secret-read-guard 0.20.1: a plain `'...'` argument of `grep`, `egrep`, `fgrep` or `rg` that starts the call (`grep -E '(a|set b)'`) is no longer read as a command line, so a search pattern holding a bare `set` or `env` is not denied as an environment dump. The same string after `sudo`, `ssh`, `sh -c`, `cmd /c` or any other word, in double quotes, in a here-string, or with `rg --pre` is still read (#158).
+
 ## 0.15.0 (2026-12-18)
 
 config-guard now denies the agent writing the user-level files that steer

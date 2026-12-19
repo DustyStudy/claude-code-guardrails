@@ -680,26 +680,48 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
   if (STATEMENTS.size > 16) {
     STATEMENTS.clear()
   }
+  // Operators inside quotes are text; a redirection is no word of the call.
+  const blanked = (quoted: string) => quoted.replace(/[;|&\n(){}`<>]/g, ' ')
+  const text = command
+    .replace(QUOTED, quoted => (isEscape(quoted) ? quoted : blanked(quoted)))
+    .replace(/(?<!\d)\d*>&\d|(?<!\d)\d*>>?\s*[^\s|;&]+/g, ' ')
+    // export { a, b } is a line of JavaScript, or an error to bash: the brace is export's argument, so it is no bare export.
+    .replace(/(?<![\w-])export[ \t]+\{(?=\s)/g, 'export \u0001')
+  const stages = text.split(/\|\||&&|[;&\n(){}`]/).map(statement => statement.split('|').map(stage => stage.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []))
+  // A plain '...' argument of grep, egrep, fgrep or rg that starts the call itself, at the top level, is a pattern or a file name
+  // and never runs (grep -E '(a|set b)'): it is not read as a command line. Not after any other word (sudo, ssh, sh -c, cmd /c
+  // join it into a command line), not rg with --pre (runs a program), not a here-string (<<< 'x; set', which grep may print).
+  const data = new Map<string, number>()
+
+  for (const words of depth === 0 ? stages.flat() : []) {
+    if (/^(grep|egrep|fgrep|rg)$/.test(nameOf(words[0])) && !words.some(word => /^--pre(=|$)/.test(word))) {
+      words.forEach((word, i) => {
+        if (i > 0 && /^'[^']*'$/.test(word) && !/<<<$/.test(words[i - 1] ?? '')) {
+          data.set(word, (data.get(word) ?? 0) + 1)
+        }
+      })
+    }
+  }
+
   const inner =
     depth < 3
       ? (command.match(QUOTED) ?? [])
-          .filter(quoted => !isEscape(quoted))
+          .filter(quoted => {
+            const left = data.get(blanked(quoted)) ?? 0
+
+            data.set(blanked(quoted), left - 1)
+
+            return !isEscape(quoted) && left <= 0
+          })
           .map(quoted => quoted.slice(1, -1))
           // A substitution inside double quotes still runs.
           .filter(text => /\s|\$\(|`/.test(text))
           .flatMap(text => statementsOf(text, depth + 1))
       : []
-  // Operators inside quotes are text; a redirection is no word of the call.
-  const text = command
-    .replace(QUOTED, quoted => (isEscape(quoted) ? quoted : quoted.replace(/[;|&\n(){}`<>]/g, ' ')))
-    .replace(/(?<!\d)\d*>&\d|(?<!\d)\d*>>?\s*[^\s|;&]+/g, ' ')
-    // export { a, b } is a line of JavaScript, or an error to bash: the brace is export's argument, so it is no bare export.
-    .replace(/(?<![\w-])export[ \t]+\{(?=\s)/g, 'export \u0001')
-  const own = text.split(/\|\||&&|[;&\n(){}`]/).map(statement =>
+  const own = stages.map(statement =>
     statement
-      .split('|')
-      .map(stage => {
-        const words = (stage.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map(word => word.replace(/["']/g, ''))
+      .map(quoted => {
+        const words = quoted.map(word => word.replace(/["']/g, ''))
 
         return words.slice(words.findIndex(word => !SKIPPED.test(word)))
       })

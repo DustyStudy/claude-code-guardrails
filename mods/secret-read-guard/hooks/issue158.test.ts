@@ -1,0 +1,74 @@
+import { expect, test } from 'claude-code/testing'
+
+// Issue #158: a grep pattern holding whitespace was read as a command line, and its bare set or env stage as an environment dump.
+// A plain '...' argument of grep, egrep, fgrep or rg that starts the call is a pattern or a file name now; anywhere else it is
+// still read.
+const CASES: readonly (readonly [string, boolean])[] = [
+  ["grep -E '(a|set b)'", true],
+  ["grep 'x; set'", true],
+  ["grep -nE 'clonedPaths\\.(add|set)|deepest =' f.ts", true],
+  ["git show FETCH_HEAD:mods/x.ts | grep -nE 'clonedPaths\\.(add|set)|deepest ='", true],
+  ["egrep '(a|printenv x)' log", true],
+  ["fgrep -e 'a; env' log", true],
+  ["grep -E '(a|set b)' f | sort | uniq -c", true],
+  ["grep 'x; set' f; grep 'y; env' g", true],
+  // Still denied: the same string where a shell or another program runs it.
+  ["ssh host 'x; set'", false],
+  ["ssh host grep 'x; set'", false],
+  ["sudo grep 'x; set'", false],
+  ["sh -c grep 'x; set'", false],
+  ["bash -c 'grep x; set'", false],
+  ["cmd /c grep 'x & set'", false],
+  ["pwsh -c grep 'x; set'", false],
+  ["xargs grep 'x; set'", false],
+  ["watch grep 'x; set'", false],
+  ["grep x f; ssh host 'x; set'", false],
+  ["grep 'x; set' f; ssh host 'x; set'", false],
+  ["grep \"x; set\" f; ssh host 'x; set'", false],
+  ["grep -h 'x; set' <<< 'x; set' | sh", false],
+  ["grep \"$(env)\" f", false],
+  ["grep \"x; $(set)\" f", false],
+  ["grep x <(env)", false],
+  ["grep 'x' f; env", false],
+  ["grep 'x' f | env", false],
+  ["echo 'x; set' | sh", false],
+]
+
+// rg searches a folder this test world cannot list, so it is denied for that; its pattern is no environment dump.
+const DUMP = /every environment variable/
+const RG: readonly (readonly [string, boolean])[] = [
+  ["rg 'foo|env x' f.ts", false],
+  ["rg --pre 'sh -c env' x f.ts", true],
+  ["rg --pre='sh -c env' x f.ts", true],
+]
+
+for (const tool of ['Bash', 'PowerShell'] as const) {
+  for (const [command, isDump] of RG) {
+    test(`${tool} ${isDump ? 'dumps' : 'dumps nothing'}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      on('env.get', () => ({ value: undefined }))
+      on('tool.call', { tool: [tool] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+      expect(DUMP.test(JSON.stringify(await $.tool.call({ tool, command })))).toBe(isDump)
+    })
+  }
+
+  for (const [command, isAllowed] of CASES) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      on('env.get', () => ({ value: undefined }))
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { stdout: '', stderr: '', interrupted: false } }
+      })
+
+      const ran = await $.tool.call({ tool, command })
+
+      expect(hasRun).toBe(isAllowed)
+      expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+    })
+  }
+}
