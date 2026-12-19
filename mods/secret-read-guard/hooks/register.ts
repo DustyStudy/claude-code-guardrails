@@ -2313,7 +2313,33 @@ const AWK_SOURCE = /^(-[fe]|--(file|source|exec))(=|$)|^-[fe]./
 const RUNS_SOURCE = String.raw`(?<![a-z])(?:system|exec\w*|spawn\w*|popen\w*|fork|passthru|shell_exec|proc_open|subprocess|check_output|getoutput|child_process|command|readpipe|eval|getline|execute|getattr|__import__|qx|run|do\s+shell\s+script|invoke-expression|iex|start-process)(?![a-z])|\x60|\|\s*["']|["']\s*\||%x`
 const RUNS = new RegExp(RUNS_SOURCE, 'i')
 const RUN_TEXT = new RegExp(String.raw`(?:${RUNS_SOURCE})[\s(\[{'"\x60]*(?<after>[^;\n)\]}'"\x60]*)`, 'gi')
-const STRING = /"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|`([^`]*)`|\[(=*)\[([\s\S]*?)\]\4\]|\b(?:qx|%x)\s*[({[<]([^)}\]>]*)/g
+const STRING = /"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|`([^`]*)`|\b(?:qx|%x)\s*[({[<]([^)}\]>]*)/g
+// Lua's long strings, [[...]] and [=[...]=]: each close is looked up once per level, so unclosed openers cost one pass, not
+// one pass each (a regex scans to the end for every one).
+const longStrings = (text: string) => {
+  const found: string[] = []
+  const unclosed = new Set<string>()
+  const opener = /\[(=*)\[/g
+
+  for (let match = opener.exec(text); match; match = opener.exec(text)) {
+    const level = match[1] ?? ''
+
+    if (unclosed.has(level)) {
+      continue
+    }
+    const start = match.index + match[0].length
+    const end = text.indexOf(`]${level}]`, start)
+
+    if (end < 0) {
+      unclosed.add(level)
+      continue
+    }
+    found.push(text.slice(start, end))
+    opener.lastIndex = end + level.length + 2
+  }
+
+  return found
+}
 const BASH_KEYWORD = /^(for|in|do|done|if|then|else|elif|fi|while|until|case|esac|select|function|time|!|\{|\})$/
 const MAX_HANDED = 1024
 const HANDED_UNREAD = `this hands inline code more words, or more levels of quoting, than can be read, and the code may run any of them as a command that puts a secret ${WHERE} Run the command the code would run directly.`
@@ -2454,7 +2480,8 @@ const codeLines = (command: string): string[] => {
           : texts
               .filter(text => RUNS.test(text))
               .flatMap(text => [
-                ...[...text.matchAll(STRING)].map(groups => groups[1] ?? groups[2] ?? groups[3] ?? groups[5] ?? groups[6] ?? ''),
+                ...[...text.matchAll(STRING)].map(groups => groups[1] ?? groups[2] ?? groups[3] ?? groups[4] ?? ''),
+                ...longStrings(text),
                 ...[...text.matchAll(RUN_TEXT)].map(({ groups }) => groups?.after ?? ''),
               ])
         // Only code that runs a command has its arguments' runs, its input and what the shell set before it read: awk '{print $2}',
