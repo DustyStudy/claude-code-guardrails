@@ -19,7 +19,7 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C7 | `shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies byte-identical; fail-closed `.catch` and 5-tool coverage intact | PASS | `npm test` copy check (C1). No shared copy changed in range; `.catch`/tool coverage: re-check in the C5 release review |
 | C8 | README updated (install pins, what's new, known limits, test results) | PASS | Pins v0.15.0; "What's new in 0.15.0"; "Residual risk after the Dec 18 review" user-level bullet rewritten with #160's limits and how the user edits their own skills, agents, rules and CLAUDE.md; test results for this candidate (C1) |
 | C9 | `v*` tags protected and releases immutable | PASS | Ruleset `protect-release-tags` and immutable releases, unchanged since v0.11.0 |
-| C10 | Merge to `main`, tag `v0.15.0`, GitHub release | OPEN | Owner approved 2026-12-18 releasing v0.15.0 after #160 merges (merged as 5885562) |
+| C10 | Merge to `main`, tag `v0.15.0`, GitHub release | PASS | Owner approved 2026-12-18 releasing v0.15.0 after the ~/.claude PR merges (#160 as 5885562; its review fixes #162 as 3975038). PR #161 squash-merged as 86aba29cd57b; annotated tag `v0.15.0` (d3c6307987c5) on that commit; [GitHub release](https://github.com/DustyStudy/claude-code-guardrails/releases/tag/v0.15.0) published 2026-12-18, immutable |
 
 ## Decisions
 
