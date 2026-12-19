@@ -691,9 +691,17 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
   // A plain '...' argument of grep, egrep, fgrep or rg that starts the call itself, at the top level, is a pattern or a file name
   // and never runs (grep -E '(a|set b)'): it is not read as a command line. Not after any other word (sudo, ssh, sh -c, cmd /c
   // join it into a command line), not rg with --pre (runs a program), not a here-string (<<< 'x; set', which grep may print).
+  // Only where the quote scan cannot be out of step with the shell, and nothing can make grep's argument code: outside plain
+  // '...' runs no escape, comment, backtick, $'..', $"..", here-string, substitution, curly quote or ( ) (a function), and no
+  // word that defines, evaluates, joins or reroutes (eval, alias, function, ssh, iex, PATH).
+  const visible = command.replace(QUOTED, quoted => (quoted.startsWith("'") ? "''" : quoted))
+  const isAligned =
+    !/\$['"]/.test(command) &&
+    !/[#`\\‘-„]|@["']|\$[({[]|\(\s*\)/.test(visible) &&
+    !/(?<![\w-])(eval|alias|function|set-alias|sal|new-alias|nal|set-item|si|new-item|ni|hash|enable|path|source|bash|sh|zsh|dash|ksh|fish|wsl|pwsh|powershell|cmd|ssh|iex|invoke-expression|invoke-command|icm|start-process|saps|start|sudo|doas|su|xargs|parallel|watch|env|exec|command|builtin|trap)(\.exe)?(?![\w-])/i.test(visible)
   const data = new Map<string, number>()
 
-  for (const words of depth === 0 ? stages.flat() : []) {
+  for (const words of depth === 0 && isAligned ? stages.flat() : []) {
     if (/^(grep|egrep|fgrep|rg)$/.test(nameOf(words[0])) && !words.some(word => /^--pre(=|$)/.test(word))) {
       words.forEach((word, i) => {
         if (i > 0 && /^'[^']*'$/.test(word) && !/<<<$/.test(words[i - 1] ?? '')) {

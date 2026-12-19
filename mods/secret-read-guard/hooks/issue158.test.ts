@@ -12,6 +12,10 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["fgrep -e 'a; env' log", true],
   ["grep -E '(a|set b)' f | sort | uniq -c", true],
   ["grep 'x; set' f; grep 'y; env' g", true],
+  [
+    "cd /c/repos/app && git fetch -q origin fix/a && git show FETCH_HEAD:mods/x.ts | grep -nE 'clonedPaths\\.(add|set)|deepest =' ; git show FETCH_HEAD:mods/x.ts | grep -n 'clonedPaths' | head; gh pr view 154 --json mergeStateStatus,headRefOid -q '.mergeStateStatus+\" \"+.headRefOid[0:7]'; gh pr checks 154 | awk -F'\\t' '{print $2}' | sort | uniq -c",
+    true,
+  ],
   // Still denied: the same string where a shell or another program runs it.
   ["ssh host 'x; set'", false],
   ["ssh host grep 'x; set'", false],
@@ -32,6 +36,24 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["grep 'x' f; env", false],
   ["grep 'x' f | env", false],
   ["echo 'x; set' | sh", false],
+  // Found in review: a line the quote scan reads out of step with the shell, or that makes grep's argument code.
+  ["eval true \\; grep 'x; set'", false],
+  ["eval echo \\| grep 'x; set'", false],
+  ["eval true \\; grep 'x; printenv'", false],
+  ["eval true \\; grep 'x; export -p'", false],
+  ["eval true \\; grep 'x; echo $AWS_SECRET_ACCESS_KEY'", false],
+  ["ssh host \\; grep 'x; set'", false],
+  ["grep x $'\\' ' ; set ; echo #'", false],
+  ["grep() { eval \"$1\"; }; grep 'x; set'", false],
+  ["Set-Alias grep iex; grep 'gci env:'", false],
+  ["Set-Alias grep iex; grep 'Get-ChildItem env:'", false],
+  ["grep \"a`\" '\" ; gci env: #'", false],
+  ["function grep { iex \"$args\" }; grep 'x; gci env:'", false],
+  ["grep x \\' ; set ; echo #'", false],
+  ["grep x #'\nset\n'", false],
+  ["alias grep=eval; grep 'x; set'", false],
+  ["PATH=.:$PATH grep 'x; set'", false],
+  ["New-Item alias:grep -Value iex; grep 'gci env:'", false],
 ]
 
 // rg searches a folder this test world cannot list, so it is denied for that; its pattern is no environment dump.
