@@ -3,6 +3,7 @@
 ## Unreleased
 
 - secret-read-guard 0.20.1: a plain `'...'` argument of `grep`, `egrep`, `fgrep` or `rg` that starts the call (`grep -E '(a|set b)'`) is no longer read as a command line, so a search pattern holding a bare `set` or `env` is not denied as an environment dump. Only on a plain line: one with an escape, comment, redirection, substitution, function, a grep run by path, or a word that defines, evaluates or runs commands (`eval`, `alias`, `ssh`, `sudo`, `iex`, ...) still has the string read, and so does the same text anywhere else on the line (#158).
+- repo: RELEASE_CHECKLIST.md marks v0.15.0 released.
 
 ## 0.15.0 (2026-12-18)
 
