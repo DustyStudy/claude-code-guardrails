@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- secret-read-guard 0.22.2: Lua long strings in inline code that runs a command are found in one pass, so a long code argument with thousands of unclosed long brackets is judged in a fraction of a second (each unclosed one cost a pass over the rest of the text).
 - secret-read-guard 0.22.1: an awk or other code call with tens of thousands of arguments is judged in well under a second (it took about two minutes). Inline code in a loop or function body also has the values set after it in that body, on its closing line and by later calls of the function, read; a lone wildcard handed to it is read as a file and a value with more words as a command; and more programs that run a quoted command line are followed (sg, nix-shell, nix -c, npm and npx -c, watchexec, entr, vagrant and gcloud with a command, git aliases, terminal emulators, runas, psexec, PowerShell jobs and script blocks made from a string).
 - secret-read-guard 0.22.0: inline code that can run a command (awk, perl, python, node, ruby, php, lua, R, osascript, tcl, julia and others, a shell's `-c`, code read from stdin) has the words it can reach read as command lines too: its arguments, stages piped into it, a here-string and, when the code runs a command, its strings, `NAME=value` values (awk `-v`, environment) and words the shell may fill in. A lone `{` or `}` in an argument's place no longer ends the call for the file checks (bash reads it as a word).
 - repo: RELEASE_CHECKLIST.md marks v0.15.0 released.

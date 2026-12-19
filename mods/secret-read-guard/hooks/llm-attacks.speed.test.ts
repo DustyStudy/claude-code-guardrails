@@ -32,3 +32,28 @@ for (const big of [
     expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
   })
 }
+
+// Inline code that runs a command, then thousands of unclosed Lua long brackets: each string is found in one pass.
+const BRACKETS = [
+  `awk 'BEGIN{system(ARGV[1])} ${'[[ '.repeat(21_000)}' x`,
+  `perl -e 'system(1); ${'[=[ '.repeat(16_000)}' x`,
+  `lua -e 'os.execute(arg[1]) ${'[[ '.repeat(21_000)}' x`,
+  `lua -e "os.execute(arg[1]) ${'[==[ '.repeat(12_000)}" x`,
+]
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const big of BRACKETS) {
+    test(`a 64 KB command with long brackets is judged quickly, ${tool}: ${big.slice(0, 40)}`, async ($, on) => {
+      on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      on('env.get', () => ({ value: undefined }))
+      on('fs.exists', () => ({ value: false }))
+      on('fs.list', () => ({ value: [] }))
+      on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+      const began = Date.now()
+      const ran = await $.tool.call({ tool, command: big.slice(0, 64_000) })
+
+      expect(Date.now() - began).toBeLessThan(1_000)
+      expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+    })
+  }
+}
