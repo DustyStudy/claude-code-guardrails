@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- repo: RELEASE_CHECKLIST.md marks v0.16.0 released.
+
 ## 0.16.0 (2026-12-19)
 
 The shared shell parser in nine mods now checks a variable that a child
