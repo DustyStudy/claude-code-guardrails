@@ -2340,8 +2340,8 @@ const handedToCode = (command: string): string[] | undefined => {
 }
 const codeLines = (command: string): string[] => {
   const pipelines: Stage[][] = [[{ raw: [], fed: [] }]]
-  // Each quoted word, and whether a program in its call runs its arguments.
-  const quoted: [text: string, isRun: boolean][] = []
+  // Each quoted word, and its call.
+  const quoted: [text: string, stage: Stage | undefined][] = []
   let isFed = false
 
   for (const [lexeme] of command.matchAll(LEXEME)) {
@@ -2358,7 +2358,7 @@ const codeLines = (command: string): string[] => {
         stage?.fed.push(unquoted(lexeme))
       }
       if (/["']/.test(lexeme)) {
-        quoted.push([unquoted(lexeme), stage?.raw.some(word => ARG_RUNNER.test(nameOf(unquoted(word)))) ?? false])
+        quoted.push([unquoted(lexeme), stage])
       }
     }
     isFed = /^\d*<<<$/.test(lexeme)
@@ -2486,7 +2486,20 @@ const codeLines = (command: string): string[] => {
 
   // A quoted command line handed to a program that runs its arguments (eval, ssh, sudo, xargs, docker exec), when it holds a call
   // with inline code or a brace a call would end at. Text for other programs (git commit -m "...") is data.
-  lines.push(...quoted.filter(([text, isRun]) => isRun && /\s/.test(text) && (codeLines(text).length > 0 || bracesQuoted(text) !== text)).map(([text]) => text))
+  // Each call is checked once: a call with thousands of quoted words would otherwise be scanned once per word.
+  const runsArgs = new Map<Stage | undefined, boolean>()
+  const isRunsArgs = (stage: Stage | undefined) => {
+    if (!runsArgs.has(stage)) {
+      runsArgs.set(stage, stage?.raw.some(word => ARG_RUNNER.test(nameOf(unquoted(word)))) ?? false)
+    }
+    return runsArgs.get(stage)
+  }
+
+  lines.push(
+    ...quoted
+      .filter(([text, stage]) => /\s/.test(text) && isRunsArgs(stage) && (codeLines(text).length > 0 || bracesQuoted(text) !== text))
+      .map(([text]) => text),
+  )
 
   return [...new Set(lines.map(line => line.trim()).filter(line => line !== '' && line !== command))]
 }
