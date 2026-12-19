@@ -28,23 +28,28 @@ Terraform as it is edited.
 > permissions, SCPs and branch protection as the real controls. The known
 > limits of each mod are listed [below](#known-limits).
 
-## What's new in 0.15.0
+## What's new in 0.16.0
 
-- **User-level steering files are guarded and pinned:**
-  [config-guard](mods/config-guard) denies the agent writing
-  `~/.claude/CLAUDE.md`, the other markdown at the top of `~/.claude`,
-  `rules`, `skills`, `agents`, `commands` and `output-styles` (also under
-  `CLAUDE_CONFIG_DIR`, and where any of them links to), by every route it
-  already guards. [config-pin](mods/config-pin) pins those files and the
-  `@~/` imports they name, so after upgrading every pinned project names
-  them as new once. The agent can no longer create or edit your own skills,
-  agents, rules or user-level CLAUDE.md: edit them yourself in an editor or
-  a terminal, with `/memory`, or with a `!` command. Memory, plans, todos and
-  transcripts stay writable.
+- **A variable run by a child shell is checked:** the shared shell parser
+  in nine mods now reads a line's own strings as command lines when
+  something the line runs as a script (a here-string or heredoc fed to a
+  shell, `sh -c`) runs a variable as code, so a value set by `read`,
+  `printf -v` or `mapfile` and run that way is judged (#164, #166).
+- **Inline code is handed its command:**
+  [secret-read-guard](mods/secret-read-guard) 0.22.0 reads the words that
+  inline code (awk, perl, python, node, a shell's `-c` and others) can reach
+  as command lines too: its arguments, piped stages, a here-string and,
+  when the code runs a command, its strings and `NAME=value` values (#167).
+  0.22.1 judges a call with tens of thousands of arguments in well under a
+  second, follows values set in loop and function bodies, and follows more
+  programs that run a quoted command line (#168). 0.22.2 finds Lua long
+  strings in one pass, so inline code full of unclosed long brackets no
+  longer nears the hook's time limit (#170).
 - What this leaves open is under
   [Residual risk after the Dec 18 review](#residual-risk-after-the-dec-18-review).
-  The [changelog](CHANGELOG.md#0150-2026-12-18) has every change; 0.14.0's
-  is [there too](CHANGELOG.md#0140-2026-12-18).
+  The [changelog](CHANGELOG.md#0160-2026-12-19) has every change; 0.15.0's
+  (user-level steering files guarded and pinned) is
+  [there too](CHANGELOG.md#0150-2026-12-18).
 
 ## The mods
 
@@ -159,7 +164,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.15.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.16.0" }
     }
   },
   "enabledPlugins": {
@@ -185,7 +190,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.15.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.16.0`, then
   enable the mods in `/plugin`.
 
 #### A managed-settings baseline
@@ -448,12 +453,12 @@ decision log. `hooks/inject.ts` (injection-guard's scanner) is shared by
 injection-guard and config-pin, and `hooks/pii.ts` (SSN and card numbers) by
 commit-secret-guard and prompt-secret-guard; CI checks those copies too.
 
-### Latest test results (v0.15.0)
+### Latest test results (v0.16.0)
 
-The figures below are for v0.15.0 (release candidate ba17d61, origin/main 3975038 plus the release edits), Windows 11,
-Node 24.22.1, Claude Code 2.1.341 (the pinned dev release), `npm test`: 14 mods, 24,581 tests, all pass but one speed
-test under machine load (below); the
-`shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
+The figures below are for v0.16.0 (release candidate origin/main 228b16a plus the release edits, which touch only
+CHANGELOG.md, README.md and RELEASE_CHECKLIST.md), Windows 11, Node 24.22.1, Claude Code 2.1.341 (the pinned dev
+release), `npm test`: 14 mods, 24,969 tests, all pass; the `shell.ts`, `secrets.ts`,
+`decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
 |---|---|---|
@@ -467,12 +472,12 @@ test under machine load (below); the
 | injection-guard | 212 | 14 |
 | prompt-secret-guard | 94 | 1 |
 | secret-allow-guard | 652 | 46 |
-| secret-read-guard | 4,506 | 148 |
+| secret-read-guard | 4,844 | 162 |
 | supply-chain-guard | 4,526 | 20 |
-| terraform-guard | 3,208 | 30 |
+| terraform-guard | 3,258 | 30 |
 | tf-lint | 1,897 | 52 |
 
-Earlier releases: v0.14.0 (243f096): 14 mods, 24,194 tests. v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
+Earlier releases: v0.15.0 (ba17d61): 14 mods, 24,581 tests. v0.14.0 (243f096): 14 mods, 24,194 tests. v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
 572, secret-read-guard 3,930, supply-chain-guard 2,821, terraform-guard 2,636, tf-lint 1,630.
 
 The tests run each guard through Claude Code's engine with mocked tool
@@ -1010,16 +1015,17 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   frontmatter `hooks:`, `!` commands, files a pinned script imports) and other agents' configurable instruction files
   are not followed. The pin store is as safe as config-guard: a script that builds its path at run time gets past a
   command-text guard. The injection and secret scans are heuristics; the pins are the control.
-- **Inline code handed its command (secret-read-guard 0.22.0):** the words inline code can reach (its arguments,
-  piped stages, a here-string, and, when the code runs a command, its strings, `NAME=value` values and the command's
-  other words) are read as command lines, for the common interpreters and shells given code inline or on stdin. Not
-  followed: a program not on that list, a value the shell builds from pieces (`$(...)`, `$A$B`) or a call sets
-  (`SetEnvironmentVariable`), a file of commands the code reads, a command the code assembles from pieces or decodes,
-  code that builds the name of the call it makes (from its arguments or from pieces), and code from a script file.
-  Over-denied: inline code handed a word that is itself a risky command (`set`, `env`, a credential path), and inline
-  code given more than 1024 such readings or more than three levels of quoting, and quoted text holding inline code in
-  a call with any word that names a program running its arguments (`git st` before a commit message). Code in a loop or function body has
-  the values set up to the end of that body, and by each later call of the function, read too (0.22.1).
+- **Inline code handed its command (secret-read-guard 0.22.0 to 0.22.2):** the words inline code can reach (its
+  arguments, piped stages, a here-string, and, when the code runs a command, its strings, `NAME=value` values and the
+  command's other words) are read as command lines, for the common interpreters and shells given code inline or on
+  stdin. Code in a loop or function body also has the values set up to the end of that body, and by each later call
+  of the function, read (0.22.1). Not followed: a program not on that list, a value the shell builds from pieces
+  (`$(...)`, `$A$B`) or a call sets (`SetEnvironmentVariable`), a file of commands the code reads, a command the code
+  assembles from pieces or decodes, code that builds the name of the call it makes (from its arguments or from
+  pieces), and code from a script file. Over-denied: inline code handed a word that is itself a risky command (`set`,
+  `env`, a credential path); inline code given more than 1024 such readings or more than three levels of quoting; and
+  quoted text holding inline code in a call where any word names a program that runs its arguments (`git st` before a
+  commit message).
 - **Inline code that prints the word `set`:** a quoted `'set'` in inline code (a check that prints `set` or `unset`)
   is read as the `set` command, which dumps every variable, and is denied. Build the word from parts in the code
   (`'se' + 't'`) or read it from a file.
