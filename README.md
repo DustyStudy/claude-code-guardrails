@@ -1010,6 +1010,13 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   frontmatter `hooks:`, `!` commands, files a pinned script imports) and other agents' configurable instruction files
   are not followed. The pin store is as safe as config-guard: a script that builds its path at run time gets past a
   command-text guard. The injection and secret scans are heuristics; the pins are the control.
+- **Inline code handed its command (secret-read-guard 0.22.0):** the words inline code can reach (its arguments,
+  piped stages, a here-string, and, when the code runs a command, its strings, `NAME=value` values and the command's
+  other words) are read as command lines, for the common interpreters and shells given code inline or on stdin. Not
+  followed: a program not on that list, a value the shell builds from pieces (`$(...)`, `$A$B`) or a call sets
+  (`SetEnvironmentVariable`), a file of commands the code reads, a command the code assembles from pieces or decodes,
+  and code from a script file. Over-denied: inline code handed a word that is itself a risky command (`set`, `env`, a
+  credential path), and inline code given more than 1024 such readings or more than three levels of quoting.
 - **The log chain is unkeyed:** anything that can write the log, the agent included, can rewrite it from any line with
   fresh hashes and it verifies. Only an anchor kept where the agent cannot write proves the lines up to it.
 - **PII detection is narrow:** SSNs and card numbers only, read as displayed. Missed: email addresses and phone

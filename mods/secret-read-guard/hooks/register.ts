@@ -2106,7 +2106,7 @@ const printsStored = (command: string) =>
 // shortcut: a path is found only as written (whole, with ~ or a home variable, or as a wildcard); one built from pieces
 // (Join-Path), read through a symlink, or by a script file that opens it, slips past.
 /** Why the command would put a secret into the conversation, or undefined. */
-const finding = (command: string, world: World, tool = 'Bash'): string | undefined => {
+const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = false): string | undefined => {
   const parts = memo(PARTS, command, () => readParts(command))
   // After a cd, a search that names no folder searches the folder moved to: cd ~ && rg aws_secret.
   const searches = parts.searches.map(named => (world.moved && named.every(arg => arg.startsWith('-')) ? [...named, '.'] : named))
@@ -2160,6 +2160,10 @@ const finding = (command: string, world: World, tool = 'Bash'): string | undefin
 
   if (sent !== undefined) {
     return sendDeny(sent)
+  }
+
+  if (isFilesOnly) {
+    return undefined
   }
 
   if (dumpsAll(command, tool)) {
@@ -2219,6 +2223,287 @@ const withoutText = (command: string) => {
     ? `${opening}${lines[end]}`
     : command
 }
+// A command's words and operators, quotes kept: a comment, a redirection, a run of plain or quoted text, an operator. { and } are
+// words here, as they are to bash: only at a command's start are they its grouping.
+const LEXEME = /#[^\n]*|\d*[<>]+&?|(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+|&&|\|\|?&?|;;?|[&()\n]/g
+const OPERATOR = /^(&&|\|\|?&?|;;?|[&()\n])$/
+// bash's $'...' with its escapes decoded: $'\x70rintenv' is printenv.
+const ANSI_C = /\$'((?:\\[\s\S]|[^'\\])*)'/g
+const ESCAPE: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' }
+const ansiC = (body: string) =>
+  body.replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
+    /^[xuU]/.test(code)
+      ? String.fromCodePoint(Math.min(parseInt(code.slice(1), 16), 0x10ffff))
+      : /^[0-7]/.test(code)
+        ? String.fromCharCode(parseInt(code, 8))
+        : code.startsWith('c')
+          ? String.fromCharCode(code.charCodeAt(1) & 31)
+          : (ESCAPE[code] ?? code),
+  )
+const unquoted = (word: string) =>
+  word
+    .replace(ANSI_C, (_, body: string) => ansiC(body).replace(/'/g, ''))
+    .replace(QUOTED, part => (isEscape(part) ? part : part.startsWith("'") ? part.slice(1, -1) : part.slice(1, -1).replace(/\\([\\"$`\n])/g, '$1')))
+// A word's spellings once its first brace list is expanded: {printenv,} is printenv.
+const braceSpellings = (word: string) => {
+  const [list = '', items = ''] = /\{([^{}]*,[^{}]*)\}/.exec(word) ?? []
+
+  return list === '' ? [] : items.split(',').map(item => word.replace(list, item))
+}
+
+// cat } .env hands cat both words: a { or } is bash's grouping only where a command starts. The shared parser ends a call at
+// either, so the command is read again with each one that stands as an argument quoted.
+const BEFORE_COMMAND = /^(!|\{|\}|if|then|else|elif|do|while|until|time)$/
+const bracesQuoted = (command: string) => {
+  let isStart = true
+  let out = ''
+  let from = 0
+
+  for (const { 0: lexeme, index } of command.matchAll(LEXEME)) {
+    if (!isStart && (lexeme === '{' || lexeme === '}')) {
+      out += `${command.slice(from, index)}'${lexeme}'`
+      from = index + 1
+    }
+    if (!lexeme.startsWith('#')) {
+      isStart = OPERATOR.test(lexeme) || (isStart && BEFORE_COMMAND.test(lexeme))
+    }
+  }
+
+  return out + command.slice(from)
+}
+
+// Inline code that runs what it is handed: awk 'BEGIN{system(ARGV[1])}' printenv, perl -e 'exec @ARGV' env, python3 -c
+// '...os.system(sys.argv[1])' 'cat .env'. To the shell those words are data, so each word the code can reach is read as a command
+// line of its own, as written and with its quotes taken off: every word of the call but the code (each alone, and those after the
+// code as each run to the end), the words of the stages piped into the call and, when the code runs a command (a shell's always
+// does), the code's strings and what follows each call that runs one. When it does, so are each NAME=value's value in the command
+// (awk -v c=x, C=x python3 -c ..., export C=x) and, if a word handed to it is the shell's ($1, "$c"), each run of words in the
+// command (set -- x, for c in x, read c <<< x). Code read from stdin (python3 - x, bash -s x, a here-string or a pipe) counts.
+// A quoted command line that holds such a call (bash -c "awk ... x") is read the same way.
+// shortcut: only text that reaches the code as written is read: a value the shell builds from pieces ($(...), $A$B), a file of
+// commands (awk '{system($0)}' cmds.txt), a command the code builds from pieces ('print'+'env', chr()) and a script file
+// (python3 run.py x) are not followed.
+const CODE_PROGRAM =
+  /^(i?python[\w.]*|py|pypy[\w.]*|node(js)?|bun|tsx|ts-node|deno|perl|ruby|php|lua(jit)?|r|rscript|osascript|expect|tclsh|wish|julia|elixir|groovy|guile|racket|(ba|z|da|k|mk|a|c|tc)?sh|fish|nu|xonsh|pwsh|powershell|awk|gawk|mawk|nawk)$/
+const SHELL_CODE = /^((ba|z|da|k|mk|a|c|tc)?sh|fish|nu|xonsh|pwsh|powershell)$/
+// The option that hands each program its code, with the code glued on or (nothing captured) as the next word: python -c, perl -ne,
+// node -p, php -r, deno eval; -e or -c for the rest. awk's code is its first operand, unless -f or -e names it.
+const CODE_FLAG: readonly (readonly [RegExp, RegExp])[] = [
+  [/^(i?python[\w.]*|py|pypy[\w.]*|(ba|z|da|k|mk|a|c|tc)?sh|fish|nu|xonsh)$/, /^-[a-zA-Z]*c([\s\S]*)$/],
+  [/^(node(js)?|bun|tsx|ts-node)$/, /^(?:-[a-zA-Z]*[ep]|--(?:eval|print)=?)([\s\S]*)$/],
+  [/^(perl|ruby)$/, /^-[a-zA-Z0-9]*[eE]([\s\S]*)$/],
+  [/^php$/, /^-[rRBE]([\s\S]*)$/],
+  [/^(pwsh|powershell)$/, /^-(?:c|co\w*|e\w*)()$/i],
+  [/^deno$/, /^eval()$/],
+  [/./, /^-[a-zA-Z0-9]*[ec]([\s\S]*)$/],
+]
+// Code read from stdin: python3 -, perl -, bash -s.
+const STDIN_CODE = /^(-|-s|--)$/
+const AWK = /^(awk|gawk|mawk|nawk)$/
+const AWK_VALUED = /^(-[Fvfeil]|--(field-separator|assign|file|source|include|load|exec))$/
+const AWK_SOURCE = /^(-[fe]|--(file|source|exec))(=|$)|^-[fe]./
+// Code that runs a command, or builds a call by name: its strings, and what follows each such call, are read as command lines.
+// A letter may not stand before the name (os.posix_spawnp, create_subprocess_shell).
+const RUNS_SOURCE = String.raw`(?<![a-z])(?:system|exec\w*|spawn\w*|popen\w*|fork|passthru|shell_exec|proc_open|subprocess|check_output|getoutput|child_process|command|readpipe|eval|getline|execute|getattr|__import__|qx|run|do\s+shell\s+script|invoke-expression|iex|start-process)(?![a-z])|\x60|\|\s*["']|["']\s*\||%x`
+const RUNS = new RegExp(RUNS_SOURCE, 'i')
+const RUN_TEXT = new RegExp(String.raw`(?:${RUNS_SOURCE})[\s(\[{'"\x60]*(?<after>[^;\n)\]}'"\x60]*)`, 'gi')
+const STRING = /"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|`([^`]*)`|\[(=*)\[([\s\S]*?)\]\4\]|\b(?:qx|%x)\s*[({[<]([^)}\]>]*)/g
+const BASH_KEYWORD = /^(for|in|do|done|if|then|else|elif|fi|while|until|case|esac|select|function|time|!|\{|\})$/
+const MAX_HANDED = 1024
+const HANDED_UNREAD = `this hands inline code more words, or more levels of quoting, than can be read, and the code may run any of them as a command that puts a secret ${WHERE} Run the command the code would run directly.`
+const valuesOf = (word: string) => [...word.matchAll(/=/g)].map(({ index }) => word.slice(index + 1))
+// Past this many words a list's runs are not built (their text grows with the square): the command is denied unread.
+const MAX_RUN = 128
+class TooMany extends Error {}
+const runsTo = (words: readonly string[]) => {
+  if (words.length > MAX_RUN) {
+    throw new TooMany()
+  }
+
+  return words.map((_, i) => words.slice(i).join(' '))
+}
+
+type Stage = { raw: string[]; fed: string[] }
+// Programs that run their arguments as a command line, or a command with them; shells and code programs are read as code.
+const ARG_RUNNER =
+  /^(eval|ssh|sshpass|su|runuser|watch|script|tmux|screen|wsl|sudo|doas|gsudo|run0|xargs|parallel|nohup|timeout|nice|env|time|exec|command|builtin|busybox|setsid|stdbuf|unbuffer|chroot|flock|docker|podman|nerdctl|kubectl|oc|start-process|saps|invoke-expression|iex|invoke-command|icm|cmd|wt)$/
+/** The command lines inline code in the command may run, or undefined when there are too many to read. */
+const handedToCode = (command: string): string[] | undefined => {
+  try {
+    return codeLines(command)
+  } catch (error) {
+    if (error instanceof TooMany) {
+      return undefined
+    }
+    throw error
+  }
+}
+const codeLines = (command: string): string[] => {
+  const pipelines: Stage[][] = [[{ raw: [], fed: [] }]]
+  // Each quoted word, and its call.
+  const quoted: [text: string, stage: Stage | undefined][] = []
+  let isFed = false
+
+  for (const [lexeme] of command.matchAll(LEXEME)) {
+    const pipeline = pipelines[pipelines.length - 1] ?? []
+    const stage = pipeline[pipeline.length - 1]
+
+    if (/^\|&?$/.test(lexeme)) {
+      pipeline.push({ raw: [], fed: [] })
+    } else if (OPERATOR.test(lexeme)) {
+      pipelines.push([{ raw: [], fed: [] }])
+    } else if (!/^(#|\d*[<>])/.test(lexeme)) {
+      stage?.raw.push(lexeme)
+      if (isFed) {
+        stage?.fed.push(unquoted(lexeme))
+      }
+      if (/["']/.test(lexeme)) {
+        quoted.push([unquoted(lexeme), stage])
+      }
+    }
+    isFed = /^\d*<<<$/.test(lexeme)
+  }
+
+  const lines: string[] = []
+  const codes = new Set<string>()
+  // The last statement with a call whose code runs a command, and with one handed a word the shell fills in: -1 if none.
+  let runAt = -1
+  let shellsAt = -1
+
+  pipelines.forEach((pipeline, statement) => {
+    pipeline.forEach(({ raw, fed }, i) => {
+      const words = raw.map(unquoted)
+      const upstream = pipeline.slice(0, i).map(stage => stage.raw.slice(1))
+
+      // Each program word reads the words after it: past a few in one call (sh sh sh ...) the work would grow with the square.
+      if (words.filter(word => CODE_PROGRAM.test(nameOf(word))).length > 16) {
+        throw new TooMany()
+      }
+
+      // Every word that names a code program: the first may be an option's value (sudo -u sh python3 -c ...).
+      words.forEach((word, at) => {
+        const name = nameOf(word)
+
+        if (!CODE_PROGRAM.test(name)) {
+          return
+        }
+
+        const args = words.slice(at + 1)
+        const raws = raw.slice(at + 1)
+        const flag = CODE_FLAG.find(([program]) => program.test(name))?.[1]
+        // The first code word, as the next word or glued to its option, or the - that reads it from stdin. Every word after it is
+        // data, options too. An option's value before it (python3 -W ignore -c) does not end the search.
+        const code: number[] = []
+        let last = -1
+
+        for (let k = 0; k < args.length && last < 0; k++) {
+          const arg = args[k] ?? ''
+
+          if (AWK.test(name)) {
+            if (/^(-e|--source)$/.test(arg)) {
+              code.push(k + 1)
+            } else if (/^(-e.|--source=)/.test(arg)) {
+              code.push(k)
+            } else if (!arg.startsWith('-') && !AWK_VALUED.test(args[k - 1] ?? '') && !args.slice(0, k).some(one => AWK_SOURCE.test(one))) {
+              code.push(k)
+            }
+          } else if (STDIN_CODE.test(arg)) {
+            last = k
+          } else {
+            const glued = flag?.exec(arg)?.[1]
+
+            if (glued !== undefined) {
+              code.push(glued === '' ? k + 1 : k)
+            }
+          }
+          last = Math.max(last, ...code)
+        }
+
+        // No code given: it is read from stdin, unless a script file is named.
+        const isStdin = code.length === 0 && (last >= 0 || !args.some(arg => !arg.startsWith('-')) || fed.length > 0)
+
+        if (code.length === 0 && !isStdin && !(AWK.test(name) && args.some(one => AWK_SOURCE.test(one)))) {
+          return
+        }
+
+        const texts = isStdin ? [...fed, ...upstream.map(stage => stage.map(unquoted).join(' '))] : code.map(k => args[k] ?? '')
+        const isShell = SHELL_CODE.test(name)
+
+        code.forEach(k => codes.add(args[k] ?? ''))
+        // A shell's code is a command line itself; other code's strings and what follows a call that runs one are, when it runs one.
+        // Each is read with the words after it too: system("cat " ARGV[1]) .env and sh -c 'cat "$1"' _ .env read .env.
+        const strings = isShell
+          ? texts
+          : texts
+              .filter(text => RUNS.test(text))
+              .flatMap(text => [
+                ...[...text.matchAll(STRING)].map(groups => groups[1] ?? groups[2] ?? groups[3] ?? groups[5] ?? groups[6] ?? ''),
+                ...[...text.matchAll(RUN_TEXT)].map(({ groups }) => groups?.after ?? ''),
+              ])
+        // Only code that runs a command has its arguments' runs, its input and what the shell set before it read: awk '{print $2}',
+        // and a pipe into it, run nothing.
+        const isRunning = isShell || texts.some(text => RUNS.test(text))
+        const after = [args.slice(last + 1), raws.slice(last + 1)]
+        const runs = isRunning ? after.flatMap(runsTo) : []
+
+        if (isRunning) {
+          runAt = statement
+        }
+        if (isRunning && after.flat().some(word => /\$/.test(word))) {
+          shellsAt = statement
+        }
+        lines.push(
+          ...args.filter((_, k) => !code.includes(k)).flatMap(arg => [arg, ...braceSpellings(arg)]),
+          ...raws.filter((_, k) => !code.includes(k)),
+          ...runs,
+          ...[...strings, strings.join(' ')].flatMap(text => [text, ...runs.map(run => `${text} ${run}`)]),
+          ...(isRunning ? upstream.flatMap(stage => [...stage, ...runsTo(stage), ...stage.map(unquoted), ...runsTo(stage.map(unquoted))]) : []),
+        )
+      })
+    })
+  })
+
+  const stagesTo = (end: number) =>
+    pipelines
+      .slice(0, end)
+      .flat()
+      .map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word)))
+
+  // Code that runs a command reads the environment and awk's -v too: NAME=value in its statement or one before it, but not in
+  // code (awk -vc=x, export C=x), and PowerShell's $env:NAME = value.
+  if (runAt >= 0) {
+    const words = stagesTo(runAt + 1).flat()
+
+    lines.push(...words.flatMap(valuesOf), ...words.filter((_, k) => words[k - 1] === '='))
+  }
+  // A word the shell fills in may hold any word of a statement before it: set -- x, for c in x, read c <<< x, printf -v c x.
+  if (shellsAt >= 0) {
+    // A wildcard is not read as a program: for f in *.txt hands the code file names.
+    const words = stagesTo(shellsAt).map(stage => stage.slice(1).filter(word => !BASH_KEYWORD.test(word) && !isWild(word)))
+
+    lines.push(...words.flatMap(stage => [...stage, ...runsTo(stage)]))
+  }
+
+  // A quoted command line handed to a program that runs its arguments (eval, ssh, sudo, xargs, docker exec), when it holds a call
+  // with inline code or a brace a call would end at. Text for other programs (git commit -m "...") is data.
+  // Each call is checked once: a call with thousands of quoted words would otherwise be scanned once per word.
+  const runsArgs = new Map<Stage | undefined, boolean>()
+  const isRunsArgs = (stage: Stage | undefined) => {
+    if (!runsArgs.has(stage)) {
+      runsArgs.set(stage, stage?.raw.some(word => ARG_RUNNER.test(nameOf(unquoted(word)))) ?? false)
+    }
+    return runsArgs.get(stage)
+  }
+
+  lines.push(
+    ...quoted
+      .filter(([text, stage]) => /\s/.test(text) && isRunsArgs(stage) && (codeLines(text).length > 0 || bracesQuoted(text) !== text))
+      .map(([text]) => text),
+  )
+
+  return [...new Set(lines.map(line => line.trim()).filter(line => line !== '' && line !== command))]
+}
+
 // The terminal tool types into the user's own shell, which may not be bash and may run each line.
 const TERMINAL = 'mcp__terminal__run_in_terminal'
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
@@ -2328,7 +2613,9 @@ const dumpOf = (text: string) => {
   return undefined
 }
 
-const denial = (tool: string, written: string, world: World): [rule: string, why: string] | undefined => {
+// The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
+const HANDED_BUDGET = 2048
+const denial = (tool: string, written: string, world: World, depth = 0, budget = { left: HANDED_BUDGET }): [rule: string, why: string] | undefined => {
   const why = unreadable(written)
 
   if (why !== undefined) {
@@ -2364,11 +2651,33 @@ const denial = (tool: string, written: string, world: World): [rule: string, why
       return ['credential-dump', `${dump} Nothing in this work needs them. If the user wants this, give them the exact command to run themselves with the \`!\` prefix.`]
     }
 
+    const handed = handedToCode(text)
+    // To PowerShell a brace is a script block wherever it stands (and cat } .env does not parse).
+    const braced = tool === 'PowerShell' ? text : bracesQuoted(text)
+
     for (const one of worldsOf(text, world)) {
-      const found = finding(text, one, tool)
+      // The brace-quoted reading is asked only what files are read: the variable checks read braces as PowerShell's blocks.
+      const found = finding(text, one, tool) ?? (braced === text ? undefined : finding(braced, one, tool, true))
 
       if (found !== undefined) {
         return ['secret-read', found]
+      }
+
+      if (handed === undefined || (handed.length > 0 && (depth >= 3 || handed.length > MAX_HANDED))) {
+        return ['secret-read', HANDED_UNREAD]
+      }
+
+      for (const line of handed) {
+        if (--budget.left < 0) {
+          return ['secret-read', HANDED_UNREAD]
+        }
+
+        // What inline code runs goes to sh or bash (system(), bash -c), whatever shell started it.
+        const inner = denial(tool === 'PowerShell' ? 'Bash' : tool, line, one, depth + 1, budget)
+
+        if (inner !== undefined) {
+          return inner
+        }
       }
     }
   }
