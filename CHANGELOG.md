@@ -3,6 +3,7 @@
 ## Unreleased
 
 - repo: RELEASE_CHECKLIST.md marks v0.15.0 released.
+- terraform-guard 0.19.0 (shared shell parser, also aws-guard 0.22.0, commit-secret-guard 0.12.0, config-guard 0.15.0, destructive-guard 0.12.0, done-check 0.12.0, egress-guard 0.14.0, secret-read-guard 0.21.0, supply-chain-guard 0.19.0): when anything the line runs as a script (a here-string or heredoc fed to a shell, `sh -c`) runs a variable as code, the line's own strings are read as command lines too, so a value set by `read`, `printf -v` or `mapfile` and run by a child shell is checked (#164).
 
 ## 0.15.0 (2026-12-18)
 
