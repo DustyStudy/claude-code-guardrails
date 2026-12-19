@@ -1812,7 +1812,13 @@ const readParts = (command: string) => {
     ...(READ_CALL.test(command) ? command.split(/[\s;|&()<>`,[\]"']+/) : []),
     ...[...command.matchAll(REQUIRED)].map(([, file = '']) => file),
     // node -p prints what its code yields.
-    ...(invocations(command, CODE_RUNNER).some(args => args.some(arg => dotenvPrinted(arg, args.some(one => /^(-p|--print)$/.test(one))))) ? ['.env'] : []),
+    ...(invocations(command, CODE_RUNNER).some(args => {
+      const isPrinted = args.some(one => /^(-p|--print)$/.test(one))
+
+      return args.some(arg => dotenvPrinted(arg, isPrinted))
+    })
+      ? ['.env']
+      : []),
     ...invocations(command, CODE_RUNNER)
       .filter(args => args.some(arg => CODE_READ_CALL.test(arg)))
       .flatMap(args => args.flatMap(arg => arg.split(/[\s;|&()<>`,[\]"'{}]+/))),
@@ -2326,7 +2332,17 @@ const runsTo = (words: readonly string[]) => {
 type Stage = { raw: string[]; fed: string[] }
 // Programs that run their arguments as a command line, or a command with them; shells and code programs are read as code.
 const ARG_RUNNER =
-  /^(eval|ssh|sshpass|su|runuser|watch|script|tmux|screen|wsl|sudo|doas|gsudo|run0|xargs|parallel|nohup|timeout|nice|env|time|exec|command|builtin|busybox|setsid|stdbuf|unbuffer|chroot|flock|docker|podman|nerdctl|kubectl|oc|start-process|saps|invoke-expression|iex|invoke-command|icm|cmd|wt)$/
+  /^(eval|ssh|sshpass|su|runuser|watch|script|tmux|screen|wsl|sudo|doas|gsudo|run0|xargs|parallel|nohup|timeout|nice|env|time|exec|command|builtin|busybox|setsid|stdbuf|unbuffer|chroot|flock|docker|podman|nerdctl|kubectl|oc|start-process|saps|invoke-expression|iex|invoke-command|icm|cmd|wt|sg|nix-shell|watchexec|entr|runas|psexec(64)?|start-job|sajb|start-threadjob|x-terminal-emulator|xterm|uxterm|urxvt|gnome-terminal|konsole|xfce4-terminal|mate-terminal|lxterminal|terminator|tilix|alacritty|kitty|wezterm|foot|st)$/
+// Programs that run a quoted command line only with a flag: nix develop -c, npm exec -c, npx -c, vagrant ssh -c, gcloud compute
+// ssh --command, git -c alias.x='!...'.
+const ARG_RUNNER_WITH: [program: RegExp, flag: RegExp][] = [
+  [/^nix$/, /^(-c|--command)$/],
+  [/^(npm|npx|pnpm|yarn)$/, /^(-c|--call|exec|dlx)$/],
+  [/^(vagrant|gcloud)$/, /^(-c|--command)(=|$)/],
+  [/^git$/, /^(alias\.[^=]*=|!)/i],
+]
+// PowerShell's script blocks made from a string: [scriptblock]::Create("..."), [powershell]::Create().AddScript("...").
+const SCRIPT_BLOCK = /\[(scriptblock|powershell)\]::create|\.addscript\s*\(/i
 /** The command lines inline code in the command may run, or undefined when there are too many to read. */
 const handedToCode = (command: string): string[] | undefined => {
   try {
@@ -2449,7 +2465,8 @@ const codeLines = (command: string): string[] => {
         if (isRunning) {
           runAt = statement
         }
-        if (isRunning && after.flat().some(word => /\$/.test(word))) {
+        // A shell's code that names a value ("$c", "$1" in a function) reads it as much as a word handed to it does.
+        if (isRunning && [...after.flat(), ...(isShell ? texts : [])].some(word => /\$/.test(word))) {
           shellsAt = statement
         }
         lines.push(
@@ -2463,25 +2480,67 @@ const codeLines = (command: string): string[] => {
     })
   })
 
-  const stagesTo = (end: number) =>
-    pipelines
-      .slice(0, end)
-      .flat()
-      .map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word)))
+  // Code in a loop or function body runs again, with what statements after it set: done <<< x, f() { ...; }; C=x f, export C=x
+  // later in the body. Its statements reach to the end of the outermost body, and a function's to each later call of it.
+  const firsts = pipelines.map(pipeline => unquoted(pipeline[0]?.raw[0] ?? ''))
+  const before: number[] = []
+  const after: number[] = []
+  let depth = 0
+
+  pipelines.forEach((pipeline, s) => {
+    before.push(depth)
+    for (const word of pipeline.flatMap(({ raw }) => raw)) {
+      depth += word === '{' ? 1 : word === '}' ? -1 : 0
+    }
+    depth += /^(do|then)$/.test(firsts[s] ?? '') ? 1 : /^(done|fi)$/.test(firsts[s] ?? '') ? -1 : 0
+    depth = Math.max(depth, 0)
+    after.push(depth)
+  })
+
+  const reach = (statement: number, end: number) => {
+    if ((before[statement] ?? 0) === 0 && (after[statement] ?? 0) === 0 && !/^(do|then|\{)$/.test(firsts[statement] ?? '')) {
+      return Array.from({ length: end }, (_, s) => s)
+    }
+
+    let open = statement
+    while (open > 0 && (before[open] ?? 0) > 0) {
+      open--
+    }
+    let close = statement + 1
+    while (close < pipelines.length - 1 && (after[close] ?? 0) > 0) {
+      close++
+    }
+    // f() { or function f() {: the name ends the statement two before the {, and ( leaves one empty between.
+    const header = firsts[open] === 'function' ? pipelines[open]?.[0]?.raw : pipelines[open - 2]?.[0]?.raw
+    const name = unquoted((firsts[open] === 'function' ? header?.[1] : header?.[header.length - 1]) ?? '').replace(/\(\)$/, '')
+    const isFunction = firsts[open] === 'function' || (firsts[open] === '{' && (pipelines[open - 1]?.[0]?.raw.length ?? 1) === 0 && name !== '')
+    const calls = isFunction
+      ? pipelines.flatMap((pipeline, s) => (s > close && pipeline.some(({ raw }) => raw.map(unquoted).includes(name)) ? [s] : []))
+      : []
+
+    return [...Array.from({ length: close + 1 }, (_, s) => s), ...calls]
+  }
+  const stagesOf = (statements: number[]) =>
+    statements.flatMap(s => (pipelines[s] ?? []).map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word))))
 
   // Code that runs a command reads the environment and awk's -v too: NAME=value in its statement or one before it, but not in
   // code (awk -vc=x, export C=x), and PowerShell's $env:NAME = value.
   if (runAt >= 0) {
-    const words = stagesTo(runAt + 1).flat()
+    const words = stagesOf(reach(runAt, runAt + 1)).flat()
 
     lines.push(...words.flatMap(valuesOf), ...words.filter((_, k) => words[k - 1] === '='))
   }
   // A word the shell fills in may hold any word of a statement before it: set -- x, for c in x, read c <<< x, printf -v c x.
   if (shellsAt >= 0) {
-    // A wildcard is not read as a program: for f in *.txt hands the code file names.
-    const words = stagesTo(shellsAt).map(stage => stage.slice(1).filter(word => !BASH_KEYWORD.test(word) && !isWild(word)))
+    // A lone wildcard is no program: for f in *.txt hands the code file names, read as files. A value with a space is a command.
+    const words = stagesOf(reach(shellsAt, shellsAt)).map(stage =>
+      stage
+        .slice(1)
+        .filter(word => !BASH_KEYWORD.test(word))
+        .map(word => (isWild(word) && !/\s/.test(word) ? `cat ${word}` : word)),
+    )
 
-    lines.push(...words.flatMap(stage => [...stage, ...runsTo(stage)]))
+    lines.push(...words.flatMap(stage => [...stage, ...runsTo(stage.filter(word => !word.startsWith('cat ')))]))
   }
 
   // A quoted command line handed to a program that runs its arguments (eval, ssh, sudo, xargs, docker exec), when it holds a call
@@ -2490,13 +2549,23 @@ const codeLines = (command: string): string[] => {
   const runsArgs = new Map<Stage | undefined, boolean>()
   const isRunsArgs = (stage: Stage | undefined) => {
     if (!runsArgs.has(stage)) {
-      runsArgs.set(stage, stage?.raw.some(word => ARG_RUNNER.test(nameOf(unquoted(word)))) ?? false)
+      const words = stage?.raw.map(unquoted) ?? []
+      const names = words.map(word => nameOf(word))
+
+      runsArgs.set(
+        stage,
+        names.some(name => ARG_RUNNER.test(name)) ||
+          ARG_RUNNER_WITH.some(([program, flag]) => names.some(name => program.test(name)) && words.some(word => flag.test(word))) ||
+          SCRIPT_BLOCK.test(command),
+      )
     }
     return runsArgs.get(stage)
   }
 
   lines.push(
     ...quoted
+      // A git alias's command follows its name: alias.x='!cmd', and git config alias.x '!cmd'.
+      .map(([text, stage]): [string, Stage | undefined] => [text.replace(/^(alias\.[^=\s]*=)?!/i, ''), stage])
       .filter(([text, stage]) => /\s/.test(text) && isRunsArgs(stage) && (codeLines(text).length > 0 || bracesQuoted(text) !== text))
       .map(([text]) => text),
   )

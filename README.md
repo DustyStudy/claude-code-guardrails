@@ -1015,8 +1015,13 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   other words) are read as command lines, for the common interpreters and shells given code inline or on stdin. Not
   followed: a program not on that list, a value the shell builds from pieces (`$(...)`, `$A$B`) or a call sets
   (`SetEnvironmentVariable`), a file of commands the code reads, a command the code assembles from pieces or decodes,
-  and code from a script file. Over-denied: inline code handed a word that is itself a risky command (`set`, `env`, a
-  credential path), and inline code given more than 1024 such readings or more than three levels of quoting.
+  code that builds the name of the call it makes (from its arguments or from pieces), and code from a script file.
+  Over-denied: inline code handed a word that is itself a risky command (`set`, `env`, a credential path), and inline
+  code given more than 1024 such readings or more than three levels of quoting. Code in a loop or function body has
+  the values set up to the end of that body, and by each later call of the function, read too (0.22.1).
+- **Inline code that prints the word `set`:** a quoted `'set'` in inline code (a check that prints `set` or `unset`)
+  is read as the `set` command, which dumps every variable, and is denied. Build the word from parts in the code
+  (`'se' + 't'`) or read it from a file.
 - **The log chain is unkeyed:** anything that can write the log, the agent included, can rewrite it from any line with
   fresh hashes and it verifies. Only an anchor kept where the agent cannot write proves the lines up to it.
 - **PII detection is narrow:** SSNs and card numbers only, read as displayed. Missed: email addresses and phone

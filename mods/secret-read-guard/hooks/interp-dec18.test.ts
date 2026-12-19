@@ -108,6 +108,33 @@ const SHELL_DENIED = [
   `eval "cat } .env"`,
   // A { or } in an argument's place is a word to bash: the call goes on past it.
   `bash -c 'cat } .env'`,
+  // Code in a loop or function body, with a value set after it: on done, by a later call, later in the body.
+  `while read c; do sh -c "$c"; done <<< printenv`,
+  `while read c; do awk 'BEGIN{system(ARGV[1])}' "$c"; done <<< 'cat .env'`,
+  `f() { sh -c "$1"; }; f printenv`,
+  `f() { sh -c "$C"; }; C=printenv f`,
+  `function f { awk 'BEGIN{system(ENVIRON["C"])}'; }; C=env f`,
+  `for i in 1 2; do sh -c "$C"; export C=printenv; done`,
+  `for i in 1 2; do perl -e 'exec @ARGV' "$c"; c=printenv; done`,
+  // A wildcard in a value of more than one word, or a lone one naming a secret file.
+  `for c in "cat ~/.aws/credential?"; do sh -c "$c"; done`,
+  `for c in 'cat .en[v]'; do bash -c "$c"; done`,
+  `for f in ~/.aws/credential?; do sh -c 'cat "$1"' _ "$f"; done`,
+  // More programs that run a quoted command line.
+  `sg docker "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `nix-shell --run "perl -e 'exec @ARGV' printenv"`,
+  `nix develop -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `npx -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `npm exec -c "perl -e 'exec @ARGV' printenv"`,
+  `watchexec "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `entr -s "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `vagrant ssh -c "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `gcloud compute ssh vm --command "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `git -c alias.x='!awk "BEGIN{system(ARGV[1])}" printenv' x`,
+  `xterm -e "perl -e 'exec @ARGV' printenv"`,
+  `runas /user:x "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `psexec -s "awk 'BEGIN{system(ARGV[1])}' printenv"`,
+  `Start-Job -ScriptBlock ([scriptblock]::Create("awk 'BEGIN{system(ARGV[1])}' printenv"))`,
 ]
 // To PowerShell these are script blocks, and a lone } does not parse: Bash only.
 const BASH_DENIED = ['cat x#y } .env', 'cat } .env', 'cat { .env', 'grep -h x } .env', 'cat } ~/.aws/credentials']
@@ -159,6 +186,11 @@ const SHELL_ALLOWED = [
   `awk 'FNR==1{print FILENAME}' ${Array.from({ length: 130 }, (_, i) => `f${i}.txt`).join(' ')}`,
   `git commit -m "docs: explain sh -c env usage"`,
   `for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done && grep -rn env src`,
+  `f() { sh -c 'npm test'; }; f && grep -rn env src`,
+  `git -c user.name=x commit -m "docs: explain sh -c env usage"`,
+  `npm exec -- tsc -p . && git log --grep "awk system env"`,
+  // The README's workaround for code that prints the word set.
+  `node -e "console.log(process.env.CI ? 'se' + 't' : 'unse' + 't')"`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
