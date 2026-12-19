@@ -210,6 +210,8 @@ for (const command of [
   'pwsh -wd a '.repeat(5_800),
   'env -C a '.repeat(7_000),
   'env -C a cat b; '.repeat(4_000),
+  // sudo is dropped by the statement parser: its flags and their values lead the stage.
+  `sudo ${'-u a '.repeat(12_000)}env`,
   'git grep '.repeat(6_500),
   '{ "env" }'.repeat(7_000),
   'ps -u e '.repeat(8_000),

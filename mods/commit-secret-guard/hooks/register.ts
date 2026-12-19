@@ -11,7 +11,14 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // The built-in browser's preview_start runs the command its .claude/launch.json configuration names; a url alone runs
 // nothing. A configuration that cannot be read throws, and the guard denies.
 const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
-const GIT = /^(.*[\\/])?git(\.exe)?$/i
+// hub passes a command it does not know on to git (hub commit).
+const GIT = /^(.*[\\/])?(git|hub)(\.exe)?$/i
+// Git's own programs in its exec path, run by their dashed names (/usr/lib/git-core/git-commit).
+const DASHED = ['commit', 'commit-tree', 'am', 'merge', 'rebase', 'cherry-pick', 'revert', 'add', 'stage', 'update-index'].map(name => [name, new RegExp(String.raw`^(.*[\\/])?git-${name}(\.exe)?$`, 'i')] as const)
+// env -C dir and sudo -D dir run the command in another folder, as a cd does.
+const CHDIR = /^(.*[\\/])?(env|sudo)(\.exe)?$/i
+// Their options that take the next word as a value, alone or ending a cluster (-iC dir): the word after is not the program.
+const CHDIR_VALUED = /^-[A-Za-z0]*[CDSaughpRTUrt]$|^--(chdir|unset|argv0|split-string|user|group|host|prompt|chroot|role|type|other-user|close-from|command-timeout)$/
 // cd and PowerShell's Set-Location, by each name it has.
 const CD = /^(.*[\\/])?(cd|pushd|chdir|set-location|sl|push-location)(\.exe)?$/i
 // Git's own commands: git never lets an alias hide one, so these need no alias lookup.
@@ -19,15 +26,20 @@ const BUILTIN = new Set(
   `add am annotate apply archive bisect blame branch bundle cat-file check-ignore checkout cherry clean clone config count-objects
   describe diff difftool fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree maintenance
   mergetool mv notes pull push range-diff reflog remote repack replace reset restore rev-list rev-parse rm shortlog show show-ref
-  sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree`.split(/\s+/),
+  sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree stage update-index`.split(/\s+/),
 )
 // Commands that make a commit from the index when they go on after a stop.
 const CONTINUES = /^(merge|cherry-pick|revert|rebase|am)$/
 // Global options that take the next word as their value.
-const GLOBAL_VALUED = /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--exec-path|--super-prefix)$/
+const GLOBAL_VALUED = /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--exec-path|--super-prefix|--attr-source)$/
 // git commit's options that take the next word as their value, and its short ones that end a cluster with a value.
 const COMMIT_VALUED = /^--(message|file|reuse-message|reedit-message|fixup|squash|author|date|template|cleanup|trailer)$/
 const SHORT_VALUED = 'mFcCtSu'
+// git takes a long option by any unique prefix: --continue down to --con, --force down to --f.
+const abbreviates = (word: string, option: string, least: number) => word.length >= least && option.startsWith(word)
+// A file the shell hands a command as its stdin (< x, < "my x"); a here-string or process substitution is none.
+const redirectedIn = (command: string) =>
+  [...command.matchAll(/(?<!<)<\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&()"']+))/g)].map(([, double, single, bare]) => double ?? single ?? bare ?? '')
 
 // Bounds: past them the commit is denied, as a hook that runs out of time would let it through.
 const MOST_REPOS = 16
@@ -154,7 +166,7 @@ const addScope = (rest: string[]): Scope => {
   return {
     tracked: widen(undefined, named),
     ...(rest.some(word => /^(-u|--update)$/.test(word)) ? {} : { untracked: widen(undefined, named) }),
-    ignored: rest.some(word => /^(-f|--force)$/.test(word) || (/^-[^-]/.test(word) && word.includes('f'))),
+    ignored: rest.some(word => word === '-f' || abbreviates(word, '--force', 3) || (/^-[^-]/.test(word) && word.includes('f'))),
   }
 }
 
@@ -374,21 +386,49 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
 }
 
 // A tree named as a commit's (HEAD^{tree}), in each spelling the parser hands back (HEAD^, HEAD{tree): it adds nothing from the index.
-const isCommitTree = (tree: string, command: string) =>
-  /\^(\{?tree\}?)?$|\{tree\}?$/.test(tree) || (unread(tree) && /\^\{tree\}/.test(command) && !/write-tree/.test(command))
+// The name may be a tree's own instead (the id git write-tree printed, a tag or ref set to it), which ^{tree} leaves as it is:
+// git is asked whether it names a commit, in each folder the call may run in.
+async function isCommitTree($: Engine, tree: string, command: string, bases: string[][], globals: string[]) {
+  if (unread(tree)) {
+    return /\^\{tree\}/.test(command) && !/write-tree/.test(command)
+  }
+
+  const [, of] = /^([\s\S]+?)(?:\^(?:\{?tree\}?)?|\{tree\}?)$/.exec(tree) ?? []
+
+  if (of === undefined || bases.length === 0) {
+    return false
+  }
+
+  for (const base of bases) {
+    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'rev-parse', '--verify', '--quiet', `${of}^{commit}`], { timeoutMs: GIT_MS }).catch(() => {
+      throw new Refusal('could not read the tree git commit-tree names')
+    })
+
+    if (ran.exitCode !== 0) {
+      return false
+    }
+  }
+
+  return true
+}
 
 // The commits a command makes, and where: undefined when it makes none.
 async function plan($: Engine, command: string, bases: string[][], isAnyAlias: boolean) {
-  const calls = [...invocations(command, GIT, true), ...namedByShell(command).filter(args => args.some(word => /commit|--continue/.test(word)))]
+  const calls = [
+    ...invocations(command, GIT, true),
+    ...DASHED.flatMap(([name, binary]) => invocations(command, binary, true).map(args => [name, ...args])),
+    ...namedByShell(command).filter(args => args.some(word => /commit|--con/.test(word))),
+  ]
   let scope: Scope = {}
   let isCommit = false
   let isDirUnread = false
   const globals: string[][] = []
-  const mayAlias = isAnyAlias || /alias\.|GIT_CONFIG/i.test(command)
+  // A home or config folder set for the call (HOME=/tmp/h git ci) holds a config this guard's own git does not read.
+  const mayAlias = isAnyAlias || /alias\.|GIT_CONFIG|\binclude\.path|\bincludeif\.|\b(?:HOME|XDG_CONFIG_HOME|USERPROFILE)\s*=/i.test(command)
 
   for (const args of calls) {
     for (const call of await expand($, readGit(args), bases, mayAlias)) {
-      if (call.isUnread || call.command === 'commit' || (call.command !== undefined && CONTINUES.test(call.command) && call.rest.includes('--continue'))) {
+      if (call.isUnread || call.command === 'commit' || (call.command !== undefined && CONTINUES.test(call.command) && call.rest.some(word => abbreviates(word, '--continue', 5)))) {
         isCommit = true
         isDirUnread ||= call.isDirUnread
         globals.push(call.globals)
@@ -396,7 +436,7 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
       } else if (
         call.command === 'commit-tree' &&
         // Any tree but HEAD's (or another commit's, x^{tree}) may be one write-tree made from the index, in this call or an earlier one.
-        !isCommitTree(call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '', command)
+        !(await isCommitTree($, call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '', command, bases, call.globals))
       ) {
         // commit-tree of the tree write-tree makes from the index commits the index: git commit-tree $(git write-tree) -p HEAD.
         isCommit = true
@@ -407,15 +447,24 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         globals.push(call.globals)
         // With no file named it reads stdin: a redirected file (git am < x.patch) is read; a pipe cannot be (Codex review).
         const named = call.rest.filter(word => !word.startsWith('-'))
-        const redirected = named.length > 0 ? [] : [...command.matchAll(/(?<!<)<\s*([^\s<>|;&()]+)/g)].map(([, file = '']) => file)
+        const redirected = named.length > 0 ? [] : redirectedIn(command)
 
         if (named.length === 0 && redirected.length === 0) {
           throw new Refusal('git am reads its patch from a pipe or stdin, which this guard cannot read. Pass the patch file by name')
         }
 
         scope = merge(scope, { read: [...named, ...redirected] })
-      } else if (call.command === 'add' || call.command === 'stage') {
-        const added = addScope(call.rest)
+      } else if (
+        call.command === 'submodule' &&
+        call.rest.includes('foreach') &&
+        // Its command is read as one of its own too: an alias (git ci), a dashed program, a word the shell fills in.
+        (call.rest.some(word => filled(word) || /commit|--con|\bam\b/.test(word)) ||
+          (await plan($, call.rest.slice(call.rest.indexOf('foreach') + 1).filter(word => !word.startsWith('--')).join(' '), bases, isAnyAlias)) !== undefined)
+      ) {
+        throw new Refusal('git submodule foreach commits in each submodule, folders this guard does not read. Commit in each one with git -C <submodule> commit')
+      } else if (call.command === 'add' || call.command === 'stage' || (call.command === 'update-index' && call.rest.some(word => abbreviates(word, '--add', 4)))) {
+        // git update-index --add stages a new file as git add -f does, ignored or not.
+        const added = { ...addScope(call.rest), ...(call.command === 'update-index' && { ignored: true }) }
         // An add in its own folder (git -C sub add key.txt) names paths from there, not from the commit's: every file counts.
         const moved = call.globals.length > 0 || call.isDirUnread
         scope = merge(scope, moved ? { ...added, tracked: 'all', ...(added.untracked && { untracked: 'all' }) } : added)
@@ -555,7 +604,10 @@ const bodyOf = (kind: string, args: readonly string[]) => {
         : [word, undefined]
     const after = glued ?? next
 
-    if (/^(-X|--method|--request)$/.test(flag) || /^-Method$/i.test(word.split(':')[0] ?? '')) {
+    // PowerShell takes a parameter by any unique prefix: -Me Put, -B $x, -InF f.
+    const isParam = (name: string, least: number) => abbreviates((word.split(':')[0] ?? '').toLowerCase(), name, least)
+
+    if (/^(-X|--method|--request)$/.test(flag) || isParam('-method', 3)) {
       const method = word.includes(':') && !word.startsWith('--') && flag !== '-X' ? word.split(':')[1] ?? '' : after
       isWrite ||= /^(PUT|POST|PATCH)$/i.test(method)
       // An explicit GET or HEAD reads: its fields go in the query string (gh api -X GET ... -f ref=x).
@@ -580,7 +632,8 @@ const bodyOf = (kind: string, args: readonly string[]) => {
       }
     } else if (kind === 'curl') {
       if (/^(-d|--data|--data-binary|--data-ascii|--data-urlencode|--json)$/.test(flag)) {
-        valueOrFile(after.replace(/^[^@=]*=(?=@)/, ''), false)
+        // --data-urlencode name@file sends the file, as @file does.
+        valueOrFile(flag === '--data-urlencode' ? after.replace(/^[^@=]*@/, '@') : after.replace(/^[^@=]*=(?=@)/, ''), false)
       } else if (/^-d./.test(word)) {
         valueOrFile(word.slice(2), false)
       } else if (flag === '--data-raw') {
@@ -602,16 +655,18 @@ const bodyOf = (kind: string, args: readonly string[]) => {
         value(after)
       }
     } else if (kind === 'httpie') {
-      const field = /^[^=:@]+:?=@(.*)$/.exec(word)
-      field !== null ? ((isWrite = true), files.push(field[1] ?? '')) : /^[^=:]+:?=/.test(word) && !/^-/.test(word) && value(word)
+      // The method is a word of its own (http PUT url); the body a field, a file (k=@f, @f), --raw, or stdin, which is not read.
+      const field = /^(?:[^=:@]+:?=)?@(.*)$/.exec(word)
+      isWrite ||= /^(PUT|POST|PATCH)$/i.test(word)
+      field !== null ? ((isWrite = true), files.push(field[1] ?? '')) : flag === '--raw' ? value(after) : /^[^=:]+:?=/.test(word) && !/^-/.test(word) && value(word)
     } else {
-      const [name = '', colon] = word.split(/:(.*)/s)
+      const [, colon] = word.split(/:(.*)/s)
       const given = colon ?? next
 
-      if (/^-InFile$/i.test(name)) {
+      if (isParam('-infile', 4)) {
         isWrite = true
         files.push(given)
-      } else if (/^-Body$/i.test(name)) {
+      } else if (isParam('-body', 2)) {
         // The parser leaves an expression's value out ((Get-Content f -Raw)): no value is no literal.
         isUnreadable ||= given === '' || given.startsWith('-')
         value(given)
@@ -621,6 +676,9 @@ const bodyOf = (kind: string, args: readonly string[]) => {
       }
     }
   })
+
+  // httpie with a method that writes and no body named reads it from stdin.
+  isUnreadable ||= kind === 'httpie' && isWrite && values.length === 0 && files.length === 0
 
   return { isWrite: isWrite && !isRead, values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
 }
@@ -649,6 +707,8 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
   )
   const unreadable: Denial = ['check-failed', 'could not check the commit for secrets: this API call to a git host commits a body or endpoint the shell fills in, reads from stdin, a pipe, a splat or a config file, which this guard cannot read. Write the body to a file and pass it by name (--input body.json).']
   const isPiped = /\|\s*(Invoke-RestMethod|irm|Invoke-WebRequest|iwr)\b/i.test(command)
+  // httpie sends its stdin as the body, by POST when no method is named: a redirect, a here-document or a pipe into it.
+  const isHttpFed = /<|\|\s*(?:\S*[\\/])?(?:https?|xhs?)\b/.test(command)
   // The parser puts a substitution's output apart from the word it fills, so a body value holding one is found in the text:
   // a header's $(gh auth token) is no body.
   const isSubstituted = /(?:\s-[fFd]|--field|--raw-field|--data[\w-]*|--json|--(?:body|post)-data|-Body)(?:\s+|[=:])[^\s]{0,200}?(?:\$\(|`|<\()|-Body\s*\(/i.test(command)
@@ -667,13 +727,15 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
       args.some(word => API_COMMIT.test(word) || HOST_GRAPHQL.test(word)) ||
       (kind === 'host' && args.includes('graphql')) || (kind === 'host' && args.some(word => !word.startsWith('-') && isUnread(word)))
 
-    if (!isApi || !isEndpoint || !(body.isWrite || isPsPiped || isSplat)) {
+    const isFed = kind === 'httpie' && isHttpFed && !args.some(word => /^(GET|HEAD|DELETE|OPTIONS)$/i.test(word))
+
+    if (!isApi || !isEndpoint || !(body.isWrite || isPsPiped || isSplat || isFed)) {
       continue
     }
 
     isInScope = true
 
-    if (body.isUnreadable || isPsPiped || isSplat || isSubstituted) {
+    if (body.isUnreadable || isPsPiped || isSplat || isSubstituted || isFed) {
       return unreadable
     }
 
@@ -733,13 +795,32 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
   const bases: string[][] = [session]
   let chain = session
   let isCdUnread = false
-  const cds = invocations(command, CD, true)
+  const chdirs = invocations(command, CHDIR, true).flatMap(all => {
+    // Its own options only: after the program it runs (git, a dashed git-commit, bash -c), -C is that program's (git commit -C HEAD).
+    // An option of theirs this guard does not know may hide the program word: up to a git word is read all the same.
+    const program = Math.max(
+      all.findIndex((word, i) => !word.startsWith('-') && !/^\w+=/.test(word) && !CHDIR_VALUED.test(all[i - 1] ?? '')),
+      all.findIndex(word => GIT.test(word)),
+    )
+    const args = program < 0 ? all : all.slice(0, program)
+
+    // -C dir, in a cluster (-iC dir), glued (-C/dir, -D/dir), --chdir dir and --chdir=dir.
+    return args.flatMap((word, i) => {
+      const [, glued] = /^(?:-[A-Za-z0]*[CD]|--chdir=?)([\s\S]*)$/.exec(word) ?? []
+
+      return glued === undefined ? [] : [[glued || (args[i + 1] ?? DYNAMIC)]]
+    })
+  })
+  const cds = [...invocations(command, CD, true), ...chdirs]
 
   for (const args of cds) {
-    const dirs = args.filter((word, i) => !word.startsWith('-') || unread(word) || /^-(Path|LiteralPath)$/i.test(args[i - 1] ?? ''))
-    isCdUnread ||= dirs.some(filled)
+    const named = args.filter((word, i) => !word.startsWith('-') || unread(word) || /^-(Path|LiteralPath)$/i.test(args[i - 1] ?? ''))
+    // A bare cd goes home. cd - and ~user (~root, ~-) are folders only the shell knows.
+    const dirs = named.length === 0 && !args.includes('-') ? ['~'] : named
+    const isKnown = (dir: string) => !filled(dir) && !/^~[^\\/]/.test(dir)
+    isCdUnread ||= args.includes('-') || !dirs.every(isKnown)
 
-    for (const dir of dirs.filter(dir => !filled(dir))) {
+    for (const dir of dirs.filter(isKnown)) {
       bases.push([...session, '-C', tilde(dir)])
       chain = [...chain, '-C', tilde(dir)]
       chain.length > 4 && bases.push(chain)
@@ -799,20 +880,31 @@ async function check($: Engine, command: string): Promise<Denial | undefined> {
   inMessage.length > 0 && found.push({ file: 'the commit message', names: inMessage })
 
   // -F - reads stdin: a redirected file is read, a pipe cannot be (reviewer). A message from $(cat msg.txt) is that file's text.
-  const stdin = (scope.read ?? []).includes('-')
-  const redirected = stdin ? [...command.matchAll(/(?<!<)<\s*([^\s<>|;&()]+)/g)].map(([, file = '']) => file) : []
+  const stdin = (scope.read ?? []).some(file => STDIN.test(file))
+  const redirected = stdin ? redirectedIn(command) : []
 
   if (stdin && redirected.length === 0 && /(?<!\|)\|(?!\|)/.test(command)) {
     return ['check-failed', 'could not check the commit for secrets: git commit -F - reads its message from a pipe, which this guard cannot read. Pass the message file by name.']
   }
 
-  const catted = [...command.matchAll(/\$\(\s*(?:cat|type|gc|get-content)\s+["']?([^\s)"']+)["']?\s*\)/gi)].map(([, file = '']) => file)
+  // Each file a substitution reads: $(cat x), $(< x), $(cat < x), $(head -n 5 x | tr a b), `cat x`, and PowerShell's
+  // -m (Get-Content x -Raw) and $m = Get-Content x. A here-document (cat <<EOF) is text the command holds.
+  // Backticks in a quoted here-document's text (a message's `cat $HOME/x`) are not run: only $( ) is still read there.
+  const quoted = [...command.matchAll(/<<-?\s*(['"])(\w+)\1[\s\S]*?\n[ \t]*\2\b/g)].map(found => [found.index, found.index + found[0].length] as const)
+  const catted = [
+    ...command.matchAll(
+      /(?:(?:\$\(|`|(?:-m|--message)[\s=]+\(+)\s*(?:<(?!<)|(?:[\w.:\\/-]*[\\/])?(?:cat|tac|head|tail|nl|type|gc|get-content)(?:\.exe)?\s+(?:<(?!<))?)|=\s*(?:gc|get-content)\s+)([^()`|;&<>]*)(?:[)`|;&\n]|$)/gi,
+    ),
+  ].filter(found => !(found[0].startsWith('`') && quoted.some(([from, to]) => found.index > from && found.index < to))).flatMap(([, files = '']) =>
+    files.split(/\s+/).map(file => file.replace(/^["']|["']$/g, '')).filter(file => !file.startsWith('-')),
+  )
 
-  const read = [...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && file !== '-')
+  const read = [...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && !STDIN.test(file))
 
-  // A message or patch file whose path the shell fills in ($TMPDIR/msg.txt) cannot be read before it runs.
-  if (read.some(filled)) {
-    return ['file-unread', 'this command commits a message or patch file whose path the shell fills in, so it cannot be checked for secrets. Write the path out.']
+  // A message or patch file whose path the shell fills in ($TMPDIR/msg.txt) cannot be read before it runs; a device
+  // (head -c 8 /dev/urandom) is never opened, as a read of one may not end.
+  if (read.some(file => filled(file) || /^\/(dev|proc|sys)\//.test(file))) {
+    return ['file-unread', 'this command commits a message or patch file whose path the shell fills in or that is a device, so it cannot be checked for secrets. Write the path of a plain file out.']
   }
 
   for (const file of new Set(read)) {

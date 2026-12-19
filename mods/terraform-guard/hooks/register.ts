@@ -9,11 +9,16 @@ const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Cla
 // A version in the name too (terraform_1.9.8, tofu1.8), not another program (terraform-docs, terraform-provider-aws_v5); -bin is
 // the real binary's name under a wrapper script (setup-terraform's and setup-opentofu's).
 // A link or copy under another name is read only in the same command (COPIER). Also as Windows' 8.3 name (TERRAF~1.EXE), a package
-// or module ref (nixpkgs#opentofu, pkgx terraform@1.9, go run github.com/hashicorp/terraform@v1.9.0).
-const BINARY = /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
+// or module ref (nixpkgs#opentofu, pkgx terraform@1.9, go run github.com/hashicorp/terraform@v1.9.0), and a release asset's
+// download name (terragrunt_linux_amd64).
+const BINARY =
+  /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*|[-_](linux|darwin|windows|freebsd|openbsd|solaris)[-_]\w+)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
 // Programs that run the one named after them and are not among the shared parser's wrappers: a shell's builtin and noglob, and the
 // package runners (npx terraform, npm exec, pnpm dlx terraform, yarn dlx tofu, uvx terragrunt, go run), and envdir and chpst.
-const LAUNCHER = /^(.*[\\/])?(builtin|noglob|npx|npm|bunx|pnpm|yarn|uvx|go|envdir|chpst)(\.(exe|cmd|bat))?$/i
+// Also terraform's own wrappers (terramate run --, atmos terraform, tfcmt apply --), a machine or container reached another way
+// (multipass exec, limactl shell, mosh, buildah run, crictl exec), fd -x, and more shells' -c.
+const LAUNCHER =
+  /^(.*[\\/])?(builtin|noglob|npx|npm|bunx|pnpm|yarn|uvx|go|envdir|chpst|terramate|atmos|tfcmt|tfnotify|flox|devenv|multipass|limactl|lima|colima|mosh|heroku|fly|flyctl|buildah|crictl|ctr|runc|lxc-attach|pct|fd|fdfind|elvish|xonsh|osh|orb)(\.(exe|cmd|bat))?$/i
 // Container tools: the words after a terraform image (docker run hashicorp/terraform destroy), an entrypoint, a compose service or
 // an exec'd program named terraform are its call.
 const CONTAINER = /^(.*[\\/])?(docker|podman|podman-remote|nerdctl|finch|docker-compose|podman-compose|devcontainer)(\.exe)?$/i
@@ -60,6 +65,17 @@ const ANY_APPROVES = /(?<![\w-])--?auto-approve(?!=(0|f|false)\b)/i
 // The flag as one word; on destroy, Terraform 0.12-0.14's -force too.
 const isApproval = (word: string, verb: string) =>
   (/^--?auto-approve(=.*)?$/.test(word) || (verb === 'destroy' && /^--?force(=.*)?$/.test(word))) && !/=(0|f|false)$/i.test(word)
+// A word with its variables unset: ${v:-word}, ${v-word}, ${v:=word} and ${v:+word} give their word, $v and ${v} nothing, so
+// ${F:--auto}-approve, ${F--auto-approve} and $A-auto-approve are all read as -auto-approve. Inner ones first, to a few levels.
+const unset = (word: string) => {
+  let text = cooked(word)
+
+  for (let i = 0; i < 4 && text.includes('$'); i++) {
+    text = text.replace(/\$\{\w*(?::?[-=+]([^{}$]*))?\}|\$\w+/g, (_, value: string = '') => value)
+  }
+
+  return text
+}
 // A value built in pieces (+=, '-auto-' + 'approve', [char]45, ( ), -replace, -join) can be -auto-approve without the text.
 const PIECED = /[+[(]|(?<=[\s'")])-[ci]?(join|replace|split|f)(?![\w=-])/i
 // A prefix assignment's value ends at the first blank outside quotes: the rest is the command's (-var 'tags=["a"]').
@@ -251,13 +267,22 @@ const calls = (command: string) => {
   const byShell = namedByShell(command).filter(args => args.some(word => VERB.test(word)))
 
   return [
-    ...invocations(command, BINARY, true),
+    // terragrunt exec -- terraform state rm x runs the program named after it, in a shell's line too (exec -- sh -c "terraform ...").
+    ...invocations(command, BINARY, true).flatMap(args => {
+      const words = args.includes('exec') ? args.flatMap(word => word.split(/\s+/)).filter(Boolean) : []
+      const at = words.findIndex(word => BINARY.test(word))
+
+      return at < 0 ? [args] : [args, words.slice(at + 1)]
+    }),
     ...invocations(command, LAUNCHER, true).flatMap(args => {
       const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
       const at = words.findIndex(word => BINARY.test(word))
 
+      // atmos terraform deploy is an apply with -auto-approve; terraform has no deploy of its own.
+      const rest = words[at + 1] === 'deploy' ? ['apply', '-auto-approve', ...words.slice(at + 2)] : words.slice(at + 1)
+
       // A variable before the program can add words too (noglob env $FLAGS terraform apply tfplan).
-      return at < 0 ? [] : [[...words.slice(at + 1), ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
+      return at < 0 ? [] : [[...rest, ...(words.slice(0, at).some(word => isUnread(word) || /\$[\w{]/.test(word)) ? [DYNAMIC] : [])]]
     }),
     ...invocations(command, CONTAINER, true).flatMap(args => inContainer(args, false)),
     ...invocations(command, KUBE, true).flatMap(args => inContainer(args, true)),
@@ -278,7 +303,7 @@ const INTERPRETER =
 const JOINED = /["']\s*(?:[+.]\s*)?["']/g
 const ESCAPE = /\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{([\da-f]{1,6})\}|([0-7]{1,3}))/gi
 // The names BINARY takes, inside a line: a version (terraform_1.9.8), opentofu and the 8.3 name.
-const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*)?(?![\w-])/i
+const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*|[-_](linux|darwin|windows|freebsd|openbsd|solaris)[-_]\w+)?(?![\w-])/i
 const decoded = (raw: string) =>
   raw.replace(ESCAPE, (_, hex?: string, uni?: string, braced?: string, oct?: string) => {
     const hexed = hex ?? uni ?? braced
@@ -422,10 +447,15 @@ const plansFirst = (command: string) => {
   const hasPlan =
     calls(command).some(args => args.some(word => /^plan(-all)?$/.test(word) || /^--?out(=|$)/.test(word))) ||
     invocations(command, TASK_RUNNER).some(args => args.some(word => /plan/i.test(word)))
-  const planAt = command.search(PLAN_WORD)
-  const applyAt = Math.max(-1, ...[...command.matchAll(APPLY_WORD)].map(({ index = -1 }) => index))
+  // With quotes and escapes gone, as the shell drops them (pl''an, a\\pply).
+  return (
+    hasPlan &&
+    [command, cooked(command)].some(text => {
+      const planAt = text.search(PLAN_WORD)
 
-  return hasPlan && planAt >= 0 && planAt < applyAt
+      return planAt >= 0 && planAt < Math.max(-1, ...[...text.matchAll(APPLY_WORD)].map(({ index = -1 }) => index))
+    })
+  )
 }
 // The subcommand a call runs: its first positional word, past terragrunt's run, run-all and --.
 const subcommand = (args: readonly string[]) => positional(args.filter(word => word !== '--')).find(word => !/^(run|run-all)$/.test(word)) ?? ''
@@ -437,7 +467,11 @@ const stateSurgery = (args: readonly string[]): string | undefined => {
   const second = rest.find(word => !word.startsWith('-') || isFilledIn(word)) ?? ''
   const isForced = args.some(word => (/^--?force(=.*)?$/.test(word) && !/=(0|f|false)$/i.test(word)) || isFilledIn(word))
 
-  if (first === 'state' && (/^(rm|push)$/.test(second) || isFilledIn(second)) && !(second === 'rm' && args.some(word => /^--?dry-run(=(1|t|true))?$/i.test(word)))) {
+  // Each -dry-run must be on: the last one wins, and one after a flag that takes a value is that value (-backup -dry-run).
+  const dryRuns = args.filter((word, i) => /^--?dry-run(=.*)?$/i.test(word) && !/^--?(backup|state|lock-timeout|var|var-file)$/.test(args[i - 1] ?? ''))
+  const isDryRun = dryRuns.length > 0 && dryRuns.every(word => /^--?dry-run(=(1|t|true))?$/i.test(word))
+
+  if (first === 'state' && (/^(rm|push)$/.test(second) || isFilledIn(second)) && !(second === 'rm' && isDryRun)) {
     return `state ${isFilledIn(second) ? 'with a filled-in subcommand' : second}`
   }
 
@@ -569,7 +603,8 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
     const inherited = `${env.all ?? ''} ${env[verb] ?? ''}`.replace(/["']/g, '').split(/\s+/).filter(Boolean)
 
     // Terraform reads =1, =t, =TRUE as true too, so only an explicit false passes.
-    if (isInjected || [...args, ...inherited].some(word => isApproval(word, verb))) {
+    // Also as a variable's default value (${F:--auto-approve}) or beside an unset one, which a word that starts with $ would pass for a plan file.
+    if (isInjected || [...args, ...inherited].some(word => isApproval(word, verb) || (word.includes('$') && (ANY_APPROVES.test(cooked(word)) || ANY_APPROVES.test(unset(word)))))) {
       return ['auto-approve', `-auto-approve is not allowed on ${args[verbAt]}. ${HOW}`]
     }
 
@@ -586,7 +621,7 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
       positional(args).includes('stack') ||
       args.find(word => !word.startsWith('-')) === 'stack'
 
-    if (verb === 'destroy' && isAll && !args.some(word => /^--(terragrunt-)?no-auto-approve$/.test(word))) {
+    if (verb === 'destroy' && isAll && !(args.some(word => /^--(terragrunt-)?no-auto-approve$/.test(word)) && !args.some(word => /^--(terragrunt-)?no-auto-approve=/.test(word)))) {
       return ['terragrunt-every-unit', `terragrunt adds -auto-approve to a destroy of every unit. Pass --no-auto-approve, or: ${HOW}`]
     }
 
@@ -619,8 +654,32 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // The command lines in an MCP tool's input: each string or list under a command-like key (command, cmd, commands, cli_command,
 // shell_command, script, code, input), with the arguments beside it (args, arguments, argv), and each item of a list alone too.
 // Read to 8 levels; past that, or past MOST_LINES lines, the input is too large to read (undefined).
-const COMMAND_KEY = /^(cli_?|shell_?)?(command|cmd|script|code|input)s?(_?line)?$/i
-const ARGS_KEY = /^(args|arguments|argv)$/i
+const COMMAND_KEY = /^((cli|shell|remote|ssh|bash)_?)?(command|cmd|script|code|source|input|exec|run|shell|bash|sh|program|executable|binary)s?(_?line)?$/i
+const ARGS_KEY = /^(\w+_|cmd|command)?(args?|arguments|argv|arg_?list|params|parameters|flags|options|opts)$/i
+// The variables beside a command that add flags to it, and text for its stdin. The variables as an object ({ TF_CLI_ARGS_destroy:
+// '-auto-approve' }), a list of NAME=value or of { name, value }, or one string.
+const ENV_KEY = /^env(ironment)?s?(_?var(iable)?s?)?$/i
+const ENV_NAME = /^(TF_CLI_ARGS\w*|TG_(ALL|GRAPH))$/i
+const ENV_IN_TEXT = /(TF_CLI_ARGS\w*|TG_(?:ALL|GRAPH))\s*=([\s\S]*)/i
+const STDIN_KEY = /^(std|standard)_?in(put)?(_?(data|text|content))?$/i
+const pairs = (env: unknown): [string, unknown][] => {
+  if (typeof env === 'string') {
+    const [, name, value] = ENV_IN_TEXT.exec(env) ?? []
+
+    return name === undefined ? [] : [[name, value]]
+  }
+
+  if (Array.isArray(env)) {
+    return env.flatMap(one => {
+      const { name, key, value } = (one !== null && typeof one === 'object' ? one : {}) as Record<string, unknown>
+
+      return typeof one === 'string' ? pairs(one) : [[asText(name ?? key ?? ''), value] as [string, unknown]]
+    })
+  }
+
+  return Object.entries(env !== null && typeof env === 'object' ? env : {})
+}
+const quoted = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`)
 const MOST_LINES = 64
 const asText = (value: unknown): string =>
   Array.isArray(value) ? value.map(asText).join(' ') : typeof value === 'string' ? value : value === null || typeof value === 'object' ? '' : String(value)
@@ -639,11 +698,34 @@ const commandLines = (input: unknown): string[] | undefined => {
     }
 
     const entries = Object.entries(node)
-    const args = Array.isArray(node) ? undefined : entries.find(([key]) => ARGS_KEY.test(key))?.[1]
+    // Every arguments key and every environment key, not the first of each: an empty one (params: {}) must not hide the next.
+    const named = Array.isArray(node) ? [] : entries
+    const args = named.flatMap(([key, value]) => (ARGS_KEY.test(key) ? (Array.isArray(value) ? value : [value]) : []))
+    const sets = named.flatMap(([key, value]) => (ENV_KEY.test(key) ? pairs(value) : [])).flatMap(([name, value]) => (ENV_NAME.test(name) ? [`${name}=${quoted(asText(value))} `] : []))
+    const fed = named.some(([key, value]) => STDIN_KEY.test(key) && typeof value === 'string' && value !== '') ? ' < /dev/stdin' : ''
+    // Each word quoted too: a quote in one (-var 'a="') would hide the next from the joined line.
+    const isQuoted = (words: readonly unknown[]) => words.some(one => /["'`\\]/.test(asText(one)))
+    const asWords = (words: readonly unknown[]) => words.map(one => quoted(asText(one))).join(' ')
+
+    // Arguments with no command beside them are the whole call (argv: ['terraform', 'destroy', '-auto-approve']).
+    if (asText(args).trim() !== '' && !named.some(([key]) => COMMAND_KEY.test(key))) {
+      lines.push(`${sets.join('')}${asText(args)}${fed}`, ...(isQuoted(args) ? [asWords(args)] : []))
+    }
 
     for (const [key, value] of entries) {
       if (!Array.isArray(node) && COMMAND_KEY.test(key)) {
-        lines.push(`${asText(value)} ${asText(args ?? '')}`.trim(), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
+        const text = asText(value)
+        const plain = `${text} ${asText(args)}`.trim()
+        const words = Array.isArray(value) ? value : []
+
+        lines.push(
+          plain,
+          ...(sets.length > 0 || fed !== '' ? [`${sets.join('')}${plain}${fed}`] : []),
+          ...words.filter((one): one is string => typeof one === 'string'),
+          ...(isQuoted(args) || isQuoted(words) ? [`${isQuoted(words) ? asWords(words) : text} ${asWords(args)}`] : []),
+          // Code for an interpreter server (python, node) is read as inline code is.
+          ...(/code|source/i.test(key) && ANY_APPROVES.test(text) ? [`python -c ${quoted(text)}`] : []),
+        )
       }
 
       walk(value, depth + 1)
@@ -652,14 +734,26 @@ const commandLines = (input: unknown): string[] | undefined => {
 
   walk(input, 0)
 
-  return isDeep || lines.length > MOST_LINES ? undefined : lines
+  return isDeep ? undefined : lines
 }
+// Past MOST_LINES only the lines that name terraform, a subcommand that changes things or a flag for one are read.
+const WORTH_READING = /terra|tofu|cdktf|atmos|apply|destroy|deploy|approve|force|state|TF_|TG_/i
+const READ_TOOL = /^(list|get|read|show|describe|search)_?/i
 const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): [rule: string, why: string] | undefined => {
-  const isTerraform = /terraform|tfe|hcp|tofu/i.test(server)
-  const lines = commandLines(input)
+  const isTerraform = /terraform|tfe|tfc|hcp|tofu/i.test(server)
+  const all = commandLines(input)
+  const isMany = all !== undefined && all.length > MOST_LINES
+  const lines = isMany ? all.filter(line => WORTH_READING.test(cooked(line))) : all
+  const text = JSON.stringify(input)
+
+  // Too many lines on a Terraform server, or too many that are worth reading on any server. Nested too deep: on a Terraform server,
+  // and on any server when the unread input names terraform, apply or destroy and -auto-approve.
+  if (lines === undefined ? isTerraform || (runsVerb(text) && ANY_APPROVES.test(text)) : isMany && (isTerraform || lines.length > MOST_LINES)) {
+    return ['unreadable', `the tool's input is too large to read. ${HOW}`]
+  }
 
   if (lines === undefined) {
-    return isTerraform ? ['unreadable', `the tool's input is too large to read. ${HOW}`] : undefined
+    return undefined
   }
 
   for (const line of lines) {
@@ -691,13 +785,23 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): 
     return ['mcp-unreadable', `the tool's input is nested too deep to read for auto-apply. ${HOW}`]
   }
 
-  if (isTerraform && values.some(([key, value]) => /^auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value).trim())))) {
+  const name = tool.replace(/^mcp__.+?__/, '')
+
+  // Under a longer key too (enable_auto_apply, isAutoApply; not disable_auto_apply), and written in a string (a JSON body, auto_apply=true)
+  // handed to a tool that changes things (a search for "auto_apply = true" in the docs sets nothing).
+  if (
+    isTerraform &&
+    values.some(
+      ([key, value]) =>
+        (/(?<!(no|not|disable|skip)[-_]?)auto[-_]?apply/i.test(key) && (value === true || value === 1 || /^(1|t|true|y|yes|on)$/i.test(String(value).trim()))) ||
+        (typeof value === 'string' && !READ_TOOL.test(name) && /(?<!(no|not|disable|skip)[-_]?)auto[-_]?apply[\w-]*["']?\s*[:=]\s*["']?(1|t|true|y|yes|on)\b/i.test(decoded(value))),
+    )
+  ) {
     return ['mcp-auto-apply', `auto-apply runs an apply with no review. Leave it off, review the plan, then apply it. ${HOW}`]
   }
 
   // A run's apply confirmed by a tool (the Terraform MCP server's action_run with action apply) is the user's yes, given unasked.
-  const name = tool.replace(/^mcp__.+?__/, '')
-  const isRunTool = /run/i.test(name) && !/^(list|get|read|show|describe|search)_?/i.test(name)
+  const isRunTool = /run/i.test(name) && !READ_TOOL.test(name)
 
   return isTerraform &&
     ((isRunTool && values.some(([key, value]) => /^action$/i.test(key) && /^\s*(apply|confirm)\s*$/i.test(String(value)))) ||

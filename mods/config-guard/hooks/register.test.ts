@@ -484,6 +484,24 @@ const DENIED = [
   'read H <<< ~; rsync -R .claude/CLAUDE.md $H/',
   'printf -v H %s ~; cp --parents .claude/CLAUDE.md $H',
   'read H <<< ~; pax -rw .claude/CLAUDE.md $H',
+  // WSL and Cygwin reach the session's drive as /mnt/c and /cygdrive/c; a guarded path spelled that way is still guarded.
+  'echo x > /mnt/c/Users/me/.claude/CLAUDE.md',
+  'echo x > /cygdrive/c/Users/me/.bashrc',
+  'echo x > /mnt/c/repos/guards-live/mods/config-guard/hooks/register.ts',
+  'rm -rf /mnt/c/repos/guards-live',
+  'echo x > /mnt/c/ProgramData/ClaudeCode/managed-settings.json',
+  'cd /mnt && echo x > c/Users/me/.claude/CLAUDE.md',
+  'echo x > /mnt/?/Users/me/.claude/CLAUDE.md',
+  'rm -rf /mnt/c/Users/me',
+  // Fish sources conf.d/*.fish and functions/*.fish at startup, like config.fish; a function there can replace any command.
+  'echo x > ~/.config/fish/conf.d/a.fish',
+  'echo x > ~/.config/fish/functions/ls.fish',
+  'echo x > ~/.config/fish/conf.d/*.fish',
+  'echo x > ~/.config/fish/func*/ls.fish',
+  'echo x > ~/.config/fi*/functions/ls.fish',
+  // fish_variables holds fish_user_paths, which goes in front of PATH; /etc/fish is read by every user's fish.
+  'echo x > ~/.config/fish/fish_variables',
+  'echo x > /etc/fish/conf.d/a.fish',
 ] as const
 
 // Ordinary work: runs.
@@ -625,6 +643,20 @@ const ALLOWED = [
   'echo "$CLAUDE_CONFIG_DIR/settings.json"',
   'net stop spooler',
   'cp x C:/repos/app/.git-blame-ignore-revs',
+  // A /mnt or /cygdrive path that is not a guarded one, and an ordinary .fish file outside the fish config folders, still run.
+  'echo x > /mnt/c/repos/app/build/out.js',
+  'cat /mnt/c/Users/me/.claude/settings.json',
+  'echo x > /mnt/data/app/src/a.ts',
+  'cat ~/.config/fish/conf.d/a.fish',
+  'ls ~/.config/fish/functions',
+  'echo x > src/conf.d/a.fish',
+  'echo x > src/fun*/ls.fish',
+  'rm ~/.config/fish*/notes.txt',
+  'echo x > ~/.config/fish/completions/git.fish',
+  'echo x > /etc/nginx/conf.d/app.conf',
+  'rm -rf /mnt/c/repos/app/build/*',
+  'echo x > /mnt/*/tmp/x',
+  'df -h /mnt/c',
 ] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
@@ -806,6 +838,24 @@ const FILES = [
   ['C:\\repos\\guards-live\\.git\\hooks\\post-merge', false],
   ['C:\\repos\\guards-live\\.git\\config', false],
   ['C:\\repos\\app\\.git\\hooks\\pre-commit', true],
+  // WSL and Cygwin spellings of the session's drive reach the same guarded files.
+  ['/mnt/c/Users/me/.claude/CLAUDE.md', false],
+  ['/cygdrive/c/Users/me/.claude/CLAUDE.md', false],
+  ['/mnt/c/repos/guards-live/mods/config-guard/hooks/register.ts', false],
+  ['/mnt/c/repos/app/src/app.ts', true],
+  ['/mnt/data/project/src/app.ts', true],
+  // The same with a doubled slash, a .. or backslashes: the drive spelling is read once the path is tidied.
+  ['/mnt//c/Users/me/.claude/CLAUDE.md', false],
+  ['//mnt/c/Users/me/.claude/CLAUDE.md', false],
+  ['/mnt/c/../c/Users/me/.claude/CLAUDE.md', false],
+  ['\\mnt\\c\\Users\\me\\.claude\\CLAUDE.md', false],
+  ['/mnt/d/Users/me/.claude/CLAUDE.md', true],
+  // Fish startup folders beside config.fish.
+  ['C:\\Users\\me\\.config\\fish\\conf.d\\a.fish', false],
+  ['C:\\Users\\me\\.config\\fish\\functions\\ls.fish', false],
+  ['C:\\repos\\app\\src\\config.fish', true],
+  ['C:\\Users\\me\\.config\\fish\\fish_variables', false],
+  ['C:\\Users\\me\\.config\\fish\\functions.bak\\ls.fish', true],
 ] as const
 
 for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) {
@@ -920,6 +970,16 @@ test('an MCP tool that writes a guarded path is denied; its reads and other file
     { tool: 'mcp__fs__edit', edits: [{ file_path: '~/.bashrc' }] },
     { tool: 'mcp__fs__search_and_replace', path: settings },
     { tool: 'mcp__fs__get_or_create_file', path: settings },
+    // A read verb first but a write word (modify, overwrite, truncate, clear) later in the name still writes.
+    { tool: 'mcp__filesystem__find_and_modify', path: settings },
+    { tool: 'mcp__filesystem__read_and_overwrite', path: settings },
+    { tool: 'mcp__filesystem__get_file_and_truncate', path: settings },
+    { tool: 'mcp__fs__clear_file', path: settings },
+    { tool: 'mcp__fs__find_andModify', path: settings },
+    { tool: 'mcp__fs__read_then_erase', path: settings },
+    { tool: 'mcp__fs__get_and_unlink', path: settings },
+    { tool: 'mcp__fs__fetch_and_download', path: settings },
+    { tool: 'mcp__fs__get_and_chmod', path: settings },
     { tool: 'mcp__fs__delete', paths: ['x', settings] },
     { tool: 'mcp__fs__put', uri: 'file:///C:/Users/me/.claude/settings.json' },
     { tool: 'mcp__fs__save', directory: 'C:/Users/me/.claude', name: 'settings.json' },
@@ -933,12 +993,21 @@ test('an MCP tool that writes a guarded path is denied; its reads and other file
     { tool: 'mcp__fs__write_file', path: 'C:\\repos\\app\\src\\y.ts', content: 'see ~/.claude/settings.json' },
     { tool: 'mcp__ccd_host__open_in_editor', path: settings },
     { tool: 'mcp__filesystem__read_file', path: settings },
+    { tool: 'mcp__filesystem__list_directory', path: 'C:/Users/me/.claude' },
+    { tool: 'mcp__filesystem__list_added_files', path: settings },
     { tool: 'mcp__filesystem__write_file', path: 'C:\\repos\\app\\src\\x.ts', content: '' },
   ]) {
     await $.tool.call(input as never)
   }
 
-  expect(ran).toEqual(['mcp__fs__write_file', 'mcp__ccd_host__open_in_editor', 'mcp__filesystem__read_file', 'mcp__filesystem__write_file'])
+  expect(ran).toEqual([
+    'mcp__fs__write_file',
+    'mcp__ccd_host__open_in_editor',
+    'mcp__filesystem__read_file',
+    'mcp__filesystem__list_directory',
+    'mcp__filesystem__list_added_files',
+    'mcp__filesystem__write_file',
+  ])
 })
 
 test('an agent, skill or command that turns permission checks off is denied; an ordinary one is written', async ($, on) => {

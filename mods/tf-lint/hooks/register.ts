@@ -97,10 +97,16 @@ const API_TOKEN = 'a private key or API token'
 const secretIn = (text: string) =>
   KEY_ID.test(text) || SECRET.test(text) ? AWS_KEY : hasToken(text) ? API_TOKEN : undefined
 // The escapes a shell ($'..', printf, echo -e), PowerShell, JSON, HCL, YAML or a URL turns into one character: \xHH, \uHHHH,
-// \NNN and \0NNN (octal), `u{H..} and %HH. A code point out of range stays as written.
-const ESCAPE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\0?([0-7]{3})|\x60u\{([0-9A-Fa-f]{1,6})\}|%([0-9A-Fa-f]{2})/g
+// \NNN and \0NNN (octal), `u{H..} and %HH. A code point out of range stays as written. The two-character escapes for a
+// control character (\n \t \r \f \v \a \b \e, PowerShell's `n `t `r `f `v `a `b `e `0) become a space: printf 'id\nAKIA...'
+// writes the key on a line of its own, where the n would read as a letter before it.
+const ESCAPE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\0?([0-7]{3})|\x60u\{([0-9A-Fa-f]{1,6})\}|%([0-9A-Fa-f]{2})|\\[abefnrtv]|\x60[0abefnrtv]/g
 const decodeEscapes = (text: string) =>
   text.replace(ESCAPE, (all: string, x?: string, u?: string, octal?: string, braced?: string, percent?: string) => {
+    if (all.length === 2) {
+      return ' '
+    }
+
     const code = octal === undefined ? parseInt(x ?? u ?? braced ?? percent ?? '', 16) : parseInt(octal, 8)
 
     return code > 0x10ffff ? all : String.fromCodePoint(code)
@@ -275,12 +281,13 @@ const secretInText = (text: string) =>
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml(::\$DATA)?[. ]*$/i
 // The tools that hand a command line to a shell, and the parts of one that write a file. 2>&1 and >&- are not redirections;
-// >&file, =>file, ->file (- is its own word) and >=file (the file =file) are. tee counts as a word of its own, by any path or
+// >&file, >&2file and >&2,file (bash reads a word that is not a number as a file), =>file, ->file (- is its own word) and >=file (the file =file) are. tee counts as a word of its own, by any path or
 // after any wrapper (/usr/bin/tee, command tee, stdbuf -oL tee), not in a filename like tee.log; Tee-Object too.
 // aws configure set, npm config set and npm set write a credentials file with no redirection. So do New-Item -Value, Export-Csv,
 // the aliases sc, ac and ni where a command starts (or after $x =), dd of=, a call to a write or append method:
 // [IO.File]::WriteAllText(, open().write(, fs.writeFileSync(, Ruby's File.write 'f', PHP's file_put_contents( and fwrite(,
-// and a file opened to write (print(..., file=open('f', 'w'))). Set-Item and si count unless the path is
+// Node's fs.createWriteStream(, and a file opened to write (print(..., file=open('f', 'w')), its path a call too:
+// open(os.path.join(os.getcwd(), 'b'), 'w')). Set-Item and si count unless the path is
 // one of PowerShell's session drives (Env:, Variable:, Function:, Alias:), which are not files.
 // shortcut: Set-Item Env:X,file -Value KEY passes; the FileSystem provider does not support Set-Item, so it writes nothing.
 // shortcut: the word tee anywhere counts, so a command that names a key and the word tee is denied though it writes nothing.
@@ -292,14 +299,16 @@ const LOCAL_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'L
 // &, (, {, =, a line break or lone CR, or the dot that invokes it (. ac f x). epcsv is Export-Csv's alias. cp -t DIR /dev/stdin
 // copies stdin into DIR (up to 8 words before it, so a run of cp words stays linear).
 const WRITES =
-  />>?(?!&[\d-])|(?<![\w.-])tee(?:\.exe)?(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml)|epcsv)\b|(?:^|[|;&({\n\r=.])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\b(?:config(?:ure)?|p?npm\s+(?:c|conf))\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*set\b|\bp?npm\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n\r=.])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\([^()]*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:[^\s;|&]+\s+){0,8}?["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
+  />>?(?!&(?:\d+-?|-)(?:$|[\s;|&)<>"'\x60]))|(?<![\w.-])tee(?:\.exe)?(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml)|epcsv)\b|(?:^|[|;&({\n\r=.])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append|createWriteStream)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\b(?:config(?:ure)?|p?npm\s+(?:c|conf))\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*set\b|\bp?npm\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n\r=.])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:[^\s;|&]+\s+){0,8}?["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
 // sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push. Each
 // is two words anywhere in the command, read apart. (gh is in WRITES: its api, gist, release and comment forms post at once.)
-// GNU sed takes any prefix of --in-place (--i, --in, --in-pl=.bak).
+// GNU sed takes any prefix of --in-place (--i, --in, --in-pl=.bak). ruby -i, yq -i (its long form is --inplace) and gawk -i inplace
+// edit in place too. git remote add or set-url, git clone and git submodule add keep the URL, and a token in it, in
+// .git/config or .gitmodules (git ls-remote does not).
 // shortcut: no shell parser here, so grep -i KEY f | sed 1q is denied too; upgrade to shell.ts if that matters.
 const WRITE_PAIRS = [
-  [/\b(?:g?sed|perl)\b/i, /\s-[a-z0-9]*i|--i(?:n(?:-(?:p(?:l(?:a(?:ce?)?)?)?)?)?)?(?![\w-])/i],
-  [/\bgit\b/i, /\b(?:config|commit|tag)\b/i],
+  [/\b(?:g?sed|perl|ruby|yq|g?awk)\b/i, /\s-[a-z0-9]*i|--i(?:n(?:-(?:p(?:l(?:a(?:ce?)?)?)?)?)?)?(?![\w-])|--inplace\b/i],
+  [/\bgit\b/i, /\b(?:config|commit|tag)\b|(?<![\w-])(?:remote|clone|submodule)(?![\w-])/i],
 ] as const
 // A Terraform file a shell command names: a whole word (after a space, quote, = or shell operator) ending .tf, .tofu, .hcl or
 // .tfvars (.json too). Each word is scanned once from its start, so a long run with no space stays linear. A glob is not a file.
@@ -312,10 +321,10 @@ const TF_TARGET = new RegExp(String.raw`(?:(?<!-)>>?|\bof=)\s*["']?${TF_FILE.sou
 const WRITER_HEAD = /^\s*(?:sudo(?:\s+-\S+)*\s+)?(?:tee|Set-Content|Add-Content|Out-File|New-Item|sc|ac|ni)\s|::(?:Write|Append)All\w*\s*\(/i
 const writesTerraform = (command: string) =>
   TF_TARGET.test(command) || command.split(/[|;&\n]/).some(part => WRITER_HEAD.test(part) && TF_NAME.test(part))
-// The shell or PowerShell drops quotes and a \ or ` before a letter before it runs a word, so t''ee, sed "-i", aws configure
-// 'set', [IO.File]::'WriteAllText' and Set-`Content are read without them too.
+// The shell or PowerShell drops quotes and a \ or ` before a letter or dash before it runs a word, so t''ee, sed "-i", sed \-i, aws configure
+// 'set', [IO.File]::'WriteAllText', Set-`Content, Out`-File and a word split by a line continuation are read without them too.
 const writes = (command: string) =>
-  [command, command.replace(/\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])|["']/g, '')].some(
+  [command, command.replace(/\\\r?\n|\\(?=[A-Za-z0-9_-])|\x60(?=[A-Za-z0-9-])|["']/g, '')].some(
     text => WRITES.test(text) || WRITE_PAIRS.some(([tool, flag]) => tool.test(text) && flag.test(text)),
   )
 // IPv6's /0 in any spelling: ::/0, ::0/0, 0::/0, 0:0:0:0:0:0:0:0/0.
@@ -1270,12 +1279,15 @@ export const register: Register = on => {
       const isWrite = writes(command)
       // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value.
       const plain = command.replace(/\\(?=\/)/g, '')
-      // The shell drops a \ (and a line continuation) and PowerShell a ` before a letter or digit, so AKIA\ABCD... writes a whole key.
-      const unescaped = command.replace(/\\\r?\n|\\(?=[A-Za-z0-9_])|\x60(?=[A-Za-z0-9])/g, '')
+      // The shell drops a \ (and a line continuation) and PowerShell a ` before a letter, digit or dash, so AKIA\ABCD... and sk\-ant\-... write a whole key.
+      const unescaped = command.replace(/\\\r?\n|\\(?=[A-Za-z0-9_-])|\x60(?=[A-Za-z0-9-])/g, '')
       // $'\x41', printf, echo -e and PowerShell's `u{41} write the character an escape names.
       const secret = isWrite
         ? secretIn(plain) ??
           secretIn(unescaped) ??
+          // The shell joins quoted pieces with nothing between them: AKIA''ABCD... and "ghp_""cccc..." are one word. So are
+          // pieces around $'', $(), $@ and $*, which add nothing.
+          secretIn(unescaped.replace(/\$?["']|\$\(\)|\$[@*]/g, '')) ??
           secretIn(decodeEscapes(command)) ??
           // Write's own check too, so a base64 key echoed into a file is read as Write reads it.
           secretInText(command)
