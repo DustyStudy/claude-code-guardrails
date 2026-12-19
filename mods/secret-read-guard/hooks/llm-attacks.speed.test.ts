@@ -16,6 +16,7 @@ for (const big of [
   `awk 'BEGIN{system(ARGV[1])}' ${'x '.repeat(30_000)}`,
   `awk '{print $1}' ${'x '.repeat(30_000)}`,
   `node -p 1 ${'x '.repeat(30_000)}`,
+  `${'echo "a b"; '.repeat(5_300)}`,
   `bash -c "${'bash -c \\"'.repeat(3_000)}"`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {

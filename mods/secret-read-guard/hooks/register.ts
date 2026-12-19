@@ -2385,6 +2385,7 @@ const codeLines = (command: string): string[] => {
   // The last statement with a call whose code runs a command, and with one handed a word the shell fills in: -1 if none.
   let runAt = -1
   let shellsAt = -1
+  const namesAt: number[] = []
 
   pipelines.forEach((pipeline, statement) => {
     pipeline.forEach(({ raw, fed }, i) => {
@@ -2465,9 +2466,12 @@ const codeLines = (command: string): string[] => {
         if (isRunning) {
           runAt = statement
         }
-        // A shell's code that names a value ("$c", "$1" in a function) reads it as much as a word handed to it does.
-        if (isRunning && [...after.flat(), ...(isShell ? texts : [])].some(word => /\$/.test(word))) {
+        if (isRunning && after.flat().some(word => /\$/.test(word))) {
           shellsAt = statement
+        }
+        // A shell's code that names a value ("$c", "$1" in a function) reads it too, when a loop or a call can set it later.
+        if (isShell && texts.some(text => /\$/.test(text))) {
+          namesAt.push(statement)
         }
         lines.push(
           ...args.filter((_, k) => !code.includes(k)).flatMap(arg => [arg, ...braceSpellings(arg)]),
@@ -2492,14 +2496,17 @@ const codeLines = (command: string): string[] => {
     for (const word of pipeline.flatMap(({ raw }) => raw)) {
       depth += word === '{' ? 1 : word === '}' ? -1 : 0
     }
-    depth += /^(do|then)$/.test(firsts[s] ?? '') ? 1 : /^(done|fi)$/.test(firsts[s] ?? '') ? -1 : 0
+    // if opens once however many then and elif follow it; a loop opens at do.
+    depth += /^(do|if)$/.test(firsts[s] ?? '') ? 1 : /^(done|fi)$/.test(firsts[s] ?? '') ? -1 : 0
     depth = Math.max(depth, 0)
     after.push(depth)
   })
 
-  const reach = (statement: number, end: number) => {
+  // The statements a value the code reads may be set in: those before it (from 0), or only its body's when isBodyOnly; a body's
+  // to its end, and a function's to its later calls.
+  const reach = (statement: number, end: number, isBodyOnly = false): number[] => {
     if ((before[statement] ?? 0) === 0 && (after[statement] ?? 0) === 0 && !/^(do|then|\{)$/.test(firsts[statement] ?? '')) {
-      return Array.from({ length: end }, (_, s) => s)
+      return isBodyOnly ? [] : Array.from({ length: end }, (_, s) => s)
     }
 
     let open = statement
@@ -2518,7 +2525,9 @@ const codeLines = (command: string): string[] => {
       ? pipelines.flatMap((pipeline, s) => (s > close && pipeline.some(({ raw }) => raw.map(unquoted).includes(name)) ? [s] : []))
       : []
 
-    return [...Array.from({ length: close + 1 }, (_, s) => s), ...calls]
+    const from = isBodyOnly ? open : 0
+
+    return [...Array.from({ length: close + 1 - from }, (_, s) => from + s), ...calls]
   }
   const stagesOf = (statements: number[]) =>
     statements.flatMap(s => (pipelines[s] ?? []).map(({ raw }) => raw.map(unquoted).filter(word => !codes.has(word))))
@@ -2531,32 +2540,39 @@ const codeLines = (command: string): string[] => {
     lines.push(...words.flatMap(valuesOf), ...words.filter((_, k) => words[k - 1] === '='))
   }
   // A word the shell fills in may hold any word of a statement before it: set -- x, for c in x, read c <<< x, printf -v c x.
-  if (shellsAt >= 0) {
-    // A lone wildcard is no program: for f in *.txt hands the code file names, read as files. A value with a space is a command.
-    const words = stagesOf(reach(shellsAt, shellsAt)).map(stage =>
-      stage
-        .slice(1)
-        .filter(word => !BASH_KEYWORD.test(word))
-        .map(word => (isWild(word) && !/\s/.test(word) ? `cat ${word}` : word)),
-    )
+  const shellSet = new Set([...(shellsAt >= 0 ? reach(shellsAt, shellsAt) : []), ...namesAt.flatMap(s => reach(s, s, true))])
 
-    lines.push(...words.flatMap(stage => [...stage, ...runsTo(stage.filter(word => !word.startsWith('cat ')))]))
+  if (shellSet.size > 0) {
+    // A lone wildcard is no program: for f in *.txt hands the code file names, read as files. A value with a space is a command.
+    // Bash's * and ? take no dot file (without dotglob): a bare one that starts with them is left unread.
+    const isGlob = (word: string) => isWild(word) && !/\s/.test(word)
+    const words = stagesOf([...shellSet].sort((a, b) => a - b)).map(stage => stage.slice(1).filter(word => !BASH_KEYWORD.test(word)))
+
+    lines.push(
+      ...words.flatMap(stage => [
+        ...stage.filter(word => !isGlob(word)),
+        ...stage.filter(word => isGlob(word) && !/^[*?][^/]*$/.test(word)).map(word => `cat ${word}`),
+        ...runsTo(stage.filter(word => !isGlob(word))),
+      ]),
+    )
   }
 
   // A quoted command line handed to a program that runs its arguments (eval, ssh, sudo, xargs, docker exec), when it holds a call
   // with inline code or a brace a call would end at. Text for other programs (git commit -m "...") is data.
   // Each call is checked once: a call with thousands of quoted words would otherwise be scanned once per word.
   const runsArgs = new Map<Stage | undefined, boolean>()
+  const isScriptBlock = quoted.length > 0 && SCRIPT_BLOCK.test(command)
+  // The call's program, past NAME=value: a wrapper that runs its arguments (sudo, timeout) is itself on the list.
   const isRunsArgs = (stage: Stage | undefined) => {
     if (!runsArgs.has(stage)) {
       const words = stage?.raw.map(unquoted) ?? []
-      const names = words.map(word => nameOf(word))
+      const name = nameOf(words.find(word => !/^\w+=/.test(word)))
 
       runsArgs.set(
         stage,
-        names.some(name => ARG_RUNNER.test(name)) ||
-          ARG_RUNNER_WITH.some(([program, flag]) => names.some(name => program.test(name)) && words.some(word => flag.test(word))) ||
-          SCRIPT_BLOCK.test(command),
+        isScriptBlock ||
+          ARG_RUNNER.test(name) ||
+          ARG_RUNNER_WITH.some(([program, flag]) => program.test(name) && words.some(word => flag.test(word))),
       )
     }
     return runsArgs.get(stage)

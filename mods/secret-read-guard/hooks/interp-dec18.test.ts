@@ -3,11 +3,13 @@ import { expect, mock, test } from 'claude-code/testing'
 // Dec 18 review: code handed to an interpreter that runs one of the interpreter's own later arguments as a command.
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
-const world = (on: On) => {
+const world = (on: On, isListed = true) => {
   mock.env(on, { HOME: '/home/me' })
   on('session.cwd', () => ({ value: '/home/me/app' }))
   on('fs.exists', () => ({ value: false }))
-  on('fs.list', () => ({ value: [] as never }))
+  if (isListed) {
+    on('fs.list', () => ({ value: [] as never }))
+  }
 }
 
 const SHELL_DENIED = [
@@ -120,6 +122,8 @@ const SHELL_DENIED = [
   `for c in "cat ~/.aws/credential?"; do sh -c "$c"; done`,
   `for c in 'cat .en[v]'; do bash -c "$c"; done`,
   `for f in ~/.aws/credential?; do sh -c 'cat "$1"' _ "$f"; done`,
+  // A value the user wrote that starts like the guard's own file reading.
+  `set -- "cat -n" ~/.aws/credentials; sh -c '$0 $1' "$@"`,
   // More programs that run a quoted command line.
   `sg docker "awk 'BEGIN{system(ARGV[1])}' printenv"`,
   `nix-shell --run "perl -e 'exec @ARGV' printenv"`,
@@ -189,6 +193,10 @@ const SHELL_ALLOWED = [
   `f() { sh -c 'npm test'; }; f && grep -rn env src`,
   `git -c user.name=x commit -m "docs: explain sh -c env usage"`,
   `npm exec -- tsc -p . && git log --grep "awk system env"`,
+  // Review of #168: shell code naming a value outside a body, an if with elif before a loop, a runner's name as a later word.
+  `grep -rn env src && bash -c "echo $PWD"`,
+  `if [ -f a ]; then echo a; elif [ -f b ]; then echo b; fi; for f in *.txt; do sh -c 'wc -l "$1"' _ "$f"; done; grep -rn env src`,
+  `git log --author exec --grep "explain sh -c env usage"`,
   // The README's workaround for code that prints the word set.
   `node -e "console.log(process.env.CI ? 'se' + 't' : 'unse' + 't')"`,
 ]
@@ -208,4 +216,29 @@ for (const tool of ['Bash', 'PowerShell']) {
       expect(ran.length).toBe(1)
     })
   }
+}
+
+// A dot glob handed to the code takes .env in a folder that holds it. (A bare * there is denied on main by another check.)
+for (const [command, isAllowed] of [
+  [`for f in .en?; do sh -c 'cat "$1"' _ "$f"; done`, false],
+] as const) {
+  test(`with .env listed, Bash ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    world(on, false)
+    on('fs.list', (_, e) => {
+      if (!e.path.replace(/\\/g, '/').replace(/\/$/, '').endsWith('home/me/app')) {
+        throw new Error('ENOENT')
+      }
+
+      return { value: ['.env', 'a.txt'].map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: ['Bash'] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+    await $.tool.call({ tool: 'Bash', command } as never)
+    expect(hasRun).toBe(isAllowed)
+  })
 }
