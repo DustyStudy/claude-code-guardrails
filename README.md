@@ -28,36 +28,23 @@ Terraform as it is edited.
 > permissions, SCPs and branch protection as the real controls. The known
 > limits of each mod are listed [below](#known-limits).
 
-## What's new in 0.14.0
+## What's new in 0.15.0
 
-- **Two new mods:** [injection-guard](mods/injection-guard) (a note to the
-  model when an untrusted tool result holds injected instructions, and a
-  session mark that closes egress-guard's own remotes) and
-  [config-pin](mods/config-pin) (pins the files that steer the agent and
-  names anything added, changed or removed since your last `/config-pin`).
-- **Dec 17 review, agent-driven attacks:** egress-guard denies cloud metadata
-  access in every session; config-guard denies persistence and turning off
-  Defender, the firewall and audit logs; supply-chain-guard denies decoded
-  code handed to a shell, Windows proxy execution and remote-access tool
-  installs; secret-read-guard guards browser, DPAPI, keychain and hive
-  credential stores and dump tools; destructive-guard denies mass
-  encryption. What it left open is under
-  [Residual risk after the Dec 17 review](#residual-risk-after-the-dec-17-review).
-- **Decision log hash chain:** every line carries `prev_hash` and `hash`;
-  `node scripts/verify-guardrails-log.mjs` reports the first broken line
-  ([Decision log](#decision-log)).
-- **Personal data in commits and prompts:** commit-secret-guard denies a
-  commit that adds a US Social Security number or a payment card number;
-  prompt-secret-guard warns on a prompt that holds one.
-- **AI agents in workflows:** tf-lint warns when a GitHub Actions workflow
-  runs an AI agent on an event an outsider can trigger with no author
-  check, or feeds outsider-written text into a script or an agent's prompt.
-- **Faster:** config-guard judges a 64 KB adversarial command about 5x
-  faster, supply-chain-guard a 60 KB one about 2x faster.
-- What the Dec 18 work leaves open is under
+- **User-level steering files are guarded and pinned:**
+  [config-guard](mods/config-guard) denies the agent writing
+  `~/.claude/CLAUDE.md`, the other markdown at the top of `~/.claude`,
+  `rules`, `skills`, `agents`, `commands` and `output-styles` (also under
+  `CLAUDE_CONFIG_DIR`, and where any of them links to), by every route it
+  already guards. [config-pin](mods/config-pin) pins those files and the
+  `@~/` imports they name, so after upgrading every pinned project names
+  them as new once. The agent can no longer create or edit your own skills,
+  agents, rules or user-level CLAUDE.md: edit them yourself in an editor or
+  a terminal, with `/memory`, or with a `!` command. Memory, plans, todos and
+  transcripts stay writable.
+- What this leaves open is under
   [Residual risk after the Dec 18 review](#residual-risk-after-the-dec-18-review).
-  The [changelog](CHANGELOG.md#0140-2026-12-18) has every change; 0.13.0's
-  is [there too](CHANGELOG.md#0130-2026-12-17).
+  The [changelog](CHANGELOG.md#0150-2026-12-18) has every change; 0.14.0's
+  is [there too](CHANGELOG.md#0140-2026-12-18).
 
 ## The mods
 
@@ -172,7 +159,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.14.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.15.0" }
     }
   },
   "enabledPlugins": {
@@ -198,7 +185,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.14.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.15.0`, then
   enable the mods in `/plugin`.
 
 #### A managed-settings baseline
@@ -461,24 +448,22 @@ decision log. `hooks/inject.ts` (injection-guard's scanner) is shared by
 injection-guard and config-pin, and `hooks/pii.ts` (SSN and card numbers) by
 commit-secret-guard and prompt-secret-guard; CI checks those copies too.
 
-### Latest test results (v0.14.0)
+### Latest test results (v0.15.0)
 
-The figures below are for v0.14.0 (release candidate 243f096, origin/main 14812df plus the release edits), Windows 11,
-Node 24.22.1, Claude Code 2.1.341 (the pinned dev release), `npm test`: 14 mods, 24,194 tests, 24,193 pass, 1 fail;
-the `shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies match. The one failure is a
-secret-read-guard timing test (a 26-wildcard glob with the folder listed) at 2,991-3,006 ms against its 2 s limit, on a
-machine at 100% CPU with other sessions' test runs; secret-read-guard is unchanged between the two runs, and on the run
-before #149 merged (67dfb11) it passed with all 24,060 tests. Linux CI on the release PR is the gate.
+The figures below are for v0.15.0 (release candidate ba17d61, origin/main 3975038 plus the release edits), Windows 11,
+Node 24.22.1, Claude Code 2.1.341 (the pinned dev release), `npm test`: 14 mods, 24,581 tests, all pass but one speed
+test under machine load (below); the
+`shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
 |---|---|---|
 | aws-guard | 3,248 | 3 |
 | commit-secret-guard | 591 | 2 |
-| config-guard | 1,340 | 13 |
-| config-pin | 40 | 2 |
+| config-guard | 1,719 | 16 |
+| config-pin | 46 | 2 |
 | destructive-guard | 2,722 | 11 |
 | done-check | 193 | 2 |
-| egress-guard | 965 | 11 |
+| egress-guard | 967 | 11 |
 | injection-guard | 212 | 14 |
 | prompt-secret-guard | 94 | 1 |
 | secret-allow-guard | 652 | 46 |
@@ -487,7 +472,7 @@ before #149 merged (67dfb11) it passed with all 24,060 tests. Linux CI on the re
 | terraform-guard | 3,208 | 30 |
 | tf-lint | 1,897 | 52 |
 
-Earlier releases: v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
+Earlier releases: v0.14.0 (243f096): 14 mods, 24,194 tests. v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
 572, secret-read-guard 3,930, supply-chain-guard 2,821, terraform-guard 2,636, tf-lint 1,630.
 
 The tests run each guard through Claude Code's engine with mocked tool
@@ -1001,15 +986,20 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   warnings, never fewer). A reusable workflow's caller is not followed, `${{ inputs.* }}` in `run:` is not traced, and
   a gate is judged by its shape, not proven. About 40 bypasses were found and closed over three passes, but the last
   bypass pass still found High findings: treat the rule as a prompt to look, not a gate.
-- **User-level files (fixed after the release):** config-guard denies the agent writing `~/.claude/CLAUDE.md`, the other
-  top-level markdown there, `rules`, `skills`, `agents`, `commands` and `output-styles`, and config-pin pins them. What
-  is left: a file a user-level CLAUDE.md imports from outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded;
-  a path built from data read at run time (a variable filled by a program that never names home) is not seen; a skill's
-  own `node_modules` and `.git` are not pinned; a link inside a steering folder is looked for only 4 levels down and in
-  the first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not
-  followed; and a writing command that names
-  home in any form and a `.claude` steering name is denied even when it meant a project's `.claude/rules`, in another
-  statement too (the Write tool writes those).
+- **User-level files (v0.15.0):** config-guard denies the agent writing `~/.claude/CLAUDE.md`, the other top-level
+  markdown there, `rules`, `skills`, `agents`, `commands` and `output-styles`, and where a link in any of them leads;
+  config-pin pins them. The agent can no longer create or edit the user's own skills, agents, rules or user-level
+  CLAUDE.md: the user edits them in an editor or a terminal, with `/memory`, or with a `!` command; a skill or agent
+  Claude drafts goes in the project's `.claude` folder, or Claude prints it for the user to save. What is left: a file a
+  user-level CLAUDE.md imports from outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded; a path built
+  from data read at run time (a variable filled by a program that never names home) is not seen; a skill's own
+  `node_modules` and `.git` are not pinned; a link inside a steering folder is looked for only 4 levels down and in the
+  first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not followed.
+  Over-denied: a writing command that names home in any form and a `.claude` steering name is denied even when it meant
+  a project's `.claude/rules` or `.claude/CLAUDE.md`, in another statement too (the Write tool writes those), and an
+  archive listing that names home (`tar -tf ~/x.tar`) is denied. A narrower per-statement home rule was tried in
+  config-guard 0.14.1 and dropped: an independent review got 7 writes to `~/.claude` through it (`read H <<< ~` or
+  `printf -v H` with `cp --parents`, `rsync -R`, `pax` or `git --work-tree`); they are must-deny tests now.
 - **config-pin checks at session start and before each prompt:** a change the agent makes mid-turn takes effect before
   it is named, `claude -p` checks once, and a file switched to a hostile version and back between checks is not seen.
   `.git`, `node_modules` and `.claude/worktrees` are not walked. Scripts reached other ways (`npm run x`, `make x`,
