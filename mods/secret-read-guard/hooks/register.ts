@@ -711,16 +711,18 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
     }
   }
 
+  const quotes = command.match(QUOTED) ?? []
+  // Only where every quoted run that blanks to the same text is grep's: 'x> set' must not stand for a 'x; set' run elsewhere.
+  const all = new Map<string, number>()
+
+  for (const quoted of quotes) {
+    all.set(blanked(quoted), (all.get(blanked(quoted)) ?? 0) + 1)
+  }
+
   const inner =
     depth < 3
-      ? (command.match(QUOTED) ?? [])
-          .filter(quoted => {
-            const left = data.get(blanked(quoted)) ?? 0
-
-            data.set(blanked(quoted), left - 1)
-
-            return !isEscape(quoted) && left <= 0
-          })
+      ? quotes
+          .filter(quoted => !isEscape(quoted) && (data.get(blanked(quoted)) ?? 0) < (all.get(blanked(quoted)) ?? 0))
           .map(quoted => quoted.slice(1, -1))
           // A substitution inside double quotes still runs.
           .filter(text => /\s|\$\(|`/.test(text))

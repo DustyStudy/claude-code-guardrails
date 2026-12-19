@@ -54,6 +54,19 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["alias grep=eval; grep 'x; set'", false],
   ["PATH=.:$PATH grep 'x; set'", false],
   ["New-Item alias:grep -Value iex; grep 'gci env:'", false],
+  // Found in the second review: a grep pattern that blanks to the same text as a string run elsewhere.
+  ["script -qc 'x; set' /dev/null; grep 'x> set' f", false],
+  ["script -qc 'x; printenv' /dev/null; grep 'x> printenv' f", false],
+  ["script -qc 'x; export -p' /dev/null; grep 'x> export -p' f", false],
+  ["script -qc 'x; declare -p' /dev/null; grep 'x> declare -p' f", false],
+  ["script -qc 'x; echo $AWS_SECRET_ACCESS_KEY' /dev/null; grep 'x> echo $AWS_SECRET_ACCESS_KEY' f", false],
+  ["script -qc 'x; set' /dev/null | grep 'x> set'", false],
+  ["flock /tmp/l -c 'x; set'; grep 'x> set' f", false],
+  ["git -c 'alias.q=!x; env' q; grep 'alias.q=!x> env' f", false],
+  ["perl -e 'system(q{x; printenv})'; grep 'system<q<x> printenv>>' f", false],
+  ["tmux new-session -d 'x; set > o'; grep 'x> set > o' f", false],
+  ["$ExecutionContext.InvokeCommand.InvokeScript('1; gci env:'); grep '1> gci env:' f", false],
+  ["grep 'x; set' f; script -qc 'x; set' /dev/null", false],
 ]
 
 // rg searches a folder this test world cannot list, so it is denied for that; its pattern is no environment dump.
