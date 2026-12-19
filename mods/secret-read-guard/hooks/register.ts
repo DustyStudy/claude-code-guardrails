@@ -2619,7 +2619,8 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
     }
 
     const handed = handedToCode(text)
-    const braced = bracesQuoted(text)
+    // To PowerShell a brace is a script block wherever it stands (and cat } .env does not parse).
+    const braced = tool === 'PowerShell' ? text : bracesQuoted(text)
 
     for (const one of worldsOf(text, world)) {
       // The brace-quoted reading is asked only what files are read: the variable checks read braces as PowerShell's blocks.
@@ -2638,7 +2639,8 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
           return ['secret-read', HANDED_UNREAD]
         }
 
-        const inner = denial(tool, line, one, depth + 1, budget)
+        // What inline code runs goes to sh or bash (system(), bash -c), whatever shell started it.
+        const inner = denial(tool === 'PowerShell' ? 'Bash' : tool, line, one, depth + 1, budget)
 
         if (inner !== undefined) {
           return inner

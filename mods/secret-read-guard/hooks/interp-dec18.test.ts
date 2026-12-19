@@ -102,17 +102,14 @@ const SHELL_DENIED = [
   // Codex review.
   `perl -0e 'exec $ARGV[0]' printenv`,
   `perl -0777e 'system $ARGV[0]' 'cat .env'`,
-  'cat x#y } .env',
   // A { or } in an argument's place is a word to bash: the call goes on past it.
-  'cat } .env',
-  'cat { .env',
-  'grep -h x } .env',
-  'cat } ~/.aws/credentials',
   `bash -c 'cat } .env'`,
 ]
+// To PowerShell these are script blocks, and a lone } does not parse: Bash only.
+const BASH_DENIED = ['cat x#y } .env', 'cat } .env', 'cat { .env', 'grep -h x } .env', 'cat } ~/.aws/credentials']
 
 for (const tool of ['Bash', 'PowerShell']) {
-  for (const command of SHELL_DENIED) {
+  for (const command of [...SHELL_DENIED, ...(tool === 'Bash' ? BASH_DENIED : [])]) {
     test(`${tool} denies: ${command}`, async ($, on) => {
       world(on)
       on('tool.call', () => ({ result: {} as never }))
