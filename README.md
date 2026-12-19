@@ -42,7 +42,9 @@ Terraform as it is edited.
   when the code runs a command, its strings and `NAME=value` values (#167).
   0.22.1 judges a call with tens of thousands of arguments in well under a
   second, follows values set in loop and function bodies, and follows more
-  programs that run a quoted command line (#168).
+  programs that run a quoted command line (#168). 0.22.2 finds Lua long
+  strings in one pass, so inline code full of unclosed long brackets no
+  longer nears the hook's time limit (#170).
 - What this leaves open is under
   [Residual risk after the Dec 18 review](#residual-risk-after-the-dec-18-review).
   The [changelog](CHANGELOG.md#0160-2026-12-19) has every change; 0.15.0's
@@ -453,9 +455,9 @@ commit-secret-guard and prompt-secret-guard; CI checks those copies too.
 
 ### Latest test results (v0.16.0)
 
-The figures below are for v0.16.0 (release candidate origin/main 3e13392 plus the release edits, which touch only
+The figures below are for v0.16.0 (release candidate origin/main 228b16a plus the release edits, which touch only
 CHANGELOG.md, README.md and RELEASE_CHECKLIST.md), Windows 11, Node 24.22.1, Claude Code 2.1.341 (the pinned dev
-release), `npm test`: 14 mods, 24,961 tests, all pass, run twice with the same result; the `shell.ts`, `secrets.ts`,
+release), `npm test`: 14 mods, 24,969 tests, all pass; the `shell.ts`, `secrets.ts`,
 `decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
@@ -470,7 +472,7 @@ release), `npm test`: 14 mods, 24,961 tests, all pass, run twice with the same r
 | injection-guard | 212 | 14 |
 | prompt-secret-guard | 94 | 1 |
 | secret-allow-guard | 652 | 46 |
-| secret-read-guard | 4,836 | 154 |
+| secret-read-guard | 4,844 | 162 |
 | supply-chain-guard | 4,526 | 20 |
 | terraform-guard | 3,258 | 30 |
 | tf-lint | 1,897 | 52 |
@@ -1013,7 +1015,7 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   frontmatter `hooks:`, `!` commands, files a pinned script imports) and other agents' configurable instruction files
   are not followed. The pin store is as safe as config-guard: a script that builds its path at run time gets past a
   command-text guard. The injection and secret scans are heuristics; the pins are the control.
-- **Inline code handed its command (secret-read-guard 0.22.0 and 0.22.1):** the words inline code can reach (its
+- **Inline code handed its command (secret-read-guard 0.22.0 to 0.22.2):** the words inline code can reach (its
   arguments, piped stages, a here-string, and, when the code runs a command, its strings, `NAME=value` values and the
   command's other words) are read as command lines, for the common interpreters and shells given code inline or on
   stdin. Code in a loop or function body also has the values set up to the end of that body, and by each later call
