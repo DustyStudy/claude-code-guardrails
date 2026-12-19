@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- secret-read-guard 0.21.0: inline code that can run a command (awk, perl, python, node, ruby, php, lua, R, osascript, a shell's `-c`) has the words it can reach read as command lines too: its later arguments, `NAME=value` values (awk `-v`, environment), stages piped into it and, when it runs a command, its strings. A lone `{` or `}` in an argument's place no longer ends the call for the file checks (bash reads it as a word).
 - repo: RELEASE_CHECKLIST.md marks v0.15.0 released.
 
 ## 0.15.0 (2026-12-18)
