@@ -2291,11 +2291,11 @@ const SHELL_CODE = /^((ba|z|da|k|mk|a|c|tc)?sh|fish|nu|xonsh|pwsh|powershell)$/
 const CODE_FLAG: readonly (readonly [RegExp, RegExp])[] = [
   [/^(i?python[\w.]*|py|pypy[\w.]*|(ba|z|da|k|mk|a|c|tc)?sh|fish|nu|xonsh)$/, /^-[a-zA-Z]*c([\s\S]*)$/],
   [/^(node(js)?|bun|tsx|ts-node)$/, /^(?:-[a-zA-Z]*[ep]|--(?:eval|print)=?)([\s\S]*)$/],
-  [/^(perl|ruby)$/, /^-[a-zA-Z]*[eE]([\s\S]*)$/],
+  [/^(perl|ruby)$/, /^-[a-zA-Z0-9]*[eE]([\s\S]*)$/],
   [/^php$/, /^-[rRBE]([\s\S]*)$/],
   [/^(pwsh|powershell)$/, /^-(?:c|co\w*|e\w*)()$/i],
   [/^deno$/, /^eval()$/],
-  [/./, /^-[a-zA-Z]*[ec]([\s\S]*)$/],
+  [/./, /^-[a-zA-Z0-9]*[ec]([\s\S]*)$/],
 ]
 // Code read from stdin: python3 -, perl -, bash -s.
 const STDIN_CODE = /^(-|-s|--)$/
@@ -2304,7 +2304,7 @@ const AWK_VALUED = /^(-[Fvfeil]|--(field-separator|assign|file|source|include|lo
 const AWK_SOURCE = /^(-[fe]|--(file|source|exec))(=|$)|^-[fe]./
 // Code that runs a command, or builds a call by name: its strings, and what follows each such call, are read as command lines.
 // A letter may not stand before the name (os.posix_spawnp, create_subprocess_shell).
-const RUNS_SOURCE = String.raw`(?<![a-z])(?:system|exec\w*|spawn\w*|popen\w*|fork|passthru|shell_exec|proc_open|subprocess|check_output|getoutput|child_process|command|readpipe|eval|getline|execute|getattr|__import__|qx|run|do\s+shell\s+script|invoke-expression|iex|start-process)(?![a-z])|[\x60|]|%x`
+const RUNS_SOURCE = String.raw`(?<![a-z])(?:system|exec\w*|spawn\w*|popen\w*|fork|passthru|shell_exec|proc_open|subprocess|check_output|getoutput|child_process|command|readpipe|eval|getline|execute|getattr|__import__|qx|run|do\s+shell\s+script|invoke-expression|iex|start-process)(?![a-z])|\x60|\|\s*["']|["']\s*\||%x`
 const RUNS = new RegExp(RUNS_SOURCE, 'i')
 const RUN_TEXT = new RegExp(String.raw`(?:${RUNS_SOURCE})[\s(\[{'"\x60]*(?<after>[^;\n)\]}'"\x60]*)`, 'gi')
 const STRING = /"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|`([^`]*)`|\[(=*)\[([\s\S]*?)\]\4\]|\b(?:qx|%x)\s*[({[<]([^)}\]>]*)/g
@@ -2312,10 +2312,30 @@ const BASH_KEYWORD = /^(for|in|do|done|if|then|else|elif|fi|while|until|case|esa
 const MAX_HANDED = 1024
 const HANDED_UNREAD = `this hands inline code more words, or more levels of quoting, than can be read, and the code may run any of them as a command that puts a secret ${WHERE} Run the command the code would run directly.`
 const valuesOf = (word: string) => [...word.matchAll(/=/g)].map(({ index }) => word.slice(index + 1))
-const runsTo = (words: readonly string[]) => words.map((_, i) => words.slice(i).join(' '))
+// Past this many words a list's runs are not built (their text grows with the square): the command is denied unread.
+const MAX_RUN = 128
+class TooMany extends Error {}
+const runsTo = (words: readonly string[]) => {
+  if (words.length > MAX_RUN) {
+    throw new TooMany()
+  }
+
+  return words.map((_, i) => words.slice(i).join(' '))
+}
 
 type Stage = { raw: string[]; fed: string[] }
-const handedToCode = (command: string): string[] => {
+/** The command lines inline code in the command may run, or undefined when there are too many to read. */
+const handedToCode = (command: string): string[] | undefined => {
+  try {
+    return codeLines(command)
+  } catch (error) {
+    if (error instanceof TooMany) {
+      return undefined
+    }
+    throw error
+  }
+}
+const codeLines = (command: string): string[] => {
   const pipelines: Stage[][] = [[{ raw: [], fed: [] }]]
   const quoted: string[] = []
   let isFed = false
@@ -2349,6 +2369,11 @@ const handedToCode = (command: string): string[] => {
     pipeline.forEach(({ raw, fed }, i) => {
       const words = raw.map(unquoted)
       const upstream = pipeline.slice(0, i).map(stage => stage.raw.slice(1))
+
+      // Each program word reads the words after it: past a few in one call (sh sh sh ...) the work would grow with the square.
+      if (words.filter(word => CODE_PROGRAM.test(nameOf(word))).length > 16) {
+        throw new TooMany()
+      }
 
       // Every word that names a code program: the first may be an option's value (sudo -u sh python3 -c ...).
       words.forEach((word, at) => {
@@ -2441,7 +2466,7 @@ const handedToCode = (command: string): string[] => {
   }
 
   // A quoted command line that holds a call with inline code, or a brace a call would end at.
-  lines.push(...quoted.filter(text => /\s/.test(text) && (handedToCode(text).length > 0 || bracesQuoted(text) !== text)))
+  lines.push(...quoted.filter(text => /\s/.test(text) && (codeLines(text).length > 0 || bracesQuoted(text) !== text)))
 
   return [...new Set(lines.map(line => line.trim()).filter(line => line !== '' && line !== command))]
 }
@@ -2555,7 +2580,9 @@ const dumpOf = (text: string) => {
   return undefined
 }
 
-const denial = (tool: string, written: string, world: World, depth = 0): [rule: string, why: string] | undefined => {
+// The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
+const HANDED_BUDGET = 2048
+const denial = (tool: string, written: string, world: World, depth = 0, budget = { left: HANDED_BUDGET }): [rule: string, why: string] | undefined => {
   const why = unreadable(written)
 
   if (why !== undefined) {
@@ -2602,12 +2629,16 @@ const denial = (tool: string, written: string, world: World, depth = 0): [rule: 
         return ['secret-read', found]
       }
 
-      if (handed.length > 0 && (depth >= 3 || handed.length > MAX_HANDED)) {
+      if (handed === undefined || (handed.length > 0 && (depth >= 3 || handed.length > MAX_HANDED))) {
         return ['secret-read', HANDED_UNREAD]
       }
 
       for (const line of handed) {
-        const inner = denial(tool, line, one, depth + 1)
+        if (--budget.left < 0) {
+          return ['secret-read', HANDED_UNREAD]
+        }
+
+        const inner = denial(tool, line, one, depth + 1, budget)
 
         if (inner !== undefined) {
           return inner

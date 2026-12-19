@@ -11,6 +11,10 @@ for (const big of [
   `Start-Process ${'C:\\Users\\a b\\'.repeat(4_500)}x.exe`,
   `find ${'-r '.repeat(10_000)} | openssl enc ${'x '.repeat(10_000)}`,
   `${'chmod a '.repeat(8_000)}`,
+  // Dec 18: inline code's words are read as commands; many program names in one call are denied unread, not read each.
+  `${'sh '.repeat(8_000)}`,
+  `awk 'BEGIN{system(ARGV[1])}' ${'x '.repeat(1_000)}`,
+  `bash -c "${'bash -c \\"'.repeat(3_000)}"`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

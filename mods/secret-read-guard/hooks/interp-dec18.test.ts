@@ -99,6 +99,10 @@ const SHELL_DENIED = [
   `printf -v c printenv; awk 'BEGIN{system(ARGV[1])}' "$c"`,
   `read c <<< printenv; awk 'BEGIN{system(ARGV[1])}' "$c"`,
   `echo "import os; os.system('printenv')" | python3`,
+  // Codex review.
+  `perl -0e 'exec $ARGV[0]' printenv`,
+  `perl -0777e 'system $ARGV[0]' 'cat .env'`,
+  'cat x#y } .env',
   // A { or } in an argument's place is a word to bash: the call goes on past it.
   'cat } .env',
   'cat { .env',
@@ -143,6 +147,9 @@ const SHELL_ALLOWED = [
   `python3 -c 'print(1)' && git log --format=%H -n 1 && test "$X" = set`,
   `set -euo pipefail; for f in *.csv; do python3 -c 'import sys; print(sys.argv[1])' "$f"; done`,
   `python3 -c 'import asyncio; print(1)'`,
+  // Codex review: a regex alternation runs nothing.
+  `awk '/foo|bar/ { print "env" }' file`,
+  `grep -E 'a|b' log.txt | awk '{print $2}'`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
