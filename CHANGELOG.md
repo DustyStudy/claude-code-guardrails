@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- repo: RELEASE_CHECKLIST.md marks v0.15.0 released.
+
 ## 0.15.0 (2026-12-18)
 
 config-guard now denies the agent writing the user-level files that steer
