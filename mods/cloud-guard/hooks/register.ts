@@ -118,7 +118,12 @@ type Rule = {
   loose?: boolean
 }
 
-type Tool = { name: string; binary: RegExp; valued: RegExp; lead?: RegExp; rules: readonly Rule[] }
+// `dryRun`: the call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
+type Tool = { name: string; binary: RegExp; valued: RegExp; lead?: RegExp; dryRun?: (args: readonly string[]) => boolean; rules: readonly Rule[] }
+
+// --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one.
+const isDryRun = (args: readonly string[]) =>
+  args.some((one, i) => /^--dry-run(=(client|server|true))?$/i.test(one) && (one.includes('=') || !/^(none|false)$/i.test(args[i + 1] ?? '') || isFilled(args[i + 1] ?? '')))
 
 const words = (...each: string[]) => each.map(one => new RegExp(`^(${one})$`, 'i'))
 
@@ -355,6 +360,7 @@ const KUBECTL: Tool = {
   binary: bin('kubectl|oc|k3s|microk8s|microk8s\\.kubectl'),
   valued: KUBE_VALUED,
   lead: /^kubectl$/,
+  dryRun: isDryRun,
   rules: [
     // shortcut: delete -f and -k read files the guard does not, and a filled-in name (delete pod $POD) runs; read them if that bites.
     { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete of a namespace, CRD or persistent volume, or with --all', when: kubeDeleteDenied },
@@ -373,6 +379,7 @@ const KUBECTL: Tool = {
 const HELM: Tool = {
   name: 'helm',
   binary: bin('helm3?'),
+  dryRun: isDryRun,
   valued:
     /^(-n|--namespace|--kube-context|--kubeconfig|--kube-apiserver|--kube-as-user|--kube-as-group|--kube-token|--kube-ca-file|--kube-tls-server-name|--registry-config|--repository-cache|--repository-config|--burst-limit|--qps|--timeout|--description|--cascade)$/,
   rules: [
@@ -501,7 +508,7 @@ const toolRefusal = (tool: Tool, args: readonly string[], command: string, wild:
       return [rule.id, `\`${tool.name}\` with an operation the shell fills in may be ${rule.what}, which ${ASK_USER}`]
     }
 
-    if (found === 'yes' && (rule.when === undefined || rule.when(args, command, path) || (rule.loose === true && hasLooseFilled(args)))) {
+    if (found === 'yes' && tool.dryRun?.(args) !== true && (rule.when === undefined || rule.when(args, command, path) || (rule.loose === true && hasLooseFilled(args)))) {
       return [rule.id, `${rule.what} ${ASK_USER}`]
     }
   }
@@ -582,6 +589,7 @@ const CMDLET_CALLS = CMDLETS.map(([names, what, isDenied]) => [bin(names), what,
 
 // python -m azure.cli is az.
 const PYTHON = bin('python[\\d.]*|py|pypy[\\d.]*')
+const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun')
 
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
 const refusal = (command: string): [rule: string, reason: string] | undefined => {
@@ -605,6 +613,17 @@ const refusal = (command: string): [rule: string, reason: string] | undefined =>
   for (const args of invocations(command, PYTHON, true)) {
     const at = args.findIndex((one, i) => one === 'azure.cli' && args[i - 1] === '-m')
     const found = at < 0 ? undefined : toolRefusal(AZ, args.slice(at + 1), command, true)
+
+    if (found !== undefined) {
+      return found
+    }
+  }
+
+  // A package script named for cdk (npm run cdk -- deploy, yarn cdk deploy, pnpm cdk deploy), as cdk init writes it.
+  // shortcut: a script under another name (npm run deploy) is not read; package.json is not opened.
+  for (const args of invocations(command, PACKAGE_RUNNER, true)) {
+    const at = args.findIndex(one => CDK.binary.test(one))
+    const found = at < 0 || at > 2 ? undefined : toolRefusal(CDK, args.slice(at + 1).filter((one, i) => i > 0 || one !== '--'), command, true)
 
     if (found !== undefined) {
       return found
