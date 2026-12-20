@@ -1,7 +1,7 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { loadPolicy, settle } from './policy'
 import { DYNAMIC, invocations, launchCommandOf, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -2027,6 +2027,168 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   return undefined
 }
 
+// A package-firewall registry the organization policy lists (registries.npm, registries.pip; managed file only) checks what it
+// serves, so an install from it stands in for a lockfile. Only a narrow shape is taken: one plain npm, pnpm or pip install, with
+// no shell syntax, of plain package names, with only the flags below, whose registry is a listed one: named by --registry or
+// --index-url, or set by npm_config_registry or PIP_INDEX_URL, or by the npmrc or pip config npm or pip would read. Anything else
+// (a URL, git or file spec, a requirements file, an extra index, a scoped registry elsewhere, a config file named in env, a
+// registry the guard cannot read) is denied as before.
+// shortcut: a virtualenv activated in a shell the guard cannot see may carry its own pip.conf; only $VIRTUAL_ENV, ./.venv and
+// ./venv are read. Name --index-url on the command to avoid that.
+const REGISTRY_TOOL = /^(npm|pnpm|pip|pip3)$/i
+const REGISTRY_VERB = { npm: /^(i|install|add)$/, pnpm: /^(i|install|add)$/, pip: /^install$/ } as const
+const REGISTRY_FLAG = { npm: /^--registry$/, pnpm: /^--registry$/, pip: /^(-i|--index-url)$/ } as const
+const PLAIN_FLAG = {
+  npm: /^(-D|--save-dev|-E|--save-exact|-S|--save|-O|--save-optional|-P|--save-prod|--no-save|--ignore-scripts|--no-audit|--no-fund)$/,
+  pnpm: /^(-D|--save-dev|-E|--save-exact|-O|--save-optional|-P|--save-prod|--ignore-scripts)$/,
+  pip: /^(-U|--upgrade|--user|--no-deps|-q|--quiet|--no-cache-dir|--require-hashes)$/,
+} as const
+// A name, scoped or not, with a version or range: never a URL, a path, a git spec, an alias or an archive.
+const PLAIN_PACKAGE = { npm: /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(@[\w.^~<>=-]+)?$/i, pip: /^[A-Za-z0-9][\w.-]*([<>=!~]=?[\w.+-]+(,[<>=!~]=?[\w.+-]+)*)?$/ } as const
+// Anything the shell, PowerShell or cmd reads as more than words.
+const SHELL_SYNTAX = /[;&|<>()`$'"\\%*?[\]{}#!\n\r]|^\s|\s$|\s\s/
+
+const registryUrl = (url: string) => url.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '').toLowerCase()
+
+// The keys an ini file sets, section by section (a key before any section is in global).
+const iniKeys = (text: string) => {
+  const keys: [section: string, key: string, value: string][] = []
+  let section = 'global'
+
+  for (const line of text.split(/\r?\n/)) {
+    const head = /^\s*\[\s*([^\]]+?)\s*\]\s*$/.exec(line)
+    const pair = /^\s*([^#;=\s][^=]*?)\s*[=:]\s*(.*?)\s*$/.exec(line)
+
+    if (head) section = (head[1] ?? '').toLowerCase()
+    else if (pair) keys.push([section, (pair[1] ?? '').toLowerCase().replace(/_/g, '-'), pair[2] ?? ''])
+  }
+
+  return keys
+}
+
+async function isListedRegistry($: EngineInterface, command: string, listed: { npm: string[]; pip: string[] }): Promise<boolean> {
+  if (SHELL_SYNTAX.test(command) || command.length > 2000) return false
+
+  const words = command.split(' ')
+  const tool = (words[0] ?? '').toLowerCase()
+
+  if (!REGISTRY_TOOL.test(tool)) return false
+
+  const kind = tool === 'npm' ? 'npm' : tool === 'pnpm' ? 'pnpm' : 'pip'
+  const allowed = new Set((kind === 'pip' ? listed.pip : listed.npm).map(registryUrl))
+
+  if (allowed.size === 0 || !REGISTRY_VERB[kind].test(words[1] ?? '')) return false
+
+  let named: string | undefined
+  let packages = 0
+
+  for (let i = 2; i < words.length; i++) {
+    const word = words[i] ?? ''
+    const [flag = '', glued] = word.startsWith('-') ? word.split(/=(.*)/s) : [word]
+
+    if (REGISTRY_FLAG[kind].test(flag)) {
+      const value = glued ?? words[++i]
+
+      // Named twice, the last wins: both must be listed.
+      if (value === undefined || !allowed.has(registryUrl(value))) return false
+      named = value
+    } else if (word.startsWith('-')) {
+      if (glued !== undefined || !PLAIN_FLAG[kind].test(word)) return false
+    } else if (PLAIN_PACKAGE[kind === 'pip' ? 'pip' : 'npm'].test(word)) {
+      packages++
+    } else {
+      return false
+    }
+  }
+
+  // pnpm also reads its own rc and workspace files: only a registry it is handed is taken.
+  if (packages === 0 || (kind === 'pnpm' && named === undefined)) return false
+
+  const home = ((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  const cwd = (await $.session.cwd()).replace(/\\/g, '/').replace(/\/+$/, '')
+  const read = (path: string) => $.fs.read(path).then(String, () => undefined)
+
+  if (kind === 'pip') {
+    // A config file named in env, an extra index or find-links from env: not read, so not taken.
+    const envs = [
+      await $.env.get('PIP_CONFIG_FILE').catch(() => undefined),
+      await $.env.get('PIP_EXTRA_INDEX_URL').catch(() => undefined),
+      await $.env.get('PIP_FIND_LINKS').catch(() => undefined),
+    ]
+
+    if (envs.some(value => (value ?? '').trim() !== '')) return false
+
+    const fromEnv = ((await $.env.get('PIP_INDEX_URL').catch(() => undefined)) ?? '').trim()
+    const venv = ((await $.env.get('VIRTUAL_ENV').catch(() => undefined)) ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const appData = ((await $.env.get('APPDATA').catch(() => undefined)) ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+    // pip's order, later over earlier: global, user, site (the virtualenv's own).
+    const files = [
+      '/etc/pip.conf',
+      '/etc/xdg/pip/pip.conf',
+      'C:/ProgramData/pip/pip.ini',
+      ...(home ? [`${home}/.pip/pip.conf`, `${home}/.config/pip/pip.conf`, `${home}/Library/Application Support/pip/pip.conf`] : []),
+      ...(appData ? [`${appData}/pip/pip.ini`] : []),
+      ...[venv, `${cwd}/.venv`, `${cwd}/venv`].filter(Boolean).flatMap(dir => [`${dir}/pip.conf`, `${dir}/pip.ini`]),
+    ]
+    let index: string | undefined
+
+    for (const file of files) {
+      const text = await read(file)
+
+      for (const [section, key, value] of text === undefined ? [] : iniKeys(text)) {
+        if (/^(extra-index-url|find-links|index|default-index)$/.test(key)) return false
+        if (key === 'index-url' && (section === 'global' || section === 'install')) index = value
+      }
+    }
+
+    const effective = named ?? (fromEnv || index)
+
+    return effective !== undefined && allowed.has(registryUrl(effective))
+  }
+
+  // npm and pnpm: a userconfig or globalconfig named in env is not read, so not taken.
+  const envs = [
+    await $.env.get('npm_config_userconfig').catch(() => undefined),
+    await $.env.get('NPM_CONFIG_USERCONFIG').catch(() => undefined),
+    await $.env.get('npm_config_globalconfig').catch(() => undefined),
+    await $.env.get('NPM_CONFIG_GLOBALCONFIG').catch(() => undefined),
+  ]
+
+  if (envs.some(value => (value ?? '').trim() !== '')) return false
+
+  const fromEnv = ((await $.env.get('npm_config_registry').catch(() => undefined)) || (await $.env.get('NPM_CONFIG_REGISTRY').catch(() => undefined)) || '').trim()
+  // The project's .npmrc sits beside the nearest package.json at or above the folder; then the user's.
+  let project: string | undefined
+
+  for (let dir = cwd, depth = 0; depth < 32 && dir !== ''; depth++) {
+    if (await $.fs.stat(`${dir}/package.json`).then(() => true, () => false)) {
+      project = `${dir}/.npmrc`
+      break
+    }
+
+    const up = dir.replace(/\/[^/]*$/, '')
+    if (up === dir) break
+    dir = up
+  }
+
+  let registry: string | undefined
+
+  // User first, project after: the project's setting wins.
+  for (const file of [...(home ? [`${home}/.npmrc`] : []), ...(project ? [project] : [])]) {
+    const text = await read(file)
+
+    for (const [, key, value] of text === undefined ? [] : iniKeys(text)) {
+      // A scope's own registry serves that scope's packages: it must be listed too.
+      if (/^@[^:]+:registry$/.test(key) && !allowed.has(registryUrl(value))) return false
+      if (key === 'registry') registry = value
+    }
+  }
+
+  const effective = named ?? (fromEnv || registry)
+
+  return effective !== undefined && allowed.has(registryUrl(effective))
+}
+
 // Every tool that hands a command line to a shell: Monitor runs it like Bash, the desktop app's terminal tool types it into the user's shell,
 // and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
@@ -2362,7 +2524,11 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, reason] = refusal(command) ?? ['allow', '']
+    const refused = refusal(command)
+    // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
+    const policy = refused?.[0] === 'unpinned-install' ? await loadPolicy($) : undefined
+    const [rule, reason] =
+      policy !== undefined && (await isListedRegistry($, command, policy.registries)) ? ['policy-registry', ''] : (refused ?? ['allow', ''])
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 

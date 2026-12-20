@@ -57,6 +57,9 @@ const OWN_FOLDER = /(^|[\s;&|(])(cd|pushd|popd|chdir|set-location|sl|push-locati
 const ELSEWHERE = new Set(['mcp__workspace__bash', 'mcp__terminal__run_in_terminal'])
 
 const slash = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
+// A path with its . and .. folders resolved: a worktree's commondir is ../.. from its own folder.
+const dotted = (path: string) =>
+  path.split('/').reduce<string[]>((parts, part) => (part === '..' && parts.length > 1 ? parts.slice(0, -1) : part === '.' ? parts : [...parts, part]), []).join('/')
 const same = (a: string, b: string) => slash(a).toLowerCase() === slash(b).toLowerCase()
 const isMissing = (error: unknown) => /ENOENT|not found|no such file|cannot find|does not exist/i.test(String(error))
 
@@ -240,7 +243,7 @@ async function gitDirs($: EngineInterface, cwd: string): Promise<{ git: string; 
       const git = slash(/^([A-Za-z]:)?\//.test(pointer) ? pointer : `${dir}/${pointer}`)
       const common = (await $.fs.read(`${git}/commondir`).then(String, () => undefined))?.trim()
 
-      return { git, common: common === undefined ? git : slash(/^([A-Za-z]:)?\//.test(common) ? common : `${git}/${common}`) }
+      return { git, common: common === undefined ? git : dotted(slash(/^([A-Za-z]:)?\//.test(common) ? common : `${git}/${common}`)) }
     }
 
     const up = dir.replace(/\/[^/]*$/, '')

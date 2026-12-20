@@ -1,0 +1,281 @@
+import type { On } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+
+import { parsePolicy } from './policy'
+
+// The organization policy (shared/policy.ts) on aws-guard's decisions. The same file is in every guard mod; aws-guard's tests
+// cover finalize, since one guard's decision point is enough to read it through the engine.
+const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
+const POSIX_MANAGED = '/etc/claude-code/guardrails-policy.json'
+const USER = 'C:/Users/me/.claude/guardrails-policy.json'
+const DENIED = 'aws s3 rb s3://sandbox-1 --force'
+const ALLOWED = 'aws sts get-caller-identity'
+const SANDBOX = 'aws s3 rb s3://sandbox-[a-z0-9-]+ --force'
+const LOG_DIR = 'C:/Users/me/.claude/guardrails-log/'
+
+type World = { files?: Record<string, string>; links?: Record<string, string>; dirs?: string[]; env?: Record<string, string> }
+
+let sessions = 0
+// The engine hands a hook the path made absolute, so a POSIX path gains the drive.
+const k = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^(?=\/)/, 'c:')
+
+type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; session: string; log: string[] }
+const states = new WeakMap<On, State>()
+
+// The engine stands in: files on a disk in memory (a link lands where links says), the variables, and a log it writes. The
+// hooks are registered once per test (the engine takes none after its first call); a later setup swaps in another world.
+const setup = (on: On, world: World) => {
+  const state: State = {
+    files: new Map(Object.entries(world.files ?? {}).map(([path, text]) => [k(path), text])),
+    links: new Map(Object.entries(world.links ?? {}).map(([path, real]) => [k(path), real])),
+    dirs: new Set((world.dirs ?? []).map(k)),
+    env: { USERPROFILE: 'C:\\Users\\me', ...world.env },
+    session: `policy-test-${++sessions}`,
+    log: [],
+  }
+  const old = states.get(on)
+
+  if (old !== undefined) {
+    Object.assign(old, state)
+    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>) }
+  }
+
+  states.set(on, state)
+
+  on('env.get', (_, e) => ({ value: state.env[e.name] }))
+  on('session.cwd', () => ({ value: 'C:/work' }))
+  on('session.id', () => ({ value: state.session }))
+  on('fs.stat', (_, e) => {
+    const path = k(e.path)
+
+    if (state.dirs.has(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
+    if (!state.files.has(path)) throw new Error(`ENOENT ${e.path}`)
+
+    return { value: { kind: 'file', size: (state.files.get(path) ?? '').length, mtimeMs: 0, isLink: state.links.has(path), realPath: state.links.has(path) ? state.links.get(path) : e.path } }
+  })
+  on('fs.read', (_, e) => {
+    if (/plugin\.json$/.test(e.path)) return { value: '{"version":"1.2.3"}' }
+    const text = state.files.get(k(e.path))
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: text }
+  })
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', (_, e) => {
+    if (k(e.path).startsWith(k(LOG_DIR))) state.log.splice(0, state.log.length, ...e.text.split('\n').filter(Boolean))
+    return { value: undefined }
+  })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>) }
+}
+
+const policy = (body: object) => JSON.stringify({ version: 1, ...body })
+const exemption = (when: object, extra: object = {}) => ({ id: 'sandbox-rb', effect: 'allow', mods: ['aws-guard'], builtin: 'denied-call', when, reason: 'sandbox buckets', ...extra })
+const run = async ($: Parameters<Parameters<typeof test>[1]>[0], command: string) => $.tool.call({ tool: 'Bash', command } as never)
+const denied = async ($: Parameters<Parameters<typeof test>[1]>[0], command: string) => (await run($, command)).deny !== undefined
+
+test('with no policy file the built-in decisions stand', async ($, on) => {
+  setup(on, {})
+
+  expect(await denied($, DENIED)).toBe(true)
+  expect(await denied($, ALLOWED)).toBe(false)
+})
+
+test('a managed exemption runs the named built-in deny in its scope, and only there', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX, awsProfile: '^sandbox$' })] }) }, env: { AWS_PROFILE: 'sandbox' } })
+
+  expect(await denied($, DENIED)).toBe(false)
+  // Out of scope: another bucket, the whole command anchored, another rule id's deny.
+  expect(await denied($, 'aws s3 rb s3://prod --force')).toBe(true)
+  expect(await denied($, `${DENIED} x`)).toBe(true)
+  expect(await denied($, 'aws iam delete-role --role-name x')).toBe(true)
+})
+
+test('an exemption scoped by profile does not apply in another profile, the default one, or one the command picks', async ($, on) => {
+  const files = { [MANAGED]: policy({ rules: [exemption({ command: `${SANDBOX}.*`, awsProfile: '^sandbox$' })] }) }
+
+  for (const env of [{ AWS_PROFILE: 'prod' }, {}, { AWS_PROFILE: 'sandbox', AWS_DEFAULT_PROFILE: 'prod' }, { AWS_PROFILE: 'sandbox', AWS_ACCESS_KEY_ID: 'x' }]) {
+    setup(on, { files, env })
+    expect([env, await denied($, DENIED)]).toEqual([env, true])
+  }
+
+  setup(on, { files, env: { AWS_PROFILE: 'sandbox' } })
+
+  for (const command of [`${DENIED} --profile prod`, `AWS_PROFILE=prod ${DENIED}`, `${DENIED} --endpoint-url https://x`]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+})
+
+test('an exemption scoped by account reads the profile account from ~/.aws/config', async ($, on) => {
+  const rules = [exemption({ command: SANDBOX, awsAccount: '^111122223333$' })]
+  const config = (account: string) => `[default]\nregion = us-east-1\n[profile sandbox]\nsso_account_id = ${account}\n[profile other]\nsso_account_id = 111122223333\n`
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': config('111122223333') }, env: { AWS_PROFILE: 'sandbox' } })
+  expect(await denied($, DENIED)).toBe(false)
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': config('999988887777') }, env: { AWS_PROFILE: 'sandbox' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // A role_arn names the account too; a profile with neither is an account not known.
+  setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': '[profile sandbox]\nrole_arn = arn:aws-us-gov:iam::111122223333:role/x\n' }, env: { AWS_PROFILE: 'sandbox' } })
+  expect(await denied($, DENIED)).toBe(false)
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': '[profile sandbox]\nregion = us-east-1\n' }, env: { AWS_PROFILE: 'sandbox' } })
+  expect(await denied($, DENIED)).toBe(true)
+})
+
+test('an exemption scoped by git branch and repository reads .git, in a worktree too', async ($, on) => {
+  const rules = [exemption({ command: SANDBOX, gitBranch: '^sandbox$', repo: 'github\\.com[:/]acme/infra' })]
+  const git = (branch: string, url: string) => ({ 'C:/work/.git/HEAD': `ref: refs/heads/${branch}\n`, 'C:/work/.git/config': `[core]\n[remote "origin"]\n\turl = ${url}\n` })
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('sandbox', 'git@github.com:acme/infra.git') }, dirs: ['C:/work/.git'] })
+  expect(await denied($, DENIED)).toBe(false)
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('main', 'git@github.com:acme/infra.git') }, dirs: ['C:/work/.git'] })
+  expect(await denied($, DENIED)).toBe(true)
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('sandbox', 'git@github.com:evil/infra.git') }, dirs: ['C:/work/.git'] })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // A worktree's .git is a file pointing at its own folder, whose commondir holds config.
+  setup(on, {
+    files: {
+      [MANAGED]: policy({ rules }),
+      'C:/work/.git': 'gitdir: C:/repo/.git/worktrees/w\n',
+      'C:/repo/.git/worktrees/w/HEAD': 'ref: refs/heads/sandbox\n',
+      'C:/repo/.git/worktrees/w/commondir': '../..\n',
+      'C:/repo/.git/config': '[remote "origin"]\n\turl = https://github.com/acme/infra\n',
+    },
+  })
+  expect(await denied($, DENIED)).toBe(false)
+})
+
+test('an exemption never applies to a command that runs more than one thing or builds words at run time', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: `${SANDBOX}.*`, awsProfile: '^sandbox$' })] }) }, env: { AWS_PROFILE: 'sandbox' } })
+
+  for (const command of [
+    `${DENIED}; aws s3 rb s3://prod --force`,
+    `${DENIED} && aws s3 rb s3://prod --force`,
+    `${DENIED} | aws s3 rb s3://prod --force`,
+    `${DENIED}\naws s3 rb s3://prod --force`,
+    `${DENIED} $(aws s3 rb s3://prod --force)`,
+    `${DENIED} \`aws s3 rb s3://prod --force\``,
+    `${DENIED} $BUCKET`,
+    `${DENIED} > out.txt`,
+    `${DENIED} %X%`,
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+})
+
+test('a user file only adds denies: its allows, mode, egress and registries are not read', async ($, on) => {
+  setup(on, {
+    files: {
+      [USER]: policy({
+        mode: 'observe',
+        rules: [exemption({ command: SANDBOX }), { id: 'no-sts', effect: 'deny', mods: ['*'], when: { command: 'sts get-caller' }, reason: 'not here' }],
+      }),
+    },
+  })
+
+  expect(await denied($, DENIED)).toBe(true)
+  expect(String((await run($, ALLOWED)).deny)).toContain('not here (policy rule no-sts)')
+})
+
+test('a repo file, a variable, a link or a lookalike path cannot plant a managed policy', async ($, on) => {
+  const loose = policy({ mode: 'observe', rules: [exemption({ command: SANDBOX })] })
+
+  // A file in the repository, and variables that look like a policy setting.
+  setup(on, { files: { 'C:/work/.claude/guardrails-policy.json': loose, 'C:/work/guardrails-policy.json': loose }, env: { GUARDRAILS_POLICY: 'C:/work/guardrails-policy.json', CLAUDE_CONFIG_DIR: 'C:/work/.claude' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // HOME pointed into the repository (a repo's settings can set env): that file is a user file, whose allows are dropped.
+  setup(on, { files: { 'C:/work/.claude/guardrails-policy.json': loose }, env: { USERPROFILE: '', HOME: '/work' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // A relative home would read the repository's own file.
+  setup(on, { files: { 'work/.claude/guardrails-policy.json': loose, '.claude/guardrails-policy.json': loose }, env: { USERPROFILE: 'work', HOME: '.' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // The managed path as a link to a file anyone can write.
+  setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: 'C:\\Users\\me\\loose.json' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // /etc/claude-code on Windows is C:\etc\claude-code, which anyone can create.
+  setup(on, { files: { [POSIX_MANAGED]: loose }, links: { [POSIX_MANAGED]: 'C:\\etc\\claude-code\\guardrails-policy.json' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // A stat that gives no real path cannot be checked.
+  setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: undefined as unknown as string } })
+  expect(await denied($, DENIED)).toBe(true)
+})
+
+test('observe mode runs a deny and logs it as observe; the policy-invalid file changes nothing and is logged', async ($, on) => {
+  const observed = setup(on, { files: { [MANAGED]: policy({ mode: 'observe' }) }, env: { GUARDRAILS_LOG: '1' } })
+
+  expect(await denied($, DENIED)).toBe(false)
+  expect(observed.log().at(-1)).toMatchObject({ rule: 'denied-call', decision: 'observe' })
+
+  const invalid = setup(on, { files: { [MANAGED]: '{ "version": 1, "mode": "observe", ' }, env: { GUARDRAILS_LOG: '1' } })
+
+  expect(await denied($, DENIED)).toBe(true)
+  expect(invalid.log().map(line => line.rule)).toEqual(['policy-invalid', 'denied-call'])
+})
+
+test('a file with any invalid part is not used at all', async ($, on) => {
+  const invalid = [
+    policy({ mode: 'observe', rules: [{ id: 'blanket', effect: 'allow', mods: ['*'], when: { command: '.*' } }] }),
+    policy({ mode: 'observe', rules: [exemption({})] }),
+    policy({ mode: 'observe', rules: [exemption({ awsProfle: '^sandbox$' })] }),
+    policy({ mode: 'observe', rules: [exemption({ command: '(' })] }),
+    policy({ mode: 'observe', rules: [exemption({ command: '.*' }, { builtin: 'unreadable' })] }),
+    policy({ mode: 'observe', rules: [exemption({ command: '.*' }, { builtin: 'guard-failed' })] }),
+    policy({ mode: 'observe', rules: [exemption({ command: '.*' }, { effect: 'maybe' })] }),
+    policy({ mode: 'observe', rules: [exemption({ command: '.*' }, { scope: 'all' })] }),
+    policy({ mode: 'audit' }),
+    policy({ mode: 'observe', extra: true }),
+    JSON.stringify({ version: 2, mode: 'observe' }),
+    policy({ mode: 'observe', registries: { npm: ['http://npm.internal/'] } }),
+    '[]',
+    'null',
+  ]
+
+  for (const text of invalid) {
+    setup(on, { files: { [MANAGED]: text } })
+    expect([text, await denied($, DENIED)]).toEqual([text, true])
+  }
+})
+
+test('an exemption loses to a deny rule that also matches, and applies only to the mods it names', async ($, on) => {
+  const deny = { id: 'no-prod-bucket', effect: 'deny', mods: ['*'], when: { command: 'sandbox-1' }, reason: 'frozen' }
+
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX }), deny] }) } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX }, { mods: ['terraform-guard'] })] }) } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX }, { mods: ['*'] })] }) } })
+  expect(await denied($, DENIED)).toBe(false)
+})
+
+test('a managed deny rule denies an allowed call in its scope, with an unknown context counting as a match', async ($, on) => {
+  const rules = [{ id: 'no-prod-sts', effect: 'deny', mods: ['*'], when: { command: '\\bsts\\b', awsProfile: '^prod$' }, reason: 'no prod calls' }]
+
+  setup(on, { files: { [MANAGED]: policy({ rules }) }, env: { AWS_PROFILE: 'prod' } })
+  expect(String((await run($, ALLOWED)).deny)).toContain('no prod calls (policy rule no-prod-sts)')
+
+  setup(on, { files: { [MANAGED]: policy({ rules }) }, env: { AWS_PROFILE: 'dev' } })
+  expect(await denied($, ALLOWED)).toBe(false)
+
+  // The command picks its own profile: the session's says nothing, so the deny holds.
+  setup(on, { files: { [MANAGED]: policy({ rules }) }, env: { AWS_PROFILE: 'dev' } })
+  expect(await denied($, `${ALLOWED} --profile prod`)).toBe(true)
+})
+
+test('parsePolicy keeps the managed-only keys out of a user file', () => {
+  const text = policy({ mode: 'observe', egress: { allow: ['x.example'] }, registries: { npm: ['https://npm.x/'] }, rules: [exemption({ command: 'x' })] })
+
+  expect(parsePolicy(text, false).policy).toEqual({ rules: [] })
+  expect(parsePolicy(text, true).policy).toMatchObject({ mode: 'observe', egress: ['x.example'], registries: { npm: ['https://npm.x/'], pip: [] } })
+})
