@@ -22,6 +22,7 @@
   "enabledPlugins": {
     "terraform-guard@claude-code-guardrails": true,
     "aws-guard@claude-code-guardrails": true,
+    "cloud-guard@claude-code-guardrails": true,
     "tf-lint@claude-code-guardrails": true,
     "secret-allow-guard@claude-code-guardrails": true,
     "secret-read-guard@claude-code-guardrails": true,
@@ -35,6 +36,7 @@
   "prependPlugins": [
     "terraform-guard@claude-code-guardrails",
     "aws-guard@claude-code-guardrails",
+    "cloud-guard@claude-code-guardrails",
     "tf-lint@claude-code-guardrails",
     "secret-allow-guard@claude-code-guardrails",
     "secret-read-guard@claude-code-guardrails",

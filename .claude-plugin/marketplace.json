@@ -4,11 +4,15 @@
     "name": "Dustin Arrington",
     "url": "https://github.com/DustyStudy"
   },
-  "description": "Guardrails for Claude Code working on AWS and Terraform",
+  "description": "Guardrails for Claude Code working on AWS, Azure, Google Cloud, Kubernetes and Terraform",
   "plugins": [
     {
       "name": "aws-guard",
       "source": "./mods/aws-guard"
+    },
+    {
+      "name": "cloud-guard",
+      "source": "./mods/cloud-guard"
     },
     {
       "name": "commit-secret-guard",
