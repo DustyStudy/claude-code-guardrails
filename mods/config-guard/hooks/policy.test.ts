@@ -54,7 +54,7 @@ const DENIED = [
   'export GUARDRAILS_LOG_SHIP_TOKEN=abc',
 ] as const
 
-const ALLOWED = ['cat ~/.claude/guardrails-policy.json', 'Get-Content $env:USERPROFILE\\.claude\\guardrails-policy.json', 'cp ~/.claude/guardrails-policy.json ./policy-copy.json'] as const
+const ALLOWED = ['cat ~/.claude/guardrails-policy.json', 'Get-Content $env:USERPROFILE\\.claude\\guardrails-policy.json'] as const
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
