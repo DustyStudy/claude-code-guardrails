@@ -187,8 +187,8 @@ async function warn($: EngineInterface, path: string, why: string) {
   await logDecision($, { tool: 'policy', rule: 'policy-invalid', decision: 'warn', reason: `${path} is not used: ${why}. Every built-in decision stands.` })
 }
 
-// One file, or undefined when it is not there, not where its path says, or not valid (which is logged).
-async function readOne($: EngineInterface, path: string, isManaged: boolean): Promise<Loaded['policy']> {
+// One file; undefined when it is not there, null when it is there but not used (logged: not where its path says, or not valid).
+async function readOne($: EngineInterface, path: string, isManaged: boolean): Promise<Loaded['policy'] | null> {
   let where: { kind: string; size: number; realPath?: string }
 
   // A stat that fails is a file that is not there, as far as can be known: no policy from it, which changes nothing.
@@ -200,18 +200,18 @@ async function readOne($: EngineInterface, path: string, isManaged: boolean): Pr
 
   // A link, a junction, or a path the OS reads from somewhere else (see managedPaths): the managed file must be the real one.
   if (isManaged && (where.realPath === undefined || !same(where.realPath, path))) {
-    return void (await warn($, path, `it is not a plain file at that path (it lands at ${where.realPath ?? 'an unknown place'})`))
+    return (await warn($, path, `it is not a plain file at that path (it lands at ${where.realPath ?? 'an unknown place'})`), null)
   }
-  if (where.kind !== 'file') return void (await warn($, path, 'it is not a file'))
-  if (where.size > MAX_BYTES) return void (await warn($, path, `it is larger than ${MAX_BYTES} bytes`))
+  if (where.kind !== 'file') return (await warn($, path, 'it is not a file'), null)
+  if (where.size > MAX_BYTES) return (await warn($, path, `it is larger than ${MAX_BYTES} bytes`), null)
 
   const text = await $.fs.read(path).then(String, (error: unknown) => error as Error)
 
-  if (text instanceof Error) return isMissing(text) ? undefined : void (await warn($, path, `it cannot be read (${String(text)})`))
+  if (text instanceof Error) return isMissing(text) ? undefined : (await warn($, path, `it cannot be read (${String(text)})`), null)
 
   const { policy, invalid } = parsePolicy(text, isManaged)
 
-  return invalid === undefined ? policy : void (await warn($, path, invalid))
+  return invalid === undefined ? policy : (await warn($, path, invalid), null)
 }
 
 // Whether a repo's own settings (project or local) set this variable, as the decision log's ship URL check reads them: a cloned
@@ -236,16 +236,18 @@ async function trustedHome($: EngineInterface): Promise<string> {
 
 /** The policy in force: the first managed file found, plus the user file's denies. Undefined when there is neither. */
 export async function loadPolicy($: EngineInterface): Promise<Policy | undefined> {
-  let managed: Loaded['policy']
+  let found: Loaded['policy'] | null = undefined
 
+  // The first managed file that is there decides, even when it is not valid: a broken file is never passed over for another.
   for (const path of managedPaths($.plugin.root)) {
-    managed = await readOne($, path, true)
-    if (managed !== undefined) break
+    found = await readOne($, path, true)
+    if (found !== undefined) break
   }
 
+  const managed = found ?? undefined
   const home = await trustedHome($)
   // A home that is not absolute would read a file relative to the session's folder: a repo's own.
-  const user = /^([A-Za-z]:)?\//.test(home) ? await readOne($, `${home}/${USER_FILE}`, false) : undefined
+  const user = (/^([A-Za-z]:)?\//.test(home) ? await readOne($, `${home}/${USER_FILE}`, false) : undefined) ?? undefined
 
   if (home === '' && ((await repoSets($, 'USERPROFILE')) || (await repoSets($, 'HOME')))) {
     await warn($, USER_FILE, "USERPROFILE or HOME is set in the repo's settings, so the user file's deny rules cannot be found")
