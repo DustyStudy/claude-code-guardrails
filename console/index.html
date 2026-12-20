@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guardrails console</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6b6b70; --bg: #fafafa; --card: #fff; --line: #e3e3e6; --deny: #c2410c; --observe: #2563eb; --ok: #15803d; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #ececef; --muted: #a0a0a8; --bg: #141416; --card: #1d1d20; --line: #2e2e33; --deny: #fb923c; --observe: #60a5fa; --ok: #4ade80; } }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 18px; margin: 0 auto 0 0; }
+  main { display: grid; gap: 16px; padding: 24px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { font-size: 14px; margin: 0 0 12px; }
+  .kpis { display: flex; gap: 24px; flex-wrap: wrap; }
+  .kpi b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
+  .kpi span { color: var(--muted); }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) 3fr auto; gap: 8px; align-items: center; margin: 4px 0; }
+  .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar { height: 10px; border-radius: 2px; background: var(--deny); }
+  .bar.observe { background: var(--observe); }
+  .row .n { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .days { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
+  .days div { flex: 1; min-width: 4px; max-width: 40px; background: var(--deny); border-radius: 2px 2px 0 0; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .ok { color: var(--ok); } .bad { color: var(--deny); font-weight: 600; }
+  .empty, #status { color: var(--muted); }
+  input, button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Guardrails console</h1>
+  <label for="token">Token</label>
+  <input id="token" type="password" autocomplete="off" placeholder="x-guardrails-token (if set)">
+  <button id="load" type="button">Load</button>
+  <span id="status" role="status" aria-live="polite"></span>
+</header>
+<main>
+  <section class="wide"><h2>Totals</h2><div class="kpis" id="totals"></div></section>
+  <section class="wide"><h2>Denies per day</h2><div class="days" id="days" role="img" aria-label="Denies per day"></div><div id="daysNote" class="empty"></div></section>
+  <section><h2>Top deny rules</h2><div id="rules"></div></section>
+  <section><h2>Observe mode: would have denied</h2><div id="observe"></div></section>
+  <section><h2>Top hosts</h2><div id="hosts"></div></section>
+  <section><h2>Top users</h2><div id="users"></div></section>
+  <section class="wide"><h2>Hash chains</h2><table><thead><tr><th>File</th><th>Lines</th><th>Chain</th></tr></thead><tbody id="chains"></tbody></table></section>
+</main>
+<script>
+  const $ = id => document.getElementById(id)
+  // Text goes in as textContent only: a reason or rule name from the log is never parsed as HTML.
+  const el = (tag, props = {}, ...kids) => { const node = Object.assign(document.createElement(tag), props); node.append(...kids); return node }
+  const bars = (target, rows, kind = '') => {
+    target.replaceChildren()
+    if (rows.length === 0) return target.append(el('div', { className: 'empty', textContent: 'None yet.' }))
+    const max = Math.max(...rows.map(r => r[1]))
+    for (const [name, n] of rows) {
+      const bar = el('div', { className: `bar ${kind}` })
+      bar.style.width = `${Math.max(2, (n / max) * 100)}%`
+      target.append(el('div', { className: 'row' }, el('span', { className: 'name', title: name, textContent: name }), el('div', {}, bar), el('span', { className: 'n', textContent: String(n) })))
+    }
+  }
+  async function load() {
+    const token = $('token').value
+    sessionStorage.setItem('guardrails-token', token)
+    $('status').textContent = 'Loading...'
+    try {
+      const response = await fetch('/api/summary', { headers: token ? { 'x-guardrails-token': token } : {} })
+      if (!response.ok) throw new Error(response.status === 401 ? 'Wrong or missing token.' : `HTTP ${response.status}`)
+      const s = await response.json()
+      $('totals').replaceChildren(...Object.entries(s.totals).map(([k, v]) => el('div', { className: 'kpi' }, el('b', { textContent: String(v) }), el('span', { textContent: k }))))
+      const max = Math.max(1, ...s.deniesByDay.map(d => d[1]))
+      $('days').replaceChildren(...s.deniesByDay.map(([day, n]) => { const d = el('div', { title: `${day}: ${n}` }); d.style.height = `${(n / max) * 100}%`; return d }))
+      $('daysNote').textContent = s.deniesByDay.length ? `${s.deniesByDay[0][0]} to ${s.deniesByDay.at(-1)[0]}` : 'No denies yet.'
+      bars($('rules'), s.topRules)
+      bars($('observe'), s.observeWouldDeny, 'observe')
+      bars($('hosts'), s.topHosts)
+      bars($('users'), s.topUsers)
+      $('chains').replaceChildren(...s.chains.map(c => el('tr', {},
+        el('td', { textContent: c.file }), el('td', { textContent: String(c.lines) }),
+        el('td', { className: c.ok ? 'ok' : 'bad', textContent: c.ok ? 'intact' : `BROKEN at line ${c.line}: ${c.problem}` }))))
+      const broken = s.chains.filter(c => !c.ok).length
+      $('status').textContent = `${s.chains.length} files, ${broken} broken chains`
+    } catch (error) {
+      $('status').textContent = String(error.message || error)
+    }
+  }
+  $('token').value = sessionStorage.getItem('guardrails-token') || ''
+  $('load').addEventListener('click', load)
+  $('token').addEventListener('keydown', e => { if (e.key === 'Enter') load() })
+  load()
+</script>
+</body>
+</html>
