@@ -50,6 +50,8 @@ const start = async (
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  // config-guard's own hooks ask where the session runs.
+  on('session.cwd', () => ({ value: '/repo' }))
   on('classic.ConfigChange', () => ({}))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
 
