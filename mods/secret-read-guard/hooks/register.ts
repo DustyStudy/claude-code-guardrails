@@ -2002,7 +2002,8 @@ const readParts = (command: string) => {
           stages.some(([program]) => PIPE_READER.test(nameOf(program))),
       ),
     ...substituted,
-  ].flatMap(stages => stages.filter(([program]) => LISTER.test(nameOf(program))))
+    // sudo -E echo, nohup echo: the lister a wrapper runs.
+  ].flatMap(stages => stages.flatMap(programsOf).filter(([program]) => LISTER.test(nameOf(program))))
   // A search from above the home folder: gci -Recurse C:\ | sls x.
   const listedSearches = listers
     .filter(
