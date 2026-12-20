@@ -67,8 +67,8 @@ In scope:
 
 Out of scope:
 
-- The limits listed under "Known limits" and the "Residual risk" sections in
-  the README, such as commands assembled at run time from variables or
+- The limits and residual risk listed in
+  [docs/known-limits.md](docs/known-limits.md), such as commands assembled at run time from variables or
   scripts. The mods are guardrails against an agent's mistakes, not a
   security boundary against a determined attacker.
 - Commands no mod documents as denied (ask for them in a public issue).

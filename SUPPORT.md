@@ -16,8 +16,8 @@ one maintainer.
 ## Releases
 
 - The repository is released as a whole with a `vX.Y.Z` tag; each mod also
-  carries its own version in its `plugin.json`. The README's "Versions and
-  releases" explains how they move.
+  carries its own version in its `plugin.json`. [docs/development.md](docs/development.md#versions-and-releases)
+  explains how they move.
 - There is no fixed calendar. A minor release follows when the "Unreleased"
   section of [CHANGELOG.md](CHANGELOG.md) has enough to ship, typically every
   few weeks; a security fix ships as soon as it is ready (see
@@ -67,8 +67,8 @@ To check a downloaded archive instead, use `gh attestation verify` above.
   deprecation notice is seen before its removal.
 - A guard that denies more after an upgrade is the expected direction of
   change, not a regression. If it denies something legitimate, open an issue.
-- Run your own allowed commands through the new release (or the README's
-  test steps) before rolling it out to a managed fleet.
+- Run your own allowed commands through the new release (or the engine CLI in [docs/integrations.md](docs/integrations.md#the-cli),
+  or the test steps in docs/development.md) before rolling it out to a managed fleet.
 
 ## Breaking changes and deprecation
 
