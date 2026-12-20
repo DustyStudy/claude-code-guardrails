@@ -1,0 +1,45 @@
+{
+  "$schema": "https://github.com/DustyStudy/claude-code-guardrails/blob/main/examples/guardrails-policy.json",
+  "description": "Organization guardrails policy. Install it only in the managed-settings folder, where only an administrator can write: C:\\Program Files\\ClaudeCode\\guardrails-policy.json (Windows), /etc/claude-code/guardrails-policy.json (Linux), /Library/Application Support/ClaudeCode/guardrails-policy.json (macOS). It must be a plain file there, not a link. A copy at ~/.claude/guardrails-policy.json is read for its deny rules only. A file with any invalid part is not used at all (every built-in decision stands) and the decision log records policy-invalid. when fields are JavaScript regexes; empty or absent means any; all present fields must match. An allow rule's command must match the whole command, and an allow never applies to a command with shell syntax (; & | > $( ) backticks) or one that picks its own AWS profile, credentials or endpoint (for awsProfile and awsAccount) or its own folder (for gitBranch and repo).",
+  "version": 1,
+  "mode": "enforce",
+  "rules": [
+    {
+      "id": "sandbox-bucket-delete",
+      "effect": "allow",
+      "mods": ["aws-guard"],
+      "builtin": "denied-call",
+      "when": {
+        "command": "aws s3 rb s3://sandbox-[a-z0-9-]+ --force",
+        "awsProfile": "^sandbox$",
+        "awsAccount": "^111122223333$"
+      },
+      "reason": "sandbox buckets are disposable"
+    },
+    {
+      "id": "sandbox-destroy",
+      "effect": "allow",
+      "mods": ["terraform-guard"],
+      "builtin": "apply-without-plan",
+      "when": {
+        "command": "terraform destroy",
+        "gitBranch": "^sandbox/",
+        "repo": "github\\.com[:/]example-org/sandbox-infra(\\.git)?$"
+      },
+      "reason": "the sandbox repo is torn down from its sandbox branches"
+    },
+    {
+      "id": "no-prod-ssm",
+      "effect": "deny",
+      "mods": ["*"],
+      "when": { "command": "\\bssm send-command\\b", "awsProfile": "prod" },
+      "reason": "no remote commands in prod"
+    }
+  ],
+  "egress": { "allow": ["artifacts.example.com", "github.com/example-org/app"] },
+  "registries": {
+    "npm": ["https://npm.internal.example/"],
+    "pip": ["https://pypi.internal.example/simple"]
+  },
+  "approval": { "enabled": false, "ttlSeconds": 300 }
+}

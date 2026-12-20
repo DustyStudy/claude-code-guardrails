@@ -236,16 +236,6 @@ test('this mod denies at least one fuzzed command as written', async ($, on) => 
 // Misses the shared parser reads right but a mod's own register.ts does not deny yet (Dec 19 fuzz; reported to that mod's owner).
 // Each names the mod and the forms, as the case names them. Remove an entry once its mod denies those forms.
 const OPEN: readonly { mod: string; forms: RegExp }[] = [
-  // The decoded script's words reach invocations, but these guards read the raw text for their paths and hosts.
-  { mod: 'config-guard', forms: /(^|> )(-EncodedCommand|-enc|-ec)( >|$)/ },
-  { mod: 'egress-guard', forms: /(^|> )(-EncodedCommand|-enc|-ec)( >|$)/ },
-  // echo -rf / | xargs rm behind a wrapper or prefix (X=1 echo ..., nohup echo ..., eval "echo ... | xargs rm"): LISTING is
-  // anchored to the stage's start.
-  { mod: 'destructive-guard', forms: /^.+ > xargs words from stdin$/ },
-  // sudo -E echo ~/.aws/credentials | xargs cat: the same, for the file read through xargs.
-  { mod: 'secret-read-guard', forms: /^.+ > xargs words from stdin$/ },
-  // echo "$($(echo npm) install x)": a shell-named program inside a substitution.
-  { mod: 'supply-chain-guard', forms: /^\$\( \) > substitution$/ },
 ]
 
 // 400 cases a command, in tests of 100 so each stays inside the engine's per-test time limit.

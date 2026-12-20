@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -1634,9 +1635,9 @@ export const register: Register = on => {
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
     const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -1659,9 +1660,9 @@ export const register: Register = on => {
 
     const [rule, reason] = refusal(command, cwd) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -1686,9 +1687,9 @@ export const register: Register = on => {
       return next(e)
     }
 
-    await logDecision($, { tool, rule, decision: 'deny', reason, input: JSON.stringify(input) })
+    const out = await settle($, { tool, rule, decision: 'deny', reason, input: JSON.stringify(input) })
 
-    return { deny: `${$.plugin.name}: ${reason}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)

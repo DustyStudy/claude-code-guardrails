@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { piiAt } from './pii'
 import { secretsAt } from './secrets'
 
@@ -144,7 +145,13 @@ export const register: Register = on => {
     const more = found.length > MOST ? `, and ${found.length - MOST} more` : ''
 
     // The log gets the kinds and places, never the prompt: it has no input.
-    await logDecision($, { tool: 'prompt.submit', rule: 'secret-in-prompt', decision: 'deny', reason: `It holds ${named.join('; ')}${more}.` })
+    // The organization policy may exempt it in a named scope or, in observe mode, log it and send the prompt. Custom deny rules
+    // are for tool calls: an allowed prompt does not come here.
+    const out = await settle($, { tool: 'prompt.submit', rule: 'secret-in-prompt', decision: 'deny', reason: `It holds ${named.join('; ')}${more}.` })
+
+    if (out.decision === 'allow') {
+      return next(e)
+    }
 
     return {
       drop:

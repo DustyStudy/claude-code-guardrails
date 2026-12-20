@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -717,15 +718,14 @@ const failed = async ($: Parameters<typeof logDecision>[0], tool: string, input?
 
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
-  // TODO(lane A): pass each decision through finalize() from ./policy once shared/policy.ts lands, as the other guards do.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const input = e as Parameters<typeof commandOf>[0]
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
     const [rule, reason] = refusal(command) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => (next.called ? next(e) : failed($, e.tool, String((e as { command?: unknown }).command ?? ''))))
 
   // A Claude_Browser preview_start runs .claude/launch.json's named configuration: that command line is checked like a shell's. A url
@@ -740,9 +740,9 @@ export const register: Register = on => {
 
     const [rule, reason] = refusal(command) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => (next.called ? next(e) : failed($, e.tool)))
 
   // Any MCP server's tool handed a command line (an AWS API server's cli_command, a shell server's command and args).
@@ -759,8 +759,8 @@ export const register: Register = on => {
       return next(e)
     }
 
-    await logDecision($, { tool, rule, decision: 'deny', reason, input: JSON.stringify(input) })
+    const out = await settle($, { tool, rule, decision: 'deny', reason, input: JSON.stringify(input) })
 
-    return { deny: `${$.plugin.name}: ${reason}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => (next.called ? next(e) : failed($, e.tool)))
 }

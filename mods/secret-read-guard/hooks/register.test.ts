@@ -99,6 +99,9 @@ const DENIED = [
   // A lister that hands the name on, or a variable that carries it.
   'find . -name .env -exec cat {} \\;',
   "find . -name '*.pem' | xargs cat",
+  'sudo -E echo ~/.aws/credentials | xargs cat',
+  'nohup echo .env | xargs cat',
+  'X=1 echo .env | xargs cat',
   'Get-ChildItem -Recurse -Filter *.tfvars | Get-Content',
   'gci *.pem | % { gc $_ }',
   'ls ~/.ssh/id_* | xargs head -1',
