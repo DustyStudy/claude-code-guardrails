@@ -819,7 +819,7 @@ const ownWords = (text: string, from: number, quotes: boolean): string[] => {
 const SCRIPT_LOOKUP =
   /(?<![\w.-])(i?python[\d.]*w?|pypy[\d.]*|pyw?)(\.exe)?(\s+-\w+)*\s+["']?(\$\(|`)\s*(command\s+-[vV]|which|whence|type\s+-[pP])\s+aws(v?2)?\s*(\)|`)["']?/gi
 
-const SCRIPT_FILLED = /(?<![\w.-])(i?python[\d.]*w?|pypy[\d.]*|pyw?)(\.exe)?(\s+-[WX]\s+\S+|\s+-[\w-]*)*\s+(?=["']?[$`])/gi
+const SCRIPT_FILLED = /(?<![\w.-])(i?python[\d.]*w?|pypy[\d.]*|pyw?)(\.exe)?(\s+-[WX]\s+[^\s-]\S*|\s+-[\w-]*)*\s+(?=["']?[$`])/gi
 
 // The call to name in the deny: the CLI's service and operation, or the cmdlet as written.
 const denied = (written: string, depth = 0): string | undefined => {
