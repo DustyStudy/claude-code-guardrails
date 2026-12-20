@@ -3,9 +3,11 @@
 // Mods run one after another, in folder order; the first deny wins. A mod that cannot load, or a hook that throws with no
 // .catch (or whose .catch throws), is a deny: the engine fails closed.
 //
-// Supported: tool.call. Not run here (registered and ignored): session.start, prompt.submit, tool.check, command.run and
-// every classic.* event. So a mod's session-start setup (egress-guard's and injection-guard's taint marks, config-pin's
-// scan, prompt-secret-guard's prompt check) does not happen: each evaluate() is a fresh session with empty state.
+// Supported: tool.call, and classic.SessionStart run once per session as a fresh `startup` (egress-guard and injection-guard
+// record a clean session there; without it they treat every call as tainted). Not run (registered and ignored):
+// session.start, prompt.submit, tool.check, command.run and the other classic.* events, so config-pin's scan,
+// prompt-secret-guard's prompt check, done-check and the slash commands do nothing here. Tool results are not seen either:
+// a taint that a mod sets from a result (injection-guard) never happens; one set at tool.call (egress-guard) does.
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
@@ -19,7 +21,7 @@ export type Verdict = { decision: 'deny' | 'allow'; reason?: string; mod?: strin
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const MODS_DIR = join(ROOT, 'mods')
-export const UNSUPPORTED_EVENTS = ['session.start', 'prompt.submit', 'tool.check', 'command.run', 'classic.*']
+export const UNSUPPORTED_EVENTS = ['session.start', 'prompt.submit', 'tool.check', 'tool.result', 'command.run', 'classic.* except classic.SessionStart']
 
 // The mods import './shell' with no extension and types from 'claude-code' (types only, erased by type stripping; the
 // stub covers a value import should one appear).
@@ -50,11 +52,11 @@ const BUDGET_MS = 10_000
 
 const loaded = new Map<string, Promise<Hook[]>>()
 
-const load = (mod: string) => {
-  if (!loaded.has(mod)) {
-    loaded.set(mod, (async () => {
+const load = (root: string) => {
+  if (!loaded.has(root)) {
+    loaded.set(root, (async () => {
       hookResolve()
-      const { register } = await import(pathToFileURL(join(MODS_DIR, mod, 'hooks', 'register.ts')).href)
+      const { register } = await import(pathToFileURL(join(root, 'hooks', 'register.ts')).href)
       if (typeof register !== 'function') throw new Error('hooks/register.ts exports no register function')
       const hooks: Hook[] = []
       const on = (event: string, filterOrHandler: unknown, maybeHandler?: unknown) => {
@@ -69,12 +71,12 @@ const load = (mod: string) => {
       return hooks
     })())
   }
-  return loaded.get(mod)!
+  return loaded.get(root)!
 }
 
 /** Every mod folder, in order. */
-export const allMods = () =>
-  readdirSync(MODS_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+export const allMods = (dir = MODS_DIR) =>
+  readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
 
 const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }, cwd: string, env: Record<string, string>) =>
   new Promise<{ exitCode: number; stdout: string; stderr: string }>((done, fail) => {
@@ -94,7 +96,7 @@ const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string,
 const kindOf = (s: { isFile(): boolean; isDirectory(): boolean }) => (s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other')
 
 // The runtime a mod's hook sees as `$`, with only what the mods call. State and store live for one evaluate() call.
-const runtime = (mod: string, event: ToolEvent, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>) => {
+const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>) => {
   const at = (path: string) => (isAbsolute(path) ? path : resolve(event.cwd, path))
   const store = new Map<string, string>()
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}\0${ref.key}\0${ref.id ?? ''}`
@@ -103,7 +105,7 @@ const runtime = (mod: string, event: ToolEvent, env: Record<string, string>, sta
   return {
     env: { get: async (name: string) => env[name] },
     session: { cwd: async () => event.cwd, root: async () => event.cwd, id: async () => event.sessionId ?? 'engine' },
-    plugin: { name: mod, root: join(MODS_DIR, mod) },
+    plugin: { name: mod, root },
     clock: { now: async () => Date.now() },
     fs: {
       read: async (path: string, options?: { as?: 'text' | 'bytes' }) => {
@@ -159,11 +161,13 @@ const runtime = (mod: string, event: ToolEvent, env: Record<string, string>, sta
   }
 }
 
-// Runs one mod's tool.call hooks as the engine chains them: each hook's next() calls the next matching hook, and the last
-// next() lets the call through. A hook that throws goes to its .catch, with next.called saying whether it got that far.
-const runMod = async (mod: string, event: ToolEvent, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>): Promise<Verdict> => {
-  const hooks = (await load(mod)).filter(hook => hook.event === 'tool.call' && (!hook.tools || hook.tools.includes(event.tool)))
-  const $ = runtime(mod, event, env, state)
+type State = Map<string, { value: unknown; version: number }>
+
+// Runs one mod's hooks for one event as the engine chains them: each hook's next() calls the next matching hook, and the
+// last next() lets the event through. A hook that throws goes to its .catch, with next.called saying whether it got that far.
+const dispatch = async (mod: string, root: string, name: string, e: { tool?: string }, event: ToolEvent, env: Record<string, string>, state: State) => {
+  const hooks = (await load(root)).filter(hook => hook.event === name && (!hook.tools || hook.tools.includes(String(e.tool))))
+  const $ = runtime(mod, root, event, env, state)
   const started = Date.now()
 
   const step = async (at: number, e: unknown): Promise<unknown> => {
@@ -187,8 +191,12 @@ const runMod = async (mod: string, event: ToolEvent, env: Record<string, string>
     }
   }
 
+  return step(0, e)
+}
+
+const runMod = async (mod: string, root: string, event: ToolEvent, env: Record<string, string>, state: State): Promise<Verdict> => {
   try {
-    const result = await step(0, { tool: event.tool, ...event.input })
+    const result = await dispatch(mod, root, 'tool.call', { tool: event.tool, ...event.input }, event, env, state)
     const answer = result as { deny?: unknown; context?: unknown; [ALLOW]?: boolean } | undefined
     const deny = answer?.deny
     if (answer?.[ALLOW] && deny === undefined) {
@@ -202,19 +210,50 @@ const runMod = async (mod: string, event: ToolEvent, env: Record<string, string>
   }
 }
 
-export async function evaluate(event: ToolEvent, opts?: { mods?: string[] }): Promise<Verdict> {
+// The state mods keep for a session (egress-guard's taint, injection-guard's mark). A call with a sessionId continues that
+// session in this process; a call without one is a session of its own.
+// shortcut: sessions live in memory, the oldest dropped past MAX_SESSIONS; persist them if an adapter needs taint to
+// survive a restart.
+const MAX_SESSIONS = 1000
+const sessions = new Map<string, { state: State; started: Set<string> }>()
+const sessionOf = (id?: string) => {
+  const fresh = { state: new Map(), started: new Set<string>() }
+  if (id === undefined) return fresh
+  if (!sessions.has(id)) {
+    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!)
+    sessions.set(id, fresh)
+  }
+  return sessions.get(id)!
+}
+
+// opts.mods: only these mods, in this order. opts.modsDir: another folder of mods (an installed copy, a test fixture).
+export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsDir?: string }): Promise<Verdict> {
   if (!event || typeof event.tool !== 'string' || typeof event.cwd !== 'string' || typeof event.input !== 'object' || event.input === null) {
     return { decision: 'deny', reason: 'engine: the event needs tool, input and cwd.' }
   }
-  const known = allMods()
+  const dir = opts?.modsDir ?? MODS_DIR
+  const known = allMods(dir)
   const mods = opts?.mods ?? known
   const env = event.env ?? (process.env as Record<string, string>)
-  const state = new Map<string, { value: unknown; version: number }>()
+  const session = sessionOf(event.sessionId)
   const warnings: string[] = []
 
   for (const mod of mods) {
     if (!known.includes(mod)) return { decision: 'deny', reason: `engine: no mod named ${mod}.`, mod }
-    const verdict: Verdict = await runMod(mod, event, env, state).catch(error => ({ decision: 'deny' as const, reason: `${mod}: could not load (${error?.message ?? error}).`, mod }))
+    const root = join(dir, mod)
+    try {
+      await load(root)
+    } catch (error) {
+      return { decision: 'deny', reason: `${mod}: could not load (${error instanceof Error ? error.message : String(error)}).`, mod }
+    }
+    // A session begins as a fresh start (egress-guard records the git remotes, injection-guard an unmarked session). A start
+    // that fails leaves no record, which those mods read as tainted: closed, not open.
+    if (!session.started.has(root)) {
+      session.started.add(root)
+      const start = { source: 'startup', cwd: event.cwd, session_id: event.sessionId ?? 'engine' }
+      await dispatch(mod, root, 'classic.SessionStart', start, event, env, session.state).catch(() => undefined)
+    }
+    const verdict = await runMod(mod, root, event, env, session.state)
     if (verdict.decision === 'deny') return verdict
     warnings.push(...(verdict.warnings ?? []))
   }
