@@ -17,8 +17,9 @@ const QUOTE = String.raw`(?:[\\\x60]{0,8}["']|\x60)?`
 
 // name, pattern, and whether the EXAMPLE rule applies
 const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
-  // The key id with no letter or digit on either side, in upper case only: a lower-case word of its length is a word.
-  ['an AWS access key id', /(?<![A-Za-z0-9])(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}(?![A-Za-z0-9])/g, false],
+  // The key id in upper case only (a lower-case word of its length is a word), with no letter or digit after it and no
+  // capital or digit before it: glued to a lower-case word ("tokenAKIA...") it is still a key id.
+  ['an AWS access key id', /(?<![A-Z0-9])(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}(?![A-Za-z0-9])/g, false],
   // The secret key by each of its names (secret_key, aws_secret_access_key, SecretAccessKey, aws-secret-access-key,
   // aws.secret.key), then ] = : > , or a space, maybe a block scalar or heredoc, then 40 characters.
   [
@@ -30,17 +31,21 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
     false,
   ],
   // PEM, RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
-  ['a private key', /-----BEGIN (?:[A-Z]+ )*PRIVATE[ ]KEY(?: BLOCK)?-----|----[ ]BEGIN SSH2 ENCRYPTED PRIVATE[ ]KEY[ ]----|\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}|\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/g, true],
-  ['a Google OAuth client secret', /\bGOCSPX-[A-Za-z0-9_-]{24,}/g, true],
-  ['a GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{60,}/g, true],
+  ['a private key', /-----BEGIN (?:[A-Z]+ )*PRIVATE[ ]KEY(?: BLOCK)?-----|----[ ]BEGIN SSH2 ENCRYPTED PRIVATE[ ]KEY[ ]----|\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}|AGE-SECRET-KEY-1[0-9A-Z]{50,}/g, true],
+  // Dec 19 red team: a prefix no word ends in is found with no boundary before it ("tokenghp_...", "my_glpat-..."). The
+  // others keep their \b: "task-proj-...", "shelf_..." and "pnpm_..." are words.
+  ['a Google OAuth client secret', /GOCSPX-[A-Za-z0-9_-]{24,}/g, true],
+  // Glued to a word, a GitHub token needs a capital: "boroughs_" and a 40-character hash is a cache key.
+  ['a GitHub token', /(?:\b|(?=gh[pousr]_[a-z0-9]*[A-Z]))gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}/g, true],
   // GitLab's personal, runner, deploy, trigger, CI build, OAuth, feed, incoming mail and agent tokens.
-  ['a GitLab token', /\bglpat-[A-Za-z0-9_-]{20,}|\bgl(?:rt|dt|ptt|cbt|oas|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g, true],
+  ['a GitLab token', /glpat-[A-Za-z0-9_-]{20,}|\bgl(?:rt|dt|ptt|cbt|oas|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g, true],
   ['an npm token', /\bnpm_[A-Za-z0-9]{36}\b/g, true],
   // A bot, user or legacy token leads with a digit, so a placeholder made of words passes; a workspace or refresh token may not.
-  ['a Slack token', /\bxox[bps]-\d[A-Za-z0-9-]{9,}|\bxox[ar]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bxoxe-\d-[A-Za-z0-9-]{10,}/g, true],
+  ['a Slack token', /xox[bps]-\d[A-Za-z0-9-]{9,}|xox[ar]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bxoxe-\d-[A-Za-z0-9-]{10,}/g, true],
   ['a Slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g, true],
   // sk-ant-..., sk-proj-..., and the older bare sk- with one long run (a CSS class sk-fade-in-... has none).
-  ['an Anthropic or OpenAI key', /\bsk-(?:ant|proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}/g, true],
+  // Glued to a word, only Anthropic's own shape (sk-ant-api03-...): "task-ant-table-..." is an Ant Design class.
+  ['an Anthropic or OpenAI key', /\bsk-(?:ant|proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}|sk-ant-[a-z]{2,8}\d\d-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}/g, true],
   ['a Stripe live key', /\b[sr]k_live_[A-Za-z0-9]{20,}/g, true],
   ['a Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, true],
   ['an Azure storage account key', /AccountKey=[A-Za-z0-9+/]{86}==/g, true],
@@ -48,8 +53,8 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   // Dec 16 review: other vendors' fixed-prefix tokens.
   ['a Hugging Face token', /\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])/g, true],
   ['a SendGrid key', /\bSG\.[\w-]{22}\.[\w-]{43}(?![\w-])/g, true],
-  ['a PyPI token', /\bpypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
-  ['a Docker Hub token', /\bdckr_pat_[\w-]{27,}/g, true],
+  ['a PyPI token', /pypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
+  ['a Docker Hub token', /dckr_pat_[\w-]{27,}/g, true],
   ['a DigitalOcean token', /\bdo[por]_v1_[a-f0-9]{64}\b/g, true],
   ['a Databricks token', /\bdapi[a-f0-9]{32}(?:-\d)?\b/g, true],
   ['a Shopify token', /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g, true],
@@ -61,18 +66,18 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Linear key', /\blin_api_[A-Za-z0-9]{40}\b/g, true],
   ['a Groq key', /\bgsk_[A-Za-z0-9]{52}\b/g, true],
   // Dec 16 review, pass 5.
-  ['an AWS Bedrock API key', /\bABSKQmVkcm9ja0FQSUtleS[A-Za-z0-9+/=]{20,}/g, true],
+  ['an AWS Bedrock API key', /ABSKQmVkcm9ja0FQSUtleS[A-Za-z0-9+/=]{20,}/g, true],
   ['a Terraform Cloud token', /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}/g, true],
   ['a Pulumi token', /\bpul-[a-f0-9]{40}\b/g, true],
-  ['a Stripe webhook secret', /\bwhsec_[A-Za-z0-9+/=]{24,}/g, true],
-  ['an Atlassian token', /\bATATT3[A-Za-z0-9_=-]{50,}/g, true],
+  ['a Stripe webhook secret', /whsec_[A-Za-z0-9+/=]{24,}/g, true],
+  ['an Atlassian token', /ATATT3[A-Za-z0-9_=-]{50,}/g, true],
   ['an xAI key', /\bxai-[A-Za-z0-9]{70,}/g, true],
   ['a Perplexity key', /\bpplx-[A-Za-z0-9]{40,}/g, true],
   ['a Replicate token', /\br8_[A-Za-z0-9]{37}(?![A-Za-z0-9])/g, true],
   ['a Twilio key', /\bSK[0-9a-f]{32}\b/g, true],
   ['a Telegram bot token', /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, true],
   ['a New Relic key', /\bNRAK-[A-Z0-9]{27}\b/g, true],
-  ['a Sentry token', /\bsntry[su]_[A-Za-z0-9+/=_-]{60,}/g, true],
+  ['a Sentry token', /sntry[su]_[A-Za-z0-9+/=_-]{60,}/g, true],
   // Its parameters come in any order: sv= before or after sig=. Both are in the match, as a token is checked again on its own.
   ['an Azure SAS token', /[?&]sv=\d{4}-\d\d-\d\d&[^\s"'<>]{0,300}?\bsig=[A-Za-z0-9%+/]{30,}|[?&]sig=[A-Za-z0-9%+/]{30,}[^\s"'<>]{0,300}?&sv=\d{4}-\d\d-\d\d/g, true],
   // A PEM private key in base64 (a kubeconfig's client-key-data).
@@ -88,15 +93,24 @@ const isFake = (found: string) => {
 }
 
 // Each secret the text holds: its format's name and where it starts, in order of place. Never the value.
-export const secretsAt = (text: string): { name: string; index: number }[] =>
-  FORMATS.flatMap(([name, pattern, cutsExample]) =>
-    [...text.matchAll(pattern)]
-      .filter(
-        ([found]) =>
-          !isFake(found) && (!cutsExample || new RegExp(pattern.source, pattern.flags.replace('g', '')).test(found.replace(/EXAMPLE/g, 'X'))),
-      )
-      .map(match => ({ name, index: match.index ?? 0 })),
-  ).sort((a, b) => a.index - b.index)
+// The text is read a second time with each percent escape (%3D, %253D) and JSON or shell escape (\u003d, \x3D, \n, \t)
+// blanked to spaces of its length, so a token after one ("t%3Dghp_...", "a\nnpm_...") has a boundary before it and its place
+// is unchanged; a token both readings find counts once.
+export const secretsAt = (text: string): { name: string; index: number }[] => {
+  const blanked = text.replace(/%(?:25)*[0-9A-Fa-f]{2}|\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[nrt])/g, escape => ' '.repeat(escape.length))
+
+  return FORMATS.flatMap(([name, pattern, cutsExample]) => {
+    const placesIn = (view: string) =>
+      [...view.matchAll(pattern)]
+        .filter(
+          ([found]) =>
+            !isFake(found) && (!cutsExample || new RegExp(pattern.source, pattern.flags.replace('g', '')).test(found.replace(/EXAMPLE/g, 'X'))),
+        )
+        .map(match => match.index ?? 0)
+
+    return [...new Set([...placesIn(text), ...(blanked === text ? [] : placesIn(blanked))])].map(index => ({ name, index }))
+  }).sort((a, b) => a.index - b.index)
+}
 
 // The name of each format the text holds, in FORMATS order.
 export const secretsIn = (text: string): string[] => {

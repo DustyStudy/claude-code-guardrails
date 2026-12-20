@@ -659,6 +659,7 @@ type State = {
 // isCalled: PowerShell's & or . calls its first ( ).
 // glued: the words a substitution is glued to with no blank between (aw$(x), $(x)s); joins: each glued word that goes on in the
 // next one, both pieces of one word (a$(x)w).
+// targets: each bare redirection whose target is one of those unread words (< $(x), > %OUT%), not the word after it.
 type Command = {
   raw: string[]
   words: string[]
@@ -670,6 +671,7 @@ type Command = {
   isCalled: boolean
   glued: number[]
   joins: number[]
+  targets: number[]
 }
 
 const spend = (state: State, cost: number) => {
@@ -1195,7 +1197,7 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
   // A cmd for loop's body is a command of its own: for %i in (x) do prog reads as for %i in (x) & prog.
   const text = shell === 'cmd' ? source.replace(/(\)[\s,;=]*)\^?d\^?o(?=[\s,;=^]|$)/gi, '$1&') : source
   const forVariables = hasForVariable(text)
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [] })
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [], targets: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
@@ -1215,6 +1217,12 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
     command.isPiped = isPiped
     command = blank()
     commands.push(command)
+  }
+
+  const noteTarget = () => {
+    if (/^\d*[<>]+[&|]?$/.test(command.raw.at(-1) ?? '')) {
+      command.targets.push(command.raw.length - 1)
+    }
   }
 
   const endWord = () => {
@@ -1242,6 +1250,7 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
       // In an argument it is left as written, as before: the guards judge what it could be.
       (shell === 'cmd' && forVariables && command.words.length === 0 && /%[^\s%"]|%%./.test(cooked))
     ) {
+      noteTarget()
       command.dynamic.push(command.words.length)
       return
     }
@@ -1360,6 +1369,7 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
       const isAfter = /[^\s;|&()<>`\0]/.test(text[at + 1] ?? ' ')
 
       endWord()
+      noteTarget()
 
       if (isBefore) {
         command.glued.push(command.words.length - 1)
@@ -1390,6 +1400,13 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
       isOpen = true
       raw += char
     } else {
+      // An unquoted < or > ends the word before it (prog verb>out is prog verb >out) unless that word is the redirection's own
+      // start: a descriptor (2>, PowerShell's *>), another < > & | (>>, <<<, >&2). bash's * there is a word (rm -rf *>out),
+      // but before $null, which bash refuses to write to.
+      if ((char === '<' || char === '>') && isOpen && !/^\d*[<>&|]*$/.test(raw) && !(/^\*[<>&|]*$/.test(raw) && (shell !== 'bash' || /^>{1,2}[ \t]*\$null(?!\w)/i.test(text.slice(at - raw.length + 1, at + 16))))) {
+        endWord()
+      }
+
       isOpen = true
       raw += char
       word += char === '{' ? OPEN : char === '}' ? CLOSE : char === ',' ? COMMA : char
@@ -1596,6 +1613,7 @@ const withNamesSet = (source: string, state: State): string => {
   }
 
   // A function's call stands for its body, its arguments where "$@" or @args was: n install x is npm install x.
+  // PowerShell's index or slice of them ($args[0], $args[1..9]) goes the same way: function r { & $args[0] $args[1..9] }.
   for (const [, name, other, braced, inParens] of looked.matchAll(FUNCTION)) {
     const body = braced ?? inParens ?? ''
 
@@ -1604,7 +1622,7 @@ const withNamesSet = (source: string, state: State): string => {
       throw new Unreadable("a function whose body has a quoted } or ) cannot be read")
     }
 
-    put(commands, name ?? other ?? '', body.replace(/"?\$(?:[@*]|\{[@*]\}|args\b)"?|@args\b/gi, ' ').replace(/[{}()]/g, ' ').trim().replace(/[\s;]+$/, ''))
+    put(commands, name ?? other ?? '', body.replace(/"?\$(?:[@*]|\{[@*]\}|args\b(?:\[[^\]]*\])?)"?|@args\b/gi, ' ').replace(/[{}()]/g, ' ').trim().replace(/[\s;]+$/, ''))
   }
 
   if (values.size === 0 && commands.size === 0) {
@@ -1961,7 +1979,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     let groupDepth = 0
 
     for (let i = commands.length - 1; i >= 0; i--) {
-      const { raw = [], words = [], dynamic = [], isPiped = false, isCalled = false } = commands[i] ?? {}
+      const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false } = commands[i] ?? {}
       const next = commands[i + 1]?.words ?? []
       // A { ends a command: what is piped to coproc JOB { source /dev/stdin; } or time { bash; } reaches the one after it.
       const body = next.length > 0 && leads(next) ? (commands[i + 2]?.words ?? []) : []
@@ -1994,13 +2012,16 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
       let from = 0
 
+      // A bare redirection takes the next word as its target, unless a substitution is (cat < $(x) .env, cat<$(x) .env): that
+      // one is no word here, and the word after it is the program's.
+      const isBare = (at: number) => /^\d*[<>]+[&|]?$/.test(raw[at] ?? '') && !targets.includes(at)
+
       while (from < raw.length && LEAD.test(raw[from] ?? '')) {
-        // A bare redirection takes the next word as its target.
-        from += /^\d*[<>]+[&|]?$/.test(raw[from] ?? '') ? 2 : 1
+        from += isBare(from) ? 2 : 1
       }
 
       // Redirections (2>&1, >file, > file) are not arguments of the program.
-      const isKept = (at: number) => !/^\d*[<>]/.test(raw[at] ?? '') && !(at > from && /^\d*[<>]+[&|]?$/.test(raw[at - 1] ?? ''))
+      const isKept = (at: number) => !/^\d*[<>]/.test(raw[at] ?? '') && !(at > from && isBare(at - 1))
       const kept = words.slice(from).filter((_, at) => isKept(from + at))
       const assigned = ASSIGNED.exec(kept[0] ?? '')
 
@@ -2068,10 +2089,25 @@ const read = (source: string, depth: number, state: State): string[][] => {
         words.some(word => EVALUATES.test(word))
 
       if (runsAnother(kept) || readsAll) {
+        let isSplit = false
+
         // A quoted argument of a wrapper is a command line of its own, an option's attached one (su --command="...") and a
         // here-string (bash <<< "...") too.
         // Every word for source: its here-string may stand before it (<<< "..." source /dev/stdin).
         for (let j = readsAll ? 0 : from + 1; j < words.length; j++) {
+          // env -S 'A=1 prog' verb: the words after the split string go on its command line. The string may be glued to the
+          // option (-Sprog, --split-string='-i prog', or a shorter --s...), open with env's own options, take \_ and \t for a
+          // blank and end at \c or a # word; so it is read as env's line. The first one only: the rest are in the line it makes,
+          // each word quoted again.
+          const split = isSplit
+            ? undefined
+            : (/^(?:-[A-Za-z]*S|--s[\w-]*=)([\s\S]+)$/.exec(words[j] ?? '')?.[1] ?? (/^(-[A-Za-z]*S|--s[\w-]*)$/.test(words[j - 1] ?? '') ? words[j] : undefined))
+
+          if (split !== undefined) {
+            isSplit = true
+            nested(`env ${split.replace(/\\c[\s\S]*$/, '').replace(/(^|\s)#[\s\S]*$/, '').replace(/\\[_tnrfv]/g, ' ')} ${words.slice(j + 1).map(one => (/^[\w./:=@%+,-]+$/.test(one) ? one : `'${one.replaceAll("'", "'\\''")}'`)).join(' ')}`, isFed, fedBy)
+          }
+
           // env -S takes \_ as a blank.
           for (const word of new Set([words[j] ?? '', (words[j] ?? '').replaceAll('\\_', ' ')])) {
             if (!/\s/.test(word)) {

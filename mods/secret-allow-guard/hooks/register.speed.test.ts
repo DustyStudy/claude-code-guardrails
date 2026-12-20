@@ -49,7 +49,7 @@ const IGNORED = { 'ls-files': 1, 'check-ignore': 0 }
 const MCP = '/repo/.mcp.json'
 
 // Each took seconds, or never ended, while a run before a later literal was unbounded.
-for (const fragment of ['docker login ', 'a', '-', 'sshpass ', 'mysql ', 'redis-cli ', 'eyJ-', 'token_a', 'token_1', ' -token', '"password"', 'gh secret set ', 'mongosh ', 'sqlcmd ', 'ConvertTo-SecureString ', 'Authorization: $', "$'"]) {
+for (const fragment of ['docker login ', 'a', '-', 'sshpass ', 'mysql ', 'redis-cli ', 'eyJ-', 'token_a', 'token_1', ' -token', '"password"', 'gh secret set ', 'mongosh ', 'sqlcmd ', 'ConvertTo-SecureString ', 'Authorization: $', "$'", 'http -a ', 'curl -b a=b; ', 'Cookie: a=b; ', '://a1', '_auth ', '${A:-', '${A-aaaaaa', 'http -a a1']) {
   test(`reads 100 KB of ${JSON.stringify(fragment)} without holding session start`, async ($, on) => {
     const big = fragment.repeat(Math.ceil(100_000 / fragment.length))
     const began = Date.now()

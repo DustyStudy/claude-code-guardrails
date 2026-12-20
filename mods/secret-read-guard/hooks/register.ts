@@ -462,16 +462,18 @@ const secretIn = (words: readonly string[], world: World) => {
 // shortcut: an interpreter given its own code (python -c, node -e, openssl, tar then cat) is not followed beyond READ_CALL;
 // no parser fixes that: for it, keep the files out of the account Claude runs as.
 const READER = bin(
-  'cat|tac|nl|rev|type|gc|Get-Content|head|tail|less|more|bat|batcat|base64|base32|basenc|uuencode|xxd|od|hd|hexdump|strings|Format-Hex|fhx|certutil|cut|paste|fold|fmt|pr|expand|column|iconv|zcat|sort|uniq|shuf|diff|sdiff|cmp|comm|join|fc|ex|dd|Import-Csv|ipcsv',
+  'cat|tac|nl|rev|type|gc|Get-Content|head|tail|less|more|bat|batcat|base64|base32|basenc|uuencode|xxd|od|hd|hexdump|strings|Format-Hex|fhx|certutil|cut|paste|fold|fmt|pr|expand|column|iconv|zcat|sort|uniq|shuf|diff|sdiff|cmp|comm|join|fc|ex|dd|Import-Csv|ipcsv|most|look|pg|ul|unexpand|tsort|ptx|' +
+    // GNU's tools as Homebrew and MacPorts name them (gcat, ghead, gzcat, gdiff).
+    'g(?:cat|tac|nl|head|tail|base64|base32|basenc|od|cut|paste|fold|fmt|pr|expand|unexpand|tsort|ptx|sort|uniq|shuf|comm|join|dd|zcat|strings|diff|sdiff|cmp)',
 )
-const GREP = bin('grep|egrep|rg')
+const GREP = bin('g?grep|g?egrep|rg')
 // Their first plain argument is a pattern or script, not a file: `rg "\.tfvars" docs` searches for the name.
 // perl and ruby are here for -pe and -ne, which print the files after the code.
-const PATTERN_FIRST = bin('fgrep|ag|awk|gawk|jq|perl|ruby')
+const PATTERN_FIRST = bin('g?fgrep|ag|ack|ugrep|ug|awk|gawk|mawk|nawk|original-awk|goawk|jq|perl|ruby')
 // Their options are whole words (-CaseSensitive), so no letter in one is a short flag.
 const PS_PATTERN_FIRST = bin('findstr|Select-String|sls')
 // An edit in place prints nothing.
-const EDITOR = bin('sed|yq')
+const EDITOR = bin('sed|gsed|yq')
 const isInPlace = (args: readonly string[]) => args.some(arg => /^(-i|--in-place)/.test(arg))
 // yq v4 takes the file alone (yq ~/.kube/config): one plain word is the file, unless it reads as an expression (.a.b, .env).
 // shortcut: `yq .env` alone is read as an expression; the guard does not ask the disk which it is.
@@ -764,7 +766,7 @@ const ENV_CODE: readonly (readonly [RegExp, RegExp])[] = [
   [bin('node|deno|bun'), /process\.env(?![\w.[])|process\s*\[\s*['"`]?env['"`]?\s*\](?!\s*[.[])|Deno\.env\.toObject/],
   [bin('ruby'), /\bENV\b(?!\s*\[|\.fetch)/],
   [bin('perl'), /%ENV/],
-  [bin('awk|gawk'), /ENVIRON(?!\s*\[\s*")/],
+  [bin('awk|gawk|mawk|nawk|original-awk|goawk'), /ENVIRON(?!\s*\[\s*")/],
   [bin('jq|yq'), /^\s*(\$ENV|env)\b(?!\.\w|\s*\[)/],
   [bin('php'), /getenv\(\s*\)|\$_(ENV|SERVER)(?!\s*\[)/],
 ]
@@ -1117,14 +1119,20 @@ const WRITER = /^(echo|printf|write|write-\w+|out-\w+|oh|format-\w+|f[tlw]|conve
 // Wrappers the statement parser leaves at the front: nice env, stdbuf -oL env, busybox env, bash -lc env, cmd /d /c set,
 // env echo $X, builtin echo $X. Each program a wrapper may run is read, past its flags, numbers and VAR=x.
 const WRAPS = /^(env|g?nice|ionice|g?stdbuf|busybox|setsid|builtin|unbuffer|taskset|chrt|g?nohup|time|exec|command|sudo|doas|winpty|(ba|z|da|k)?sh|cmd|pwsh|powershell)$/
+// sudo's and doas's -a (auth style), env's -u and exec's -a take one too.
+const SUDO_VALUE = /^(-[a-zA-Z]*[augCDhpRTUrt]|--(user|group|host|prompt|chdir|chroot|role|type|other-user|close-from|command-timeout|auth-type|unset))$/
 const programsOf = (stage: readonly string[]): (readonly string[])[] => {
   const found = [unwrapped(stage)]
+  // sudo -E env reaches here as -E env (the statement parser drops sudo and doas): a flag at the front is the wrapper's.
+  // command -v env and sudo -v only look up or validate.
+  const isFlagged = /^-(?!v$)/i.test(stage[0] ?? '')
+  let values = 0
 
-  if (!WRAPS.test(nameOf(stage[0]))) {
+  if (!WRAPS.test(nameOf(stage[0])) && !isFlagged) {
     return found
   }
 
-  for (let i = 1; i < stage.length; i++) {
+  for (let i = isFlagged ? 0 : 1; i < stage.length; i++) {
     const word = stage[i] ?? ''
 
     if (/^(-|\/\w$|\d+(\.\d+)?[smhd]?$|\w+=)/.test(word)) {
@@ -1133,7 +1141,9 @@ const programsOf = (stage: readonly string[]): (readonly string[])[] => {
 
     found.push(unwrapped(stage.slice(i)))
 
-    if (!WRAPS.test(nameOf(word))) {
+    // The word after a flag that takes a value (sudo -u root env) is the value: the program is the next one.
+    // Four such values at most: a long line of them (-u a -u a ...) is not read word by word.
+    if (!WRAPS.test(nameOf(word)) && !(SUDO_VALUE.test(stage[i - 1] ?? '') && values++ < 4)) {
       break
     }
   }
@@ -1478,7 +1488,13 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   ],
   // vault login prints the token it gets unless -no-print.
   [bin('vault'), args => says(args, /^ (read|kv get|print token|token create|token lookup|unwrap) /) || (says(args, /^ login /) && !args.some(arg => /^--?no-print(=true)?$/.test(arg)))],
-  [bin('security'), args => says(args, /^ find-(generic|internet)-password /) && args.some(arg => /^-[a-zA-Z]*[wg]/.test(arg))],
+  // dump-keychain -d prints every item's password.
+  [
+    bin('security'),
+    args =>
+      (says(args, /^ find-(generic|internet)-password /) && args.some(arg => /^-[a-zA-Z]*[wg]/.test(arg))) ||
+      (says(args, /^ dump-keychain /) && args.some(arg => /^-[a-zA-Z]*d/.test(arg))),
+  ],
   // Get-Secret x | ConvertFrom-SecureString -AsPlainText prints it as Get-Secret -AsPlainText does.
   [bin('Get-Secret|ConvertFrom-SecureString'), args => args.some(arg => /^-a(s(p(l(a(i(n(t(e(xt?)?)?)?)?)?)?)?)?)?(:\$?true)?$/i.test(arg))],
   // bw get password x and bw list items print the vault's values.
@@ -1502,12 +1518,16 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   // Other stores and platforms' CLIs that print a stored secret: chamber read and export, teller show and export, LastPass,
   // Python's keyring and libsecret's secret-tool, Netlify's and Railway's variables, a registry token from npm's config,
   // glab's token and Firebase's functions config.
-  [bin('chamber'), args => says(args, / (read|export) /)],
+  // chamber list -e (--expand) prints each value beside its key.
+  [bin('chamber'), args => says(args, / (read|export|env) /) || (says(args, / list /) && args.some(arg => /^(-e|--expand)$/.test(arg)))],
   // teller show masks each value; sh prints them as shell assignments. lpass show -c copies to the clipboard.
   [bin('teller'), args => says(args, / (sh|export|env|yaml|json) /)],
   [bin('lpass'), args => says(args, / export /) || (says(args, / show /) && !args.some(arg => /^(-c|--clip)$/.test(arg)))],
   [bin('keyring'), args => says(args, / get /)],
-  [bin('secret-tool'), args => says(args, / lookup /)],
+  [bin('secret-tool'), args => says(args, / (lookup|search) /)],
+  // rclone config show and dump print rclone.conf (config redacted hides its secrets); dotnet user-secrets list prints secrets.json.
+  [bin('rclone'), args => says(args, / config (\S+ )?(show|dump) /)],
+  [bin('dotnet'), args => says(args, / user-secrets (\S+ )?list /)],
   [bin('netlify|ntl'), args => says(args, / env:(get|list) /)],
   [bin('railway'), args => says(args, / var(iable)?s? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
   [bin('npm|pnpm|yarn'), args => says(args, / config get /) && args.some(arg => /_auth|token|password/i.test(arg))],
@@ -1707,7 +1727,7 @@ const PARTS = new Map<string, ReturnType<typeof readParts>>()
 const readParts = (command: string) => {
   // rg x C:\Users, grep -r x /c/Users: a search of whole folders.
   // ag, ack and pt search recursively by default, ugrep with -r.
-  const searches = [...invocations(command, bin('rg|ag|ack|pt')), ...invocations(command, bin('grep|egrep|fgrep|ugrep|ug')).filter(isRecursive)]
+  const searches = [...invocations(command, bin('rg|ag|ack|pt')), ...invocations(command, bin('g?grep|g?egrep|g?fgrep|ugrep|ug')).filter(isRecursive)]
     // rg -l and --count print names and counts, not lines.
     .filter(args => !isNamesOnly(args))
     .map(args => operands(args))
@@ -1724,6 +1744,13 @@ const readParts = (command: string) => {
       .filter(args => !isInPlace(args))
       .map(args => operands(args)),
     ...invocations(command, bin('openssl')).map(args => fileOf(args, /^-in$/)),
+    // kubectl create secret|configmap --from-file=.env -o yaml prints the file in the object it would make (key=path names it too),
+    // as create secret tls --key does. -o name prints the object's name alone.
+    ...invocations(command, bin('kubectl|oc')).map(args =>
+      says(args, / create /) && args.some((arg, i) => /^(-o|--output)/.test(arg) && (/^(-o|--output)$/.test(arg) ? args[i + 1] : arg.replace(/^(-o|--output)=?/, '')) !== 'name')
+        ? fileOf(args, /^--(from-(env-)?file|key)(=|$)/).map(file => file.replace(/^--[\w-]+=/, '').replace(/^[^=\\/]*=/, ''))
+        : [],
+    ),
     // These count as readers only when they name something, as the copies do: a find or fd alone is no reader.
     ...[
       ...invocations(command, bin('yq'))
@@ -1829,7 +1856,7 @@ const readParts = (command: string) => {
       .flatMap(fromUri),
   ]
   // grep -r x reads the folder it names, or the one it runs in.
-  const grepped = invocations(command, bin('grep|egrep|fgrep'))
+  const grepped = invocations(command, bin('g?grep|g?egrep|g?fgrep'))
     .filter(args => isRecursive(args) && !isNamesOnly(args))
     .map(args => {
       const named = operands(args).filter(
@@ -2101,8 +2128,8 @@ const printsStored = (command: string) =>
         ([program, prints]) => invocations(printable, program).some(prints) || runners.some(([name = '', ...args]) => program.test(name) && prints(args)),
       ) ||
       invocations(printable, CODE_RUNNER).some(args => args.some(arg => SDK_CREDENTIALS.test(arg))) ||
-      // python -m dotenv list|get is the dotenv CLI; AWS Tools' Get-AWSCredential ... .GetCredentials() hands back the keys.
-      invocations(printable, CODE_RUNNER).some(args => / -m dotenv .*\b(list|get)\b/.test(` ${args.join(' ')} `)) ||
+      // python -m dotenv list|get is the dotenv CLI, python -m keyring get the keyring one; AWS Tools' Get-AWSCredential ... .GetCredentials() hands back the keys.
+      invocations(printable, CODE_RUNNER).some(args => / -[a-zA-Z]*m (dotenv .*\b(list|get)|keyring(\.cli)? .*\bget)\b/.test(` ${args.join(' ')} `)) ||
       /get-awscredential[\s\S]*getcredentials\s*\(/i.test(printable) ||
       // (Get-Secret x).GetNetworkCredential().Password and a BSTR round trip turn the SecureString into text.
       (/get-secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring/i.test(command))

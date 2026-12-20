@@ -31,7 +31,9 @@ const clean = (path: string) => {
     }
   }
 
-  return parts.join('/') || '/'
+  // WSL and Cygwin reach a drive as /mnt/c and /cygdrive/c. Folded once . and .. and doubled slashes are gone (/mnt//c, /mnt/x/../c),
+  // and with the session's drive resolve() may have put in front; a wildcard for the letter (/mnt/?/Users) stays one.
+  return (parts.join('/') || '/').replace(/^(?:[a-z]:)?\/(?:mnt|cygdrive)\/([a-z?*]|\[[^\]/]+\])(?=\/|$)/i, '$1:')
 }
 // Matching is case-blind: Windows and macOS open a path whatever its case.
 const norm = (path: string) => clean(path).toLowerCase()
@@ -48,7 +50,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/config\.fish|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -62,8 +64,12 @@ const SAMPLES = [
   ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc'].map(name => `.${name}`),
   ...['powershell', 'windowspowershell'].flatMap(folder => [`${folder}/profile.ps1`, `${folder}/microsoft.powershell_profile.ps1`]),
   '.config/fish/config.fish',
+  '.config/fish/fish_variables',
   '.config/powershell',
 ]
+// Folders a shell reads every file of at startup. A wildcard path is checked against these a level up as well, so a wildcard in the
+// folder's own spelling (fish/func*/ls.fish) or in the file's (fish/conf.d/*.fish) is seen.
+const FOLDER_SAMPLES = ['.config/fish/conf.d', '.config/fish/functions']
 // Where managed settings live, and the system-wide shell startup files.
 const SYSTEM = [
   '/etc/claude-code',
@@ -77,6 +83,7 @@ const SYSTEM = [
   '/etc/zshrc',
   '/etc/zshenv',
   '/etc/zsh',
+  '/etc/fish',
   '/etc/environment',
   // Where the system starts programs from, and who may run as root.
   '/etc/systemd',
@@ -174,6 +181,7 @@ const isGuarded = (written: string, guarded: Guarded) => {
 
   return (
     SAMPLES.some(sample => parts.length >= sample.split('/').length && pattern(parts.slice(-sample.split('/').length)).test(sample)) ||
+    FOLDER_SAMPLES.some(sample => [parts, parts.slice(0, -1)].some(all => all.length >= 3 && pattern(all.slice(-3)).test(sample))) ||
     guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
     // A wildcard that spells a folder above a guarded path (cp CLAUDE.md ~/.cl*/) puts files into it.
     guarded.roots.some(root => [parts, bare.split('/')].some(all => all.length < root.split('/').length && pattern(all).test(root.split('/').slice(0, all.length).join('/')))) ||
@@ -228,7 +236,7 @@ const words = (command: string, home: string) =>
     .flatMap((word, i, all) =>
       /^(-a?m|--message|--body|--title)$/.test(all[i - 1] ?? '') || /^(--(message|body|title)|\$?(env:)?\w+)=/.test(word)
         ? [word]
-        : [word, ...word.split(/[\s"'()=;|&<>]+/)],
+        : [word, ...word.split(/[\s"'()=;|&<>`]+/)],
     )
     .flatMap(word => word.replace(/["']/g, '').split(','))
     .map(word => word.replace(/^-\w+:(?![\\/])/, '').replace(/^\w+=/, '').replace(/^\{+/, ''))
@@ -651,10 +659,11 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // The browser pane's preview_start runs the command a .claude/launch.json configuration names: read as a shell line.
 const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
 // shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
-// A read verb first and no write word anywhere in the name: search_and_replace and get_or_create write.
+// A read verb first and no write word anywhere in the name: search_and_replace, get_or_create, find_and_modify,
+// read_and_overwrite and get_file_and_truncate write. A write word is found in camelCase too (find_andModify).
 const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat|info|tree|directory)([_-]|$)/i
-const MCP_WRITE = /(^|[_-])(write|edit|create|replace|move|rename|delete|remove|set|update|put|patch|save|append|copy|upload|apply|insert|mkdir|touch|make|new)([_-]|$)/i
-const isMcpRead = (name: string) => MCP_READ.test(name) && !MCP_WRITE.test(name)
+const MCP_WRITE = /(^|[_-])(write|edit|create|replace|move|rename|delete|remove|set|update|put|patch|save|append|copy|upload|apply|insert|mkdir|touch|make|new|modify|overwrite|truncate|clear|erase|wipe|destroy|purge|unlink|rm|trash|reset|drop|download|add|rewrite|restore|revert|chmod|chown|extract)([_-]|$)/i
+const isMcpRead = (name: string) => MCP_READ.test(name) && !MCP_WRITE.test(name.replace(/([a-z\d])([A-Z])/g, '$1_$2'))
 // Every string an MCP tool is handed, at any depth, but the text it writes (content, new_string): a path can sit under any key
 // (path, uri, paths[]). A file:// URI is its path, and a folder handed with a name is read joined too.
 const CONTENT_KEY = /^(content|contents|text|body|data|new_string|old_string|newText|oldText|message|query|prompt|code|patch|diff)$/i

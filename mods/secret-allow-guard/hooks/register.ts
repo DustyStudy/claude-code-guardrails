@@ -46,7 +46,7 @@ const SECRET = [
   // mongo's shell and tools take -p <password>; sqlcmd takes -P (its -p prints statistics), so no /i. A container or image
   // named mongo (--name mongo-dev, mongo:7) is not the tool, and a -p value like 27017:27017 is docker's port mapping.
   /\bmongo(?:sh|dump|restore|export|import|stat|top|files)?(?:\.exe)?(?![\w.:/-])[^;&|]{0,400}\s-p\s*["']?(?!\$(?!['"])|[\d.]{0,40}:\d)[^\s"'):-]/,
-  /\bsqlcmd\b[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
+  /\b(?:sqlcmd|bcp|osql)\b[^;&|]{0,400}\s-P\s*["']?(?!\$(?!['"]))[^\s"'):-]/,
   // gh secret set's body is the secret itself; --body-file names a file.
   /\bgh(?:\.exe)?\s+secret\s+set\b[^;&|]{0,200}\s(?:-b\s*|--body(?:=|\s+))["']?(?![$(*-])[^\s"')]/,
   // ConvertTo-SecureString '<literal>' -AsPlainText always holds the secret as typed, and so does a bareword (PowerShell binds it
@@ -86,6 +86,15 @@ const SECRET = [
   // A key may be the user with no password (-u sk_x:, Stripe's form) or the password with no user (-u :key).
   // An & inside a word (a query string) does not end the command; -U and --proxy-user take the same pair.
   /\b(?:curl|wget)\b(?:[^;&|]|&(?=\w)){0,400}\s(?:-[A-Za-z]{0,6}[uU]\s*|--(?:proxy-)?user[= ])["']?(?:[^\s"':]*:(?!\*|\$(?!['"]))[^\s"')]|(?=[^\s"':]{0,200}\d)[^\s"':$*]{12,}:(?=[\s"')]|$))/,
+  // httpie's and xh's -a user:password, as curl's -u; or -a <token> (with -A bearer), key-shaped.
+  /(?<![\w./-])(?:https?|xh)(?:\.exe)?\s(?:[^;&|]{0,400}\s)?-a\s*["']?(?:[^\s"':]+:(?!\*|\$(?!['"]))[^\s"')]|(?=[^\s"':]{0,200}\d)[^\s"':$*]{16,}(?=[\s"')]|$))/,
+  // A session cookie: curl -b name=value (a file name has no =) or a Cookie header, its value key-shaped as in a header pair.
+  /(?:\bcurl\b(?:[^;&|]|&(?=\w)){0,400}\s(?:-[A-Za-z]{0,6}b\s*|--cookie[= ])["']?|\bCookie:\s*)(?:[\w.-]{1,60}=[^\s"';=]{0,200};\s?){0,10}[\w.-]{1,60}=(?=[^\s"';]{0,200}\d)[\w%+/.-]{10,}/i,
+  // A token as a URL's user with no password, or an empty one (https://<token>@github.com, <token>:@, Azure DevOps).
+  // shortcut: 36 characters or more, so a 32-hex Sentry DSN key (public) passes; a shorter token is missed.
+  /:\/\/(?=[A-Za-z0-9_-]{0,200}\d)[A-Za-z0-9_-]{36,}:?@/,
+  // npm's _auth, base64 of user:password, and _authToken: with a digit or padding, so a word after it is prose.
+  /\b_auth(?:Token)?\s*[= ]\s*["']?(?=[A-Za-z0-9+/]{0,400}[\d=])[A-Za-z0-9+/]{8,}/,
   // shortcut: a prefix-less key after a short flag (flyctl -t, args ["-k", key]) or in a URL path is not read; add per-tool flags if one is seen in use.
   // --auth <key> (netlify, and others), PowerShell's -Auth, httpie's --auth user:key: a value with a digit, so --auth basic or
   // --auth oauth2-device is a mode.
@@ -98,7 +107,7 @@ const SECRET = [
   // --token x, --api-key=x, the value after a space, = or (PowerShell) :; --with-token and --token-file name no value. One
   // dash is PowerShell's -Password x; the dash must start a word (not get-token), and an unquoted all-letter value is prose
   // (git commit -m "add -password option"). --ask-vault-password asks; a value in ( ) is an expression.
-  /(?<![\w-])(?:--|-(?![\w-]{0,40}\s+[A-Za-z]+(?:[\s"')]|$)))(?!-?(?:ask|no|skip)-)[\w-]{0,40}(?:token|api[_-]?key|access[_-]?key|account[_-]?key|secret[_-]?(?:key|string)|client[_-]?secret|pass(?:word|wd|phrase)|storepass|keypass)(?:[=:]|\s+)["']?(?:\$['"])?(?![$*(-])[^\s"'):]{6,}/i,
+  /(?<![\w-])(?:--|-(?![\w-]{0,40}\s+[A-Za-z]+(?:[\s"')]|$)))(?!-?(?:ask|no|skip)-)[\w-]{0,40}(?:token|api[_-]?key|access[_-]?key|account[_-]?key|auth[_-]?key|secret[_-]?(?:key|string)|(?:client|api|app|consumer|webhook|signing)[_-]?secret|pass(?:word|wd|phrase)|storepass|keypass)(?:[=:]|\s+)["']?(?:\$['"])?(?![$*(-])[^\s"'):]{6,}/i,
   // SecretManagement's Set-Secret -Secret <literal>. One dash only: docker build --secret id=x,src=y names a file.
   /(?<![\w-])-Secret(?:\s+|:)(?![A-Za-z]+(?:[\s"')]|$))["']?(?:\$['"])?(?![$*(@-])[^\s"'):]{6,}/i,
   /secret_access_key\s+["']?(?!\$)[A-Za-z0-9/+]{40}\b/i,
@@ -149,7 +158,14 @@ const servers = (value: unknown): string[] =>
     const line = [command, ...(Array.isArray(args) ? args : [])].filter(one => typeof one === 'string').join(' ')
 
     // Every other string field too: url, headersHelper (a shell command) and any field added later.
-    return [...pairs(env, '='), ...pairs(headers, ': '), line, ...Object.values(rest).filter(one => typeof one === 'string')]
+    // And one level down (oauth.clientSecret), as NAME=value.
+    return [
+      ...pairs(env, '='),
+      ...pairs(headers, ': '),
+      line,
+      ...Object.values(rest).filter(one => typeof one === 'string'),
+      ...Object.values(rest).flatMap(one => pairs(one, '=')),
+    ]
   })
 
 // Hook commands (and an http hook's url and headers), the status line and the helper commands: shell lines the same matchers read.
@@ -166,9 +182,10 @@ const commands = (parsed: Record<string, unknown>): string[] =>
         })
       }),
     ),
-    record(parsed.statusLine).command,
-    record(parsed.fileSuggestion).command,
-    ...['apiKeyHelper', 'otelHeadersHelper', 'awsAuthRefresh', 'awsCredentialExport'].map(name => parsed[name]),
+    // statusLine, fileSuggestion and any object added later that runs a command; apiKeyHelper, otelHeadersHelper,
+    // awsAuthRefresh, awsCredentialExport, gcpAuthRefresh and any helper named the same way.
+    ...Object.values(parsed).map(one => record(one).command),
+    ...Object.entries(parsed).flatMap(([name, one]) => (/(?:Helper|Refresh|Export)$/.test(name) ? [one] : [])),
   ].filter((one): one is string => typeof one === 'string')
 
 // Strict JSON, then the same text without trailing commas.
@@ -185,7 +202,12 @@ const parse = (text: string): unknown => {
 // ["a", "b" turned into a b so a flag in args meets its value. The first NAME=value pair that matches leads it,
 // on its own line, so the anchored pair matchers meet it; the file is still one entry.
 // secrets.ts adds the other vendors' token formats commit-secret-guard and prompt-secret-guard know.
-const matches = (entry: string): boolean => SECRET.some(one => one.test(entry)) || secretsAt(entry).length > 0
+// ${NAME:-default} is read as its default too, when that is a literal of 6 or more characters (a .mcp.json expands it);
+// so are a shell's ${NAME-default} and ${NAME:=default}, and one default inside another.
+const defaults = (entry: string): string => entry.replace(/\$\{\w{1,200}:?[-=]([^}$]{6,2000})\}/g, '$1')
+
+const matches = (entry: string): boolean =>
+  [...new Set([entry, defaults(defaults(entry))])].some(one => SECRET.some(secret => secret.test(one)) || secretsAt(one).length > 0)
 
 const entries = (text: string): string[] => {
   try {
@@ -202,7 +224,12 @@ const entries = (text: string): string[] => {
       ...pairs(parsed.env, '='),
       ...commands(parsed),
       ...servers(parsed.mcpServers),
-      ...Object.values(record(parsed.projects)).flatMap(project => servers(record(project).mcpServers)),
+      // ~/.claude.json, per project: its MCP servers, and the rules older versions saved there.
+      ...Object.values(record(parsed.projects)).flatMap(project => {
+        const { allowedTools, mcpServers } = record(project)
+
+        return [...(Array.isArray(allowedTools) ? allowedTools.filter((rule): rule is string => typeof rule === 'string') : []), ...servers(mcpServers)]
+      }),
     ]
   } catch {
     const pair = [...text.matchAll(/"([\w.-]{1,200})"\s*:\s*"([^"\n]{0,2000})"/g)].map(([, name, value]) => `${name}=${value}`).find(matches)
@@ -274,8 +301,8 @@ const above = (dir: string): string[] => {
   return up === dir || !/[^\\/:]/.test(up.replace(/^[a-z]:/i, '')) ? [] : [up, ...above(up)]
 }
 
-// A file a tool call may write a permission rule, env or MCP server into.
-const WATCHED = /(?:^|[\\/])(?:settings(?:\.local)?\.json|\.claude\.json|\.mcp\.json)$/i
+// A file a tool call may write a permission rule, env or MCP server into, named in a path or anywhere in a shell command.
+const WATCHED = /(?:settings(?:\.local)?|\.claude|\.mcp)\.json(?![\w.])/i
 
 // `seen` holds, per file, fingerprints of the entries last warned of: a file is reported when any entry is new,
 // so a secret is told once and a replaced one (same count) is told too.
@@ -334,16 +361,19 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
+    // Both: on Linux with USERPROFILE set (WSL), the settings are under HOME.
+    const homes = [...new Set([await $.env.get('USERPROFILE').catch(() => undefined), await $.env.get('HOME').catch(() => undefined)])].filter(
+      (one): one is string => typeof one === 'string' && one !== '',
+    )
     // CLAUDE_CONFIG_DIR moves the user's settings out of ~/.claude.
     const config = await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)
     files = [
-      ...[`${e.cwd}/.claude`, ...(home === undefined ? [] : [`${home}/.claude`]), ...(config ? [config] : [])].flatMap(dir => [
+      ...[`${e.cwd}/.claude`, ...homes.map(home => `${home}/.claude`), ...(config ? [config] : [])].flatMap(dir => [
         `${dir}/settings.local.json`,
         `${dir}/settings.json`,
       ]),
       ...[e.cwd, ...above(e.cwd)].map(dir => `${dir}/.mcp.json`),
-      ...(home === undefined ? [] : [`${home}/.claude.json`]),
+      ...homes.map(home => `${home}/.claude.json`),
       ...(config ? [`${config}/.claude.json`] : []),
     ]
     seen.clear()
@@ -382,10 +412,11 @@ export const register: Register = on => {
   // A warning never blocks: a failed rescan is dropped and the call's result returned.
   on('tool.call', async ($, e, next) => {
     const result = await next(e)
-    const path = (e as { file_path?: unknown }).file_path
+    // Any tool: Edit and Write (file_path), an MCP file tool (path) or a shell (command). A rescan with nothing new is silent.
+    const { file_path, path, command } = e as { file_path?: unknown; path?: unknown; command?: unknown }
     const wasAsked = e.tool_use_id !== undefined && asked.delete(e.tool_use_id)
 
-    if (wasAsked || (['Edit', 'Write', 'MultiEdit'].includes(e.tool) && typeof path === 'string' && WATCHED.test(path))) {
+    if (wasAsked || [file_path, path, command].some(one => typeof one === 'string' && WATCHED.test(one))) {
       await rescan($, files, seen, e.tool)
     }
 

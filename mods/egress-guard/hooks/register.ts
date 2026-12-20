@@ -183,12 +183,24 @@ type Scan = { sinks: Sink[]; sources: string[]; feeds: string[] }
 
 // curl's and wget's flags that send data, and Invoke-WebRequest's (any prefix of -Body, -InFile, -Form).
 // A glued @ value (-H@file) reads a file into what is sent.
-const CURL_SENDS = /^(-[a-zA-Z]*[dFTK]|-[a-zA-Z]+@|--(data|data-\w+|form|form-string|upload-file|json|url-query|config|variable|expand-[\w-]+)(=|$))/
+// curl matches any unambiguous prefix of a long option (--upload-file is --upl, --json is --js, --config is --conf), so a long
+// option is read by the full option names it can abbreviate, not by its exact spelling. --url is its own option, never --url-query.
+const CURL_SEND_OPTS = ['data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'form-string', 'upload-file', 'json', 'url-query', 'config', 'variable']
 // curl flags that move the connection off the host its URL names: the URL then says nothing about where data goes.
-const CURL_REROUTES = /^(-[a-zA-Z]*x|--(connect-to|resolve|proxy|preproxy|socks\w*|doh-url|unix-socket|abstract-unix-socket)(=|$))/
+const CURL_REROUTE_OPTS = ['connect-to', 'resolve', 'proxy', 'proxy1.0', 'preproxy', 'proxytunnel', 'socks4', 'socks4a', 'socks5', 'socks5-hostname', 'socks5-gssapi', 'doh-url', 'dns-servers', 'unix-socket', 'abstract-unix-socket']
+const curlLong = (arg: string, opts: string[]) => {
+  const name = /^--([a-z][\w.-]*)(=|$)/i.exec(arg)?.[1]?.toLowerCase()
+
+  return name !== undefined && name.length >= 2 && name !== 'url' && opts.some(opt => opt.startsWith(name))
+}
+// A curl arg that sends: a short flag (-d, -F, -T, -K), a glued @ value (-H@file), --expand-*, or a long send option or an
+// unambiguous prefix of one.
+const curlSends = (arg: string) => /^(-[a-zA-Z]*[dFTK]|-[a-zA-Z]+@|--expand-[\w-]+(=|$))/.test(arg) || curlLong(arg, CURL_SEND_OPTS)
 const WGET_SENDS = /^(--(post|body)-(data|file)|-e|--execute|--config|-i|--input-file)(=|$)/
 const PS_SENDS = /^-(b|bo|bod|body|inf|infi|infil|infile|fo|for|form)(:|$)/i
-const METHOD = /^(-X|--request|--method|-me|-met|-meth|-metho|-method)(=|:|$)/i
+// -X/--request, with curl's prefix abbreviations (--req, --requ, ...; --request-target is a path, not a method), and httpie's
+// -method prefixes.
+const METHOD = /^(-X|--req(u(e(st?)?)?)?|--method|-me|-met|-meth|-metho|-method)(=|:|$)/i
 const QUIET_METHOD = /^(get|head|options)$/i
 
 const httpSink = (program: string, args: string[]): Sink | undefined => {
@@ -199,7 +211,7 @@ const httpSink = (program: string, args: string[]): Sink | undefined => {
   const sends =
     args.some(isFilled) ||
     (methodAt >= 0 && !QUIET_METHOD.test(method)) ||
-    (/^curl$/.test(name) && args.some(arg => CURL_SENDS.test(arg))) ||
+    (/^curl$/.test(name) && args.some(curlSends)) ||
     (/^wget2?$/.test(name) && args.some(arg => WGET_SENDS.test(arg) || /^--method=(?!get|head)/i.test(arg))) ||
     (/^(invoke-webrequest|iwr|invoke-restmethod|irm)$/.test(name) && args.some(arg => PS_SENDS.test(arg))) ||
     // httpie and xh send their items (a=b, a:=1, @file, X:y header) and whatever is piped or redirected in, which the parser does
@@ -210,7 +222,7 @@ const httpSink = (program: string, args: string[]): Sink | undefined => {
     return undefined
   }
 
-  if (/^curl$/.test(name) && args.some(arg => CURL_REROUTES.test(arg))) {
+  if (/^curl$/.test(name) && args.some(arg => /^-[a-zA-Z]*x/.test(arg) || curlLong(arg, CURL_REROUTE_OPTS))) {
     return { what: `${name} sending data through a proxy or a rerouted host`, reads: true }
   }
 

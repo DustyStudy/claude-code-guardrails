@@ -111,6 +111,11 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
 
   switch (command) {
     case 'rev-parse':
+      // --verify x^{commit}: an object id and a ref under refs/trees/ name a tree here, any other name a commit.
+      if (args.includes('--verify')) {
+        return /^([0-9a-f]{7,40}|refs\/trees\/.*)\^\{commit\}$/.test(args.at(-1) ?? '') ? result('', 1) : result('1111111\n')
+      }
+
       return result(args.includes('--show-toplevel') ? `${top}\n` : `${top}/.git\n`)
     case 'for-each-ref':
       return result(repo.merge?.isPushed ? 'x\n' : '')
@@ -436,6 +441,127 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   ['curl -D - -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/o/r/contents/README.md', clean, undefined],
   ['curl -X PUT -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/o/r/contents/a.ts -d @body.json', body('body.json', `{"content":"${btoa('hello world, a readme line')}"}`), undefined],
   ["gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }' -f o=me", clean, undefined],
+  // Bypass review, Dec 19: an option by its prefix (--cont, --forc), a global option with a value of its own, an alias from an
+  // included config, hub, git's dashed programs, and a tree's own id with ^{tree}.
+  ["git rebase --cont", staged(AWS), /an AWS access key id/],
+  ["git merge --con", staged(AWS), /an AWS access key id/],
+  ["git cherry-pick --continu", staged(AWS), /an AWS access key id/],
+  ["git rebase --committer-date-is-author-date main", staged(AWS), undefined],
+  ["git merge --no-commit feature", staged(AWS), undefined],
+  ["git --attr-source HEAD commit -m x", staged(AWS), /an AWS access key id/],
+  ["git --attr-source HEAD status", staged(AWS), undefined],
+  ["git -c include.path=/tmp/a.cfg ci -m x", staged(AWS), /an AWS access key id/],
+  ["git -c include.path=/tmp/a.cfg status", staged(AWS), undefined],
+  ["hub commit -m x", staged(AWS), /an AWS access key id/],
+  ["hub pr list", staged(AWS), undefined],
+  ["/usr/lib/git-core/git-commit -m x", staged(AWS), /an AWS access key id/],
+  ["/usr/lib/git-core/git-rebase --continue", staged(AWS), /an AWS access key id/],
+  ["/usr/lib/git-core/git-status", staged(AWS), undefined],
+  ["git commit-tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904^{tree} -p HEAD -m x", staged(AWS), /an AWS access key id/],
+  ["git commit-tree main^{tree} -p HEAD -m x", staged(AWS), undefined],
+  ["git submodule foreach 'git commit -am x'", clean, /submodule foreach/],
+  ["git submodule foreach --recursive git commit -am x", clean, /submodule foreach/],
+  ["git submodule foreach 'git status'", staged(AWS), undefined],
+  ["git submodule update --init", staged(AWS), undefined],
+  // Staging by another name: git stage, update-index --add (ignored files too), add --forc.
+  ["git stage new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["git stage other.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ["git update-index --add new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["git update-index --add .env && git commit -m x", { '/repo': { ignored: { '.env': `KEY=${AWS}` } } }, /an AWS access key id/],
+  ["git update-index --refresh && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ["git add --forc .env && git commit -m x", { '/repo': { ignored: { '.env': `KEY=${AWS}` } } }, /an AWS access key id/],
+  ["git add --verbose . && git commit -m x", { '/repo': { ignored: { '.env': `KEY=${AWS}` } } }, undefined],
+  // The folder: a bare cd goes home, cd - and ~user are the shell's to know, env -C and sudo -D move as a cd does.
+  ["cd && git commit -m x", { ...clean, '/home/me': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["cd && git commit -m x", clean, undefined],
+  ["cd - && git commit -m x", clean, /cd whose folder the shell fills in/],
+  ["cd ~root && git commit -m x", clean, /cd whose folder the shell fills in/],
+  ["cd - && git status", staged(AWS), undefined],
+  ["env -C /other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env --chdir=/other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["sudo -D /other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -C /other git status", { ...clean, '/other': staged(AWS)['/repo'] }, undefined],
+  ["env LANG=C git commit -C HEAD", clean, undefined],
+  // The message: stdin by its path, a quoted redirect, $(< x), backticks, PowerShell's (Get-Content x).
+  ["git commit -F /dev/stdin < msg.txt", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /msg\.txt: an npm token/],
+  ["cat msg.txt | git commit -F /dev/stdin", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /reads its message from a pipe/],
+  ["git commit -F - < \"msg.txt\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -F - < 'msg.txt'", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git am < \"msg.txt\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(< msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"`cat msg.txt`\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(cat -- msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m (Get-Content msg.txt -Raw)", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(< $HOME/msg.txt)\"", clean, /path the shell fills in/],
+  ["git commit -F - < \"msg.txt\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  ["git commit -m \"$(< msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  ["git commit -m \"`cat msg.txt`\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  ["git commit -m (Get-Content msg.txt -Raw)", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  // A git host's API: curl's name@file, httpie's method word, @file and stdin, PowerShell's parameters by their prefix.
+  ["curl -X POST https://gitlab.com/api/v4/projects/1/repository/files/a.ts --data-urlencode content@body.txt -d branch=main", body('body.txt', `k = '${AWS}'`), /an AWS access key id/],
+  ["curl -X POST https://gitlab.com/api/v4/projects/1/repository/files/a.ts --data-urlencode content@body.txt -d branch=main", body('body.txt', 'hello world, a readme line'), undefined],
+  ["http PUT https://api.github.com/repos/o/r/contents/a.ts @body.json", body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ["http PUT https://api.github.com/repos/o/r/contents/a.ts < body.json", body('body.json', `{"content":"${B64}"}`), /cannot read/],
+  ["http https://api.github.com/repos/o/r/git/blobs < body.json", body('body.json', `{"content":"${B64}"}`), /cannot read/],
+  ["cat body.json | xh https://api.github.com/repos/o/r/git/blobs", body('body.json', `{"content":"${B64}"}`), /cannot read/],
+  ["http PUT https://api.github.com/repos/o/r/contents/a.ts", clean, /cannot read/],
+  ["http PUT https://api.github.com/repos/o/r/contents/a.ts message=docs content=aGVsbG8gd29ybGQsIGEgcmVhZG1lIGxpbmU=", clean, undefined],
+  ["http https://api.github.com/repos/o/r/contents/README.md", clean, undefined],
+  ["http GET https://api.github.com/repos/o/r/contents/README.md | jq .content", clean, undefined],
+  ["irm -Uri https://api.github.com/repos/o/r/contents/a.ts -Me Put -InF body.json", body('body.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  ["irm -Uri https://api.github.com/repos/o/r/contents/a.ts -Me Put -B $json", clean, /cannot read/],
+  ["irm -Uri https://api.github.com/repos/o/r/contents/README.md -Me Get", clean, undefined],
+  // Review of the above: the same holes by another spelling.
+  // git's dashed staging programs, update-index --ad, an alias from another home's config.
+  ["/usr/lib/git-core/git-add new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["git-stage new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["/usr/lib/git-core/git-update-index --add new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["git update-index --ad new.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, /an AWS access key id/],
+  ["git-add other.ts && git commit -m x", { '/repo': { untracked: { 'new.ts': `k = '${AWS}'` } } }, undefined],
+  ["HOME=/tmp/h git ci -m x", staged(AWS), /an AWS access key id/],
+  ["XDG_CONFIG_HOME=/tmp/h git ci -m x", staged(AWS), /an AWS access key id/],
+  ["HOME=/tmp/h git status", staged(AWS), undefined],
+  ["HOME=/tmp/h npm ci && git commit -m x", clean, undefined],
+  // env and sudo: the folder glued on or in a cluster, and a program that is not git (a dashed git-commit, bash -c).
+  ["env -C/other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -iC /other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["sudo -D/other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -C /other /usr/lib/git-core/git-commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -C /other bash -c \"git commit -m x\"", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -C /other -S \"git commit -m x\"", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["env -C $D git commit -m x", clean, /cd whose folder the shell fills in/],
+  ["env -S \"FOO=1\" -C /other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["sudo --preserve-env PATH -D /other git commit -m x", { ...clean, '/other': staged(AWS)['/repo'] }, /an AWS access key id/],
+  ["sudo -u me git commit -C HEAD", clean, undefined],
+  ["sudo -E git commit -C HEAD --amend", clean, undefined],
+  ["env CC=clang make -C build && git commit -m x", clean, undefined],
+  ["env X=1 cmake -DCMAKE_BUILD_TYPE=$T . && git commit -m x", clean, undefined],
+  ["pushd src && npm test && popd && git commit -m x", clean, undefined],
+  // The message: a reader by its path, cat < x, head and tail, a pipe after it, PowerShell's variable; never a device.
+  ["git commit -m \"$(cat < msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(/bin/cat msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(head -n 5 msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(tail -n +1 msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(cat msg.txt | tr a b)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m ((Get-Content msg.txt -Raw))", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["$m = Get-Content msg.txt -Raw; git commit -m $m", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `fix\n\ntoken ${NPM}` } } }, /an npm token/],
+  ["git commit -m \"$(head -c 8 /dev/urandom | xxd -p)\"", clean, /a device/],
+  ["git commit -m \"$(head -n 5 msg.txt)\"", { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': 'fix: tidy' } } }, undefined],
+  ["git commit -m \"$(git log -1 --format=%s | head -1)\"", clean, undefined],
+  ["git commit -m x && tail -n 5 build.log", clean, undefined],
+  ["git commit -m \"$(cat <<'EOF'\nfix: use `cat file` and `tail -n 5 log` here; kind = type ? a : b\n\nwhy? [skip ci] costs $5\nEOF\n)\"", clean, undefined],
+  ["git commit -m \"$(cat <<'EOF'\nfix: run `cat $HOME/.npmrc` to check\nEOF\n)\"", clean, undefined],
+  ["git commit -m \"$(cat <<'EOF'\nfix: $(cat $HOME/.npmrc)\nEOF\n)\"", clean, /path the shell fills in/],
+  // commit-tree: a ref set to a tree is no commit's tree; a commit's stays allowed in each folder.
+  ["git commit-tree refs/trees/x^{tree} -p HEAD -m x", staged(AWS), /an AWS access key id/],
+  ["git commit-tree 4b825dc^{tree} -p HEAD -m x", staged(AWS), /an AWS access key id/],
+  ["cd /other && git commit-tree HEAD^{tree} -p HEAD -m x", { ...clean, '/other': staged(AWS)['/repo'] }, undefined],
+  // submodule foreach: an alias, a dashed program, a command the shell fills in.
+  ["git submodule foreach \"git ci -m x\"", { '/repo': { ...clean['/repo'], aliases: { ci: 'commit' } } }, /submodule foreach/],
+  ["git submodule foreach /usr/lib/git-core/git-rebase --continue", clean, /submodule foreach/],
+  ["git submodule foreach \"$CMD\"", clean, /submodule foreach/],
+  ["git submodule foreach git merge origin/main", staged(AWS), undefined],
+  ["git submodule foreach \"git lfs pull\"", staged(AWS), undefined],
 ]
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)

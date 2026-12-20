@@ -48,6 +48,12 @@ const PROTECTED = /^((refs\/)?heads\/)?(main|master|release(\/.+|[-_.]?v?\d.*)?|
 // A target the guard cannot name: filled in by the shell, the current branch, or a glob.
 const isUnknown = (ref: string) => isFilled(ref) || /^(HEAD|@)$/i.test(ref) || ref.includes('*')
 const isGuarded = (ref: string) => isUnknown(ref) || PROTECTED.test(ref)
+// A saved push refspec that sends another branch onto a protected one (feature:main): `git push -f origin feature` then lands on main.
+const mapsOntoProtected = (refspec: string) => {
+  const [source = '', target = source] = refspec.split(':').map(ref => ref.replace(/^(refs\/)?heads\//i, ''))
+
+  return PROTECTED.test(target) && source !== target
+}
 // Config keys whose value git runs as a command.
 const RUNS_COMMAND =
   /^(core\.(sshCommand|pager|editor|askPass|fsmonitor|gitProxy|alternateRefsCommand)|gpg\.ssh\.defaultKeyCommand|sendemail\.(sendmailCmd|smtpServer)|sequence\.editor|diff\.external|gpg(\.\w+)?\.program|credential(\..+)?\.helper|pager\..+|interactive\.diffFilter|uploadpack\.packObjectsHook|(diff|merge|filter|mergetool|difftool)\..+\.(command|textconv|driver|clean|smudge|process|cmd))$/i
@@ -77,7 +83,8 @@ const folded = (path: string) => {
 // from a subfolder, with any :(magic) taken off.
 const isExclude = (spec: string) => /^:[!^]|^:\([^)]*exclude/i.test(spec)
 const isWholeTree = (spec: string) => {
-  const path = folded(spec.replace(/^:\([^)]*\)|^:[\\/]?/, '').replace(/\\/g, '/'))
+  // $PWD is the working folder: at the top of the repository, the whole tree.
+  const path = folded(spec.replace(/^:\([^)]*\)|^:[\\/]?/, '').replace(/^\$\{?PWD\}?(?!\w)/, '.').replace(/\\/g, '/'))
 
   return path === '' || /(^|\/)\.\.$/.test(path) || /^[*?.]+$/.test(path)
 }
@@ -374,13 +381,18 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
 
         if (
           (/^remote\..+\.mirror$/i.test(word) && !/^(false|no|off|0)$/i.test(value)) ||
-          (/^remote\..+\.push$/i.test(word) && (/^[+:]/.test(value) || value.includes('*') || isFilled(value)))
+          (/^remote\..+\.push$/i.test(word) && (/^[+:]/.test(value) || value.includes('*') || isFilled(value) || mapsOntoProtected(value)))
         ) {
           return `a remote saved as a mirror, or with a push refspec that forces, deletes or matches every branch, makes a later \`git push\` overwrite or delete main. Push the branches you mean by name, ${USER}`
         }
 
         if ((/^protocol\.(ext\.)?allow$/i.test(word) && !/^never$/i.test(value)) || (/^core\.hooksPath$/i.test(word) && /[;&|\n]/.test(command))) {
           return `\`git config ${word}\` lets git run a shell command the guard cannot read (an ext:: remote, or the hooks in that folder). ${ASK}`
+        }
+
+        // Saved now, a later plain `git gc` prunes with it: any expiry but never, as with -c.
+        if (/^gc\.(.+\.)?\w*expire\w*$/i.test(word) && !/^never$/i.test(value)) {
+          return `\`git config ${word}\` makes a later \`git gc\` delete unreachable commits or reflog entries with no grace period. Leave git's default, ${USER}`
         }
 
         const inner = RUNS_COMMAND.test(word) ? refusal(value.replace(/^\s*!/, '')) : undefined
@@ -405,7 +417,7 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
         : undefined
     case 'gc':
       // Any expiry but never: --prune=1.second.ago is now too.
-      return rest.some(word => /^--pr[^=]*=(?!never$)/i.test(word)) || global.some(word => /^gc\.\w*expire\w*=(?!never$)/i.test(word))
+      return rest.some(word => /^--pr[^=]*=(?!never$)/i.test(word)) || global.some(word => /^gc\.(.+\.)?\w*expire\w*=(?!never$)/i.test(word)) || /GIT_CONFIG_(KEY_\d+|PARAMETERS)=\S*gc\.\S*expire/i.test(command)
         ? `\`git gc --prune=now\` deletes unreachable commits at once, with no grace period to recover them. Run \`git gc\` without it, ${USER}`
         : undefined
     case 'prune':
@@ -435,9 +447,9 @@ const gitRefusal = (args: Args, command: string, depth = 0): string | undefined 
 const DELETER = /^(.*[\\/])?(rm|remove-item|ri|del|erase|rd|rmdir|unlink)(\.exe)?$/i
 // cmd's del, erase, rd and rmdir take /s; rm and PowerShell's aliases take -r, -R, --recursive, -Recurse.
 const CMD_STYLE = /^(.*[\\/])?(del|erase|rd|rmdir)(\.exe)?$/i
-// -Recurse:$true and -Recurse:1 too, not -Recurse:$false.
+// -Recurse:$true and -Recurse:1 too, not -Recurse:$false. GNU rm takes any prefix of --recursive (--r): no other option starts so.
 const isRecursive = (word: string) =>
-  /^-[fiIrRdv]*[rR][fiIrRdv]*$/.test(word) || /^--rec/.test(word) || /^-r(e(c(u(r(s(e)?)?)?)?)?)?(:(?!\$?false$|0$).*)?$/i.test(word)
+  /^-[fiIrRdv]*[rR][fiIrRdv]*$/.test(word) || /^--r/.test(word) || /^-r(e(c(u(r(s(e)?)?)?)?)?)?(:(?!\$?false$|0$).*)?$/i.test(word)
 // cmd's /s, also run together with others (/s/q).
 const isCmdRecursive = (word: string) => /^(\/\w)*\/s(\/\w)*$/i.test(word)
 
@@ -513,11 +525,13 @@ const placeRefusal = (target: string, isAfterSubstitution: boolean): string | un
   return what === undefined ? undefined : `\`${target.replaceAll('\0', '$(...)')}\` ${isVariable ? 'can be' : 'is'} ${what}`
 }
 
-// The working folder's whole contents: ., ./, *, ./*, .*, and any glob made only of wildcards (?*, **, .[!.]*).
-// $PWD and (Get-Location) are the working folder.
+// The working folder's whole contents: ., ./, *, ./*, .*, and any glob made only of wildcards (?*, **, .[!.]*), also as every
+// subfolder (*/, */*). $PWD and (Get-Location) are the working folder.
+const WILD = String.raw`(?:\.?(?:\*|\?|\[[^\]]*\])(?:[*?.]|\[[^\]]*\])*)`
+const WHOLE_FOLDER = new RegExp(String.raw`^(\.[\\/]*)?(${WILD}([\\/]+${WILD})*[\\/]*)?$`)
 const isWholeFolder = (target: string) =>
   target !== '' &&
-  /^(\.[\\/]?)?(\.?(\*|\?|\[[^\]]*\])([*?.]|\[[^\]]*\])*)?$/.test(target.replace(/^(\$\{?PWD\}?|\$env:PWD|\((get-location|gl|pwd)\))(\.(Path|ProviderPath))?(?![\w])[\\/]?/i, './'))
+  WHOLE_FOLDER.test(target.replace(/^(\$\{?PWD\}?|\$env:PWD|\((get-location|gl|pwd)\))(\.(Path|ProviderPath))?(?![\w])[\\/]?/i, './'))
 
 // Where the command's cd, pushd or Set-Location goes, if that is a root, home, parent or top-level folder; cd with no folder or an
 // empty variable goes home. `isMoved`: the command changes folder at all.
@@ -541,7 +555,7 @@ const cwdOf = (command: string): Cwd => {
     })
     .find(why => why !== undefined)
 
-  // A move counts only to a folder written out (not ., not one the shell fills in: cd "$(git rev-parse --show-toplevel)"), and only
+  // A move counts only to a folder written out (not ., ././ or src/.., not one the shell fills in: cd "$(git rev-parse --show-toplevel)"), and only
   // when it comes before the first delete: rm -rf * .*; cd src deletes where it started.
   // shortcut: positions are read in the text, so a delete word in an earlier path counts as a delete; that only denies more.
   const firstMove = command.search(/(^|[\s;&|(])(cd|chdir|pushd|set-location|sl|push-location)\s/i)
@@ -552,7 +566,7 @@ const cwdOf = (command: string): Cwd => {
       const target = args.find(word => !isFlag(word))
 
       // A new temporary folder is one: cd "$(mktemp -d)".
-      return target !== undefined && (!isFilled(target) || ((target === DYNAMIC || target.includes('\0')) && MKTEMP_CD.test(command))) && !/^\.[\\/]?$/.test(target)
+      return target !== undefined && (!isFilled(target) || ((target === DYNAMIC || target.includes('\0')) && MKTEMP_CD.test(command))) && folded(target.replace(/\\/g, '/')) !== ''
     }) &&
     (firstDelete < 0 ? firstMove >= 0 && !/(^|[\s;&|(])(rm|remove-item|ri|del|erase|rd|rmdir)\b/i.test(command.slice(0, firstMove)) : firstMove < firstDelete)
 
@@ -1010,8 +1024,11 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
       continue
     }
 
+    // bash's all-but glob (!(keep), ~/!(keep)) reaches here as ! and a substitution: it is every other name, read as *.
+    const named = word.endsWith('!') && args[i + 1] === DYNAMIC ? `${word.slice(0, -1)}*` : word
+
     // PowerShell takes a comma list of paths: build,C:\.
-    for (const target of (value ?? word).split(',')) {
+    for (const target of (value ?? named).split(',')) {
       const why = placeRefusal(target, args[i - 1] === DYNAMIC && /^[\\/]/.test(target))
 
       if (why !== undefined) {
@@ -1162,6 +1179,9 @@ const standIns = (command: string) => {
             : whole
   })
     .replace(PARENT_SUB, '..')
+    // $(realpath x) and $(readlink -f x) are x, with any options: $(realpath .) is the working folder, $(realpath -e -- "$PWD") too.
+    .replace(/\$\(\s*(?:realpath|readlink)(?:\s+-[\w=-]*)*\s+("[^"\n()]*"|'[^'\n()]*'|[^\s"'\x60()<>;&|]+)\s*\)/gi, (_, path: string) => path.replace(/^["']|["']$/g, ''))
+    .replace(/\$\(\s*cd\s+(?:--\s+)?["']?\.[\\/]?["']?\s*(?:&&|;)\s*pwd(?:\s+-[PL])?\s*\)/gi, '.')
     // env -C x and env --chdir=x run the program in x: read as a cd.
     .replace(/(^|[\s;&|(])env\s+(?:\S+\s+){0,4}?(?:-C\s*|--chdir[=\s]+)([^\s;&|)]+)\s+/gi, (_, before: string, folder: string) => `${before}cd ${folder} && `)
   const moves = [...read.matchAll(CD)].map(match => (match[1] ?? '').replace(/["']/g, ''))
@@ -1204,7 +1224,9 @@ const standIns = (command: string) => {
       read += read.includes(`\nrm -rf ${history}\n`) ? '' : `\nrm -rf ${history}\n`
     }
   }
-  return read
+
+  // What is left of $(pwd) and $(pwd -P) is the working folder: rm -rf "$(pwd -P)", git checkout -- "$(pwd)".
+  return read.replace(/\$\(\s*pwd(?:\s+-[PL])?\s*\)|\x60\s*pwd(?:\s+-[PL])?\s*\x60/gi, '.')
 }
 
 // $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
@@ -1253,7 +1275,8 @@ const SHRED = /^(.*[\\/])?shred(\.exe)?$/i
 // macOS: diskutil eraseDisk, eraseVolume, zeroDisk, randomDisk, secureErase, partitionDisk, reformat.
 const DISKUTIL = /^(.*[\\/])?diskutil$/i
 // A redirection onto a disk device: cat x > /dev/sda, tee /dev/nvme0n1.
-const DEVICE = /(>|\btee\s+(-\S+\s+)*)\s*['"]?\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-|mapper\/|sr\d)[\w-]*/i
+const DEVICE = /(>\|?|\btee\s+(-\S+\s+)*)\s*['"]?\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-|mapper\/|sr\d)[\w-]*/i
+const DISK_DEVICE = /^\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-|mapper\/|sr\d)/i
 const DD = /^(.*[\\/])?(dd|dcfldd|dc3dd)(\.exe)?$/i
 const FORMAT = /^(.*[\\/])?format(\.com|\.exe)?$/i
 const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-disk|remove-partition|remove-volume|remove-virtualdisk|remove-storagepool)$/i
@@ -1491,7 +1514,7 @@ const sqlRefusal = (text: string) =>
 // Also a version installed under claude/versions (~/.local/share/claude/versions/2.1.335).
 const CLAUDE = /^((.*[\\/])?claude(\.exe|\.cmd|\.ps1)?|.*[\\/]claude[\\/]versions[\\/][^\\/]+)$/i
 // npx @anthropic-ai/claude-code, node .../@anthropic-ai/claude-code/cli.js.
-const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node)(\.exe|\.cmd)?$/i
+const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node|corepack)(\.exe|\.cmd)?$/i
 // A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON.
 const parsedJson = (word: string) => {
   try {
@@ -1566,11 +1589,63 @@ const SPREAD =
 const DESTROYS_ORIGINAL =
   /(^|[\s;&|({'"])(rm|del|erase|unlink|shred|srm|wipe|Remove-Item|ri)(\.exe)?(?=[\s;&|)'"]|$)|\s-delete\b|\s-sdel\b|\btruncate\s+-s\s*0\b|Clear-Content|\bclc\b|os\.(remove|unlink)|unlinkSync|rmSync|\.unlink\(|File\]::Delete|\.Delete\(\)|WriteAll(Bytes|Text)\s*\(|Set-Content\s+(-\w+\s+)?\$|open\([^)]{0,200}["'][wr]b?\+?["']|writeFileSync\s*\(|write_bytes\(|\bzip\b[^|;&\n]{0,400}\s-\w*m\b|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b|\bmv\b|Move-Item/i
 
+const CODE_RUNNER = /^(.*[\\/])?(i?python[\d.]*|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|lua(jit|[\d.]*)|[gmn]?awk|rscript|osascript)(\.exe)?$/i
+// A word that marks code as running a command, with or without brackets (ruby's exec "x", `from subprocess import run`); it only
+// decides whether the strings are read.
+const RUNS_COMMAND_CALL = /\b(system|popen|exec\w*|spawn\w*|shell_exec|passthru|proc_open|check_(call|output)|getoutput|call|run|command|open|shell|q[xw])\b|subprocess|child_process|%x|`/i
+// A string literal; also perl's and ruby's qx(...), qw(...), %x(...) and %w(...).
+const STRING = /'[^'\n]*'|"[^"\n]*"|`[^`\n]*`|(?:\bq[xw]|%[xw])[({][^(){}\n]*[)}]/g
+// Strings in a row, as a list or as a program and its arguments: 'rm', ['-rf', '/'] and 'rm', {args: ['-rf', '/']}.
+const STRING_RUN = new RegExp(String.raw`(?:${STRING.source})(?:(?:[\s,[\]]|\{\s*(?:args|cmd):)*(?:${STRING.source}))*`, 'g')
+
+// How deep in inline code the read is, and how many of its strings were read for this command.
+let codeDepth = 0
+let codeLines = 0
+
 const refusal = (command: string): [rule: string, why: string] | undefined => {
   const unread = unreadable(command)
 
   if (unread !== undefined) {
     return ['unreadable', `${unread}, so it does not run. Split it up, ${USER}`]
+  }
+
+  // Inline code that runs a command (python -c "os.system('rm -rf ~')", subprocess.run(['rm', '-rf', '/']), node -e execSync): its
+  // strings are read as command lines, each alone and each list joined.
+  // shortcut: the first 50 strings of each code word are read, and a command the code builds from pieces is not; lift it if code is parsed.
+  // Code inside a string is read too (os.system('python3 -c ...')): 200 strings in all for one command, so the work stays bounded.
+  // Behind a wrapper (sudo python3 -c, uv run python -c) the code comes split at its blanks: its words are also read joined.
+  codeLines = codeDepth === 0 ? 0 : codeLines
+
+  const codes = invocations(command, CODE_RUNNER).flatMap(args => [...args, args.join(' ')])
+
+  for (const code of [...new Set(codes)].filter(word => RUNS_COMMAND_CALL.test(word))) {
+    const lines = [...code.matchAll(STRING_RUN)].flatMap(([run]) => {
+      const strings = [...run.matchAll(STRING)].map(([text]) => text.replace(/^(q[xw]|%[xw])?./, '').slice(0, -1))
+
+      return [strings.join(' '), ...strings]
+    })
+
+    for (const line of [...new Set(lines)].slice(0, 50)) {
+      if (line === command || codeLines >= 200) {
+        continue
+      }
+
+      codeLines += 1
+      codeDepth += 1
+
+      // Text that is no command line (a format string with one quote) is not held against the code.
+      const why = (() => {
+        try {
+          return refusal(line)
+        } finally {
+          codeDepth -= 1
+        }
+      })()
+
+      if (why !== undefined && why[0] !== 'unreadable') {
+        return why
+      }
+    }
   }
 
   // Read once more with what a word stands for; this only adds denies.
@@ -1741,7 +1816,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-Z|--zap-all|-z|--zap|-o|--clear)$/.test(word))) ||
     calls(/^(.*[\\/])?nvme$/i).some(args => /^(format|sanitize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?(zpool|zfs)$/i).some(args => /^destroy$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
-    calls(/^(.*[\\/])?(cp|pv|install)$/i).some(args => /^\/dev\/(sd|hd|vd|xvd|nvme|disk|rdisk|mmcblk|loop|md|dm-|mapper\/|sr\d)/i.test(args.at(-1) ?? ''))
+    calls(/^(.*[\\/])?(cp|pv|install)$/i).some(args => DISK_DEVICE.test(args.at(-1) ?? '')) ||
+    // tee writes every file it names: tee /tmp/log /dev/sda.
+    calls(/^(.*[\\/])?tee$/i).some(args => args.some(word => DISK_DEVICE.test(word)))
   ) {
     return ['disk-format', `formatting or partitioning a disk erases it. ${ASK}`]
   }
@@ -1882,6 +1959,13 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     ...invocations(command, CLAUDE, true),
     ...named(/claude/i),
     ...invocations(command, RUNNER, true).filter(args => args.some(word => /@anthropic-ai\/claude-code/i.test(word))),
+    // pnpm exec claude, yarn claude, npm exec -- claude, bun x claude, pnpm -C app exec claude: read from the claude word on.
+    ...invocations(command, RUNNER, true).flatMap(args => {
+      const at = args.findIndex(word => CLAUDE.test(word))
+      const before = args.slice(0, Math.max(at, 0))
+
+      return at >= 0 && (before.every(isFlag) || before.some(word => /^(exec|x|dlx|run)$/.test(word))) ? [args.slice(at + 1)] : []
+    }),
   ]
   const isHomeChanged = claudes.length > 0 && changesHome(command)
 

@@ -33,8 +33,15 @@ const CONFIG_NAMES = new Set(['.mcp.json', '.claude.json', 'opencode.json', 'ope
 const VSCODE_CONFIG = new Set(['mcp.json', 'settings.json', 'tasks.json'])
 // Files a setting may name and an agent runs: a hook, a status line, an MCP server, a helper.
 const SCRIPT = /\.(sh|bash|zsh|fish|nu|ps1|psm1|psd1|py|js|mjs|cjs|ts|mts|cts|tsx|jsx|rb|pl|php|lua|awk|r|go|bat|cmd|vbs|wsf|exe|jar)$/i
-// The ways a command spells the project's folder: Claude Code's variable in each shell's form, $PWD and git's top level.
-const PROJECT_DIR = /\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$\{?env:CLAUDE_PROJECT_DIR\}?|\$\{?PWD\}?|\$\(git rev-parse --show-toplevel\)/gi
+// The ways a command spells the project's folder: Claude Code's variable in each shell's form, $PWD, pwd run in place, cmd's
+// %CD%, VS Code's and Cursor's ${workspaceFolder} and ${cwd}, and git's top level.
+const PROJECT_DIR =
+  /\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$\{?env:CLAUDE_PROJECT_DIR\}?|\$\{?PWD\}?|\$\(\s*pwd(?:\s+-[LP])?\s*\)|`pwd`|\$\(Get-Location\)|%CD%|\$\{(?:workspace(?:Folder|Root)|cwd)\}|\$\(git rev-parse --show-toplevel\)/gi
+// A program that runs the file named next, which may then have no slash and no extension ("bash guard").
+const RUNNER = /^(?:(?:ba|z|da|k|fi)?sh|nu|source|\.|node(?:js)?|bun|deno|tsx|ts-node|uv|py|pypy[\d.]*|python[\d.]*|pwsh|powershell|ruby|perl|php|lua|rscript)(?:\.exe)?$/i
+// ${VAR:-default}, and the shell's other forms that fall back to a default.
+const DEFAULT = /\$\{\w+:?[-=]([^}]*)\}/g
+const CD = /^(?:cd|pushd|chdir|sl|set-location|push-location)$/i
 
 // The walk stops after this many entries and says so: past it a file would go unchecked.
 export const MAX_ENTRIES = 50_000
@@ -209,25 +216,67 @@ const stringsOf = (text: string, max: number) => {
 }
 
 // The files a JSON setting's strings name (a hook's script, an MCP server's entry point), inside the project: the agent runs
-// them. Quotes go first: Claude Code's docs write "$CLAUDE_PROJECT_DIR"/scripts/x.sh.
-const scriptsOf = (strings: readonly string[], root: string) =>
-  strings.flatMap(value =>
-    value
+// them. A ${VAR:-default} is read as its default, as .mcp.json fills it when VAR is unset. The project's folder is read before
+// the quotes go: Claude Code's docs write "$CLAUDE_PROJECT_DIR"/scripts/x.sh, and `pwd` is spelled with them.
+const scriptsOf = (strings: readonly string[], root: string) => {
+  const found: string[] = []
+  // Kept from one string to the next: {"command": "python3", "args": ["server"]}.
+  let runs = false
+  let flagged = false
+
+  for (const value of strings) {
+    // The folder a `cd` in this command moved to: a relative path after it is tried from there as well ("cd hooks && ./run.sh").
+    let moved: string | undefined
+    let before = ''
+    const words = value
+      // With a default it is still the project's folder: Claude Code sets it.
+      .replace(/\$\{(?:CLAUDE_PROJECT_DIR|PWD):?[-=?][^}]*\}/gi, '.')
+      // Twice: a default may hold one more.
+      .replace(DEFAULT, '$1')
+      .replace(DEFAULT, '$1')
+      .replace(PROJECT_DIR, '.')
       .replace(/["'`]/g, '')
+      // Again, for one spelled with quotes inside: $(git rev-parse '--show-toplevel').
       .replace(PROJECT_DIR, '.')
       .split(/[\s;|&()<>=,]+/)
-      .filter(word => /[\\/]/.test(word) || SCRIPT.test(word))
-      .flatMap(word => placeOf(root, 'x', word, false) ?? []),
-  )
+      .filter(Boolean)
+
+    for (const word of words) {
+      if (/[\\/]/.test(word) || SCRIPT.test(word) || (runs && /^[\w-]+$/.test(word))) {
+        for (const ref of moved === undefined || isAbsolute(word) ? [word] : [word, `${moved}/${word}`]) {
+          const id = placeOf(root, 'x', ref, false)
+
+          if (id !== undefined) found.push(id)
+        }
+      }
+
+      // A flag between is passed over ("cd -- hooks", cmd's "cd /d"); a second cd starts from the first.
+      const flag = word.startsWith('-')
+      const option = flag || /^\/d$/i.test(word)
+
+      if (CD.test(before) && !option) moved = moved === undefined || isAbsolute(word) ? word : `${moved}/${word}`
+      if (!(CD.test(before) && option)) before = word
+
+      // The file may come after a flag's value or a "run": "bash -o pipefail guard", "deno run -A serve".
+      const value = flagged
+
+      flagged = runs && flag
+      runs = RUNNER.test(word.replace(/^.*[\\/]/, '')) || (runs && (flag || value || word === 'run'))
+    }
+  }
+
+  return found
+}
 
 // The files an instruction file imports with @path (Claude Code's form; ~/ is the user's home, read only when it is known).
 const IMPORT = /(?<![^\s])@((?:[^\s\\]|\\ )+)/g
-// Read wide: a path is tried with and without the punctuation a sentence puts after it ("see @a.md.").
+// Read wide: a path is tried with and without the punctuation a sentence puts after it ("see @a.md."), and without the
+// #fragment Claude Code drops ("@a.md#style").
 const importsOf = (text: string, root: string, from: string, max: number, home: string | undefined) =>
   [...text.matchAll(IMPORT)].slice(0, max + 1).flatMap(([, raw = '']) => {
     const ref = /^~[\\/]/.test(raw) && home !== undefined ? `${slash(home)}${raw.slice(1)}` : raw
 
-    return ref.startsWith('~') ? [] : [...new Set([ref, ref.replace(/[.,;:!?)\]'"]+$/, '')])].flatMap(one => placeOf(root, from, one.replace(/\\ /g, ' '), true) ?? [])
+    return ref.startsWith('~') ? [] : [...new Set([ref, ref.replace(/[.,;:!?)\]'"]+$/, ''), ref.replace(/#.*$/, '')])].flatMap(one => placeOf(root, from, one.replace(/\\ /g, ' '), true) ?? [])
   })
 // Instruction files Claude Code reads imports in: CLAUDE.md files, and markdown under .claude (rules, agents).
 const importsIn = (id: string) => {
@@ -270,6 +319,48 @@ export const scanTree = async (
   // how long the person waits; `left` bounds the CPU time the engine counts.
   const deadline = (await $.clock.now()) + BUDGET_MS
   const late = async (until: number) => left() < RESERVE_MS || (await $.clock.now()) > until
+
+  // The .claude folders above the project, read like the user-level one: Claude Code loads their rules as it does a CLAUDE.md
+  // there, and skills, agents and commands up to the repository's top.
+  // One that cannot be listed is walked all the same when the folder above lists it, so the walk names it as not checked.
+  // shortcut: when the folder above cannot be listed either it is taken as not there (a parent may be closed to listing).
+  const rootParts = slash(root).split('/')
+
+  for (let i = 1; i < rootParts.length; i += 1) {
+    const dir = `${rootParts.slice(0, i).join('/')}/.claude`
+
+    if (await late(deadline)) break
+
+    if (ownUser !== undefined && keyOf(dir) === keyOf(ownUser)) continue
+
+    const there = await $.fs.list(dir).then(
+      () => true,
+      () =>
+        $.fs.list(rootParts.slice(0, i).join('/') || '/').then(
+          all => all.some(entry => fold(entry.name) === '.claude' && entry.kind !== 'file'),
+          () => false,
+        ),
+    )
+
+    if (there) pending.splice(1, 0, [dir, [], dir])
+  }
+
+  // The markdown in a folder the walk skips, and below it when `deep`; counted against the same caps.
+  const markdownIn = async (path: string, id: string, deep: boolean, depth = 0): Promise<void> => {
+    if (scan.incomplete !== undefined) return
+
+    const inner = await $.fs.list(path).catch(() => [])
+
+    if ((listed += inner.length) > MAX_ENTRIES) scan.incomplete = `the scan stopped after ${MAX_ENTRIES} entries; files past them were not checked`
+    else if (await late(deadline)) scan.incomplete = `the scan stopped after ${BUDGET_MS / 1000} s; files past that point were not checked`
+    else {
+      for (const one of inner) {
+        if (one.kind === 'dir' && !one.isLink) {
+          if (deep && depth < MAX_DEPTH) await markdownIn(`${path}/${one.name}`, `${id}/${one.name}`, deep, depth + 1)
+        } else if (fold(one.name).endsWith('.md')) await readFile($, scan, `${path}/${one.name}`, `${id}/${one.name}`)
+      }
+    }
+  }
 
   while (pending.length > 0 && scan.incomplete === undefined) {
     const [dir, rel, top] = pending.pop() ?? ['', []]
@@ -320,6 +411,16 @@ export const scanTree = async (
       // In the user-level folder, everything below the kept names steers; at its top only those names are read.
       const steers = top === undefined ? isSteering(folded) : rel.length > 0 || isUserTop(fold(entry.name))
       const everyFile = top !== undefined || inAgentDir(folded)
+
+      if (isSkipped(parts) && (top !== undefined || inAgentDir(foldedRel))) {
+        // A skill, command, agent or rule may be named node_modules or .git: its markdown is read. A skill is one folder, so
+        // only its own; commands, agents and rules are found at any depth, so all of it below, wherever the folder sits in them.
+        // shortcut: the other files of a skill so named (its scripts) are not pinned, walk it whole if it holds a SKILL.md.
+        const inside = top === undefined ? foldedRel.slice(foldedRel.map(part => AGENT_DIRS.has(part)).lastIndexOf(true) + 1) : foldedRel
+        const deep = inside.some(part => part !== 'skills' && USER_DIRS.has(part))
+
+        if (deep || foldedRel[foldedRel.length - 1] === 'skills') await markdownIn(path, id, deep)
+      }
 
       if (isSkipped(parts) || (top !== undefined && !steers)) continue
 
@@ -404,8 +505,10 @@ export const scanTree = async (
   let chars = MAX_NAME_CHARS
   let words = MAX_NAME_WORDS
   // What one file names, out of the shared allowance; past it the rest are named as not checked, and the scan cannot be pinned.
-  const namesOf = (id: string, text: string, depth: number, follow = importing(id)): [string, number][] => {
-    const json = /\.jsonc?$/i.test(id)
+  // The third member says the name is an import: an imported file is read for its own imports whatever its type.
+  const namesOf = (id: string, text: string, depth: number, follow = importing(id)): [string, number, boolean][] => {
+    // By the name as an agent opens it: ".mcp.json" with a character macOS drops still names its scripts.
+    const json = /\.jsonc?$/.test(fold(id))
 
     if (!json && !follow) return []
     if ((chars -= text.length) < 0 || words < 0) {
@@ -421,20 +524,24 @@ export const scanTree = async (
 
     if (words < 0) scan.problems.set(NAMED, `over ${MAX_NAME_CHARS} characters or ${MAX_NAME_WORDS} names: the rest were not checked`)
 
-    return [...scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root), ...imports].map(ref => [ref, depth] as [string, number])
+    return [
+      ...scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root).map(ref => [ref, depth, false] as [string, number, boolean]),
+      ...imports.map(ref => [ref, depth, true] as [string, number, boolean]),
+    ]
   }
-  const queue: [string, number][] = [...scan.texts].flatMap(([id, text]) => namesOf(id, text, 1))
+  const queue: [string, number, boolean][] = [...scan.texts].flatMap(([id, text]) => namesOf(id, text, 1))
   const expanded = new Set([...scan.texts.keys()].filter(importing))
-  // The queue is breadth first, so an id's first place is its shallowest: a repeat is skipped.
+  // The queue is breadth first, so an id's first place is its shallowest: a repeat is skipped (once as a script, once as an import).
   const tried = new Set<string>()
   let named = 0
 
   for (let at = 0; at < queue.length; at += 1) {
-    const [id, depth] = queue[at] ?? ['', 0]
+    const [id, depth, imported] = queue[at] ?? ['', 0, false]
+    const key = `${imported}\0${id}`
 
-    if (tried.has(id)) continue
+    if (tried.has(key)) continue
 
-    tried.add(id)
+    tried.add(key)
 
     if (await late(stop)) {
       scan.problems.set(NAMED, 'the scan ran out of time: the rest were not checked')
@@ -462,7 +569,7 @@ export const scanTree = async (
 
     const text = scan.texts.get(id)
 
-    if (text === undefined || expanded.has(id) || depth >= 5 || !/\.md$/i.test(id)) continue
+    if (text === undefined || expanded.has(id) || depth >= 5 || !(imported || /\.md$/.test(fold(id)))) continue
 
     expanded.add(id)
     queue.push(...namesOf(id, text, depth + 1, true))

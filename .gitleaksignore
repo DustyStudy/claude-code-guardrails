@@ -26,3 +26,5 @@ ef7b5c095f741c7bf6663ea251c494c234ea81e9:mods/prompt-secret-guard/hooks/register
 88c3e60ba804829470543dc8dd2e7066b9c4b9ac:mods/commit-secret-guard/hooks/secrets.ts:generic-api-key:13
 # secrets lane pass-5 test fixture (base64 key header written literally in an earlier commit; now built at run time)
 f1453be6ef1c83d67731491173a83ac364e38818:mods/prompt-secret-guard/hooks/pass5.test.ts:private-key:22
+# A fake commit hash beside a secret-named key in the Dec 19 red-team tests (15e40c8); built from two strings in the next commit so no scanner matches.
+15e40c8df66f15a5f89a7bdc86e683cd61ba3b07:mods/prompt-secret-guard/hooks/bypass.test.ts:generic-api-key:83
