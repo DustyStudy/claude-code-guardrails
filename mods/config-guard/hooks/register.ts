@@ -1,5 +1,6 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
+import { settle } from './policy'
 import { persistenceOf } from './persist'
 import { commandOf, inUnknownFolder, invocations, launchCommandOf, unreadable } from './shell'
 
@@ -50,7 +51,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -59,6 +60,7 @@ const SAMPLES = [
   '.claude/hooks',
   '.claude/plugins',
   '.claude/guardrails-log',
+  '.claude/guardrails-policy.json',
   '.claude.json',
   '.mcp.json',
   ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc'].map(name => `.${name}`),
@@ -618,7 +620,7 @@ const movesHome = (text: string) => {
   return HOME_NAMED.test(rest) || HOME_NAMED_PS.test(rest) || [text, text.replace(/["'\\]/g, '')].some(view => OTHER_HOME.test(view))
 }
 // Settings that switch the mods off or open what they guard, read from the environment Claude Code starts with.
-const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
+const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|GUARDRAILS_LOG_SHIP_URL|DONE_CHECK_WARN|DONE_CHECK_COMMANDS`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 // {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
@@ -790,6 +792,15 @@ const envOf = async ($: { env: { get: (name: string) => Promise<string | undefin
   logDir: await $.env.get('GUARDRAILS_LOG').catch(() => undefined),
 })
 
+// A decision with the organization policy applied and logged: a deny rule may deny an allow, and a managed exemption may run a
+// deny in its named scope. Observe mode does not run config-guard's denies: they keep the guards, their settings and the policy
+// file itself in place, so the measurement observe mode is for would not survive them running.
+async function judged<T>($: EngineInterface, tool: string, rule: string, reason: string, input: string, run: () => T) {
+  const out = await settle($, { tool, rule, decision: reason ? 'deny' : 'allow', reason, input, observe: false })
+
+  return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
+}
+
 export const register: Register = on => {
 
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
@@ -802,9 +813,9 @@ export const register: Register = on => {
     // a guardrail change wherever it is written.
     const turnsOff = /\.claude\/(agents|skills|commands)\//i.test(path) && unchecks(JSON.stringify(e))
 
-    return turnsOff || isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
-      ? { deny: `${$.plugin.name}: this changes ${file}, ${DENY}` }
-      : next(e)
+    const isDenied = turnsOff || isGuarded(path, guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
+
+    return judged($, e.tool, isDenied ? 'guarded-file' : 'allow', isDenied ? `this changes ${file}, ${DENY}` : '', file, () => next(e))
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
   // An MCP tool that writes files (a filesystem server's write_file or move_file) is checked by every path it is handed; one whose
@@ -815,7 +826,7 @@ export const register: Register = on => {
 
     // The desktop app's own session tool can raise a session's permission mode; nothing else of its tools writes a file.
     if (tool === 'mcp__ccd_session_mgmt__set_session_permission_mode' && /bypass/i.test(JSON.stringify(input))) {
-      return { deny: `${$.plugin.name}: this turns permission checks off for a session, ${DENY}` }
+      return judged($, tool, 'bypass-mode', `this turns permission checks off for a session, ${DENY}`, tool, () => next(e))
     }
 
     if (!tool.startsWith('mcp__') || tool.startsWith('mcp__ccd_') || SHELL_TOOLS.includes(tool) || isMcpRead(tool.split('__').slice(2).join('_'))) {
@@ -839,7 +850,7 @@ export const register: Register = on => {
     const files = strings.filter(item => /[\\/~]/.test(item))
 
     if (strings.length > MOST_STRINGS || files.length > MOST_LOOKUPS) {
-      return { deny: `${$.plugin.name}: ${tool} is handed too many paths to check, so it is not run unread.` }
+      return judged($, tool, 'unreadable', `${tool} is handed too many paths to check, so it is not run unread.`, tool, () => next(e))
     }
 
     // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
@@ -847,7 +858,7 @@ export const register: Register = on => {
     const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
     const found = named ?? files[hits.indexOf(true)]
 
-    return found !== undefined ? { deny: `${$.plugin.name}: ${tool} changes ${found}, ${DENY}` } : next(e)
+    return judged($, tool, found === undefined ? 'allow' : 'guarded-file', found === undefined ? '' : `${tool} changes ${found}, ${DENY}`, found ?? tool, () => next(e))
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
   on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
@@ -876,7 +887,7 @@ export const register: Register = on => {
     const why = unreadable(command)
 
     if (why !== undefined) {
-      return { deny: `${$.plugin.name}: ${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.` }
+      return judged($, String(e.tool), 'unreadable', `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
     const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
@@ -886,23 +897,23 @@ export const register: Register = on => {
     const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
 
     if (invocations(command, CLAUDE).some(isConfigChange) || (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange))) {
-      return { deny: `${$.plugin.name}: this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}` }
+      return judged($, String(e.tool), 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
     }
 
     if ((invocations(command, CLAUDE).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && movesHome(withoutMessages(command))) {
-      return { deny: `${$.plugin.name}: this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}` }
+      return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
     }
 
     const unmessaged = withoutMessages(command)
 
     if ([unmessaged, expandVariables(unmessaged)].some(text => SETS.test(text) || SETTER.test(text)) || setsPersistently(unmessaged)) {
-      return { deny: `${$.plugin.name}: this sets ${SETTING.exec(unmessaged)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}` }
+      return judged($, String(e.tool), 'guard-setting', `this sets ${SETTING.exec(unmessaged)?.[1] ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
     }
 
     const persists = persistenceOf(unmessaged) ?? persistenceOf(expandVariables(unmessaged))
 
     if (persists !== undefined) {
-      return { deny: `${$.plugin.name}: this ${persists}, ${PERSIST}` }
+      return judged($, String(e.tool), 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
     }
 
     // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
@@ -914,14 +925,14 @@ export const register: Register = on => {
     // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
     // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
     if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
-      return { deny: `${$.plugin.name}: this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+      return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
     const views = [...new Set([command, expandVariables(command), expanded, unescaped])].filter(view => unreadable(view) === undefined)
 
     // Counted in the text, as the parser reads a repeated call once.
     if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
-      return { deny: `${$.plugin.name}: this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.` }
+      return judged($, String(e.tool), 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
     const read = views.map(view => ({
@@ -964,7 +975,7 @@ export const register: Register = on => {
       unplaced &&
       (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
     ) {
-      return { deny: `${$.plugin.name}: this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.` }
+      return judged($, String(e.tool), 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
     }
 
     // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
@@ -993,7 +1004,7 @@ export const register: Register = on => {
 
     // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
     if (changes || changesLive) {
-      return { deny: `${$.plugin.name}: this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
+      return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
     }
 
     const placesAgent = read.some(
@@ -1001,11 +1012,11 @@ export const register: Register = on => {
     )
 
     if (placesAgent) {
-      return { deny: `${$.plugin.name}: this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.` }
+      return judged($, String(e.tool), 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
     }
 
     if (read[0]?.isReadOnly) {
-      return next(e)
+      return judged($, String(e.tool), 'allow', '', command, () => next(e))
     }
 
     // A command that writes: its paths are looked up where they land, through a link or short name.
@@ -1014,10 +1025,10 @@ export const register: Register = on => {
 
     // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
     if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-      return { deny: `${$.plugin.name}: this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+      return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
     if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-      return { deny: `${$.plugin.name}: this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.` }
+      return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
     const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, MOST_BASES)
@@ -1028,13 +1039,22 @@ export const register: Register = on => {
         (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
       )
     ) {
-      return { deny: `${$.plugin.name}: this command changes folder through a link into a guarded folder and writes there, ${DENY}` }
+      return judged($, String(e.tool), 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
     }
 
     const linked = await Promise.all(written.map(word => landsGuarded(lookup, word, resolve(word, cwd, home), guarded)))
 
-    return linked.some(Boolean)
-      ? { deny: `${$.plugin.name}: this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}` }
-      : next(e)
+    const leads = linked.some(Boolean)
+
+    return judged(
+      $,
+      String(e.tool),
+      leads ? 'linked-path' : 'allow',
+      leads
+        ? `this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`
+        : '',
+      command,
+      () => next(e),
+    )
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 }

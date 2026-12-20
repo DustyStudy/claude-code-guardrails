@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -2000,9 +2001,9 @@ export const register: Register = on => {
     // whole-folder delete there is read with no cd at all.
     const [rule, why] = refusal(inUnknownFolder(input) ? command : commandOf({ ...input, command })) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
 
-    return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -2031,9 +2032,9 @@ export const register: Register = on => {
 
     const [rule, reason] = why ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)

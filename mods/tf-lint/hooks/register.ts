@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { agentFindings } from './workflowagent'
 
 // Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
@@ -1214,11 +1215,11 @@ export const register: Register = on => {
     const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
-      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.`, file)
+      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.`, file, () => next(e))
     }
 
     if (before !== undefined && old !== '' && !before.includes(old)) {
-      return denied($, e.tool, 'old-string-missing', `could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.`, file)
+      return denied($, e.tool, 'old-string-missing', `could not find old_string in ${file} to check whether this edit completes a secret in it. Copy the text exactly from the file.`, file, () => next(e))
     }
 
     // The Edit tool takes an exact match first and a loose one only without it, so the replacement is simulated where the tool
@@ -1228,7 +1229,7 @@ export const register: Register = on => {
     const count = base === undefined || needle === '' || isAll ? 1 : Math.max(1, base.split(needle).length - 1)
 
     if (count > MOST) {
-      return denied($, e.tool, 'old-string-ambiguous', `old_string matches ${file} in more places than are checked for a secret it completes. Give more of the text around it.`, file)
+      return denied($, e.tool, 'old-string-ambiguous', `old_string matches ${file} in more places than are checked for a secret it completes. Give more of the text around it.`, file, () => next(e))
     }
 
     const secret =
@@ -1236,7 +1237,7 @@ export const register: Register = on => {
       (base === undefined ? undefined : Array.from({ length: count }, (_, nth) => secretAcross(base, needle, text, isAll, nth)).find(Boolean))
 
     if (secret !== undefined) {
-      return denied($, e.tool, 'secret-write', `this would write ${secret} into ${file}. Reference a secret store or the environment.`, file)
+      return denied($, e.tool, 'secret-write', `this would write ${secret} into ${file}. Reference a secret store or the environment.`, file, () => next(e))
     }
 
     const ran = await next(e)
@@ -1294,7 +1295,7 @@ export const register: Register = on => {
         : undefined
 
       if (secret !== undefined) {
-        return denied($, tool, 'shell-secret-write', `this command would write ${secret} into a file. Reference a secret store or the environment.`, command)
+        return denied($, tool, 'shell-secret-write', `this command would write ${secret} into a file. Reference a secret store or the environment.`, command, () => next(e))
       }
 
       // Monitor may open a WebSocket instead: its url and protocols go to a remote host, so they are read as a sent text is.
@@ -1303,7 +1304,7 @@ export const register: Register = on => {
         tool === 'mcp__workspace__bash' ? sentSecret(args) : tool === 'Monitor' && args.ws !== undefined ? sentSecret(args.ws) : undefined
 
       if (sent !== undefined) {
-        return denied($, tool, 'shell-sent-secret', `this would send ${sent} to ${tool}. Reference a secret store or the environment.`, command)
+        return denied($, tool, 'shell-sent-secret', `this would send ${sent} to ${tool}. Reference a secret store or the environment.`, command, () => next(e))
       }
 
       // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a
@@ -1367,7 +1368,7 @@ export const register: Register = on => {
     // No input: the tool's arguments are what carries the secret.
     return secret === undefined
       ? next(e)
-      : denied($, tool, 'sent-secret', `this would send ${secret} to ${tool}. Reference a secret store or the environment.`)
+      : denied($, tool, 'sent-secret', `this would send ${secret} to ${tool}. Reference a secret store or the environment.`, undefined, () => next(e))
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -1379,9 +1380,16 @@ export const register: Register = on => {
   })
 }
 
-// A deny, with its line in the decision log.
-async function denied($: EngineInterface, tool: string, rule: string, reason: string, input?: string) {
-  await logDecision($, { tool, rule, decision: 'deny', reason, input })
+// A deny, with its line in the decision log. With run, the organization policy may exempt or observe it (run then runs the call);
+// without (the guard-failed path), it is a hard deny.
+async function denied<T>($: EngineInterface, tool: string, rule: string, reason: string, input?: string, run?: () => T) {
+  if (run === undefined) {
+    await logDecision($, { tool, rule, decision: 'deny', reason, input })
 
-  return { deny: `${$.plugin.name}: ${reason}` }
+    return { deny: `${$.plugin.name}: ${reason}` }
+  }
+
+  const out = await settle($, { tool, rule, decision: 'deny', reason, input })
+
+  return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
 }

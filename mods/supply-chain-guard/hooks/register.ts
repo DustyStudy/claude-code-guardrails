@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { DYNAMIC, invocations, launchCommandOf, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -2343,9 +2344,9 @@ export const register: Register = on => {
     }
 
     const reason = `this would turn the lockfile or hash pins off in ${file}. Give the user the exact change to make themselves.`
-    await logDecision($, { tool: e.tool, rule: 'config-file-write', decision: 'deny', reason, input: file })
+    const out = await settle($, { tool: e.tool, rule: 'config-file-write', decision: 'deny', reason, input: file })
 
-    return { deny: `${$.plugin.name}: ${reason}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -2363,9 +2364,9 @@ export const register: Register = on => {
     const command = String((e as { command?: unknown }).command ?? '')
     const [rule, reason] = refusal(command) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -2394,9 +2395,9 @@ export const register: Register = on => {
 
     const [rule, reason] = why ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)

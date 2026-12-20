@@ -1,0 +1,385 @@
+// The organization's guardrails policy, a byte-identical copy in every guard mod (like shell.ts). One JSON file in the managed
+// settings folder may exempt a built-in deny in a named scope, add denies, turn on observe mode, and list egress destinations and
+// package registries; ~/.claude/guardrails-policy.json may only add denies. A missing file is no policy. A file that cannot be read
+// or is not valid changes nothing (every built-in decision stands) and logs policy-invalid. Nothing here runs a process or
+// touches the network: the context is read from env and from files (~/.aws/config, .git).
+import type { EngineInterface } from 'claude-code'
+
+import { type Decision, logDecision } from './decisionlog'
+
+export type Context = { awsProfile?: string; awsAccount?: string; gitBranch?: string; repo?: string; cwd: string }
+
+const FIELDS = ['awsProfile', 'awsAccount', 'gitBranch', 'repo', 'command'] as const
+type Field = (typeof FIELDS)[number]
+
+export type Rule = {
+  id: string
+  effect: 'allow' | 'deny'
+  mods: string[]
+  /** The built-in rule id an allow exempts. */
+  builtin?: string
+  when: Partial<Record<Field, RegExp>>
+  reason: string
+}
+
+export type Policy = {
+  mode: 'enforce' | 'observe'
+  rules: Rule[]
+  /** Managed only: extra destinations egress-guard lets data go to. */
+  egress: string[]
+  /** Managed only: package-firewall registries supply-chain-guard takes in place of a lockfile. */
+  registries: { npm: string[]; pip: string[] }
+  /** Managed only: read by the approval mod. */
+  approval: { enabled: boolean; ttlSeconds: number }
+}
+
+// Fixed paths, never built from env: a repo's .claude/settings.json can set env, so a path from HOME, ProgramFiles or a
+// GUARDRAILS_POLICY variable would let a repo point at a file it ships. Each is taken only where the OS really reads it from
+// there (see isAt): on Windows /etc/... is C:\etc\..., which anyone can create, and on Linux C:\Program Files\... is a relative path.
+export const MANAGED_PATHS = [
+  'C:/Program Files/ClaudeCode/guardrails-policy.json',
+  '/etc/claude-code/guardrails-policy.json',
+  '/Library/Application Support/ClaudeCode/guardrails-policy.json',
+]
+export const USER_FILE = '.claude/guardrails-policy.json'
+// Larger is not a policy anyone wrote by hand.
+const MAX_BYTES = 256 * 1024
+// Built-in rule ids no exemption may name: they mean the guard could not read the call, so nothing is known about it.
+const UNEXEMPTABLE = new Set(['guard-failed', 'unreadable'])
+// A command that runs more than one thing, or builds its words at run time: an exemption never applies to it, so a rule written
+// for `aws s3 rb s3://sandbox-x` cannot also pass `...; aws s3 rb s3://prod` or `$(...)`.
+const COMPOUND = /[;&|\n\r`<>]|\$[({\w]|%\w+%|@\(|\bxargs\b|\beval\b|\binvoke-expression\b|\biex\b/i
+// A command that picks its own AWS identity: the session's profile and account say nothing about where it lands.
+const OWN_IDENTITY = /profile|AWS_[A-Z_]*=|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso/i
+// A command that runs elsewhere than the session's folder: its branch and repository are not the session's.
+const OWN_FOLDER = /(^|[\s;&|(])(cd|pushd|popd|chdir|set-location|sl|push-location)(\s|$)|\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree/i
+// Tools whose command runs on another machine or in a folder of its own.
+const ELSEWHERE = new Set(['mcp__workspace__bash', 'mcp__terminal__run_in_terminal'])
+
+const slash = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
+const same = (a: string, b: string) => slash(a).toLowerCase() === slash(b).toLowerCase()
+const isMissing = (error: unknown) => /ENOENT|not found|no such file|cannot find|does not exist/i.test(String(error))
+
+type Loaded = { policy?: Partial<Policy> & { rules: Rule[] }; invalid?: string }
+
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(one => typeof one === 'string' && one !== '')
+
+// A file's text as a policy, or why it is not one. The user file keeps only its deny rules: every key that loosens or steers
+// (allow rules, mode, egress, registries, approval) is read from the managed file alone.
+export function parsePolicy(text: string, isManaged: boolean): Loaded {
+  let raw: unknown
+
+  try {
+    raw = JSON.parse(text)
+  } catch (error) {
+    return { invalid: `not JSON (${String(error).slice(0, 120)})` }
+  }
+
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { invalid: 'not a JSON object' }
+
+  const file = raw as Record<string, unknown>
+  const known = ['version', 'mode', 'rules', 'egress', 'registries', 'approval', '$schema', 'description']
+  const unknown = Object.keys(file).filter(key => !known.includes(key))
+
+  if (file.version !== 1) return { invalid: 'version is not 1' }
+  if (unknown.length > 0) return { invalid: `unknown key ${unknown[0]}` }
+  if (file.mode !== undefined && file.mode !== 'enforce' && file.mode !== 'observe') return { invalid: 'mode is not enforce or observe' }
+  if (file.rules !== undefined && !Array.isArray(file.rules)) return { invalid: 'rules is not a list' }
+
+  const rules: Rule[] = []
+
+  for (const [i, item] of ((file.rules as unknown[] | undefined) ?? []).entries()) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return { invalid: `rule ${i} is not an object` }
+
+    const one = item as Record<string, unknown>
+    const extra = Object.keys(one).filter(key => !['id', 'effect', 'mods', 'builtin', 'when', 'reason'].includes(key))
+
+    if (typeof one.id !== 'string' || !/^[\w.-]{1,64}$/.test(one.id)) return { invalid: `rule ${i} has no id of word characters` }
+    if (extra.length > 0) return { invalid: `rule ${one.id} has unknown key ${extra[0]}` }
+    if (one.effect !== 'allow' && one.effect !== 'deny') return { invalid: `rule ${one.id} effect is not allow or deny` }
+    if (one.mods !== undefined && !isStrings(one.mods)) return { invalid: `rule ${one.id} mods is not a list of names` }
+    if (one.reason !== undefined && typeof one.reason !== 'string') return { invalid: `rule ${one.id} reason is not text` }
+    if (one.when !== undefined && (one.when === null || typeof one.when !== 'object' || Array.isArray(one.when))) return { invalid: `rule ${one.id} when is not an object` }
+
+    const when: Rule['when'] = {}
+
+    // A misspelled field (awsProfle) would read as "any profile" and widen an allow to every account: it is refused instead.
+    for (const [key, value] of Object.entries((one.when as Record<string, unknown> | undefined) ?? {})) {
+      if (!(FIELDS as readonly string[]).includes(key)) return { invalid: `rule ${one.id} when has unknown field ${key}` }
+      if (typeof value !== 'string') return { invalid: `rule ${one.id} when.${key} is not text` }
+      if (value === '') continue
+
+      try {
+        // An exemption's command must match the whole command, not a piece of it.
+        when[key as Field] = new RegExp(key === 'command' && one.effect === 'allow' ? `^(?:${value})$` : value)
+      } catch {
+        return { invalid: `rule ${one.id} when.${key} is not a valid regex` }
+      }
+    }
+
+    if (one.effect === 'allow') {
+      if (typeof one.builtin !== 'string' || one.builtin === '') return { invalid: `rule ${one.id} allows with no builtin rule id: no blanket allows` }
+      if (UNEXEMPTABLE.has(one.builtin)) return { invalid: `rule ${one.id} exempts ${one.builtin}, which no exemption may name` }
+      if (Object.keys(when).length === 0) return { invalid: `rule ${one.id} allows with no when condition: no blanket allows` }
+      // The user file may only add denies: its allows are dropped, never applied.
+      if (!isManaged) continue
+    } else if (one.builtin !== undefined) {
+      return { invalid: `rule ${one.id} is a deny with a builtin` }
+    }
+
+    rules.push({ id: one.id, effect: one.effect, mods: (one.mods as string[] | undefined) ?? ['*'], ...(one.effect === 'allow' ? { builtin: one.builtin as string } : {}), when, reason: (one.reason as string | undefined) ?? '' })
+  }
+
+  const egress = file.egress as Record<string, unknown> | undefined
+  const registries = file.registries as Record<string, unknown> | undefined
+  const approval = file.approval as Record<string, unknown> | undefined
+
+  if (egress !== undefined && (typeof egress !== 'object' || egress === null || !isStrings(egress.allow ?? []))) return { invalid: 'egress.allow is not a list of hosts' }
+  if (registries !== undefined && (typeof registries !== 'object' || registries === null || !isStrings(registries.npm ?? []) || !isStrings(registries.pip ?? [])))
+    return { invalid: 'registries.npm or registries.pip is not a list of URLs' }
+  if ([...((registries?.npm as string[]) ?? []), ...((registries?.pip as string[]) ?? [])].some(url => !/^https:\/\/[^\s/@]+\//i.test(url)))
+    return { invalid: 'a registry is not an https:// URL ending in /' }
+  if (approval !== undefined && (typeof approval !== 'object' || approval === null || (approval.enabled !== undefined && typeof approval.enabled !== 'boolean') || (approval.ttlSeconds !== undefined && typeof approval.ttlSeconds !== 'number')))
+    return { invalid: 'approval is not { enabled, ttlSeconds }' }
+
+  return {
+    policy: isManaged
+      ? {
+          rules,
+          mode: (file.mode as Policy['mode'] | undefined) ?? 'enforce',
+          egress: ((egress?.allow as string[] | undefined) ?? []).map(host => host.toLowerCase()),
+          registries: { npm: (registries?.npm as string[] | undefined) ?? [], pip: (registries?.pip as string[] | undefined) ?? [] },
+          approval: { enabled: approval?.enabled === true, ttlSeconds: (approval?.ttlSeconds as number | undefined) ?? 300 },
+        }
+      : { rules },
+  }
+}
+
+async function warn($: EngineInterface, path: string, why: string) {
+  await logDecision($, { tool: 'policy', rule: 'policy-invalid', decision: 'warn', reason: `${path} is not used: ${why}. Every built-in decision stands.` })
+}
+
+// One file, or undefined when it is not there, not where its path says, or not valid (which is logged).
+async function readOne($: EngineInterface, path: string, isManaged: boolean): Promise<Loaded['policy']> {
+  let where: { kind: string; size: number; realPath?: string }
+
+  // A stat that fails is a file that is not there, as far as can be known: no policy from it, which changes nothing.
+  try {
+    where = await $.fs.stat(path, { resolve: true })
+  } catch {
+    return undefined
+  }
+
+  // A link, a junction, or a path the OS reads from somewhere else (see MANAGED_PATHS): the managed file must be the real one.
+  if (isManaged && (where.realPath === undefined || !same(where.realPath, path))) {
+    return void (await warn($, path, `it is not a plain file at that path (it lands at ${where.realPath ?? 'an unknown place'})`))
+  }
+  if (where.kind !== 'file') return void (await warn($, path, 'it is not a file'))
+  if (where.size > MAX_BYTES) return void (await warn($, path, `it is larger than ${MAX_BYTES} bytes`))
+
+  const text = await $.fs.read(path).then(String, (error: unknown) => error as Error)
+
+  if (text instanceof Error) return isMissing(text) ? undefined : void (await warn($, path, `it cannot be read (${String(text)})`))
+
+  const { policy, invalid } = parsePolicy(text, isManaged)
+
+  return invalid === undefined ? policy : void (await warn($, path, invalid))
+}
+
+/** The policy in force: the first managed file found, plus the user file's denies. Undefined when there is neither. */
+export async function loadPolicy($: EngineInterface): Promise<Policy | undefined> {
+  let managed: Loaded['policy']
+
+  for (const path of MANAGED_PATHS) {
+    managed = await readOne($, path, true)
+    if (managed !== undefined) break
+  }
+
+  const home = slash((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '')
+  // A home that is not absolute would read a file relative to the session's folder: a repo's own.
+  const user = /^([A-Za-z]:)?\//.test(home) ? await readOne($, `${home}/${USER_FILE}`, false) : undefined
+
+  if (managed === undefined && user === undefined) return undefined
+
+  return {
+    mode: managed?.mode ?? 'enforce',
+    rules: [...(managed?.rules ?? []), ...(user?.rules ?? []).filter(rule => rule.effect === 'deny')],
+    egress: managed?.egress ?? [],
+    registries: managed?.registries ?? { npm: [], pip: [] },
+    approval: managed?.approval ?? { enabled: false, ttlSeconds: 300 },
+  }
+}
+
+// The profile's section of an AWS config file, or undefined.
+const section = (text: string, profile: string) => {
+  const head = profile === 'default' ? /^\s*\[\s*(?:profile\s+)?default\s*\]\s*$/ : new RegExp(String.raw`^\s*\[\s*profile\s+${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\s*\]\s*$`)
+  const lines = text.split(/\r?\n/)
+  const at = lines.findIndex(line => head.test(line))
+
+  if (at < 0) return undefined
+
+  const end = lines.findIndex((line, i) => i > at && /^\s*\[/.test(line))
+
+  return lines.slice(at + 1, end < 0 ? undefined : end).join('\n')
+}
+
+// The .git folder for a work tree at or above cwd, and the common folder that holds config (a worktree's differs).
+async function gitDirs($: EngineInterface, cwd: string): Promise<{ git: string; common: string } | undefined> {
+  let dir = slash(cwd)
+
+  for (let depth = 0; depth < 32 && dir !== ''; depth++) {
+    const kind = await $.fs.stat(`${dir}/.git`).then(one => one.kind, () => undefined)
+
+    if (kind === 'dir') return { git: `${dir}/.git`, common: `${dir}/.git` }
+
+    if (kind === 'file') {
+      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(String(await $.fs.read(`${dir}/.git`)))?.[1]
+
+      if (pointer === undefined) return undefined
+
+      const git = slash(/^([A-Za-z]:)?\//.test(pointer) ? pointer : `${dir}/${pointer}`)
+      const common = (await $.fs.read(`${git}/commondir`).then(String, () => undefined))?.trim()
+
+      return { git, common: common === undefined ? git : slash(/^([A-Za-z]:)?\//.test(common) ? common : `${git}/${common}`) }
+    }
+
+    const up = dir.replace(/\/[^/]*$/, '')
+    if (up === dir) break
+    dir = up
+  }
+
+  return undefined
+}
+
+/** Where the session stands: its AWS profile and account, and its git branch and origin remote. A field it cannot be sure of is left out. */
+export async function context($: EngineInterface): Promise<Context> {
+  // The engine lists the variables a module reads, so each is named where it is read.
+  const text = (value: string | undefined) => (value ?? '').trim()
+  const cwd = await $.session.cwd()
+  const out: Context = { cwd }
+
+  // Keys in env pick the identity whatever the profile says.
+  const keyed = [
+    await $.env.get('AWS_ACCESS_KEY_ID').catch(() => undefined),
+    await $.env.get('AWS_SESSION_TOKEN').catch(() => undefined),
+    await $.env.get('AWS_WEB_IDENTITY_TOKEN_FILE').catch(() => undefined),
+    await $.env.get('AWS_ROLE_ARN').catch(() => undefined),
+    await $.env.get('AWS_CONTAINER_CREDENTIALS_FULL_URI').catch(() => undefined),
+  ].some(value => text(value) !== '')
+  const profile = text(await $.env.get('AWS_PROFILE').catch(() => undefined))
+  const legacy = text(await $.env.get('AWS_DEFAULT_PROFILE').catch(() => undefined))
+
+  if (!keyed && !(profile && legacy && profile !== legacy)) {
+    out.awsProfile = profile || legacy || 'default'
+
+    const home = slash(text(await $.env.get('USERPROFILE').catch(() => undefined)) || text(await $.env.get('HOME').catch(() => undefined)))
+    const config = text(await $.env.get('AWS_CONFIG_FILE').catch(() => undefined)) || (home ? `${home}/.aws/config` : '')
+    const file = config ? await $.fs.read(config).then(String, () => undefined) : undefined
+    const body = file === undefined ? undefined : section(file, out.awsProfile)
+    const account = body === undefined ? undefined : (/^\s*sso_account_id\s*=\s*(\d{12})\s*$/m.exec(body)?.[1] ?? /^\s*role_arn\s*=\s*arn:[\w-]+:iam::(\d{12}):/m.exec(body)?.[1])
+
+    if (account !== undefined) out.awsAccount = account
+  }
+
+  const dirs = await gitDirs($, cwd).catch(() => undefined)
+
+  if (dirs !== undefined) {
+    const head = await $.fs.read(`${dirs.git}/HEAD`).then(String, () => '')
+    const branch = /^ref:\s*refs\/heads\/(\S+)\s*$/m.exec(head)?.[1]
+    const config = await $.fs.read(`${dirs.common}/config`).then(String, () => '')
+    const origin = /\[remote "origin"\]([^[]*)/.exec(config)?.[1]
+    const url = origin === undefined ? undefined : /^\s*url\s*=\s*(\S+)\s*$/m.exec(origin)?.[1]
+
+    if (branch !== undefined) out.gitBranch = branch
+    if (url !== undefined) out.repo = url
+  }
+
+  return out
+}
+
+// observe: false keeps a deny a deny in observe mode (config-guard's, which keep the guards themselves in place).
+type Call = { mod: string; tool: string; input: string; rule: string; decision: 'deny' | 'allow'; reason: string; observe?: boolean }
+export type Final = { decision: 'deny' | 'allow'; reason: string; rule: string; logged: 'deny' | 'allow' | 'observe'; policyRule?: string }
+
+// Whether a rule's when holds for this call. A field the call may override (a --profile, a cd) or the context could not read is
+// unknown: an allow then does not apply, and a deny does.
+function holds(rule: Rule, call: Call, ctx: Context) {
+  const isAllow = rule.effect === 'allow'
+
+  for (const field of FIELDS) {
+    const pattern = rule.when[field]
+
+    if (pattern === undefined) continue
+
+    if (field === 'command') {
+      if (!pattern.test(call.input)) return false
+      continue
+    }
+
+    const isAws = field === 'awsProfile' || field === 'awsAccount'
+    const overridden = ELSEWHERE.has(call.tool) || (isAws ? OWN_IDENTITY.test(call.input) : OWN_FOLDER.test(call.input))
+    const value = overridden ? undefined : ctx[field]
+
+    if (value === undefined ? isAllow : !pattern.test(value)) return false
+  }
+
+  return true
+}
+
+/**
+ * A guard's decision with the policy applied: a deny rule turns an allow into a deny; a managed exemption for this built-in rule,
+ * in its scope, turns a deny into an allow; observe mode runs a deny and logs it as observe. Never throws: on any failure the
+ * built-in decision stands. The guard-failed path does not come here.
+ */
+export async function finalize($: EngineInterface, d: Call): Promise<Final> {
+  const kept: Final = { decision: d.decision, reason: d.reason, rule: d.rule, logged: d.decision }
+
+  try {
+    const policy = await loadPolicy($)
+    const observing = policy?.mode === 'observe' && d.observe !== false
+
+    if (policy === undefined || policy.rules.length + (observing ? 1 : 0) === 0) return kept
+
+    let ctx: Context | undefined
+    const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($)))
+    const denies = policy.rules.filter(rule => rule.effect === 'deny')
+    let denied: Rule | undefined
+
+    for (const rule of denies) if (await matches(rule)) { denied = rule; break }
+
+    if (d.decision === 'allow') {
+      if (denied === undefined) return kept
+
+      const reason = `${denied.reason || 'the organization policy denies it'} (policy rule ${denied.id}).`
+
+      return observing
+        ? { decision: 'allow', reason, rule: d.rule, logged: 'observe', policyRule: denied.id }
+        : { decision: 'deny', reason, rule: `policy:${denied.id}`, logged: 'deny', policyRule: denied.id }
+    }
+
+    // The guard-failed path is a hard deny, observe mode or not.
+    if (d.rule === 'guard-failed') return kept
+
+    // An exemption needs a single plain command, and loses to any deny rule that also matches.
+    if (denied === undefined && !UNEXEMPTABLE.has(d.rule) && !COMPOUND.test(d.input)) {
+      for (const rule of policy.rules) {
+        if (rule.effect === 'allow' && rule.builtin === d.rule && (await matches(rule))) {
+          return { decision: 'allow', reason: `${d.reason} Exempted by policy rule ${rule.id}${rule.reason ? `: ${rule.reason}` : ''}.`, rule: d.rule, logged: 'allow', policyRule: rule.id }
+        }
+      }
+    }
+
+    return observing ? { ...kept, decision: 'allow', logged: 'observe', ...(denied ? { policyRule: denied.id } : {}) } : kept
+  } catch {
+    return kept
+  }
+}
+
+/** finalize, then the decision log line for what it decided. The one call a guard makes at its decision point. */
+export async function settle($: EngineInterface, d: Omit<Call, 'mod' | 'input'> & { input?: string }): Promise<Final> {
+  const out = await finalize($, { ...d, mod: $.plugin.name, input: d.input ?? '' })
+  // shortcut: 'observe' and policyRule join Decision in lane B's decisionlog.ts; cast until that lands.
+  await logDecision($, { tool: d.tool, rule: out.rule, decision: out.logged, reason: out.reason, input: d.input, ...(out.policyRule ? { policyRule: out.policyRule } : {}) } as unknown as Decision)
+
+  return out
+}

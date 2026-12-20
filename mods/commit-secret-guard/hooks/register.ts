@@ -1,6 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { secretsIn } from './secrets'
 import { isPii, piiIn } from './pii'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
@@ -497,9 +498,9 @@ export const register: Register = on => {
         throw error
       })) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: loggable(command) })
+    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: loggable(command) })
 
-    return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -528,9 +529,9 @@ export const register: Register = on => {
 
     const [what, fix] = whatIn(names)
     const why = `this call would commit ${what} (${names.join(', ')}). ${fix}`
-    await logDecision($, { tool, rule: names.every(isPii) ? 'pii-in-mcp-commit' : 'secret-in-mcp-commit', decision: 'deny', reason: why })
+    const out = await settle($, { tool, rule: names.every(isPii) ? 'pii-in-mcp-commit' : 'secret-in-mcp-commit', decision: 'deny', reason: why })
 
-    return { deny: `${$.plugin.name}: ${why}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
