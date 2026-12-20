@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { loadPolicy, settle } from './policy'
-import { DYNAMIC, invocations, launchCommandOf, unreadable } from './shell'
+import { DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
 // Whether a tool's argument list installs or runs a package nothing pins. `depth` counts tools handing on to each other (uv run python -m pip).
@@ -1050,6 +1050,12 @@ const BINARIES = [
   ] as const,
 ]
 const ANY = new RegExp(BINARIES.map(([, , binary]) => binary.source).join('|'), 'i')
+// A tool's name anywhere in the command, as a word.
+const TOOL_WORD = new RegExp(String.raw`(?<![\w-])(?:${TOOLS.map(([label]) => label.split(' ')[0] ?? '').filter(word => /^[\w-]+$/.test(word)).join('|')})(?![\w-])`, 'i')
+const unpinned = (label: string): [string, string] => [
+  'unpinned-install',
+  `\`${label}\` would install or run a package no lockfile or hash pins. Install from the lockfile (npm ci, pip install --require-hashes -r), run a tool that is already installed (npx --no-install) or one exact version (npx pkg@1.2.3), or give the user the exact command to run themselves with the \`!\` prefix.`,
+]
 
 // A tool that runs another (uv run, python -m, corepack, npx). A chain too long to follow is not read, so it does not run.
 function handsTo(name: string, args: Args, depth: number): boolean {
@@ -2014,9 +2020,18 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
         const calls = [...invocations(source, binary), ...invocations(source, binary, true)]
 
         if (calls.some(args => denies(check, args.map(arg => (arg === DYNAMIC ? MARK : arg.replaceAll('\0', MARK)))))) {
-          return ['unpinned-install', `\`${label}\` would install or run a package no lockfile or hash pins. Install from the lockfile (npm ci, pip install --require-hashes -r), run a tool that is already installed (npx --no-install) or one exact version (npx pkg@1.2.3), or give the user the exact command to run themselves with the \`!\` prefix.`]
+          return unpinned(label)
         }
       }
+    }
+
+    // echo "$($(echo npm) install left-pad)": a program a nested substitution names, read as any tool when the command names one.
+    // The verb must be a plain word: xargs -I{} npm ci comes back as its placeholder, and a line that starts with a tool is read above.
+    const [label, check] = BINARIES.at(-1) ?? []
+    const named = TOOL_WORD.test(command) ? namedByShell(command).filter(([first = '']) => /^\w+$/.test(first) && !TOOL_WORD.test(first)) : []
+
+    if (label !== undefined && check !== undefined && named.some(args => denies(check, args.map(arg => (arg === DYNAMIC ? MARK : arg.replaceAll('\0', MARK)))))) {
+      return unpinned(label)
     }
   } finally {
     isIndexFromEnv = wasIndexFromEnv
