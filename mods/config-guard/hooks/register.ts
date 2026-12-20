@@ -236,7 +236,7 @@ const words = (command: string, home: string) =>
     .flatMap((word, i, all) =>
       /^(-a?m|--message|--body|--title)$/.test(all[i - 1] ?? '') || /^(--(message|body|title)|\$?(env:)?\w+)=/.test(word)
         ? [word]
-        : [word, ...word.split(/[\s"'()=;|&<>]+/)],
+        : [word, ...word.split(/[\s"'()=;|&<>`]+/)],
     )
     .flatMap(word => word.replace(/["']/g, '').split(','))
     .map(word => word.replace(/^-\w+:(?![\\/])/, '').replace(/^\w+=/, '').replace(/^\{+/, ''))

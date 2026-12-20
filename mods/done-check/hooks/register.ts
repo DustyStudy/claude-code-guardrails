@@ -188,6 +188,17 @@ const shellWrites = (command: string, tool: string): string[] => {
 // --list-sessions) but tsc's --listFiles and --listEmittedFiles, which compile; any --help... is help (pylint --help-msg=x).
 const NOT_RUN = /^(?:--version|-version|--help[\w-]*(?:=.*)?|-help|-usage|-h|--collect-only|--collectonly|--co|--fixtures|--fixtures-per-test|--markers|--setup-plan|--cache-show|--list(?!(?:Emitted)?Files$)[\w-]*(?:=.*)?|-list|--showConfig|--showconfig|--show-settings|--show-files|--show-cops|-showsdks|-showBuildSettings|-showdestinations|-showTestPlans|--print-config|--inspect-config|--env-info|--clearCache|--init|--generate-rcfile|--dry-run|-dry-run|--dry|--notest|--install-only|-T|--tasks|--ignore-scripts)$/
 const LOOKUP = /\b(?:command\s+-[vV]|which|where(?:\.exe)?|get-command|gcm|type)\s+[^\s;&|]+/gi
+// A wrapper's call that runs nothing it names: a package added or installed (uv add pytest, uv -q pip install ruff, poetry add
+// pytest, sudo pip install pytest, sudo npm install -g eslint, sudo apt-get install -y make), words only printed (time echo npm
+// test, xargs echo npm test), a run on another machine (ssh host npm test). The parser takes any word after a wrapper for the
+// program it runs, so these are cut first. A $( or a backtick ends the cut: a substitution among the words may still run a
+// check (echo "$(npm test)"). Words piped to a shell are left, since it runs them (echo 'npm test' | sh), and so is a value (X=echo).
+// shortcut: other programs after a wrapper still count (sudo cat pytest, time git commit -m 'npm test'); read the wrapper's
+// program in place if that bites.
+const NOT_A_RUN =
+  /(?<![\w.$@%\\/=-])(?:(?:uv|poetry|pdm|pipenv|conda|mamba|micromamba|pixi|rye|hatch)(?:\.exe)?(?:\s+-[^\s;&|]+)*\s+(?:add|remove|install|uninstall|sync|lock|update|upgrade|pip|init|venv|tool\s+(?:install|uninstall|upgrade|list))|(?:pip[\d.]*|pipx|npm|pnpm|yarn|bun|gem|cargo|go)(?:\.exe|\.cmd)?(?:\s+-[^\s;&|]+)*\s+(?:install|i|add|uninstall|remove)|(?:apt|apt-get|aptitude|dnf|yum|zypper|apk|pacman|brew|choco|winget|scoop|snap)(?:\.exe)?|echo|printf|write-output|write-host|ssh(?:\.exe)?)(?=\s)(?![^;&|\n]*\|\s*(?:\S+\s+)?\S*sh\b)(?:[^;&|\n$`]|\$(?!\())*/gi
+// npx -p eslint cowsay fetches eslint and runs cowsay.
+const NPX_PACKAGE = /(?<=(?<![\w.-])(?:npx|pnpx|bunx)(?:\.cmd|\.exe)?\s(?:[^;&|\n]*\s)?)(?:-p|--package)(?:=|\s+)[^\s;&|]+/gi
 const isCheck = (command: string, extra: RegExp | undefined) => {
   if (extra?.test(command)) {
     return true
@@ -195,7 +206,7 @@ const isCheck = (command: string, extra: RegExp | undefined) => {
 
   try {
     return CHECKS.some(([binary, ok]) =>
-      invocations(command.replace(LOOKUP, ':'), binary).some(args => !args.some(word => NOT_RUN.test(word)) && ok(args.filter(word => word !== DYNAMIC))),
+      invocations(command.replace(LOOKUP, ':').replace(NOT_A_RUN, ':').replace(NPX_PACKAGE, ''), binary).some(args => !args.some(word => NOT_RUN.test(word)) && ok(args.filter(word => word !== DYNAMIC))),
     )
   } catch {
     return false
