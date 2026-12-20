@@ -15,7 +15,7 @@ import { verifyLog } from '../mods/aws-guard/hooks/decisionlog.ts'
 
 const LOG = /^[\w-]{1,64}\.[a-z][a-z0-9-]*(\.1)?\.jsonl$/
 // OCSF action_id: 1 Allowed, 2 Denied, 3 Observed, 99 Other. severity_id: 1 Informational, 2 Low, 3 Medium.
-const ACTION = { allow: [1, 'Allowed', 1], deny: [2, 'Denied', 3], observe: [3, 'Observed', 2], warn: [99, 'Warned', 2] }
+const ACTION = { allow: [1, 'Allowed', 1], deny: [2, 'Denied', 3], observe: [3, 'Observed', 2], warn: [99, 'Warned', 2], approved: [1, 'Approved', 3] }
 
 /** One decision log line (parsed) as an OCSF 1.3 Detection Finding. Exported for the tests. */
 export function toOcsf(entry) {
