@@ -165,12 +165,13 @@ try {
   rmSync(scratch, { recursive: true, force: true })
 }
 
-// The engine (evaluate, CLI, lint, parity with every mod's CASES table), the adapters that call it, and the red-team corpus,
+// The engine (evaluate, CLI, lint, parity with every mod's CASES table), the adapters that call it, the console, the OCSF export and the red-team corpus,
 // under plain Node (22.18 or later: type stripping).
 const node = args => new Promise(done => spawn(process.execPath, args, { stdio: 'inherit' }).on('close', done))
 for (const [name, args] of [
   ['engine', ['--test', 'engine/**/*.test.ts']],
   ['adapters', ['--test', 'adapters/**/*.test.ts']],
+  ['console and OCSF export', ['--test', 'console/server.test.mjs', 'scripts/ocsf-export.test.mjs']],
   ['redteam/corpus.jsonl', ['redteam/run.ts']],
 ]) {
   if ((await node(args)) !== 0) failed.push(name)
