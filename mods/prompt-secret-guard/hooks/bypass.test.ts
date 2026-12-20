@@ -80,7 +80,7 @@ const ALLOW: readonly (readonly [string, string])[] = [
   ['a header as a joined string with no key text', `"${HEAD}\\n" +\n  body +\n  "${END}\\n"`],
   ['the start of an OpenSSH key body', 'every OpenSSH key body starts with b3BlbnNzaC1rZXktdjEA, the base64 of its format name'],
   ['a suffixed name set from a secret store', `AWS_SECRET_ACCESS_${'KEY'}_PROD=\${{ secrets.PROD_SECRET }}`],
-  ['a suffixed name beside a commit', `secret_key_version: 9ae6f4d0b1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f6`],
+  ['a suffixed name beside a commit', `secret_key_version: ${'9ae6f4d0b1c2e3f4'}${'a5b6c7d8e9f0a1b2c3d4e5f6'}`],
   ['a suffixed name set to the sample key', `AWS_SECRET_ACCESS_${'KEY'}_DOCS=wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLEKEY`],
   ['a Makefile default from the environment', `AWS_SECRET_ACCESS_${'KEY'} ?= $(shell pass show aws/secret)`],
   ['markdown-escaped names in prose', `set aws\\_secret\\_access\\_key and GITHUB\\_TOKEN in the environment, as s\\/old\\/new\\/ shows`],
