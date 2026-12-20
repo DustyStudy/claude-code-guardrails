@@ -7,6 +7,7 @@
 // A denied call gets a tool execution error (result.isError), which the model sees and can act on:
 // https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { basename, extname } from 'node:path'
 import { createInterface } from 'node:readline'
 import { check } from '../core.ts'
@@ -31,7 +32,9 @@ child.on('error', error => {
 // 'close' comes after the server's stdout is drained; the empty write flushes what the proxy still has queued for the client.
 child.on('close', (code, signal) => process.stdout.write('', () => process.exit(code ?? (signal ? 1 : 0))))
 
-const toClient = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`)
+// One engine session per proxy run, so state a mod keeps across calls (egress-guard's taint) carries from call to call.
+const sessionId = `mcp-proxy-${randomUUID()}`
+const toClient =(message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const toServer = (line: string) => child.stdin.write(`${line}\n`)
 const rpcError = (id: unknown, code: number, message: string) => toClient({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 
@@ -57,7 +60,7 @@ async function fromClient(line: string): Promise<void> {
     return rpcError(message.id, -32602, 'mcp-proxy: tools/call arguments must be an object; the call was not forwarded.')
   }
 
-  const verdict = await check({ tool: `mcp__${server}__${tool}`, input: input as Record<string, unknown>, cwd: process.cwd() })
+  const verdict = await check({ tool: `mcp__${server}__${tool}`, input: input as Record<string, unknown>, cwd: process.cwd(), sessionId })
   if (verdict.decision === 'allow') return void toServer(line)
   // A notification (no id) cannot be answered; dropping it is the deny.
   if (message.id === undefined) return
