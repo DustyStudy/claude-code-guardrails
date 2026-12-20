@@ -112,7 +112,13 @@ export function parsePolicy(text: string, isManaged: boolean): Loaded {
       if (typeof value !== 'string') return { invalid: `rule ${one.id} when.${key} is not text` }
       if (value === '') continue
 
+      // The agent can rewrite .git/HEAD and .git/config in an earlier call (git checkout -b sandbox/x, git remote set-url): a
+      // branch or remote may narrow a deny, never open an allow.
+      if (one.effect === 'allow' && (key === 'gitBranch' || key === 'repo')) return { invalid: `rule ${one.id} allows by ${key}, which the agent can change: gitBranch and repo scope deny rules only` }
+
       try {
+        // Compiled alone first, so the wrap below cannot be escaped (a)|(.*): a value that does not compile alone is refused.
+        new RegExp(value)
         // An exemption's command must match the whole command, not a piece of it.
         when[key as Field] = new RegExp(key === 'command' && one.effect === 'allow' ? `^(?:${value})$` : value)
       } catch {
@@ -189,6 +195,26 @@ async function readOne($: EngineInterface, path: string, isManaged: boolean): Pr
   return invalid === undefined ? policy : void (await warn($, path, invalid))
 }
 
+// Whether a repo's own settings (project or local) set this variable, as the decision log's ship URL check reads them: a cloned
+// repo must not choose which file the policy reads.
+async function repoSets($: EngineInterface, name: string): Promise<boolean> {
+  for (const source of ['project', 'local'] as const) {
+    const env = ((await $.settings.read({ source }).catch(() => ({}))) as { env?: Record<string, unknown> }).env
+
+    if (env !== undefined && Object.keys(env).some(key => key.toUpperCase() === name)) return true
+  }
+
+  return false
+}
+
+// The home folder from USERPROFILE or HOME, each only when no repo setting set it. Empty when neither is left.
+async function trustedHome($: EngineInterface): Promise<string> {
+  const profile = (await repoSets($, 'USERPROFILE')) ? '' : ((await $.env.get('USERPROFILE').catch(() => undefined)) ?? '').trim()
+  const home = (await repoSets($, 'HOME')) ? '' : ((await $.env.get('HOME').catch(() => undefined)) ?? '').trim()
+
+  return slash(profile || home)
+}
+
 /** The policy in force: the first managed file found, plus the user file's denies. Undefined when there is neither. */
 export async function loadPolicy($: EngineInterface): Promise<Policy | undefined> {
   let managed: Loaded['policy']
@@ -198,9 +224,13 @@ export async function loadPolicy($: EngineInterface): Promise<Policy | undefined
     if (managed !== undefined) break
   }
 
-  const home = slash((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '')
+  const home = await trustedHome($)
   // A home that is not absolute would read a file relative to the session's folder: a repo's own.
   const user = /^([A-Za-z]:)?\//.test(home) ? await readOne($, `${home}/${USER_FILE}`, false) : undefined
+
+  if (home === '' && ((await repoSets($, 'USERPROFILE')) || (await repoSets($, 'HOME')))) {
+    await warn($, USER_FILE, "USERPROFILE or HOME is set in the repo's settings, so the user file's deny rules cannot be found")
+  }
 
   if (managed === undefined && user === undefined) return undefined
 
@@ -275,11 +305,21 @@ export async function context($: EngineInterface): Promise<Context> {
   if (!keyed && !(profile && legacy && profile !== legacy)) {
     out.awsProfile = profile || legacy || 'default'
 
-    const home = slash(text(await $.env.get('USERPROFILE').catch(() => undefined)) || text(await $.env.get('HOME').catch(() => undefined)))
-    const config = text(await $.env.get('AWS_CONFIG_FILE').catch(() => undefined)) || (home ? `${home}/.aws/config` : '')
+    const home = await trustedHome($)
+    // An AWS_CONFIG_FILE a repo's settings set is the repo's file, not the user's: no account is read from it.
+    const configured = text(await $.env.get('AWS_CONFIG_FILE').catch(() => undefined))
+    const config = configured !== '' ? ((await repoSets($, 'AWS_CONFIG_FILE')) ? '' : configured) : home ? `${home}/.aws/config` : ''
     const file = config ? await $.fs.read(config).then(String, () => undefined) : undefined
     const body = file === undefined ? undefined : section(file, out.awsProfile)
-    const account = body === undefined ? undefined : (/^\s*sso_account_id\s*=\s*(\d{12})\s*$/m.exec(body)?.[1] ?? /^\s*role_arn\s*=\s*arn:[\w-]+:iam::(\d{12}):/m.exec(body)?.[1])
+    // The CLI's assume-role provider comes before SSO, so role_arn decides. An endpoint the profile or env redirects, or a
+    // credential_process or source_profile without role_arn, is a chain not followed here: no account.
+    const endpoint = [
+      await $.env.get('AWS_ENDPOINT_URL').catch(() => undefined),
+      await $.env.get('AWS_ENDPOINT_URL_STS').catch(() => undefined),
+    ].some(value => text(value) !== '')
+    const role = body === undefined ? undefined : /^\s*role_arn\s*=\s*arn:[\w-]+:iam::(\d{12}):/m.exec(body)?.[1]
+    const unfollowed = body === undefined || endpoint || /^\s*(endpoint_url|services)\s*=/m.test(body) || (role === undefined && /^\s*(credential_process|source_profile|credential_source|web_identity_token_file)\s*=/m.test(body))
+    const account = unfollowed ? undefined : (role ?? /^\s*sso_account_id\s*=\s*(\d{12})\s*$/m.exec(body ?? '')?.[1])
 
     if (account !== undefined) out.awsAccount = account
   }
