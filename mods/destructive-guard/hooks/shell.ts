@@ -850,7 +850,12 @@ const skip = (text: string, at: number, shell: Shell, state: State, depth = 0): 
   }
 
   if (char === "'" || (char === '$' && text[at + 1] === '{')) {
-    const end = text.indexOf(char === "'" ? "'" : '}', at + 1)
+    let end = text.indexOf(char === "'" ? "'" : '}', at + 1)
+
+    // PowerShell's '' inside '...' is one quote, not its end ('it''s').
+    while (shell === 'powershell' && char === "'" && end >= 0 && text[end + 1] === "'") {
+      end = text.indexOf("'", end + 2)
+    }
 
     spend(state, end < 0 ? text.length - at : 0)
 
@@ -967,8 +972,15 @@ const substitute = (text: string, hasBackticks: boolean, nested: (body: string) 
         out = `${before}${opener}${out}${char}`
       }
     } else if (char === '`' && hasBackticks) {
-      const end = text.indexOf('`', at + 1)
-      const body = text.slice(at + 1, end)
+      // An escaped backtick does not end it, and the body runs with \\, \` and \$ unescaped (echo `g\\it x` runs git x).
+      let end = at + 1
+
+      while (end < text.length && text[end] !== '`') {
+        end += text[end] === '\\' ? 2 : 1
+      }
+
+      end = end < text.length ? end : -1
+      const body = text.slice(at + 1, end).replace(/\\([\\`$])/g, '$1')
 
       if (end < 0) {
         out += char
@@ -1320,7 +1332,9 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
             : part.startsWith("$'")
               ? decode(part.slice(2, -1))
               : char === "'"
-              ? inner
+              ? shell === 'powershell'
+                ? inner.replaceAll("''", "'")
+                : inner
               : char === '$'
                 ? part
                 : shell === 'bash'
@@ -1485,7 +1499,7 @@ const MEMBER = new RegExp(String.raw`\$(\w+)(?:\.(\w+)|\[['"](\w+)['"]\])[ \t]*=
 const METHOD_KEY = new RegExp(String.raw`\$(\w+)\.(?:add|set_item|insert)\([ \t]*(?:\d+[ \t]*,[ \t]*)?['"](\w+)['"][ \t]*,[ \t]*(\$\w+|${SET_VALUE})[ \t]*\)`, 'gi')
 // A PowerShell assignment's own target ($p = ...) is no use. ${c:-x}, ${=c} and the like use c.
 const USES = new RegExp(
-  String.raw`\$\{${SCOPE}[=~^#!]?(\w+)(?:[^\w}][^{}$]*)?\}|\$${SCOPE}(\w+)(?!\w)(?![ \t]*[-+*/%]?=(?!=))|(?<![\w@])@(\w+)(?=[\s;|&)]|$)|%(\w+)%|\$\{?([@*])\}?`,
+  String.raw`\$\{${SCOPE}[=~^#!]?(\w+)(?:[^\w}][^{}$]*)?\}|\$${SCOPE}(\w+)(?!\w)(?![ \t]*[-+*/%]?=(?!=))|(?<![\w@])@(\w+)(?=[\s;|&)}]|$)|%(\w+)%|\$\{?([@*])\}?`,
   'gi',
 )
 // bash's set -- a b: "$@" and "$*" are a b.
@@ -1555,6 +1569,19 @@ const withNamesSet = (source: string, state: State): string => {
           .map(part => unquoted(part.trim()))
 
     put(values, psName ?? name ?? '', words.join(' '))
+  }
+
+  // bash's printf -v n FORMAT ARGS sets n to what printf would print, and read n <<< WORD sets n to WORD.
+  for (const [, name = '', rest = ''] of looked.matchAll(/\bprintf\s+-v\s*(\w+)\s+([^;&|\n]*)/g)) {
+    const text = printed(['printf', ...(rest.match(/'[^']*'|"[^"]*"|[^\s'"]+/g) ?? []).map(unquoted)])
+
+    if (text !== undefined) {
+      put(values, name, text)
+    }
+  }
+
+  for (const [, name = '', value = ''] of looked.matchAll(/\bread\s+(?:-[a-zA-Z]+\s+)*(\w+)\s*<<<\s*('[^']*'|"[^"$`]*"|[^\s;&|'"$`]+)/g)) {
+    put(values, name, unquoted(value))
   }
 
   for (const [, name = '', key, quotedKey, one = ''] of looked.matchAll(MEMBER)) {
@@ -1629,11 +1656,18 @@ const withNamesSet = (source: string, state: State): string => {
     return looked
   }
 
+  // A nameref (declare -n r=p) stands for the variable it names, as ${!r} does: its value is read once more.
+  const refs = new Set([...looked.matchAll(/\b(?:declare|typeset|local)\s+(?:-\w+\s+)*-[a-mo-z]*n\w*\s+(?:-\w+\s+)*(\w+)=/gi)].map(([, name = '']) => name.toLowerCase()))
   // "$@" and "${a[@]}" give each value its own word: their quotes go.
   const withValues =
     values.size === 0
       ? looked
-      : looked.replace(/"(\$\{?[@*]\}?|\$\{\w+\[[@*]\]\})"/g, '$1').replace(USES, (use: string, ...names: (string | undefined)[]) => used(values, (names.slice(0, 5).find(Boolean) ?? '').replaceAll('*', '@'), use))
+      : looked.replace(/"(\$\{?[@*]\}?|\$\{\w+\[[@*]\]\})"/g, '$1').replace(USES, (use: string, ...names: (string | undefined)[]) => {
+          const name = (names.slice(0, 5).find(Boolean) ?? '').replaceAll('*', '@')
+          const value = used(values, name, use)
+
+          return (use.startsWith('${!') || refs.has(name.toLowerCase())) && values.has(value.toLowerCase()) ? used(values, value, use) : value
+        })
 
   if (commands.size === 0) {
     return withValues
@@ -1926,7 +1960,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
   // PowerShell's reading differs only where one of these is written; cmd's is taken where a ^, cmd itself or a %VAR% or !VAR!
   // is. A splat or here-string (@a, @'), a Unicode quote or dash, a NEL and a lone CR are PowerShell's too.
-  if (/[`\\({‘-„\u0085\u2013-\u2015]|<#|@[\w'"]|\r(?!\n)/.test(source)) {
+  // So is a doubled quote, PowerShell's escape for one inside a string (bash -c '$''prog'' verb' hands bash $'prog' verb).
+  if (/[`\\({‘-„\u0085\u2013-\u2015]|<#|@[\w'"]|''|""|\r(?!\n)/.test(source)) {
     shells.push('powershell')
   }
 
@@ -1978,6 +2013,31 @@ const read = (source: string, depth: number, state: State): string[][] => {
     let isGroupFed = false
     let groupDepth = 0
 
+    // A process substitution a shell or source reads as its script (source <(echo "prog ..."), bash <(printf ...), bash < <(...)):
+    // what the commands inside it print is a command line, as if piped to it.
+    const procFed = new Set<number>()
+
+    // The command ends at the ( after its bare <; a group inside marks the (empty) command before its own (, and the command after
+    // a ) is closing.
+    for (let i = 0; i + 1 < commands.length; i++) {
+      const { raw = [], words = [] } = commands[i] ?? {}
+
+      if (!/^\d*<$/.test(raw.at(-1) ?? '') || !(sources(words) || opensShell(words))) {
+        continue
+      }
+
+      for (let k = i + 1, open = 1; k < commands.length; k++) {
+        open -= commands[k]?.isClosing === true ? 1 : 0
+
+        if (open <= 0) {
+          break
+        }
+
+        procFed.add(k)
+        open += commands[k]?.isGroup === true ? 1 : 0
+      }
+    }
+
     for (let i = commands.length - 1; i >= 0; i--) {
       const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false } = commands[i] ?? {}
       const next = commands[i + 1]?.words ?? []
@@ -1999,7 +2059,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
       readerAfter ||= words.some(word => READER.test(word)) || sources(words)
-      feeds ||= isGroupFed
+      feeds ||= isGroupFed || procFed.has(i)
 
       if ((commands[i]?.isClosing === true || /^(done|fi|esac)$/.test(words[0] ?? '')) && (isGroupFed || (feeds && isWritten))) {
         isGroupFed = true
@@ -2094,6 +2154,13 @@ const read = (source: string, depth: number, state: State): string[][] => {
         // A quoted argument of a wrapper is a command line of its own, an option's attached one (su --command="...") and a
         // here-string (bash <<< "...") too.
         // Every word for source: its here-string may stand before it (<<< "..." source /dev/stdin).
+        // A word with no blank is a command line too where a shell parses it again whole: a shell's -c script, eval's and trap's
+        // words ({prog,verb}, prog${IFS}verb, prog$IFS''verb), when it holds something that parse changes.
+        const evalAt = words.findIndex((word, k) => k >= from && /^(.*[\\/])?(eval|trap)$/.test(word))
+        const reparses = (j: number) =>
+          /[{$`'"\\;&|<>()]/.test(words[j] ?? '') &&
+          ((evalAt >= 0 && j > evalAt) || (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[j - 1] ?? '') && words.slice(from, j - 1).some(word => READER.test(word) || STDIN_SHELL.test(word))))
+
         for (let j = readsAll ? 0 : from + 1; j < words.length; j++) {
           // env -S 'A=1 prog' verb: the words after the split string go on its command line. The string may be glued to the
           // option (-Sprog, --split-string='-i prog', or a shorter --s...), open with env's own options, take \_ and \t for a
@@ -2110,7 +2177,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
           // env -S takes \_ as a blank.
           for (const word of new Set([words[j] ?? '', (words[j] ?? '').replaceAll('\\_', ' ')])) {
-            if (!/\s/.test(word)) {
+            if (!/\s/.test(word) && !reparses(j)) {
               continue
             }
 
