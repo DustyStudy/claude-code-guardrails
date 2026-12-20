@@ -7,7 +7,16 @@ const ENV = { USERPROFILE: 'C:\\Users\\me' }
 const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
 const OBSERVE = JSON.stringify({ version: 1, mode: 'observe' })
 
-const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '')
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const HOST_MANAGED = '<managed>'
+// On Linux C:/x is made relative (<cwd>/C:/x), so what comes before the drive goes.
+const key = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return HOST_MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '')
+}
 
 // The project C:\repos\app; files lists what is on disk (a managed policy, say). Every other path is not there.
 const world = (on: On, files: Record<string, string> = {}, env: Record<string, string> = ENV) => {
@@ -78,7 +87,7 @@ test('the Write and Edit tools may not write either policy path', async ($, on) 
 })
 
 test("observe mode logs other guards' denies but never runs config-guard's", async ($, on) => {
-  const ran = world(on, { [MANAGED]: OBSERVE })
+  const ran = world(on, { [HOST_MANAGED]: OBSERVE })
 
   await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.claude\\guardrails-policy.json', content: '{}' } as never)
   expect(ran()).toBe(false)

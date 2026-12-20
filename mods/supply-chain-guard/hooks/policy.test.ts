@@ -3,12 +3,20 @@ import { expect, test } from 'claude-code/testing'
 
 // The organization policy's registries (managed file only): an install from a listed package-firewall registry stands in for a
 // lockfile, in a narrow shape. Everything else is denied as before.
-const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const NPM = 'https://npm.internal.example/'
 const PIP = 'https://pypi.internal.example/simple'
 const POLICY = JSON.stringify({ version: 1, registries: { npm: [NPM], pip: [PIP] } })
 
-const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+// On Linux C:/work/x is made relative (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const key = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
 
 // settings: the env block each settings file sets (user, project, local); a project or local one is merged into env as well.
 type World = { files?: Record<string, string>; env?: Record<string, string>; settings?: Record<string, Record<string, string>> }

@@ -2,7 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 
 // One-time approvals (shared/policy.ts finalize) on aws-guard's decisions. The approve mod records the user's typed
 // /guardrails-approve <id> in its session state; here the host's state stands in for it. The same policy.ts is in every guard.
-const MANAGED = 'c:/program files/claudecode/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const USER = 'c:/users/me/.claude/guardrails-policy.json'
 const LOG_DIR = 'c:/users/me/.claude/guardrails-log/'
 const DENIED = 'aws s3 rb s3://sandbox-1 --force'
@@ -12,7 +13,15 @@ const NOW = 5_000_000
 type World = { policy?: object; user?: object; approvals: { id: string; at: number }[]; now: number; session: string; log: string[] }
 
 let sessions = 0
-const k = (path: string) => path.replace(/\\/g, '/').toLowerCase()
+// The engine hands a hook the path made absolute: the host's managed path is MANAGED; on Linux C:/work/x is made relative
+// (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const k = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
 
 const setup = (on: any, policy: object | undefined = { approval: { enabled: true, ttlSeconds: 300 } }) => {
   const world: World = { policy, approvals: [], now: NOW, session: `approval-test-${++sessions}`, log: [] }

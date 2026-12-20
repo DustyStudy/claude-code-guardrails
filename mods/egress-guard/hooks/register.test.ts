@@ -879,8 +879,18 @@ test('preview_start reads its launch configuration as a shell line', async ($, o
 })
 
 // The organization policy (shared/policy.ts): a managed file's egress.allow adds destinations as EGRESS_GUARD_ALLOW does.
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
+// On Linux C:/x is made relative (<cwd>/C:/x), so what comes before the drive goes.
+const policyKey = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '')
+}
 const policyDisk = (on: any, files: Record<string, string>) => {
-  const at = (path: string) => files[path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '')]
+  const at = (path: string) => files[policyKey(path)]
 
   on('fs.stat', (_: unknown, e: { path: string }) => {
     const text = at(e.path)
@@ -896,7 +906,7 @@ const policyDisk = (on: any, files: Record<string, string>) => {
 const EGRESS_POLICY = JSON.stringify({ version: 1, egress: { allow: ['hooks.example.com', 'github.com', 'gitlab.com'] } })
 
 test('a managed policy egress.allow opens hosts after taint; whole code hosts are dropped as from EGRESS_GUARD_ALLOW', async ($, on) => {
-  policyDisk(on, { 'c:/program files/claudecode/guardrails-policy.json': EGRESS_POLICY })
+  policyDisk(on, { [MANAGED]: EGRESS_POLICY })
   const { call, sh } = await session($, on)
 
   await call(fetch)
@@ -919,7 +929,7 @@ test('egress.allow in the user file, a repo file or a linked managed path opens 
 })
 
 test('observe mode runs an egress deny', async ($, on) => {
-  policyDisk(on, { 'c:/program files/claudecode/guardrails-policy.json': JSON.stringify({ version: 1, mode: 'observe' }) })
+  policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, mode: 'observe' }) })
   const { call, sh } = await session($, on)
 
   await call(fetch)
@@ -927,7 +937,7 @@ test('observe mode runs an egress deny', async ($, on) => {
 })
 
 test('a managed deny rule denies a command egress-guard allows', async ($, on) => {
-  policyDisk(on, { 'c:/program files/claudecode/guardrails-policy.json': JSON.stringify({ version: 1, rules: [{ id: 'no-tag-push', effect: 'deny', mods: ['egress-guard'], when: { command: 'push --tags' } }] }) })
+  policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, rules: [{ id: 'no-tag-push', effect: 'deny', mods: ['egress-guard'], when: { command: 'push --tags' } }] }) })
   const { sh } = await session($, on)
 
   expect(await sh('git push origin main')).toBe(true)

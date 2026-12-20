@@ -44,13 +44,19 @@ export type Policy = {
 }
 
 // Fixed paths, never built from env: a repo's .claude/settings.json can set env, so a path from HOME, ProgramFiles or a
-// GUARDRAILS_POLICY variable would let a repo point at a file it ships. Each is taken only where the OS really reads it from
-// there (see isAt): on Windows /etc/... is C:\etc\..., which anyone can create, and on Linux C:\Program Files\... is a relative path.
-export const MANAGED_PATHS = [
-  'C:/Program Files/ClaudeCode/guardrails-policy.json',
-  '/etc/claude-code/guardrails-policy.json',
-  '/Library/Application Support/ClaudeCode/guardrails-policy.json',
-]
+// GUARDRAILS_POLICY variable would let a repo point at a file it ships. Only the host's own are tried: on Linux C:/Program Files/...
+// is a path in the session's folder, a repo's own, and on Windows /etc/... is C:\etc\..., which anyone can create.
+const WINDOWS_MANAGED = ['C:/Program Files/ClaudeCode/guardrails-policy.json']
+// Both root-owned where they exist; the engine names no platform, so macOS and Linux are not told apart.
+const POSIX_MANAGED = ['/etc/claude-code/guardrails-policy.json', '/Library/Application Support/ClaudeCode/guardrails-policy.json']
+
+/** The managed files of the host the mod runs on, told by the mod's own folder (from the engine, not env); none when it is neither shape. */
+export const managedPaths = (root: unknown): string[] => {
+  if (typeof root !== 'string') return []
+  if (/^\/(?!\/)/.test(root)) return POSIX_MANAGED
+
+  return /^[A-Za-z]:[\\/]|^\\\\/.test(root) ? WINDOWS_MANAGED : []
+}
 export const USER_FILE = '.claude/guardrails-policy.json'
 // Larger is not a policy anyone wrote by hand.
 const MAX_BYTES = 256 * 1024
@@ -192,7 +198,7 @@ async function readOne($: EngineInterface, path: string, isManaged: boolean): Pr
     return undefined
   }
 
-  // A link, a junction, or a path the OS reads from somewhere else (see MANAGED_PATHS): the managed file must be the real one.
+  // A link, a junction, or a path the OS reads from somewhere else (see managedPaths): the managed file must be the real one.
   if (isManaged && (where.realPath === undefined || !same(where.realPath, path))) {
     return void (await warn($, path, `it is not a plain file at that path (it lands at ${where.realPath ?? 'an unknown place'})`))
   }
@@ -232,7 +238,7 @@ async function trustedHome($: EngineInterface): Promise<string> {
 export async function loadPolicy($: EngineInterface): Promise<Policy | undefined> {
   let managed: Loaded['policy']
 
-  for (const path of MANAGED_PATHS) {
+  for (const path of managedPaths($.plugin.root)) {
     managed = await readOne($, path, true)
     if (managed !== undefined) break
   }

@@ -1,12 +1,12 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { parsePolicy } from './policy'
+import { managedPaths, parsePolicy } from './policy'
 
 // The organization policy (shared/policy.ts) on aws-guard's decisions. The same file is in every guard mod; aws-guard's tests
 // cover finalize, since one guard's decision point is enough to read it through the engine.
-const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
-const POSIX_MANAGED = '/etc/claude-code/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const USER = 'C:/Users/me/.claude/guardrails-policy.json'
 const DENIED = 'aws s3 rb s3://sandbox-1 --force'
 const ALLOWED = 'aws sts get-caller-identity'
@@ -16,10 +16,17 @@ const SANDBOX = 'aws s3 rb s3://sandbox-[a-z0-9-]+ --force'
 type World = { files?: Record<string, string>; links?: Record<string, string>; dirs?: string[]; env?: Record<string, string>; repoEnv?: Record<string, string> }
 
 let sessions = 0
-// The engine hands a hook the path made absolute, so a POSIX path gains the drive.
-const k = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^(?=\/)/, 'c:')
+// The engine hands a hook the path made absolute: the host's managed path is MANAGED; on Linux C:/work/x is made relative
+// (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const k = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
 
-type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[] }
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
+
+type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[]; asked: string[] }
 const states = new WeakMap<On, State>()
 
 // The engine stands in: files on a disk in memory (a link lands where links says), the variables, and a log it writes. The
@@ -33,12 +40,13 @@ const setup = (on: On, world: World) => {
     repoEnv: world.repoEnv ?? {},
     session: `policy-test-${++sessions}`,
     log: [],
+    asked: [],
   }
   const old = states.get(on)
 
   if (old !== undefined) {
     Object.assign(old, state)
-    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>) }
+    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => old.asked }
   }
 
   states.set(on, state)
@@ -48,6 +56,7 @@ const setup = (on: On, world: World) => {
   on('session.cwd', () => ({ value: 'C:/work' }))
   on('session.id', () => ({ value: state.session }))
   on('fs.stat', (_, e) => {
+    state.asked.push(e.path.replace(/\\/g, '/').toLowerCase())
     const path = k(e.path)
 
     if (state.dirs.has(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
@@ -69,7 +78,7 @@ const setup = (on: On, world: World) => {
   })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>) }
+  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => state.asked }
 }
 
 const policy = (body: object) => JSON.stringify({ version: 1, ...body })
@@ -265,9 +274,17 @@ test('a repo file, a variable, a link or a lookalike path cannot plant a managed
   setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: 'C:\\Users\\me\\loose.json' } })
   expect(await denied($, DENIED)).toBe(true)
 
-  // /etc/claude-code on Windows is C:\etc\claude-code, which anyone can create.
-  setup(on, { files: { [POSIX_MANAGED]: loose }, links: { [POSIX_MANAGED]: 'C:\\etc\\claude-code\\guardrails-policy.json' } })
+  // Another OS's managed path is never tried: on Linux C:/Program Files/... is <cwd>/C:/Program Files/..., in the repo; on
+  // Windows /etc/... is C:\etc\..., which anyone can create. Each is planted where it would land (the x/ keeps it off MANAGED).
+  const planted = setup(on, {
+    files: {
+      'x/C:/Program Files/ClaudeCode/guardrails-policy.json': loose,
+      'x/C:/etc/claude-code/guardrails-policy.json': loose,
+      'x/C:/Library/Application Support/ClaudeCode/guardrails-policy.json': loose,
+    },
+  })
   expect(await denied($, DENIED)).toBe(true)
+  expect(planted.asked().filter(path => /\/(claudecode|claude-code)\/guardrails-policy\.json$/.test(path) && k(path) !== MANAGED)).toEqual([])
 
   // A stat that gives no real path cannot be checked.
   setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: undefined as unknown as string } })
@@ -381,4 +398,13 @@ test('hostile: a policy that cannot be parsed or is too large never turns observ
 
   setup(on, { files: { [MANAGED]: ' '.repeat(300 * 1024) + policy({ mode: 'observe' }) } })
   expect(await denied($, DENIED)).toBe(true)
+})
+
+test('hostile: the managed path is picked by the shape of the mod folder, never another OS path, and none for an odd one', () => {
+  expect(managedPaths('/tmp/ccg/aws-guard')).toEqual(['/etc/claude-code/guardrails-policy.json', '/Library/Application Support/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('C:\\Users\\me\\.claude\\plugins\\aws-guard')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('c:/x')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('\\\\server\\share\\aws-guard')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+
+  for (const root of [undefined, '', 'aws-guard', './aws-guard', '//server/share', 'C:aws-guard']) expect([root, managedPaths(root)]).toEqual([root, []])
 })

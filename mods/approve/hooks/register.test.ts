@@ -2,10 +2,19 @@ import { expect, mock, test } from 'claude-code/testing'
 
 // /guardrails-approve records an approval only when the user types it and the managed policy turns approvals on. The guards'
 // side (a deny names the id, an approval lets that exact command run once) is tested in aws-guard's approval.test.ts.
-const MANAGED = 'c:/program files/claudecode/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const ID = '0123456789abcdef'
 
-const k = (path: string) => path.replace(/\\/g, '/').toLowerCase()
+// The engine hands a hook the path made absolute: the host's managed path is MANAGED; on Linux C:/work/x is made relative
+// (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const k = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
 // The host's session state, standing in: the approvals this mod wrote.
 let approvals: unknown[] | undefined
 let version = 0
