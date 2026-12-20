@@ -165,6 +165,17 @@ try {
   rmSync(scratch, { recursive: true, force: true })
 }
 
+// The engine (evaluate, CLI, lint, parity with every mod's CASES table), the adapters that call it, and the red-team corpus,
+// under plain Node (22.18 or later: type stripping).
+const node = args => new Promise(done => spawn(process.execPath, args, { stdio: 'inherit' }).on('close', done))
+for (const [name, args] of [
+  ['engine', ['--test', 'engine/**/*.test.ts']],
+  ['adapters', ['--test', 'adapters/**/*.test.ts']],
+  ['redteam/corpus.jsonl', ['redteam/run.ts']],
+]) {
+  if ((await node(args)) !== 0) failed.push(name)
+}
+
 if (failed.length > 0) {
   console.error(`Tests failed in: ${failed.join(', ')}`)
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
