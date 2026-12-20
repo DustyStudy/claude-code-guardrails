@@ -14,7 +14,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export type ToolEvent = { tool: string; input: Record<string, unknown>; cwd: string; sessionId?: string; env?: Record<string, string> }
-export type Verdict = { decision: 'deny' | 'allow'; reason?: string; mod?: string }
+// warnings: text a mod adds to an allowed call for the agent to read (tf-lint's findings); never a deny.
+export type Verdict = { decision: 'deny' | 'allow'; reason?: string; mod?: string; warnings?: string[] }
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const MODS_DIR = join(ROOT, 'mods')
@@ -41,6 +42,8 @@ const hookResolve = () => {
 }
 
 type Hook = { event: string; tools?: string[]; handler: Function; onError?: Function }
+// The last next() resolves to an object marked with this; a hook that spreads it into its own answer ({ ...ran, context })
+// still lets the call run.
 const ALLOW = Symbol('allow')
 const MAX_READ = 4 * 1024 * 1024
 const BUDGET_MS = 10_000
@@ -164,7 +167,7 @@ const runMod = async (mod: string, event: ToolEvent, env: Record<string, string>
   const started = Date.now()
 
   const step = async (at: number, e: unknown): Promise<unknown> => {
-    if (at >= hooks.length) return ALLOW
+    if (at >= hooks.length) return { [ALLOW]: true }
     const hook = hooks[at]
     const makeNext = () => {
       const next = Object.assign(async (ev: unknown) => ((next.called = true), step(at + 1, ev)), {
@@ -186,8 +189,12 @@ const runMod = async (mod: string, event: ToolEvent, env: Record<string, string>
 
   try {
     const result = await step(0, { tool: event.tool, ...event.input })
-    if (result === ALLOW) return { decision: 'allow' }
-    const deny = (result as { deny?: unknown } | undefined)?.deny
+    const answer = result as { deny?: unknown; context?: unknown; [ALLOW]?: boolean } | undefined
+    const deny = answer?.deny
+    if (answer?.[ALLOW] && deny === undefined) {
+      const warnings = Array.isArray(answer.context) ? answer.context.map(String) : []
+      return warnings.length > 0 ? { decision: 'allow', warnings } : { decision: 'allow' }
+    }
     // A hook that answers without next() (a result of its own, or nothing) stops the call: for a guard, that is a deny.
     return { decision: 'deny', reason: typeof deny === 'string' ? deny : `${mod}: the call was stopped`, mod }
   } catch (error) {
@@ -203,11 +210,13 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[] }): Pr
   const mods = opts?.mods ?? known
   const env = event.env ?? (process.env as Record<string, string>)
   const state = new Map<string, { value: unknown; version: number }>()
+  const warnings: string[] = []
 
   for (const mod of mods) {
     if (!known.includes(mod)) return { decision: 'deny', reason: `engine: no mod named ${mod}.`, mod }
-    const verdict = await runMod(mod, event, env, state).catch(error => ({ decision: 'deny' as const, reason: `${mod}: could not load (${error?.message ?? error}).`, mod }))
+    const verdict: Verdict = await runMod(mod, event, env, state).catch(error => ({ decision: 'deny' as const, reason: `${mod}: could not load (${error?.message ?? error}).`, mod }))
     if (verdict.decision === 'deny') return verdict
+    warnings.push(...(verdict.warnings ?? []))
   }
-  return { decision: 'allow' }
+  return warnings.length > 0 ? { decision: 'allow', warnings } : { decision: 'allow' }
 }
