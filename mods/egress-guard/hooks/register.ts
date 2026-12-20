@@ -671,9 +671,11 @@ const reachesOf = (command: string): Reach[] | undefined => {
     // curl and browsers map full-width digits and dots in a host to ASCII (IDNA): read the line as they would, without invisible marks.
     // A proxy bypass list names the metadata address to keep requests away from it: not a request.
     const text = unicodeAsHost(command).replace(/\b(no_proxy|NO_PROXY)=("[^"]*"|'[^']*'|\S*)|--noproxy(=|\s+)("[^"]*"|'[^']*'|\S+)|\$env:no_proxy\s*=\s*("[^"]*"|'[^']*'|\S+)/gi, ' ')
-    const dotted = runsNet ? dottedIn(text).map(host => ({ host, path: '', via: 'an address' })) : []
+    // The targets as the parser read them: a PowerShell -EncodedCommand's are only in its decoded script.
+    const decoded = `${text} ${targets.map(unicodeAsHost).join(' ')}`
+    const dotted = runsNet ? dottedIn(decoded).map(host => ({ host, path: '', via: 'an address' })) : []
     // A metadata address or name written as part of a string the code joins ('169.254.' + '169.254'): any piece of one counts.
-    const pieces = runsNet ? [...text.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
+    const pieces = runsNet ? [...decoded.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
 
     const tcp = [...text.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"']+)/g)].map(match => ({ host: match[1] ?? '', path: '', via: '/dev/tcp' }))
     // curl builds a host from a glob ({a,b} or [1-9]): the address it reaches cannot be read, so it counts as the metadata service.
@@ -691,7 +693,7 @@ const reachesOf = (command: string): Reach[] | undefined => {
       })
     const raw = netArgs.map(arg => ({ host: unicodeAsHost(arg), path: '', via: 'a network program' }))
 
-    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
+    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...targets.flatMap(arg => reachOf(unicodeAsHost(arg), [])), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
   } catch (error) {
     if (error instanceof Unreadable) return undefined
     throw error

@@ -719,6 +719,32 @@ const landsGuarded = async (lookup: Lookup, written: string, path: string, guard
 // At most this many words of one command are looked up on disk.
 const MOST_LOOKUPS = 32
 const MOST_BASES = 16
+// pwsh -EncodedCommand (any prefix: -e, -enc, -ec; - -- or /; value next or after a colon) runs base64 of UTF-16LE: its script
+// is read as part of the command. Three levels deep; a value that does not decode adds nothing (the parser refuses it).
+const ENCODED = /(?<![\w-])(?:--?|\/)([a-z]+)(?::|\s+)["']?([A-Za-z0-9+/]+={0,2})/gi
+const decodedScripts = (command: string, depth = 0): string[] =>
+  depth > 2 || !/pwsh|powershell/i.test(command)
+    ? []
+    : [...command.matchAll(ENCODED)].flatMap(([, name = '', base64 = '']) => {
+        const lower = name.toLowerCase()
+
+        if (lower !== 'ec' && !'encodedcommand'.startsWith(lower)) {
+          return []
+        }
+
+        try {
+          const bytes = atob(base64)
+          let script = ''
+
+          for (let i = 0; i + 1 < bytes.length; i += 2) {
+            script += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+          }
+
+          return [script, ...decodedScripts(script, depth + 1)]
+        } catch {
+          return []
+        }
+      })
 const CD_WORD = /(^|[\s;&|(){}\\/"'`])(cd|pushd|chdir|Set-Location|sl|Push-Location)(\.exe)?(?=[\s;&|)"'`]|$)/gi
 const MOST_ASSIGNMENTS = 64
 
@@ -928,7 +954,7 @@ export const register: Register = on => {
       return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
-    const views = [...new Set([command, expandVariables(command), expanded, unescaped])].filter(view => unreadable(view) === undefined)
+    const views = [...new Set([command, expandVariables(command), expanded, unescaped, ...decodedScripts(command)])].filter(view => unreadable(view) === undefined)
 
     // Counted in the text, as the parser reads a repeated call once.
     if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
