@@ -1,7 +1,7 @@
 {
   "name": "secret-allow-guard",
   "version": "0.14.0",
-  "description": "At session start and again when a settings file changes mid-session, warns when a Claude settings file holds a permission rule with a literal secret in it, or when settings.local.json is not git-ignored",
+  "description": "Deprecated: config-guard now runs this scan; enable config-guard and remove this mod. Until it is removed it still warns at session start, and when a settings file changes, of a literal secret in a Claude settings file or MCP server entry, or a settings.local.json git would commit, and says at every session start that it is deprecated",
   "author": {
     "name": "Dustin Arrington",
     "url": "https://github.com/DustyStudy"

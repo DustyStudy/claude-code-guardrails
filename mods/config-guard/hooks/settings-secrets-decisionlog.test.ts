@@ -67,15 +67,15 @@ test('each warning writes a line with its rule, and never the secret', async ($,
   const text = [...disk.files].filter(([path]) => path.endsWith('.jsonl')).map(([, one]) => one).join('\n')
 
   expect(lines(disk).map(line => [line.mod, line.version, line.tool, line.decision, line.rule])).toEqual([
-    ['secret-allow-guard', '1.2.3', 'session.start', 'warn', 'literal-secret'],
-    ['secret-allow-guard', '1.2.3', 'session.start', 'warn', 'local-settings-tracked'],
+    ['config-guard', '1.2.3', 'session.start', 'warn', 'literal-secret'],
+    ['config-guard', '1.2.3', 'session.start', 'warn', 'local-settings-tracked'],
   ])
   expect(text).not.toContain(GITHUB)
   expect(text).not.toContain('a1a1a1a1')
 })
 
 // The toast with logging off; each test sets the engine up once, so the three runs are three tests.
-const TOAST = /^secret-allow-guard: \/repo\/\.claude\/settings\.local\.json: 1 entry looks like a literal secret .*; \.claude\/settings\.local\.json is not git-ignored: add it to \.gitignore\.$/
+const TOAST = /^config-guard: \/repo\/\.claude\/settings\.local\.json: 1 entry looks like a literal secret .*; \.claude\/settings\.local\.json is not git-ignored: add it to \.gitignore\.$/
 
 test('the toast with logging off', async ($, on) => {
   const off = await start($, on, {}, 1)
