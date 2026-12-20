@@ -1,0 +1,27 @@
+# Example: copy to .github/workflows/ in your repository. Pin the guardrails action to a full commit SHA of a release.
+name: agent-task
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: What the agent should do
+        required: true
+permissions:
+  contents: read
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.341
+      - uses: DustyStudy/claude-code-guardrails/adapters/ci@<full commit SHA> # <release tag>
+        with:
+          agent: claude
+          prompt: ${{ inputs.prompt }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # A later step that runs a command the agent wrote can check it first:
+      #   node "$GUARDRAILS/adapters/ci/guardrails-check.ts" --command "$(cat deploy-command.txt)"

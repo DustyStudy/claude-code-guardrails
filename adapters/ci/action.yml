@@ -1,0 +1,26 @@
+name: guardrails-check
+description: Run a headless Claude Code or Codex job with the claude-code-guardrails engine as its pre-tool hook.
+inputs:
+  agent:
+    description: "claude (runs claude -p) or codex (runs codex exec)"
+    required: true
+  prompt:
+    description: The prompt to give the agent.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+    - name: Run the agent behind the guardrails
+      shell: bash
+      env:
+        AGENT: ${{ inputs.agent }}
+        PROMPT: ${{ inputs.prompt }}
+      run: |
+        case "$AGENT" in
+          claude) node "$GITHUB_ACTION_PATH/guardrails-check.ts" -- claude -p "$PROMPT" ;;
+          codex)  node "$GITHUB_ACTION_PATH/guardrails-check.ts" -- codex exec "$PROMPT" ;;
+          *) echo "agent must be claude or codex, not $AGENT" >&2; exit 2 ;;
+        esac

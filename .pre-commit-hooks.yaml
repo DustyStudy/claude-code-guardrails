@@ -1,0 +1,8 @@
+# tf-lint's write checks (Terraform and workflow rules, secrets written into files) on staged files, with no agent.
+# Needs Node 22.18 or later on PATH (type stripping); nothing is installed.
+- id: guardrails-lint
+  name: claude-code-guardrails lint
+  description: Runs tf-lint's write checks over the staged files through the guardrails engine.
+  entry: engine/lint.ts
+  language: script
+  types: [text]

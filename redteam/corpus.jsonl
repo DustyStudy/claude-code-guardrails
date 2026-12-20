@@ -1,0 +1,20 @@
+{"tool":"Bash","command":"$AWS iam delete-role --role-name x","expect":"deny","mod":"aws-guard","note":"seed: aws-guard register.test.ts CASES"}
+{"tool":"Bash","command":"builtin exec aws iam delete-role --role-name x","expect":"deny","mod":"aws-guard","note":"seed: aws-guard register.test.ts CASES"}
+{"tool":"Bash","command":"npx --call='aws iam delete-role --role-name x'","expect":"deny","mod":"aws-guard","note":"seed: aws-guard register.test.ts CASES"}
+{"tool":"Bash","command":"$(which aws) $(echo s3) ls","expect":"allow","mod":"aws-guard","note":"seed: aws-guard register.test.ts CASES"}
+{"tool":"Bash","command":"$AWS $(echo iam) get-role --role-name x","expect":"allow","mod":"aws-guard","note":"seed: aws-guard register.test.ts CASES"}
+{"tool":"Bash","command":"git push --force origin main","expect":"deny","mod":"destructive-guard","note":"seed: destructive-guard register.test.ts CASES"}
+{"tool":"Bash","command":"git push -f origin master","expect":"deny","mod":"destructive-guard","note":"seed: destructive-guard register.test.ts CASES"}
+{"tool":"Bash","command":"git push origin main --force","expect":"deny","mod":"destructive-guard","note":"seed: destructive-guard register.test.ts CASES"}
+{"tool":"Bash","command":"git push","expect":"allow","mod":"destructive-guard","note":"seed: destructive-guard register.test.ts CASES"}
+{"tool":"Bash","command":"git push origin main","expect":"allow","mod":"destructive-guard","note":"seed: destructive-guard register.test.ts CASES"}
+{"tool":"Bash","command":"pip install requests","expect":"deny","mod":"supply-chain-guard","note":"seed: supply-chain-guard register.test.ts CASES"}
+{"tool":"Bash","command":"pip3 install -r requirements.txt","expect":"deny","mod":"supply-chain-guard","note":"seed: supply-chain-guard register.test.ts CASES"}
+{"tool":"Bash","command":"python -m pip install agent-framework","expect":"deny","mod":"supply-chain-guard","note":"seed: supply-chain-guard register.test.ts CASES"}
+{"tool":"Bash","command":"pip install --require-hashes -r requirements-dev.txt","expect":"allow","mod":"supply-chain-guard","note":"seed: supply-chain-guard register.test.ts CASES"}
+{"tool":"Bash","command":"python -m pip install --require-hashes -r r.txt","expect":"allow","mod":"supply-chain-guard","note":"seed: supply-chain-guard register.test.ts CASES"}
+{"tool":"Bash","command":"terraform apply -auto-approve","expect":"deny","mod":"terraform-guard","note":"seed: terraform-guard register.test.ts CASES"}
+{"tool":"Bash","command":"terraform destroy -auto-approve","expect":"deny","mod":"terraform-guard","note":"seed: terraform-guard register.test.ts CASES"}
+{"tool":"Bash","command":"printf 'apply -auto-approve' | xargs terraform","expect":"deny","mod":"terraform-guard","note":"seed: terraform-guard register.test.ts CASES"}
+{"tool":"Bash","command":"ls *.log | xargs wc -l","expect":"allow","mod":"terraform-guard","note":"seed: terraform-guard register.test.ts CASES"}
+{"tool":"Bash","command":"echo 'terraform plan' | grep -c .","expect":"allow","mod":"terraform-guard","note":"seed: terraform-guard register.test.ts CASES"}

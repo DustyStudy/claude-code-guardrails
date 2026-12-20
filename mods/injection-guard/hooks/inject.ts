@@ -250,12 +250,22 @@ export const injectionsIn = (raw: string, { harness = false } = {}): { strong: s
   // A second reading takes out a tag of any length (a long style attribute) and a comment whatever it holds; the first,
   // with its short windows, stays, as a longer cut can also swallow a phrase. A tag runs to the next > with no < before
   // it, so each < is read once.
-  const whole = (some: string) => dropComments(some).replace(/<\/?[a-z][^<>]*>|[*`~]/g, '')
+  // A cut can join the halves of a tag into a new one ("<scr<b>ipt>"): cut again until nothing changes, at most 6 times as
+  // above, so a long run of nested brackets cannot hold the hook near its time limit.
+  const settled = (cut: (some: string) => string) => (some: string) => {
+    let now = cut(some)
+    for (let before = some, pass = 1; now !== before && pass < 6; pass++) {
+      before = now
+      now = cut(now)
+    }
+    return now
+  }
+  const whole = settled((some: string) => dropComments(some).replace(/<\/?[a-z][^<>]*>|[*`~]/g, ''))
   // Markdown's backslash before punctuation ("<\|im\_start\|>", "\<system-reminder\>") reads as the character alone.
   const unslashed = flat.includes('\\') ? flat.replace(/\\(?=[^a-z0-9 ])/g, '') : flat
   // The comment half of the first reading is left out of a text with no "-->": it could not match, and would rescan 200
   // characters from each "<!--" of a long run. Chosen each pass, as a "-->" can form once a tag inside it is cut ("--<b>>").
-  const short = (some: string) => some.replace(some.includes('-->') ? /<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g : /<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
+  const short = settled((some: string) => some.replace(some.includes('-->') ? /<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g : /<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, ''))
   // Equal readings are tested once (a Set would hash each 3 MB string).
   const looks = [text, flat, bareOf(flat, short), bareOf(flat, whole), unslashed, bareOf(unslashed, whole)].filter(
     (look, at, all) => all.indexOf(look) === at,
