@@ -5,7 +5,7 @@
 // touches the network: the context is read from env and from files (~/.aws/config, .git).
 import type { EngineInterface } from 'claude-code'
 
-import { type Decision, logDecision } from './decisionlog'
+import { logDecision } from './decisionlog'
 
 export type Context = { awsProfile?: string; awsAccount?: string; gitBranch?: string; repo?: string; cwd: string }
 
@@ -381,8 +381,7 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
 /** finalize, then the decision log line for what it decided. The one call a guard makes at its decision point. */
 export async function settle($: EngineInterface, d: Omit<Call, 'mod' | 'input'> & { input?: string }): Promise<Final> {
   const out = await finalize($, { ...d, mod: $.plugin.name, input: d.input ?? '' })
-  // shortcut: 'observe' and policyRule join Decision in lane B's decisionlog.ts; cast until that lands.
-  await logDecision($, { tool: d.tool, rule: out.rule, decision: out.logged, reason: out.reason, input: d.input, ...(out.policyRule ? { policyRule: out.policyRule } : {}) } as unknown as Decision)
+  await logDecision($, { tool: d.tool, rule: out.rule, decision: out.logged, reason: out.reason, input: d.input, ...(out.policyRule ? { policyRule: out.policyRule } : {}) })
 
   return out
 }
