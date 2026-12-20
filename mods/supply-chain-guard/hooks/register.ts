@@ -2051,13 +2051,14 @@ const SHELL_SYNTAX = /[;&|<>()`$'"\\%*?[\]{}#!\n\r]|^\s|\s$|\s\s/
 const registryUrl = (url: string) => url.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '').toLowerCase()
 
 // The keys an ini file sets, section by section (a key before any section is in global).
-const iniKeys = (text: string) => {
+// npm reads only = between a key and its value (@scope:registry is one key); pip takes : too.
+const iniKeys = (text: string, isNpm = false) => {
   const keys: [section: string, key: string, value: string][] = []
   let section = 'global'
 
   for (const line of text.split(/\r?\n/)) {
     const head = /^\s*\[\s*([^\]]+?)\s*\]\s*$/.exec(line)
-    const pair = /^\s*([^#;=\s][^=]*?)\s*[=:]\s*(.*?)\s*$/.exec(line)
+    const pair = (isNpm ? /^\s*([^#;=\s][^=]*?)\s*=\s*(.*?)\s*$/ : /^\s*([^#;=\s][^=:]*?)\s*[=:]\s*(.*?)\s*$/).exec(line)
 
     if (head) section = (head[1] ?? '').toLowerCase()
     else if (pair) keys.push([section, (pair[1] ?? '').toLowerCase().replace(/_/g, '-'), pair[2] ?? ''])
@@ -2177,7 +2178,7 @@ async function isListedRegistry($: EngineInterface, command: string, listed: { n
   for (const file of [...(home ? [`${home}/.npmrc`] : []), ...(project ? [project] : [])]) {
     const text = await read(file)
 
-    for (const [, key, value] of text === undefined ? [] : iniKeys(text)) {
+    for (const [, key, value] of text === undefined ? [] : iniKeys(text, true)) {
       // A scope's own registry serves that scope's packages: it must be listed too.
       if (/^@[^:]+:registry$/.test(key) && !allowed.has(registryUrl(value))) return false
       if (key === 'registry') registry = value

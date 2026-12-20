@@ -279,3 +279,42 @@ test('parsePolicy keeps the managed-only keys out of a user file', () => {
   expect(parsePolicy(text, false).policy).toEqual({ rules: [] })
   expect(parsePolicy(text, true).policy).toMatchObject({ mode: 'observe', egress: ['x.example'], registries: { npm: ['https://npm.x/'], pip: [] } })
 })
+
+// Hostile review of finalize: each way found to make it loosen a deny it should not, kept as a test.
+test('hostile: an exemption cannot name a rule the guard gives when it could not read the call', async ($, on) => {
+  for (const builtin of ['unreadable', 'mcp-unreadable', 'unread-arguments', 'guard-failed']) {
+    setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: '.*' }, { builtin, mods: ['*'] })] }) } })
+    expect([builtin, await denied($, `aws iam delete-role --role-name ${'x'.repeat(70000)}`)]).toEqual([builtin, true])
+  }
+
+  expect(parsePolicy(policy({ rules: [exemption({ command: '.*' }, { builtin: 'mcp-unreadable' })] }), true).invalid).toContain('no exemption may name')
+})
+
+test('hostile: an alternation in an exemption command is anchored as a whole, and a line break or CR is shell syntax', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: `${DENIED}|aws s3 rb s3://sandbox-2 --force` })] }) } })
+
+  expect(await denied($, 'aws s3 rb s3://sandbox-2 --force')).toBe(false)
+  expect(await denied($, `${DENIED} --profile x`)).toBe(true)
+  expect(await denied($, `aws s3 rb s3://prod --force --x ${DENIED}`)).toBe(true)
+  expect(await denied($, `${DENIED}\r\naws s3 rb s3://prod --force`)).toBe(true)
+})
+
+test("hostile: the desktop terminal's shell keeps its own profile and folder, so a profile- or branch-scoped exemption never applies there", async ($, on) => {
+  setup(on, {
+    files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX, awsProfile: '^sandbox$' }), exemption({ command: SANDBOX, gitBranch: '^sandbox$' }, { id: 'by-branch' })] }), 'C:/work/.git/HEAD': 'ref: refs/heads/sandbox\n' },
+    dirs: ['C:/work/.git'],
+    env: { AWS_PROFILE: 'sandbox' },
+  })
+  on('tool.call', { tool: 'mcp__terminal__run_in_terminal' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  expect(await denied($, DENIED)).toBe(false)
+  expect((await $.tool.call({ tool: 'mcp__terminal__run_in_terminal', command: DENIED, cwd: 'C:/work' } as never)).deny).toBeDefined()
+})
+
+test('hostile: a policy that cannot be parsed or is too large never turns observe on', async ($, on) => {
+  setup(on, { files: { [MANAGED]: `${policy({ mode: 'observe' })}\u0000` } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  setup(on, { files: { [MANAGED]: ' '.repeat(300 * 1024) + policy({ mode: 'observe' }) } })
+  expect(await denied($, DENIED)).toBe(true)
+})

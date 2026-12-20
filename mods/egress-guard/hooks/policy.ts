@@ -44,8 +44,8 @@ export const MANAGED_PATHS = [
 export const USER_FILE = '.claude/guardrails-policy.json'
 // Larger is not a policy anyone wrote by hand.
 const MAX_BYTES = 256 * 1024
-// Built-in rule ids no exemption may name: they mean the guard could not read the call, so nothing is known about it.
-const UNEXEMPTABLE = new Set(['guard-failed', 'unreadable'])
+// Built-in rule ids no exemption may name: the guard failed, or could not read the call (unreadable, mcp-unreadable, unread-arguments), so nothing is known about it.
+const isUnexemptable = (rule: string) => rule === 'guard-failed' || /unread/i.test(rule)
 // A command that runs more than one thing, or builds its words at run time: an exemption never applies to it, so a rule written
 // for `aws s3 rb s3://sandbox-x` cannot also pass `...; aws s3 rb s3://prod` or `$(...)`.
 const COMPOUND = /[;&|\n\r`<>]|\$[({\w]|%\w+%|@\(|\bxargs\b|\beval\b|\binvoke-expression\b|\biex\b/i
@@ -122,7 +122,7 @@ export function parsePolicy(text: string, isManaged: boolean): Loaded {
 
     if (one.effect === 'allow') {
       if (typeof one.builtin !== 'string' || one.builtin === '') return { invalid: `rule ${one.id} allows with no builtin rule id: no blanket allows` }
-      if (UNEXEMPTABLE.has(one.builtin)) return { invalid: `rule ${one.id} exempts ${one.builtin}, which no exemption may name` }
+      if (isUnexemptable(one.builtin)) return { invalid: `rule ${one.id} exempts ${one.builtin}, which no exemption may name` }
       if (Object.keys(when).length === 0) return { invalid: `rule ${one.id} allows with no when condition: no blanket allows` }
       // The user file may only add denies: its allows are dropped, never applied.
       if (!isManaged) continue
@@ -364,7 +364,7 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
     if (d.rule === 'guard-failed') return kept
 
     // An exemption needs a single plain command, and loses to any deny rule that also matches.
-    if (denied === undefined && !UNEXEMPTABLE.has(d.rule) && !COMPOUND.test(d.input)) {
+    if (denied === undefined && !isUnexemptable(d.rule) && !COMPOUND.test(d.input)) {
       for (const rule of policy.rules) {
         if (rule.effect === 'allow' && rule.builtin === d.rule && (await matches(rule))) {
           return { decision: 'allow', reason: `${d.reason} Exempted by policy rule ${rule.id}${rule.reason ? `: ${rule.reason}` : ''}.`, rule: d.rule, logged: 'allow', policyRule: rule.id }
