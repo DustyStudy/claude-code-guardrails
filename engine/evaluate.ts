@@ -199,7 +199,8 @@ const dispatch = async (mod: string, root: string, name: string, e: { tool?: str
 
 const runMod = async (mod: string, root: string, event: ToolEvent, env: Record<string, string>, state: State): Promise<Verdict> => {
   try {
-    const result = await dispatch(mod, root, 'tool.call', { tool: event.tool, ...event.input }, event, env, state)
+    // The trusted tool name goes last: an argument named `tool` must not rename the call ({tool: 'Read'} inside a Bash call).
+    const result = await dispatch(mod, root, 'tool.call', { ...event.input, tool: event.tool }, event, env, state)
     const answer = result as { deny?: unknown; context?: unknown; [ALLOW]?: boolean } | undefined
     const deny = answer?.deny
     if (answer?.[ALLOW] && deny === undefined) {

@@ -140,3 +140,11 @@ test('redteam: the corpus replays with no mismatch, and a wrong line is caught',
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('an argument named tool cannot rename the call a guard sees', async () => {
+  const command = 'aws s3 rb s3://prod --force'
+  for (const tool of ['Read', 'Write', 'mcp__x__y', '']) {
+    const verdict = await evaluate({ tool: 'Bash', input: { tool, command }, cwd: process.cwd() }, { mods: ['aws-guard'] })
+    assert.equal(verdict.decision, 'deny', `a Bash call carrying tool: ${JSON.stringify(tool)}`)
+  }
+})
