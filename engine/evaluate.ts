@@ -109,6 +109,8 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
     env: { get: async (name: string) => env[name] },
     session: { cwd: async () => event.cwd, root: async () => event.cwd, id: async () => event.sessionId ?? 'engine' },
     plugin: { name: mod, root },
+    // Outside Claude Code no settings file sets env: the variables are the CLI's own.
+    settings: { read: async () => ({}) },
     clock: { now: async () => Date.now() },
     fs: {
       read: async (path: string, options?: { as?: 'text' | 'bytes' }) => {

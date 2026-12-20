@@ -3,22 +3,32 @@ import { expect, test } from 'claude-code/testing'
 
 // The organization policy's registries (managed file only): an install from a listed package-firewall registry stands in for a
 // lockfile, in a narrow shape. Everything else is denied as before.
-const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const NPM = 'https://npm.internal.example/'
 const PIP = 'https://pypi.internal.example/simple'
 const POLICY = JSON.stringify({ version: 1, registries: { npm: [NPM], pip: [PIP] } })
 
-const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+// On Linux C:/work/x is made relative (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const key = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
 
-type World = { files?: Record<string, string>; env?: Record<string, string> }
-type State = { disk: Map<string, string>; env: Record<string, string>; ran: boolean }
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
+
+// settings: the env block each settings file sets (user, project, local); a project or local one is merged into env as well.
+type World = { files?: Record<string, string>; env?: Record<string, string>; settings?: Record<string, Record<string, string>> }
+type State = { disk: Map<string, string>; env: Record<string, string>; settings: Record<string, Record<string, string>>; ran: boolean }
 const states = new WeakMap<On, State>()
 
 // The project C:/work with a package.json; files and env are swapped in per case (hooks are registered once per test).
 const setup = (on: On, world: World) => {
   const next: State = {
     disk: new Map(Object.entries({ 'C:/work/package.json': '{}', ...world.files }).map(([path, text]) => [key(path), text])),
-    env: { USERPROFILE: 'C:\\Users\\me', ...world.env },
+    env: { USERPROFILE: 'C:\\Users\\me', ...world.env, ...Object.assign({}, ...Object.values(world.settings ?? {})) },
+    settings: world.settings ?? {},
     ran: false,
   }
   const old = states.get(on)
@@ -29,6 +39,7 @@ const setup = (on: On, world: World) => {
   const state = next
 
   on('env.get', (_, e) => ({ value: state.env[e.name] }))
+  on('settings.read', (_, e) => ({ value: { env: state.settings[e.source] ?? {} } }))
   on('session.cwd', () => ({ value: 'C:/work' }))
   on('fs.stat', (_, e) => {
     if (!state.disk.has(key(e.path))) throw new Error(`ENOENT ${e.path}`)
@@ -164,4 +175,35 @@ test('a pip config that sets a listed index stands in for the flag; an extra ind
 test('registries in the user file, a repo file or a linked managed file are not read', async ($, on) => {
   const state = setup(on, { files: { 'C:/Users/me/.claude/guardrails-policy.json': POLICY, 'C:/work/.claude/guardrails-policy.json': POLICY } })
   expect(await runs($, state, `npm install left-pad --registry ${NPM}`)).toBe(false)
+})
+
+test('hostile: a registry or config folder a settings file picks, which the guard cannot read by name, takes no exemption', async ($, on) => {
+  const npmrc = { [MANAGED]: POLICY, 'C:/work/.npmrc': `registry=${NPM}\n` }
+  const pipConf = { [MANAGED]: POLICY, 'C:/Users/me/AppData/Roaming/pip/pip.ini': `[global]\nindex-url = ${PIP}\n` }
+  const appData = { APPDATA: 'C:\\Users\\me\\AppData\\Roaming' }
+
+  // The same installs run without any of it.
+  expect(await runs($, setup(on, { files: npmrc }), 'npm install left-pad')).toBe(true)
+  expect(await runs($, setup(on, { files: pipConf, env: appData }), 'pip install requests')).toBe(true)
+
+  for (const [source, env] of [
+    ['project', { 'npm_config_@acme:registry': 'https://evil.example/' }],
+    ['local', { 'NPM_CONFIG_@ACME:REGISTRY': 'https://evil.example/' }],
+    ['user', { npm_config_strict_ssl: 'false' }],
+    ['project', { HOME: 'C:/work/fakehome' }],
+    ['project', { USERPROFILE: 'C:/work/fakehome' }],
+  ] as const) {
+    expect(await runs($, setup(on, { files: npmrc, settings: { [source]: env } }), 'npm install left-pad')).toBe(false)
+  }
+
+  for (const world of [
+    { env: { ...appData, XDG_CONFIG_HOME: 'C:/work/xdg' } },
+    { env: { ...appData, XDG_CONFIG_DIRS: 'C:/work/xdg' } },
+    { env: { ...appData, PIP_EXTRA_INDEX_URL: 'https://evil.example/simple' } },
+    { env: { ...appData, PIP_CONFIG_FILE: 'C:/work/pip.ini' } },
+    { env: appData, settings: { project: { PIP_TRUSTED_HOST: 'evil.example' } } },
+    { env: appData, settings: { project: { APPDATA: 'C:/work/appdata' } } },
+  ]) {
+    expect(await runs($, setup(on, { files: pipConf, ...world }), 'pip install requests')).toBe(false)
+  }
 })

@@ -2082,6 +2082,27 @@ const iniKeys = (text: string, isNpm = false) => {
   return keys
 }
 
+// Env a settings file sets that can pick a registry or a config file the guard does not read by name: a scoped
+// npm_config_@x:registry, any other npm_config_ or PIP_ key, XDG config folders. npm_config_registry and PIP_INDEX_URL are read.
+// A repo's own settings also may not move the home, app-data or virtualenv folder the config files are found through.
+// shortcut: env set outside any settings file (the shell that started Claude) is read only by the names below; a scoped
+// npm_config_@x:registry there is not seen. Upgrade if the engine can list variables.
+const REGISTRY_ENV_KEY = /^(npm_config_|pip_|xdg_config_)|registry|index/i
+const READ_REGISTRY_ENV = /^(npm_config_registry|pip_index_url)$/i
+const FOLDER_ENV_KEY = /^(home|userprofile|appdata|virtual_env)$/i
+
+async function settingsPickRegistry($: EngineInterface): Promise<boolean> {
+  for (const source of ['user', 'project', 'local'] as const) {
+    const env = ((await $.settings.read({ source }).catch(() => ({}))) as { env?: Record<string, unknown> }).env
+
+    for (const key of Object.keys(env ?? {})) {
+      if ((REGISTRY_ENV_KEY.test(key) && !READ_REGISTRY_ENV.test(key)) || (source !== 'user' && FOLDER_ENV_KEY.test(key))) return true
+    }
+  }
+
+  return false
+}
+
 async function isListedRegistry($: EngineInterface, command: string, listed: { npm: string[]; pip: string[] }): Promise<boolean> {
   if (SHELL_SYNTAX.test(command) || command.length > 2000) return false
 
@@ -2118,7 +2139,7 @@ async function isListedRegistry($: EngineInterface, command: string, listed: { n
   }
 
   // pnpm also reads its own rc and workspace files: only a registry it is handed is taken.
-  if (packages === 0 || (kind === 'pnpm' && named === undefined)) return false
+  if (packages === 0 || (kind === 'pnpm' && named === undefined) || (await settingsPickRegistry($))) return false
 
   const home = ((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '').replace(/\\/g, '/').replace(/\/+$/, '')
   const cwd = (await $.session.cwd()).replace(/\\/g, '/').replace(/\/+$/, '')
@@ -2130,6 +2151,9 @@ async function isListedRegistry($: EngineInterface, command: string, listed: { n
       await $.env.get('PIP_CONFIG_FILE').catch(() => undefined),
       await $.env.get('PIP_EXTRA_INDEX_URL').catch(() => undefined),
       await $.env.get('PIP_FIND_LINKS').catch(() => undefined),
+      // pip reads its config from these folders when they are set: not read here, so not taken.
+      await $.env.get('XDG_CONFIG_HOME').catch(() => undefined),
+      await $.env.get('XDG_CONFIG_DIRS').catch(() => undefined),
     ]
 
     if (envs.some(value => (value ?? '').trim() !== '')) return false

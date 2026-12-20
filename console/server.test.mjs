@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -104,4 +105,56 @@ test('an edited line, a bad hash, a path in the host or session, and an oversize
 
 test('a non-loopback address with no token is refused at start', async () => {
   await assert.rejects(() => start({ dataDir, host: '0.0.0.0', port: 0, token: '' }), /no GUARDRAILS_CONSOLE_TOKEN/)
+})
+
+// fetch will not send a Host header of its own choosing: a raw request does.
+const raw = (port, path, headers, body) =>
+  new Promise((done, fail) => {
+    const call = request({ host: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST', headers }, response => {
+      response.resume()
+      response.on('end', () => done(response.statusCode))
+    })
+    call.on('error', fail)
+    call.end(body)
+  })
+
+test('hostile: a request whose Host is another name (DNS rebinding) is refused, the page included', async () => {
+  const port = server.address().port
+  const [line] = chain({ session_id: 'rebind' }, 1)
+
+  for (const path of ['/', '/api/summary']) assert.equal(await raw(port, path, { host: `evil.example:${port}`, 'x-guardrails-token': TOKEN }), 421)
+  assert.equal(await raw(port, '/ingest', { host: 'evil.example', 'x-guardrails-token': TOKEN }, line), 421)
+  assert.equal(await raw(port, '/', { host: `localhost:${port}` }), 200)
+  assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }), 200)
+})
+
+test('hostile: on loopback a set token is still required, and with none a browser page (Origin) cannot ingest', async () => {
+  const [line] = chain({ session_id: 'loopback' }, 1)
+  assert.equal((await post(line, '')).status, 401)
+
+  const openDir = mkdtempSync(join(tmpdir(), 'ccg-console-open-'))
+  const open = await start({ dataDir: openDir, host: '127.0.0.1', port: 0 })
+  const port = open.address().port
+
+  try {
+    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, origin: 'https://evil.example' }, line), 403)
+    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, line), 200)
+  } finally {
+    open.close()
+    rmSync(openDir, { recursive: true, force: true })
+  }
+})
+
+test('a remote bind, which always has a token, serves the DNS name its clients use', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-console-remote-'))
+  const remote = await start({ dataDir: dir, host: '0.0.0.0', port: 0, token: TOKEN })
+  const port = remote.address().port
+
+  try {
+    assert.equal(await raw(port, '/api/summary', { host: `collector.example:${port}`, 'x-guardrails-token': TOKEN }), 200)
+    assert.equal(await raw(port, '/api/summary', { host: `collector.example:${port}` }), 401)
+  } finally {
+    remote.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

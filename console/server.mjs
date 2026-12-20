@@ -109,9 +109,14 @@ export async function summarize(dataDir) {
   }
 }
 
-/** The request handler, for a data folder and an optional token. Exported for the tests. */
-export function createHandler({ dataDir, token }) {
+/** The request handler, for a data folder, an optional token and the address bound. Exported for the tests. */
+export function createHandler({ dataDir, token, host = '127.0.0.1' }) {
   const want = token ? Buffer.from(token) : undefined
+  // DNS rebinding: a page on another site whose name now points here sends its own name as Host. Only loopback names and the
+  // address bound are served, whenever a request may come with no token or the address is loopback. A remote bind needs a token
+  // (start refuses one without), which such a page cannot send, and its clients name it by a DNS name this cannot know.
+  const hosts = new Set(['127.0.0.1', 'localhost', '[::1]', String(host).toLowerCase().replace(/^(?=.*:)(?!\[)(.*)$/, '[$1]')])
+  const isOwnHost = request => hosts.has(String(request.headers.host ?? '').toLowerCase().replace(/:\d+$/, ''))
   const allowed = request => {
     if (!want) return true
     const got = Buffer.from(String(request.headers['x-guardrails-token'] ?? ''))
@@ -134,6 +139,8 @@ export function createHandler({ dataDir, token }) {
   return (request, response) => {
     const url = new URL(request.url ?? '/', 'http://collector')
 
+    if ((!want || isLoopback(host)) && !isOwnHost(request)) return send(response, 421, { error: 'wrong Host header' })
+
     // The page holds no data: it asks for the token and sends it with each /api call.
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       response.setHeader('content-security-policy', "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
@@ -150,6 +157,9 @@ export function createHandler({ dataDir, token }) {
     }
 
     if (request.method === 'POST' && url.pathname === '/ingest') {
+      // With no token, only a client that is not a browser page (no Origin) may write: a page on any site could post here.
+      if (!want && request.headers.origin !== undefined) return send(response, 403, { error: 'no GUARDRAILS_CONSOLE_TOKEN is set, so a browser page cannot ingest' })
+
       const chunks = []
       let size = 0
       request.on('data', chunk => {
@@ -203,7 +213,7 @@ export async function start({
   mkdirSync(dataDir, { recursive: true })
   if (!statSync(dataDir).isDirectory()) throw new Error(`${dataDir} is not a folder`)
 
-  const handler = createHandler({ dataDir, token })
+  const handler = createHandler({ dataDir, token, host })
   const server = cert && key ? createHttps({ cert: readFileSync(cert), key: readFileSync(key) }, handler) : createHttp(handler)
 
   return new Promise((done, fail) => {

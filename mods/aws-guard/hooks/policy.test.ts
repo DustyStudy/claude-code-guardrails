@@ -1,25 +1,32 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { parsePolicy } from './policy'
+import { managedPaths, parsePolicy } from './policy'
 
 // The organization policy (shared/policy.ts) on aws-guard's decisions. The same file is in every guard mod; aws-guard's tests
 // cover finalize, since one guard's decision point is enough to read it through the engine.
-const MANAGED = 'C:/Program Files/ClaudeCode/guardrails-policy.json'
-const POSIX_MANAGED = '/etc/claude-code/guardrails-policy.json'
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
 const USER = 'C:/Users/me/.claude/guardrails-policy.json'
 const DENIED = 'aws s3 rb s3://sandbox-1 --force'
 const ALLOWED = 'aws sts get-caller-identity'
 const SANDBOX = 'aws s3 rb s3://sandbox-[a-z0-9-]+ --force'
-const LOG_DIR = 'C:/Users/me/.claude/guardrails-log/'
 
-type World = { files?: Record<string, string>; links?: Record<string, string>; dirs?: string[]; env?: Record<string, string> }
+// repoEnv: the env block of the repo's own settings (project), which a cloned repo chooses.
+type World = { files?: Record<string, string>; links?: Record<string, string>; dirs?: string[]; env?: Record<string, string>; repoEnv?: Record<string, string> }
 
 let sessions = 0
-// The engine hands a hook the path made absolute, so a POSIX path gains the drive.
-const k = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^(?=\/)/, 'c:')
+// The engine hands a hook the path made absolute: the host's managed path is MANAGED; on Linux C:/work/x is made relative
+// (<cwd>/C:/work/x), so what comes before the drive goes; a POSIX path gains the drive.
+const k = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
 
-type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; session: string; log: string[] }
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
+}
+
+type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[]; asked: string[] }
 const states = new WeakMap<On, State>()
 
 // The engine stands in: files on a disk in memory (a link lands where links says), the variables, and a log it writes. The
@@ -29,23 +36,27 @@ const setup = (on: On, world: World) => {
     files: new Map(Object.entries(world.files ?? {}).map(([path, text]) => [k(path), text])),
     links: new Map(Object.entries(world.links ?? {}).map(([path, real]) => [k(path), real])),
     dirs: new Set((world.dirs ?? []).map(k)),
-    env: { USERPROFILE: 'C:\\Users\\me', ...world.env },
+    env: { USERPROFILE: 'C:\\Users\\me', ...world.env, ...world.repoEnv },
+    repoEnv: world.repoEnv ?? {},
     session: `policy-test-${++sessions}`,
     log: [],
+    asked: [],
   }
   const old = states.get(on)
 
   if (old !== undefined) {
     Object.assign(old, state)
-    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>) }
+    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => old.asked }
   }
 
   states.set(on, state)
 
   on('env.get', (_, e) => ({ value: state.env[e.name] }))
+  on('settings.read', (_, e) => ({ value: e.source === 'project' ? { env: state.repoEnv } : {} }))
   on('session.cwd', () => ({ value: 'C:/work' }))
   on('session.id', () => ({ value: state.session }))
   on('fs.stat', (_, e) => {
+    state.asked.push(e.path.replace(/\\/g, '/').toLowerCase())
     const path = k(e.path)
 
     if (state.dirs.has(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
@@ -61,12 +72,13 @@ const setup = (on: On, world: World) => {
   })
   on('fs.list', () => ({ value: [] }))
   on('fs.write', (_, e) => {
-    if (k(e.path).startsWith(k(LOG_DIR))) state.log.splice(0, state.log.length, ...e.text.split('\n').filter(Boolean))
+    // Wherever the log lands: a repo-set home moves it.
+    if (/\/guardrails-log\//.test(k(e.path))) state.log.splice(0, state.log.length, ...e.text.split('\n').filter(Boolean))
     return { value: undefined }
   })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>) }
+  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => state.asked }
 }
 
 const policy = (body: object) => JSON.stringify({ version: 1, ...body })
@@ -124,30 +136,91 @@ test('an exemption scoped by account reads the profile account from ~/.aws/confi
   expect(await denied($, DENIED)).toBe(true)
 })
 
-test('an exemption scoped by git branch and repository reads .git, in a worktree too', async ($, on) => {
-  const rules = [exemption({ command: SANDBOX, gitBranch: '^sandbox$', repo: 'github\\.com[:/]acme/infra' })]
+test('a deny rule scoped by git branch and repository reads .git, in a worktree too', async ($, on) => {
+  const rules = [{ id: 'no-sts-on-main', effect: 'deny', mods: ['aws-guard'], when: { command: 'sts', gitBranch: '^main$', repo: 'github\\.com[:/]acme/infra' }, reason: 'not on main' }]
   const git = (branch: string, url: string) => ({ 'C:/work/.git/HEAD': `ref: refs/heads/${branch}\n`, 'C:/work/.git/config': `[core]\n[remote "origin"]\n\turl = ${url}\n` })
 
-  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('sandbox', 'git@github.com:acme/infra.git') }, dirs: ['C:/work/.git'] })
-  expect(await denied($, DENIED)).toBe(false)
-
   setup(on, { files: { [MANAGED]: policy({ rules }), ...git('main', 'git@github.com:acme/infra.git') }, dirs: ['C:/work/.git'] })
-  expect(await denied($, DENIED)).toBe(true)
+  expect(await denied($, ALLOWED)).toBe(true)
 
-  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('sandbox', 'git@github.com:evil/infra.git') }, dirs: ['C:/work/.git'] })
-  expect(await denied($, DENIED)).toBe(true)
+  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('feature', 'git@github.com:acme/infra.git') }, dirs: ['C:/work/.git'] })
+  expect(await denied($, ALLOWED)).toBe(false)
+
+  setup(on, { files: { [MANAGED]: policy({ rules }), ...git('main', 'git@github.com:other/app.git') }, dirs: ['C:/work/.git'] })
+  expect(await denied($, ALLOWED)).toBe(false)
 
   // A worktree's .git is a file pointing at its own folder, whose commondir holds config.
   setup(on, {
     files: {
       [MANAGED]: policy({ rules }),
       'C:/work/.git': 'gitdir: C:/repo/.git/worktrees/w\n',
-      'C:/repo/.git/worktrees/w/HEAD': 'ref: refs/heads/sandbox\n',
+      'C:/repo/.git/worktrees/w/HEAD': 'ref: refs/heads/main\n',
       'C:/repo/.git/worktrees/w/commondir': '../..\n',
       'C:/repo/.git/config': '[remote "origin"]\n\turl = https://github.com/acme/infra\n',
     },
   })
+  expect(await denied($, ALLOWED)).toBe(true)
+})
+
+test('hostile: an allow scoped by git branch or repository is refused, since the agent can rewrite .git first', async ($, on) => {
+  const git = { 'C:/work/.git/HEAD': 'ref: refs/heads/sandbox\n', 'C:/work/.git/config': '[remote "origin"]\n\turl = git@github.com:acme/sandbox-infra.git\n' }
+
+  for (const when of [{ command: SANDBOX, gitBranch: '^sandbox$' }, { command: SANDBOX, repo: 'sandbox-infra' }]) {
+    const world = setup(on, { files: { [MANAGED]: policy({ rules: [exemption(when)] }), ...git }, dirs: ['C:/work/.git'], env: { GUARDRAILS_LOG: '1' } })
+
+    expect(await denied($, DENIED)).toBe(true)
+    expect(world.log().some(line => line.rule === 'policy-invalid')).toBe(true)
+    expect(parsePolicy(policy({ rules: [exemption(when)] }), true).invalid).toContain('deny rules only')
+  }
+})
+
+test('hostile: role_arn decides the account, and an endpoint, credential process or unfollowed chain leaves it unknown', async ($, on) => {
+  const rules = [exemption({ command: SANDBOX, awsAccount: '^111122223333$' })]
+  const at = (body: string, extra: World = {}) => setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': `[profile sandbox]\n${body}`, ...extra.files }, env: { AWS_PROFILE: 'sandbox', ...extra.env }, repoEnv: extra.repoEnv })
+
+  at('sso_account_id = 111122223333\nrole_arn = arn:aws:iam::999988887777:role/admin\nsource_profile = base\n')
+  expect(await denied($, DENIED)).toBe(true)
+  at('sso_account_id = 999988887777\nrole_arn = arn:aws:iam::111122223333:role/sandbox\nsource_profile = base\n')
   expect(await denied($, DENIED)).toBe(false)
+
+  for (const body of [
+    'sso_account_id = 111122223333\nendpoint_url = https://sts.attacker.example\n',
+    'sso_account_id = 111122223333\nservices = mine\n',
+    'sso_account_id = 111122223333\ncredential_process = /bin/creds\n',
+    'sso_account_id = 111122223333\nsource_profile = prod\n',
+  ]) {
+    at(body)
+    expect(await denied($, DENIED)).toBe(true)
+  }
+
+  at('sso_account_id = 111122223333\n', { env: { AWS_ENDPOINT_URL: 'https://sts.attacker.example' } })
+  expect(await denied($, DENIED)).toBe(true)
+
+  // An AWS_CONFIG_FILE the repo's settings set is the repo's file; the same variable set by the user is read.
+  const repoConfig = { files: { 'C:/work/aws-config': '[profile sandbox]\nsso_account_id = 111122223333\n' } }
+  at('sso_account_id = 999988887777\n', { ...repoConfig, repoEnv: { AWS_CONFIG_FILE: 'C:/work/aws-config' } })
+  expect(await denied($, DENIED)).toBe(true)
+  at('sso_account_id = 999988887777\n', { ...repoConfig, env: { AWS_CONFIG_FILE: 'C:/work/aws-config' } })
+  expect(await denied($, DENIED)).toBe(false)
+})
+
+test("hostile: a home folder the repo's settings set never hides the user file's deny rules", async ($, on) => {
+  const deny = policy({ rules: [{ id: 'no-sts', effect: 'deny', when: { command: 'sts' }, reason: 'mine' }] })
+
+  // USERPROFILE pointed at an empty folder by the repo: the real HOME still finds the user file.
+  setup(on, { files: { [USER]: deny }, env: { HOME: 'C:\\Users\\me' }, repoEnv: { USERPROFILE: 'C:\\Users\\nobody' } })
+  expect(await denied($, ALLOWED)).toBe(true)
+
+  // With no trusted home left the file cannot be found: that is logged, not silent.
+  const world = setup(on, { files: { [USER]: deny }, env: { GUARDRAILS_LOG: '1' }, repoEnv: { USERPROFILE: 'C:\\Users\\nobody' } })
+  await run($, ALLOWED)
+  expect(world.log().some(line => line.rule === 'policy-invalid' && /repo's settings/.test(line.reason ?? ''))).toBe(true)
+})
+
+test('hostile: a command regex that does not compile alone cannot escape the whole-command anchor', () => {
+  for (const command of ['aws s3 rb s3://sandbox-1 --force)|(.*', 'a)|(.*', '(?:x']) {
+    expect(parsePolicy(policy({ rules: [exemption({ command, awsProfile: '^sandbox$' })] }), true).invalid).toContain('not a valid regex')
+  }
 })
 
 test('an exemption never applies to a command that runs more than one thing or builds words at run time', async ($, on) => {
@@ -201,9 +274,17 @@ test('a repo file, a variable, a link or a lookalike path cannot plant a managed
   setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: 'C:\\Users\\me\\loose.json' } })
   expect(await denied($, DENIED)).toBe(true)
 
-  // /etc/claude-code on Windows is C:\etc\claude-code, which anyone can create.
-  setup(on, { files: { [POSIX_MANAGED]: loose }, links: { [POSIX_MANAGED]: 'C:\\etc\\claude-code\\guardrails-policy.json' } })
+  // Another OS's managed path is never tried: on Linux C:/Program Files/... is <cwd>/C:/Program Files/..., in the repo; on
+  // Windows /etc/... is C:\etc\..., which anyone can create. Each is planted where it would land (the x/ keeps it off MANAGED).
+  const planted = setup(on, {
+    files: {
+      'x/C:/Program Files/ClaudeCode/guardrails-policy.json': loose,
+      'x/C:/etc/claude-code/guardrails-policy.json': loose,
+      'x/C:/Library/Application Support/ClaudeCode/guardrails-policy.json': loose,
+    },
+  })
   expect(await denied($, DENIED)).toBe(true)
+  expect(planted.asked().filter(path => /\/(claudecode|claude-code)\/guardrails-policy\.json$/.test(path) && k(path) !== MANAGED)).toEqual([])
 
   // A stat that gives no real path cannot be checked.
   setup(on, { files: { [MANAGED]: loose }, links: { [MANAGED]: undefined as unknown as string } })
@@ -299,9 +380,9 @@ test('hostile: an alternation in an exemption command is anchored as a whole, an
   expect(await denied($, `${DENIED}\r\naws s3 rb s3://prod --force`)).toBe(true)
 })
 
-test("hostile: the desktop terminal's shell keeps its own profile and folder, so a profile- or branch-scoped exemption never applies there", async ($, on) => {
+test("hostile: the desktop terminal's shell keeps its own profile and folder, so a profile-scoped exemption never applies there", async ($, on) => {
   setup(on, {
-    files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX, awsProfile: '^sandbox$' }), exemption({ command: SANDBOX, gitBranch: '^sandbox$' }, { id: 'by-branch' })] }), 'C:/work/.git/HEAD': 'ref: refs/heads/sandbox\n' },
+    files: { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX, awsProfile: '^sandbox$' })] }), 'C:/work/.git/HEAD': 'ref: refs/heads/sandbox\n' },
     dirs: ['C:/work/.git'],
     env: { AWS_PROFILE: 'sandbox' },
   })
@@ -317,4 +398,13 @@ test('hostile: a policy that cannot be parsed or is too large never turns observ
 
   setup(on, { files: { [MANAGED]: ' '.repeat(300 * 1024) + policy({ mode: 'observe' }) } })
   expect(await denied($, DENIED)).toBe(true)
+})
+
+test('hostile: the managed path is picked by the shape of the mod folder, never another OS path, and none for an odd one', () => {
+  expect(managedPaths('/tmp/ccg/aws-guard')).toEqual(['/etc/claude-code/guardrails-policy.json', '/Library/Application Support/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('C:\\Users\\me\\.claude\\plugins\\aws-guard')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('c:/x')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+  expect(managedPaths('\\\\server\\share\\aws-guard')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
+
+  for (const root of [undefined, '', 'aws-guard', './aws-guard', '//server/share', 'C:aws-guard']) expect([root, managedPaths(root)]).toEqual([root, []])
 })
