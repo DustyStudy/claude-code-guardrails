@@ -7,6 +7,16 @@ import type { EngineInterface } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 
+// The approve mod's record of the user's typed /guardrails-approve ids. Only the approve mod writes it (the engine refuses
+// another plugin's state.set), so neither the model nor a guard can forge one.
+export type Approval = { id: string; at: number }
+
+declare module 'claude-code' {
+  interface PluginState {
+    approve: { approvals: Approval[] }
+  }
+}
+
 export type Context = { awsProfile?: string; awsAccount?: string; gitBranch?: string; repo?: string; cwd: string }
 
 const FIELDS = ['awsProfile', 'awsAccount', 'gitBranch', 'repo', 'command'] as const
@@ -55,6 +65,9 @@ const OWN_IDENTITY = /profile|AWS_[A-Z_]*=|\$env:AWS_|credential|role[-_]?arn|as
 const OWN_FOLDER = /(^|[\s;&|(])(cd|pushd|popd|chdir|set-location|sl|push-location)(\s|$)|\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree/i
 // Tools whose command runs on another machine or in a folder of its own.
 const ELSEWHERE = new Set(['mcp__workspace__bash', 'mcp__terminal__run_in_terminal'])
+// Tools whose whole input is the command a guard judged and that run it in the session's own folder: only their denies carry an
+// approval id. Another tool's logged input is a path, a tool name or a summary, so an approval of it would cover other calls.
+const APPROVABLE = new Set(['Bash', 'PowerShell', 'Monitor'])
 
 const slash = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
 // A path with its . and .. folders resolved: a worktree's commondir is ../.. from its own folder.
@@ -342,7 +355,40 @@ export async function context($: EngineInterface): Promise<Context> {
 
 // observe: false keeps a deny a deny in observe mode (config-guard's, which keep the guards themselves in place).
 type Call = { mod: string; tool: string; input: string; rule: string; decision: 'deny' | 'allow'; reason: string; observe?: boolean }
-export type Final = { decision: 'deny' | 'allow'; reason: string; rule: string; logged: 'deny' | 'allow' | 'observe'; policyRule?: string }
+export type Final = { decision: 'deny' | 'allow'; reason: string; rule: string; logged: 'deny' | 'allow' | 'observe' | 'approved'; policyRule?: string }
+
+const sha256 = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
+
+/** The approval id of one deny: 16 hex characters of a hash of the mod, rule, tool, exact input, folder and session. */
+export async function approvalId($: EngineInterface, d: Pick<Call, 'mod' | 'rule' | 'tool' | 'input'>) {
+  return (await sha256(JSON.stringify([d.mod, d.rule, d.tool, d.input, await $.session.cwd(), await $.session.id()]))).slice(0, 16)
+}
+
+// Ids this process has used. Checked and set with no await between, so two calls at once cannot both spend one approval.
+const spent = new Set<string>()
+
+// Whether the user approved this id within ttl seconds and it is unspent; spends it. The store keeps it spent across a reload.
+async function spend($: EngineInterface, id: string, ttlSeconds: number) {
+  const now = await $.clock.now()
+  const { value = [] } = await $.state.get({ plugin: 'approve', key: 'approvals' })
+
+  if (!value.some(one => one.id === id && one.at <= now && now - one.at <= ttlSeconds * 1000)) return false
+  if (spent.has(id)) return false
+  spent.add(id)
+
+  const key = `approval-spent:${id}`
+
+  if ((await $.store.get(key)) !== undefined) return false
+  await $.store.set(key, now)
+
+  // Spent ids older than a day can never match again (the approval itself expired): drop them so the store stays small.
+  for (const old of (await $.store.keys()).filter(one => one.startsWith('approval-spent:'))) {
+    if (Number(await $.store.get(old)) < now - 86_400_000) await $.store.delete(old)
+  }
+
+  return true
+}
 
 // Whether a rule's when holds for this call. A field the call may override (a --profile, a cd) or the context could not read is
 // unknown: an allow then does not apply, and a deny does.
@@ -381,7 +427,7 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
     const policy = await loadPolicy($)
     const observing = policy?.mode === 'observe' && d.observe !== false
 
-    if (policy === undefined || policy.rules.length + (observing ? 1 : 0) === 0) return kept
+    if (policy === undefined || (policy.rules.length + (observing ? 1 : 0) === 0 && !policy.approval.enabled)) return kept
 
     let ctx: Context | undefined
     const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($)))
@@ -412,7 +458,21 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
       }
     }
 
-    return observing ? { ...kept, decision: 'allow', logged: 'observe', ...(denied ? { policyRule: denied.id } : {}) } : kept
+    if (observing) return { ...kept, decision: 'allow', logged: 'observe', ...(denied ? { policyRule: denied.id } : {}) }
+
+    // A one-time approval the user typed for this exact deny. Never for a policy deny rule, an unreadable call, a placeholder
+    // input ([a command that holds personal data]) or a tool whose input is not the whole call.
+    if (policy.approval.enabled && denied === undefined && !isUnexemptable(d.rule) && APPROVABLE.has(d.tool) && d.input.trim() !== '' && !/^\[[\s\S]*\]$/.test(d.input)) {
+      const id = await approvalId($, d)
+
+      if (await spend($, id, policy.approval.ttlSeconds)) {
+        return { decision: 'allow', reason: `${d.reason} Approved once by the user with /guardrails-approve ${id}.`, rule: d.rule, logged: 'approved', policyRule: `approval:${id}` }
+      }
+
+      return { ...kept, reason: `${d.reason} Approval id ${id}: only if the user wants this exact command run once, they type /guardrails-approve ${id} themselves.` }
+    }
+
+    return kept
   } catch {
     return kept
   }

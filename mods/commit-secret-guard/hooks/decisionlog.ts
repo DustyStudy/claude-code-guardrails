@@ -10,9 +10,9 @@ export type Decision = {
   tool: string
   /** A stable id for the deny or warning path, unique within the mod. */
   rule: string
-  /** observe: a deny that policy observe mode let run. */
-  decision: 'deny' | 'warn' | 'allow' | 'observe'
-  /** The policy rule id that changed the built-in decision, when one did. */
+  /** observe: a deny that policy observe mode let run. approved: a deny the user's /guardrails-approve let run once. */
+  decision: 'deny' | 'warn' | 'allow' | 'observe' | 'approved'
+  /** The policy rule id that changed the built-in decision, when one did (approval:<id> for an approval). */
   policyRule?: string
   /** The text shown to the model or the user. */
   reason: string
