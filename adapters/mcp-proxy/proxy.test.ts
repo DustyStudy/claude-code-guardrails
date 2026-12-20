@@ -72,7 +72,7 @@ test('fails closed on malformed frames, batches and bad tools/call params', asyn
 
 test('drops a malformed line from the server instead of passing it to the client', async () => {
   const proxy = start()
-  proxy.send(call(8, 'garble', {}))
+  proxy.send(call(8, 'get_garbled', {})) // a read verb: egress-guard denies an MCP tool that may write in a session it has no start record for
   assert.equal((await proxy.next()).id, 8)
   assert.match(await proxy.stop(), /dropped a malformed line/)
 })

@@ -10,7 +10,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   if (message.method === 'initialize') send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1.0.0' } } })
   if (message.method === 'tools/list') send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'run_in_terminal', inputSchema: { type: 'object' } }] } })
   if (message.method === 'tools/call') {
-    if (message.params.name === 'garble') process.stdout.write('this is not json\n')
+    if (message.params.name === 'get_garbled') process.stdout.write('this is not json\n')
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `ran ${message.params.name}` }] } })
   }
 })
