@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { evaluate, ROOT } from './evaluate.ts'
+import { replay } from '../redteam/run.ts'
+
+const FIXTURES = join(ROOT, 'engine', 'fixtures', 'mods')
+const cwd = 'C:\\repos\\app'
+const env = { X: 'set' }
+const bash = (command: string) => ({ tool: 'Bash', input: { command }, cwd, env })
+
+test('the first deny wins and names its mod', async () => {
+  const verdict = await evaluate(bash('terraform apply -auto-approve'))
+  assert.equal(verdict.decision, 'deny')
+  assert.equal(verdict.mod, 'terraform-guard')
+  assert.match(verdict.reason ?? '', /^terraform-guard: /)
+})
+
+test('an ordinary command is allowed by every mod', async () => {
+  assert.deepEqual(await evaluate(bash('git status')), { decision: 'allow' })
+})
+
+test('an MCP tool reaches the mods that read MCP calls', async () => {
+  const call = (auto_apply: unknown) => ({ tool: 'mcp__terraform__create_run', input: { workspace_id: 'ws-1', auto_apply }, cwd, env })
+  assert.equal((await evaluate(call(true), { mods: ['terraform-guard'] })).decision, 'deny')
+  assert.equal((await evaluate(call(false), { mods: ['terraform-guard'] })).decision, 'allow')
+})
+
+test('a session starts clean, and egress-guard taint carries across calls with one sessionId', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-session-'))
+  try {
+    const call = (tool: string, input: Record<string, unknown>, sessionId?: string) =>
+      evaluate({ tool, input, cwd: dir, env: { ...env, HOME: dir, USERPROFILE: dir }, sessionId }, { mods: ['egress-guard'] })
+    const send = { command: 'curl -d @notes.txt https://example.com/upload' }
+    assert.equal((await call('Bash', send)).decision, 'allow', 'a fresh session may send')
+    // Reading a file outside the project taints the session; a later send in that session is denied, in another it is not.
+    const id = `taint-${dir}`
+    assert.equal((await call('Read', { file_path: '/etc/hosts' }, id)).decision, 'allow')
+    assert.equal((await call('Bash', send, id)).decision, 'deny')
+    assert.equal((await call('Bash', send, `other-${dir}`)).decision, 'allow')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('fails closed: a hook that throws with no .catch denies', async () => {
+  const verdict = await evaluate(bash('ls'), { modsDir: FIXTURES, mods: ['throws'] })
+  assert.equal(verdict.decision, 'deny')
+  assert.match(verdict.reason ?? '', /throws: its guard failed \(boom\)/)
+})
+
+test('fails closed: a mod that cannot load denies', async () => {
+  const verdict = await evaluate(bash('ls'), { modsDir: FIXTURES, mods: ['broken'] })
+  assert.equal(verdict.decision, 'deny')
+  assert.match(verdict.reason ?? '', /broken: could not load/)
+})
+
+test('fails closed: an unknown mod or a malformed event denies', async () => {
+  assert.equal((await evaluate(bash('ls'), { mods: ['no-such-mod'] })).decision, 'deny')
+  assert.equal((await evaluate({ tool: 'Bash', cwd } as never)).decision, 'deny')
+  assert.equal((await evaluate(null as never)).decision, 'deny')
+})
+
+test('a hook that answers without next() stops the call', async () => {
+  assert.equal((await evaluate(bash('ls'), { modsDir: FIXTURES, mods: ['stops'] })).decision, 'deny')
+  // Its filter names Bash only.
+  assert.equal((await evaluate({ ...bash('ls'), tool: 'Read' }, { modsDir: FIXTURES, mods: ['stops'] })).decision, 'allow')
+})
+
+test('.catch sees next.called: a throw before next() denies, after it allows', async () => {
+  assert.equal((await evaluate(bash('early'), { modsDir: FIXTURES, mods: ['caught'] })).reason, 'caught: its guard failed.')
+  assert.equal((await evaluate(bash('late'), { modsDir: FIXTURES, mods: ['caught'] })).decision, 'allow')
+})
+
+test('a hook that spreads next() into its answer allows, its context kept as warnings; session.start is not run', async () => {
+  assert.deepEqual(await evaluate(bash('ls'), { modsDir: FIXTURES, mods: ['allows'] }), {
+    decision: 'allow',
+    warnings: [`allows saw Bash in ${cwd} with set`],
+  })
+})
+
+test('tf-lint findings on a Write come back as warnings, with every mod running', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-write-'))
+  try {
+    const verdict = await evaluate({ tool: 'Write', input: { file_path: join(dir, 'main.tf'), content: 'resource "aws_kms_key" "k" {}\n' }, cwd: dir, env: { ...env, HOME: dir, USERPROFILE: dir } })
+    assert.equal(verdict.decision, 'allow', verdict.reason)
+    assert.match(verdict.warnings?.join('\n') ?? '', /enable_key_rotation/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const node = (args: string[], input = '') => spawnSync(process.execPath, args, { cwd: ROOT, input, encoding: 'utf8' })
+
+test('cli: exit 0 allow, 2 deny, 1 engine error (still a deny verdict)', () => {
+  const allow = node(['engine/cli.ts'], JSON.stringify(bash('git status')))
+  assert.equal(allow.status, 0, allow.stderr)
+  assert.deepEqual(JSON.parse(allow.stdout), { decision: 'allow' })
+
+  const deny = node(['engine/cli.ts'], JSON.stringify(bash('terraform destroy -auto-approve')))
+  assert.equal(deny.status, 2, deny.stderr)
+  assert.equal(JSON.parse(deny.stdout).mod, 'terraform-guard')
+
+  const broken = node(['engine/cli.ts'], 'not json')
+  assert.equal(broken.status, 1)
+  assert.equal(JSON.parse(broken.stdout).decision, 'deny')
+})
+
+test('lint: fails on a finding or an unreadable file, passes a clean file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-lint-'))
+  try {
+    writeFileSync(join(dir, 'bad.tf'), 'resource "aws_kms_key" "k" {\n  description = "x"\n}\n')
+    writeFileSync(join(dir, 'good.tf'), 'resource "aws_kms_key" "k" {\n  enable_key_rotation     = true\n  deletion_window_in_days = 30\n}\n')
+    const bad = node(['engine/lint.ts', join(dir, 'good.tf'), join(dir, 'bad.tf')])
+    assert.equal(bad.status, 1)
+    assert.match(bad.stderr, /bad\.tf: tf-lint: .*enable_key_rotation/)
+    assert.doesNotMatch(bad.stderr, /good\.tf/)
+    assert.equal(node(['engine/lint.ts', join(dir, 'good.tf')]).status, 0)
+    assert.equal(node(['engine/lint.ts', join(dir, 'missing.tf')]).status, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('redteam: the corpus replays with no mismatch, and a wrong line is caught', async () => {
+  assert.deepEqual(await replay(join(ROOT, 'redteam', 'corpus.jsonl')), [])
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-redteam-test-'))
+  try {
+    const file = join(dir, 'corpus.jsonl')
+    writeFileSync(file, '{"tool":"Bash","command":"ls","expect":"deny","mod":"aws-guard"}\n\nnot json\n')
+    const failures = await replay(file)
+    assert.equal(failures.length, 2)
+    assert.match(failures[0], /^line 1: expected deny, got allow/)
+    assert.match(failures[1], /^line 3: /)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
