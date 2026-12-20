@@ -252,20 +252,30 @@ export const injectionsIn = (raw: string, { harness = false } = {}): { strong: s
   // it, so each < is read once.
   // A cut can join the halves of a tag into a new one ("<scr<b>ipt>"): cut again until nothing changes, at most 6 times as
   // above, so a long run of nested brackets cannot hold the hook near its time limit.
-  const settled = (cut: (some: string) => string) => (some: string) => {
-    let now = cut(some)
-    for (let before = some, pass = 1; now !== before && pass < 6; pass++) {
+  const whole = (some: string) => {
+    let now = dropComments(some)
+    let before
+    let pass = 0
+    do {
       before = now
-      now = cut(now)
-    }
+      now = now.replace(/<\/?[a-z][^<>]*>|[*`~]/g, '')
+    } while (now !== before && ++pass < 6)
     return now
   }
-  const whole = settled((some: string) => dropComments(some).replace(/<\/?[a-z][^<>]*>|[*`~]/g, ''))
   // Markdown's backslash before punctuation ("<\|im\_start\|>", "\<system-reminder\>") reads as the character alone.
   const unslashed = flat.includes('\\') ? flat.replace(/\\(?=[^a-z0-9 ])/g, '') : flat
   // The comment half of the first reading is left out of a text with no "-->": it could not match, and would rescan 200
   // characters from each "<!--" of a long run. Chosen each pass, as a "-->" can form once a tag inside it is cut ("--<b>>").
-  const short = settled((some: string) => some.replace(some.includes('-->') ? /<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g : /<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, ''))
+  const short = (some: string) => {
+    let now = some
+    let before
+    let pass = 0
+    do {
+      before = now
+      now = now.replace(now.includes('-->') ? /<!--[^>]{0,200}-->|<\/?[a-z][^<>\n]{0,80}>|[*`~]/g : /<\/?[a-z][^<>\n]{0,80}>|[*`~]/g, '')
+    } while (now !== before && ++pass < 6)
+    return now
+  }
   // Equal readings are tested once (a Set would hash each 3 MB string).
   const looks = [text, flat, bareOf(flat, short), bareOf(flat, whole), unslashed, bareOf(unslashed, whole)].filter(
     (look, at, all) => all.indexOf(look) === at,

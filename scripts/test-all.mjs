@@ -173,6 +173,7 @@ for (const [name, args] of [
   ['adapters', ['--test', 'adapters/**/*.test.ts']],
   ['console and OCSF export', ['--test', 'console/server.test.mjs', 'scripts/ocsf-export.test.mjs']],
   ['redteam/corpus.jsonl', ['redteam/run.ts']],
+  ['redteam/parser-parity.ts', ['redteam/parser-parity.ts']],
 ]) {
   if ((await node(args)) !== 0) failed.push(name)
 }
