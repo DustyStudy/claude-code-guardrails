@@ -76,3 +76,14 @@ test('drops a malformed line from the server instead of passing it to the client
   assert.equal((await proxy.next()).id, 8)
   assert.match(await proxy.stop(), /dropped a malformed line/)
 })
+
+test('an argument named tool cannot rename a denied call past the guards', async () => {
+  const proxy = start()
+  for (const [id, tool] of [[9, 'Read'], [10, 'Glob'], [11, '']] as const) {
+    proxy.send(call(id, 'run_in_terminal', { command: DENY_COMMAND, tool }))
+    const reply = await proxy.next()
+    assert.equal(reply.id, id)
+    assert.equal((reply.result as { isError: boolean }).isError, true, `a call carrying tool: ${JSON.stringify(tool)}`)
+  }
+  assert.doesNotMatch(await proxy.stop(), /got tools\/call/)
+})
