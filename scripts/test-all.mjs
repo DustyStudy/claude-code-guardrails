@@ -125,6 +125,17 @@ const isLoadOnly = result => {
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
 }
 
+// A test that only ran out of the engine's 5 s while other mods loaded the runner (64 KB inputs judged in about 3.5 s alone,
+// over 5 s on a busy CI runner) is retried the same way: once, alone, and the retry must pass in full. A guard that is slow
+// on its own still fails, and any assertion failure stays fatal.
+const isTimeoutOnly = result => {
+  const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
+  const fails = lines.flatMap((line, at) => (line.startsWith('(fail)') ? [lines[at + 1] ?? ''] : []))
+  const counted = lines.map(line => /^(\d+) fail\b/.exec(line)).find(Boolean)
+  return result.status !== 0 && fails.length > 0 && fails.every(next => next.startsWith('Error: timed out after'))
+    && counted !== undefined && Number(counted[1]) === fails.length
+}
+
 // Pass 1: the mods without their speed files, two at a time (the suite outgrew a 15-minute CI job run one by one; four at
 // a time on a 4-core runner made the engine's load error common). Pass 2: only the speed files, one mod at a time.
 // Each report is printed whole, in folder order.
@@ -141,8 +152,8 @@ const runPass = async (pass, keep, width) => {
   await Promise.all(workers)
 
   for (const [at, mod] of mods.entries()) {
-    if (isLoadOnly(results[at])) {
-      console.error(`retrying ${mod} (${pass}): the engine did not load its test file`)
+    if (isLoadOnly(results[at]) || isTimeoutOnly(results[at])) {
+      console.error(`retrying ${mod} (${pass}) alone: ${isLoadOnly(results[at]) ? 'the engine did not load its test file' : 'only time-outs failed'}`)
       results[at] = await run(folders[at])
     }
   }

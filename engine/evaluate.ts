@@ -90,6 +90,9 @@ const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string,
       if (error && typeof error.code !== 'number') return fail(error)
       done({ exitCode: typeof error?.code === 'number' ? error.code : 0, stdout: String(stdout), stderr: String(stderr) })
     })
+    // A program that exits without reading its input (git on Linux) closes the pipe first: that EPIPE says nothing about the
+    // run, whose result comes from the callback above, so it must not crash the evaluation.
+    child.stdin?.on('error', () => undefined)
     child.stdin?.end(init.stdin ?? '')
   })
 
