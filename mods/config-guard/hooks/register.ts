@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { settle } from './policy'
 import { persistenceOf } from './persist'
+import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
 import { commandOf, inUnknownFolder, invocations, launchCommandOf, unreadable } from './shell'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
@@ -828,6 +829,10 @@ async function judged<T>($: EngineInterface, tool: string, rule: string, reason:
 }
 
 export const register: Register = on => {
+  // The settings-secret scan (formerly secret-allow-guard): it warns, it never denies. Its rescan after a call runs from the one
+  // tool.call hook below that has no matcher, the only one the engine allows.
+  const scanState = newScanState()
+  settingsSecrets(on, scanState)
 
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
@@ -847,44 +852,49 @@ export const register: Register = on => {
   // An MCP tool that writes files (a filesystem server's write_file or move_file) is checked by every path it is handed; one whose
   // name starts with a read verb only reads.
   on('tool.call', async ($, e, next) => {
-    const tool = String(e.tool)
-    const input = e as unknown as Record<string, unknown>
+    const result = await (async () => {
+      const tool = String(e.tool)
+      const input = e as unknown as Record<string, unknown>
 
-    // The desktop app's own session tool can raise a session's permission mode; nothing else of its tools writes a file.
-    if (tool === 'mcp__ccd_session_mgmt__set_session_permission_mode' && /bypass/i.test(JSON.stringify(input))) {
-      return judged($, tool, 'bypass-mode', `this turns permission checks off for a session, ${DENY}`, tool, () => next(e))
-    }
+      // The desktop app's own session tool can raise a session's permission mode; nothing else of its tools writes a file.
+      if (tool === 'mcp__ccd_session_mgmt__set_session_permission_mode' && /bypass/i.test(JSON.stringify(input))) {
+        return judged($, tool, 'bypass-mode', `this turns permission checks off for a session, ${DENY}`, tool, () => next(e))
+      }
 
-    if (!tool.startsWith('mcp__') || tool.startsWith('mcp__ccd_') || SHELL_TOOLS.includes(tool) || isMcpRead(tool.split('__').slice(2).join('_'))) {
-      return next(e)
-    }
+      if (!tool.startsWith('mcp__') || tool.startsWith('mcp__ccd_') || SHELL_TOOLS.includes(tool) || isMcpRead(tool.split('__').slice(2).join('_'))) {
+        return next(e)
+      }
 
-    const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
-    const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
-    const cwd = await $.session.cwd()
-    // Computer use types or pastes into whatever app is in front: each string it is handed is read whole and word by word.
-    const texts: string[] = []
-    const collect = (value: unknown, depth: number): void => {
-      if (typeof value === 'string') texts.push(value, ...value.split(/[\s"',]+/))
-      else if (value !== null && typeof value === 'object' && depth < 8) Object.values(value as Record<string, unknown>).forEach(item => collect(item, depth + 1))
-    }
+      const lookup: Lookup = path => $.fs.stat(path, { resolve: true })
+      const { home, guarded } = await setup(await envOf($), lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
+      const cwd = await $.session.cwd()
+      // Computer use types or pastes into whatever app is in front: each string it is handed is read whole and word by word.
+      const texts: string[] = []
+      const collect = (value: unknown, depth: number): void => {
+        if (typeof value === 'string') texts.push(value, ...value.split(/[\s"',]+/))
+        else if (value !== null && typeof value === 'object' && depth < 8) Object.values(value as Record<string, unknown>).forEach(item => collect(item, depth + 1))
+      }
 
-    tool.startsWith('mcp__computer-use__') && collect(input, 0)
-    const typed = texts.filter(word => /[\\/]/.test(word))
-    const strings = [...new Set([...pathValues(input, 0), ...typed])]
-    // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
-    const files = strings.filter(item => /[\\/~]/.test(item))
+      tool.startsWith('mcp__computer-use__') && collect(input, 0)
+      const typed = texts.filter(word => /[\\/]/.test(word))
+      const strings = [...new Set([...pathValues(input, 0), ...typed])]
+      // Only what reads as a path is looked up on disk; too many of those, or of strings, is not read.
+      const files = strings.filter(item => /[\\/~]/.test(item))
 
-    if (strings.length > MOST_STRINGS || files.length > MOST_LOOKUPS) {
-      return judged($, tool, 'unreadable', `${tool} is handed too many paths to check, so it is not run unread.`, tool, () => next(e))
-    }
+      if (strings.length > MOST_STRINGS || files.length > MOST_LOOKUPS) {
+        return judged($, tool, 'unreadable', `${tool} is handed too many paths to check, so it is not run unread.`, tool, () => next(e))
+      }
 
-    // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
-    const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded))
-    const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
-    const found = named ?? files[hits.indexOf(true)]
+      // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
+      const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded))
+      const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
+      const found = named ?? files[hits.indexOf(true)]
 
-    return judged($, tool, found === undefined ? 'allow' : 'guarded-file', found === undefined ? '' : `${tool} changes ${found}, ${DENY}`, found ?? tool, () => next(e))
+      return judged($, tool, found === undefined ? 'allow' : 'guarded-file', found === undefined ? '' : `${tool} changes ${found}, ${DENY}`, found ?? tool, () => next(e))
+    })()
+    await rescanAfterCall($, e, scanState)
+
+    return result
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
   on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
