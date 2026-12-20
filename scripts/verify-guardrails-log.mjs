@@ -1,6 +1,8 @@
 // Checks the hash chain of the decision log (GUARDRAILS_LOG) and reports the first broken line of each file.
 //   node scripts/verify-guardrails-log.mjs [file.jsonl | folder ...] [--anchor <hash>]
 // With no path it checks ~/.claude/guardrails-log. A file's .1.jsonl, when there, is checked first and must chain into it.
+// A folder's subfolders are checked too, one level down: the collector (console/server.mjs) keeps one folder per host.
+// Lines with the identity fields (user, host, model, policy_rule) chain exactly as older lines do: the hash is over the text.
 // --anchor names a line hash you copied earlier, with its file's name, to a place the agent cannot write; give that one file. It
 // passes only if the file's chain (with its .1.jsonl) still holds that line and starts at GENESIS, which proves that line and every
 // line before it were neither rewritten nor removed. Once the file has rotated twice its start is gone, and so is the proof: anchor
@@ -35,9 +37,11 @@ const LOG = /^[\w-]{1,64}\.[a-z][a-z0-9-]*(\.1)?\.jsonl$/
 const newer = path => path.replace(/\.1\.jsonl$/, '.jsonl')
 const files = (args.length > 0 ? args : [join(homedir(), '.claude', 'guardrails-log')]).flatMap(path => {
   if (!statSync(path).isDirectory()) return [path]
-  const names = readdirSync(path).filter(name => LOG.test(name))
+  return [path, ...readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name))].flatMap(dir => {
+    const names = readdirSync(dir).filter(name => LOG.test(name))
 
-  return names.filter(name => !name.endsWith('.1.jsonl') || !names.includes(newer(name))).map(name => join(path, name))
+    return names.filter(name => !name.endsWith('.1.jsonl') || !names.includes(newer(name))).map(name => join(dir, name))
+  })
 })
 let failed = false
 let anchored = false

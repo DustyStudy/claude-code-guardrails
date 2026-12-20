@@ -50,6 +50,8 @@ const start = async (
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  // config-guard's own hooks ask where the session runs.
+  on('session.cwd', () => ({ value: '/repo' }))
   on('classic.ConfigChange', () => ({}))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
 
@@ -182,7 +184,9 @@ for (const [name, call, flagged] of [
       return { result: { stdout: '', stderr: '', interrupted: false } }
     })
     await start($, on, files, IGNORED, {}, toasts)
-    await $.tool.call(call as never)
-    expect(/literal secret/.test(toasts.join(''))).toBe(flagged)
+    const out = JSON.stringify(await $.tool.call(call as never))
+    // config-guard denies each write of a watched file, so the secret never lands; the others run and stay quiet.
+    expect(/config-guard/.test(out)).toBe(flagged)
+    expect(/literal secret/.test(toasts.join(''))).toBe(false)
   })
 }

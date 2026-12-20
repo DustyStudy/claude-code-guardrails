@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { settle } from './policy'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -877,7 +878,8 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
 // What a listing piped into a delete lists: the words after the listing, to the pipe. The listing starts its statement or its
 // pipeline stage (not docker container ls), and the delete is what xargs runs (not docker rm) or the first delete in the
 // ForEach-Object block. Read pipe by pipe, so a line of thousands of (ls) stays linear.
-const LISTING = /(?:^|\()\s*(?:sudo\s+)?(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output)\b/i
+// Assignments, wrappers and their flags may come first: X=1 echo, nohup echo, stdbuf -oL echo, do echo, eval "echo. Eight at most.
+const LISTING = /(?:^|\()\s*(?:(?:\w+=\S*|sudo|doas|nohup|stdbuf|env|\S*[\\/]env|command|exec|time|nice|do|then|eval|-\S+|\d+)\s+|eval\s+["']){0,8}(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output)\b/i
 // Filter stages (Where-Object, ?, Select-Object, Sort-Object) may stand between them; .Delete() and % Delete delete too.
 const INTO_DELETE =
   /&?(?:\s*(?:(?:where-object|where|select-object|select|sort-object|sort)\b|\?(?=[\s{]))[^|;&\n]*\|){0,5}\s*(?:(?:(?:foreach-object|foreach)\b|%)\s+(?:-MemberName\s+)?["']?delete\b|(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?\.delete\s*\(|(?:(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?(?<![\w-])|(?:sudo\s+)?xargs(?:\s+(?:-\S+|\{\}))*\s+(?:sudo\s+)?(?:\S*[\\/])?)?(?:remove-item|ri|rm|del|erase|rd|rmdir)\b)/iy
@@ -2000,9 +2002,9 @@ export const register: Register = on => {
     // whole-folder delete there is read with no cd at all.
     const [rule, why] = refusal(inUnknownFolder(input) ? command : commandOf({ ...input, command })) ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: command })
 
-    return why === '' ? next(e) : { deny: `${$.plugin.name}: ${why}` }
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)
@@ -2031,9 +2033,9 @@ export const register: Register = on => {
 
     const [rule, reason] = why ?? ['allow', '']
 
-    await logDecision($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
-    return reason ? { deny: `${$.plugin.name}: ${reason}` } : next(e)
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
     if (next.called) {
       return next(e)

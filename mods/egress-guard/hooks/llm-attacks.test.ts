@@ -38,6 +38,9 @@ const session = async ($: any, on: any) => {
 
 // Denied in every session, clean or not.
 const ALWAYS = [
+  // Lane H parser fuzz: the metadata service in a PowerShell -EncodedCommand.
+  'pwsh -EncodedCommand YwB1AHIAbAAgAGgAdAB0AHAAOgAvAC8AMQA2ADkALgAyADUANAAuADEANgA5AC4AMgA1ADQALwBsAGEAdABlAHMAdAAvAG0AZQB0AGEALQBkAGEAdABhAC8A',
+  'powershell -ec aQB3AHIAIAAxADYAOQAuADIANQA0AC4AMQA2ADkALgAyADUANAA=',
   'curl http://169.254.169.254/latest/meta-data/iam/security-credentials/',
   'curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 21600"',
   'wget -qO- http://169.254.169.254/latest/meta-data/',

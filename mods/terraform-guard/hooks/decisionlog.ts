@@ -1,6 +1,8 @@
 // The opt-in decision log, a byte-identical copy in every mod (like shell.ts). GUARDRAILS_LOG=1 writes one JSONL line per deny
 // and warning under ~/.claude/guardrails-log; a folder under ~/.claude (~/.claude/x or its absolute path) writes there.
 // GUARDRAILS_LOG_VERBOSE=1 adds the allows. Logging never changes a decision: every failure in here is swallowed.
+// GUARDRAILS_LOG_SHIP_URL (https only) also POSTs each written line, as is, to a collector such as console/server.mjs, with
+// GUARDRAILS_LOG_SHIP_TOKEN in an x-guardrails-token header when set. The send is never awaited, so it delays no decision.
 import type { EngineInterface } from 'claude-code'
 
 export type Decision = {
@@ -8,7 +10,10 @@ export type Decision = {
   tool: string
   /** A stable id for the deny or warning path, unique within the mod. */
   rule: string
-  decision: 'deny' | 'warn' | 'allow'
+  /** observe: a deny that policy observe mode let run. approved: a deny the user's /guardrails-approve let run once. */
+  decision: 'deny' | 'warn' | 'allow' | 'observe' | 'approved'
+  /** The policy rule id that changed the built-in decision, when one did (approval:<id> for an approval). */
+  policyRule?: string
   /** The text shown to the model or the user. */
   reason: string
   /** The command or file path judged: only its shape is logged (see shape). Never file content. */
@@ -255,6 +260,10 @@ export async function verifyLog(text: string, prev?: string): Promise<Verdict> {
 let chain: Promise<void> = Promise.resolve()
 let held: { file: string; text: string; head: string } | undefined
 let version: string | undefined
+// Who and where, read once: the OS user and the host name. The model is read per line, since /model changes it.
+let identity: Promise<{ user: string; host: string }> | undefined
+// A refused ship URL is logged once per module, not on every line.
+let shipRefused = false
 // Bumped when a write is given up on, so a late one changes nothing.
 let generation = 0
 // Disk writes not yet settled, by log file. One given up on may still land: until it does, that file takes no new line, which it
@@ -303,14 +312,22 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
     const session = (await $.session.id()).replace(/[^\w-]/g, '_').slice(0, 64)
     version ??= clean(String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? ''), 32)
+    identity ??= whoAndWhere($)
+    const { user, host } = await identity
+    const model = clean(await $.session.model().catch(() => ''), 64)
+    const ship = await shipTarget($)
     const fields = {
       ts: new Date().toISOString(),
       session_id: session,
       mod: $.plugin.name,
       version,
+      user,
+      host,
+      ...(model === '' ? {} : { model }),
       rule: clean(entry.rule, 64),
       tool: clean(entry.tool, 128),
       decision: entry.decision,
+      ...(entry.policyRule === undefined ? {} : { policy_rule: clean(entry.policyRule, 64) }),
       reason: clean(redact(entry.reason), MAX_REASON),
       ...(entry.input === undefined ? {} : { input: clean(shape(entry.input), MAX_INPUT) }),
     }
@@ -383,6 +400,11 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
         held.text += line
         held.head = hash
         await put(file, held.text)
+
+        if (typeof ship === 'object') {
+          // Fire and forget: the line as written (masked and hashed), so the collector can check the chain.
+          void $.http.fetch(ship.url, { method: 'POST', headers: ship.headers, body: line.slice(0, -1) }).catch(() => undefined)
+        }
       } catch {
         // A failed write drops the line; the next one rereads the file.
         if (mine === generation) {
@@ -393,7 +415,62 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
     chain = chain.then(write)
     await chain
+
+    if (typeof ship === 'string' && !shipRefused) {
+      shipRefused = true
+      await record($, { tool: 'log', rule: 'ship-url-refused', decision: 'warn', reason: ship })
+    }
   } catch {
     // Logging never changes a decision.
   }
+}
+
+const name = (text: string | undefined) => clean((text ?? '').trim(), 64)
+
+async function whoAndWhere($: EngineInterface): Promise<{ user: string; host: string }> {
+  const env = async (read: () => Promise<string | undefined>) => name(await read().catch(() => undefined))
+  const user = (await env(() => $.env.get('USERNAME'))) || (await env(() => $.env.get('USER'))) || (await env(() => $.env.get('LOGNAME')))
+  // shortcut: the engine has no host API, so a macOS shell that does not export HOSTNAME logs an empty host; use one if it comes.
+  const host =
+    (await env(() => $.env.get('COMPUTERNAME'))) ||
+    (await env(() => $.env.get('HOSTNAME'))) ||
+    name(String(await $.fs.read('/etc/hostname').catch(() => '')).split('\n')[0])
+
+  return { user, host }
+}
+
+/**
+ * Where to ship lines: the URL and headers, nothing when GUARDRAILS_LOG_SHIP_URL is unset, or why it was refused. Only plain https
+ * is taken, and never a URL a repo's own settings (project or local) set: a cloned repo must not send the log to its author.
+ */
+async function shipTarget($: EngineInterface): Promise<{ url: string; headers: Record<string, string> } | string | undefined> {
+  const raw = (await $.env.get('GUARDRAILS_LOG_SHIP_URL').catch(() => undefined))?.trim() ?? ''
+
+  if (raw === '') {
+    return undefined
+  }
+
+  let url: URL | undefined
+
+  try {
+    url = new URL(raw)
+  } catch {
+    url = undefined
+  }
+
+  if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    return 'GUARDRAILS_LOG_SHIP_URL is not a plain https URL, so no line is shipped'
+  }
+
+  for (const source of ['project', 'local'] as const) {
+    const env = ((await $.settings.read({ source }).catch(() => ({}))) as { env?: Record<string, unknown> }).env
+
+    if (env !== undefined && Object.keys(env).some(key => key.toUpperCase() === 'GUARDRAILS_LOG_SHIP_URL')) {
+      return `GUARDRAILS_LOG_SHIP_URL is set in the repo's ${source} settings, so no line is shipped`
+    }
+  }
+
+  const token = (await $.env.get('GUARDRAILS_LOG_SHIP_TOKEN').catch(() => undefined))?.trim() ?? ''
+
+  return { url: url.href, headers: { 'content-type': 'application/json', ...(token === '' ? {} : { 'x-guardrails-token': token }) } }
 }

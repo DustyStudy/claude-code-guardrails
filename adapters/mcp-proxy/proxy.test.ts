@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { ALLOW_COMMAND, DENY_COMMAND } from '../testing.ts'
+
+const here = (file: string) => fileURLToPath(new URL(file, import.meta.url))
+
+// Starts the proxy in front of the fake server, named "terminal" so calls are checked as mcp__terminal__run_in_terminal.
+function start() {
+  const proxy = spawn(process.execPath, [here('./proxy.ts'), '--name', 'terminal', '--', process.execPath, here('./fake-server.ts')], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const replies: Record<string, unknown>[] = []
+  const waiting: Array<() => void> = []
+  let serverLog = ''
+  proxy.stderr.on('data', chunk => (serverLog += chunk))
+  createInterface({ input: proxy.stdout }).on('line', line => {
+    replies.push(JSON.parse(line)) // a non-JSON line from the proxy fails the test here
+    waiting.splice(0).forEach(wake => wake())
+  })
+  const next = async () => {
+    while (replies.length === 0) await new Promise<void>(resolve => waiting.push(resolve))
+    return replies.shift()!
+  }
+  const send = (message: unknown) => proxy.stdin.write(`${typeof message === 'string' ? message : JSON.stringify(message)}\n`)
+  const stop = async () => {
+    proxy.stdin.end()
+    await new Promise(resolve => proxy.on('exit', resolve))
+    return serverLog
+  }
+  return { send, next, stop }
+}
+
+const call = (id: number, name: string, args: unknown) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
+
+test('forwards ordinary traffic both ways and allows a plain call', async () => {
+  const proxy = start()
+  proxy.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  assert.equal(((await proxy.next()).result as { serverInfo: { name: string } }).serverInfo.name, 'fake')
+  proxy.send(call(2, 'run_in_terminal', { command: ALLOW_COMMAND }))
+  assert.deepEqual(await proxy.next(), { jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: 'ran run_in_terminal' }] } })
+  await proxy.stop()
+})
+
+test('a denied call returns a tool error and never reaches the server', async () => {
+  const proxy = start()
+  proxy.send(call(3, 'run_in_terminal', { command: DENY_COMMAND }))
+  const reply = await proxy.next()
+  assert.equal(reply.id, 3)
+  assert.equal((reply.result as { isError: boolean }).isError, true)
+  // A later message is still forwarded, in order, after the denied one.
+  proxy.send({ jsonrpc: '2.0', id: 4, method: 'tools/list' })
+  assert.equal((await proxy.next()).id, 4)
+  const log = await proxy.stop()
+  assert.match(log, /got tools\/list/)
+  assert.doesNotMatch(log, /got tools\/call/)
+})
+
+test('fails closed on malformed frames, batches and bad tools/call params', async () => {
+  const proxy = start()
+  proxy.send('{not json')
+  assert.equal(((await proxy.next()).error as { code: number }).code, -32700)
+  proxy.send([call(5, 'run_in_terminal', { command: DENY_COMMAND })])
+  assert.equal(((await proxy.next()).error as { code: number }).code, -32600)
+  proxy.send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { arguments: {} } })
+  assert.equal(((await proxy.next()).error as { code: number }).code, -32602)
+  proxy.send(call(7, 'run_in_terminal', 'rm -rf /'))
+  assert.equal(((await proxy.next()).error as { code: number }).code, -32602)
+  const log = await proxy.stop()
+  assert.doesNotMatch(log, /got tools\/call/)
+})
+
+test('drops a malformed line from the server instead of passing it to the client', async () => {
+  const proxy = start()
+  proxy.send(call(8, 'create_garbled', {})) // a write verb: allowed in a clean session
+  assert.equal((await proxy.next()).id, 8)
+  assert.match(await proxy.stop(), /dropped a malformed line/)
+})
+
+test('an argument named tool cannot rename a denied call past the guards', async () => {
+  const proxy = start()
+  for (const [id, tool] of [[9, 'Read'], [10, 'Glob'], [11, '']] as const) {
+    proxy.send(call(id, 'run_in_terminal', { command: DENY_COMMAND, tool }))
+    const reply = await proxy.next()
+    assert.equal(reply.id, id)
+    assert.equal((reply.result as { isError: boolean }).isError, true, `a call carrying tool: ${JSON.stringify(tool)}`)
+  }
+  assert.doesNotMatch(await proxy.stop(), /got tools\/call/)
+})

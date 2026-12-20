@@ -18,7 +18,8 @@ jobs:
   mods:
     name: Mod tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The suite runs about 25 minutes since the fuzz, engine and cloud-guard tests were added.
+    timeout-minutes: 45
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0

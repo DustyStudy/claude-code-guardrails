@@ -23,6 +23,20 @@ Status: `PASS` (evidence linked), `OPEN`, `BLOCKED` (needs owner input), `N/A`.
 | C9 | `v*` tags protected and releases immutable | PASS | Ruleset `protect-release-tags` and immutable releases, unchanged since v0.11.0 (not re-checked for this release) |
 | C10 | Merge to `main`, tag `v0.16.0`, GitHub release | PASS | Owner approved 2026-12-19 releasing v0.16.0. PR #169 squash-merged as af17221b1875; annotated tag `v0.16.0` (7db1e47) on that commit; [GitHub release](https://github.com/DustyStudy/claude-code-guardrails/releases/tag/v0.16.0) published 2026-12-19, immutable |
 
+### Changes for the next release
+
+The criteria above are v0.16.0's. From the next release on:
+
+- **C7** also covers `policy.ts` and `settings-secrets.ts`, now shared files (`node scripts/sync-shared.mjs`).
+- **C8** covers the README and the pages under `docs/` (rules, admin, integrations, known limits, development), with every
+  relative link and anchor resolving.
+- **C10** Merge to `main`, then push the annotated tag `vX.Y.Z`. The Release workflow (`.github/workflows/release.yml`) builds
+  the archive, SBOM and `SHA256SUMS` and creates a **draft** release. Check the draft (assets, the attestation summary on the
+  run page), paste the CHANGELOG section into its notes, then publish the draft. Do not create the release by hand first: a
+  published release is immutable, and the workflow fails on one.
+- **C11** (new) `gh attestation verify` passes on the downloaded archive with `--signer-workflow` and `--source-ref
+  refs/tags/vX.Y.Z` (command in [docs/development.md](docs/development.md#versions-and-releases)).
+
 ## Decisions
 
 - D1 Release as a minor (v0.16.0): nine mods deny more through the shared parser, and secret-read-guard denies more

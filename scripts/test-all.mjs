@@ -11,12 +11,12 @@ const mods = readdirSync('mods', { withFileTypes: true })
   .map(entry => join('mods', entry.name))
 
 // Each mod keeps its own copy of a shared file (the shell parser, the secret formats, the decision log, the injection patterns,
-// the personal-data formats), since mods load folder by folder.
-for (const shared of ['shell.ts', 'secrets.ts', 'decisionlog.ts', 'inject.ts', 'pii.ts']) {
+// the personal-data formats), since mods load folder by folder. shared/ holds the source; scripts/sync-shared.mjs copies it out.
+for (const shared of readdirSync('shared')) {
   const copies = mods.map(mod => join(mod, 'hooks', shared)).filter(file => existsSync(file))
 
-  if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
-    console.error(`hooks/${shared} differs between: ${copies.join(', ')}. Keep the copies identical.`)
+  if (copies.some(file => readFileSync(file, 'utf8') !== readFileSync(join('shared', shared), 'utf8'))) {
+    console.error(`hooks/${shared} differs from shared/${shared} in: ${copies.join(', ')}. Edit shared/ and run node scripts/sync-shared.mjs.`)
     process.exit(1)
   }
 }
@@ -125,6 +125,17 @@ const isLoadOnly = result => {
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
 }
 
+// A test that only ran out of the engine's 5 s while other mods loaded the runner (64 KB inputs judged in about 3.5 s alone,
+// over 5 s on a busy CI runner) is retried the same way: once, alone, and the retry must pass in full. A guard that is slow
+// on its own still fails, and any assertion failure stays fatal.
+const isTimeoutOnly = result => {
+  const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
+  const fails = lines.flatMap((line, at) => (line.startsWith('(fail)') ? [lines[at + 1] ?? ''] : []))
+  const counted = lines.map(line => /^(\d+) fail\b/.exec(line)).find(Boolean)
+  return result.status !== 0 && fails.length > 0 && fails.every(next => next.startsWith('Error: timed out after'))
+    && counted !== undefined && Number(counted[1]) === fails.length
+}
+
 // Pass 1: the mods without their speed files, two at a time (the suite outgrew a 15-minute CI job run one by one; four at
 // a time on a 4-core runner made the engine's load error common). Pass 2: only the speed files, one mod at a time.
 // Each report is printed whole, in folder order.
@@ -141,8 +152,8 @@ const runPass = async (pass, keep, width) => {
   await Promise.all(workers)
 
   for (const [at, mod] of mods.entries()) {
-    if (isLoadOnly(results[at])) {
-      console.error(`retrying ${mod} (${pass}): the engine did not load its test file`)
+    if (isLoadOnly(results[at]) || isTimeoutOnly(results[at])) {
+      console.error(`retrying ${mod} (${pass}) alone: ${isLoadOnly(results[at]) ? 'the engine did not load its test file' : 'only time-outs failed'}`)
       results[at] = await run(folders[at])
     }
   }
@@ -165,10 +176,23 @@ try {
   rmSync(scratch, { recursive: true, force: true })
 }
 
+// The engine (evaluate, CLI, lint, parity with every mod's CASES table), the adapters that call it, the console, the OCSF export and the red-team corpus,
+// under plain Node (22.18 or later: type stripping).
+const node = args => new Promise(done => spawn(process.execPath, args, { stdio: 'inherit' }).on('close', done))
+for (const [name, args] of [
+  ['engine', ['--test', 'engine/**/*.test.ts']],
+  ['adapters', ['--test', 'adapters/**/*.test.ts']],
+  ['console and OCSF export', ['--test', 'console/server.test.mjs', 'scripts/ocsf-export.test.mjs']],
+  ['redteam/corpus.jsonl', ['redteam/run.ts']],
+  ['redteam/parser-parity.ts', ['redteam/parser-parity.ts']],
+]) {
+  if ((await node(args)) !== 0) failed.push(name)
+}
+
 if (failed.length > 0) {
   console.error(`Tests failed in: ${failed.join(', ')}`)
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; the shell.ts, secrets.ts, decisionlog.ts, inject.ts and pii.ts copies match.`)
+  console.log(`All ${mods.length} mods passed; every copy of a shared/ file matches.`)
 }

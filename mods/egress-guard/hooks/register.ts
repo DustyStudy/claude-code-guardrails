@@ -2,6 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
+import { loadPolicy, settle } from './policy'
 import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, Unreadable } from './shell'
 import { ADMIN_PATH, C2_CHANNEL, decodedPath, dottedIn, isMetadataHost, isPrivateHost, reachOf, type Reach } from './ssrf'
 
@@ -670,9 +671,11 @@ const reachesOf = (command: string): Reach[] | undefined => {
     // curl and browsers map full-width digits and dots in a host to ASCII (IDNA): read the line as they would, without invisible marks.
     // A proxy bypass list names the metadata address to keep requests away from it: not a request.
     const text = unicodeAsHost(command).replace(/\b(no_proxy|NO_PROXY)=("[^"]*"|'[^']*'|\S*)|--noproxy(=|\s+)("[^"]*"|'[^']*'|\S+)|\$env:no_proxy\s*=\s*("[^"]*"|'[^']*'|\S+)/gi, ' ')
-    const dotted = runsNet ? dottedIn(text).map(host => ({ host, path: '', via: 'an address' })) : []
+    // The targets as the parser read them: a PowerShell -EncodedCommand's are only in its decoded script.
+    const decoded = `${text} ${targets.map(unicodeAsHost).join(' ')}`
+    const dotted = runsNet ? dottedIn(decoded).map(host => ({ host, path: '', via: 'an address' })) : []
     // A metadata address or name written as part of a string the code joins ('169.254.' + '169.254'): any piece of one counts.
-    const pieces = runsNet ? [...text.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
+    const pieces = runsNet ? [...decoded.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
 
     const tcp = [...text.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"']+)/g)].map(match => ({ host: match[1] ?? '', path: '', via: '/dev/tcp' }))
     // curl builds a host from a glob ({a,b} or [1-9]): the address it reaches cannot be read, so it counts as the metadata service.
@@ -690,7 +693,7 @@ const reachesOf = (command: string): Reach[] | undefined => {
       })
     const raw = netArgs.map(arg => ({ host: unicodeAsHost(arg), path: '', via: 'a network program' }))
 
-    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
+    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...targets.flatMap(arg => reachOf(unicodeAsHost(arg), [])), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
   } catch (error) {
     if (error instanceof Unreadable) return undefined
     throw error
@@ -920,14 +923,16 @@ export const register: Register = on => {
     // Read after egress-guard's own record, so a mark made by then is seen; injection-guard absent leaves it undefined, a read that throws denies.
     const marked = await markOf($.state.get({ plugin: 'injection-guard', key: 'session' }))
     const why = marked || (held === undefined ? 'egress-guard has no record of how this session started' : held.tainted)
-    const allow = marked ? [] : (held?.allow ?? [])
-    const deny = async (rule: string, what: string, logged: string) => {
-      const reason = denial(why ?? '', what)
+    // The organization policy's egress.allow (managed file only) adds destinations as EGRESS_GUARD_ALLOW does, whole code hosts
+    // dropped the same way; a marked session sends nowhere, these included.
+    const allow = marked ? [] : [...(held?.allow ?? []), ...allowOf(((await loadPolicy($))?.egress ?? []).join(' '))]
+    // Every deny goes through the organization policy, which may exempt it in a named scope or, in observe mode, log and run it.
+    const refuse = async (rule: string, reason: string, logged: string) => {
+      const out = await settle($, { tool, rule, decision: 'deny', reason, input: logged })
 
-      await logDecision($, { tool, rule, decision: 'deny', reason, input: logged })
-
-      return { deny: `${$.plugin.name}: ${reason}` }
+      return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
     }
+    const deny = (rule: string, what: string, logged: string) => refuse(rule, denial(why ?? '', what), logged)
 
     // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
     const launch = PREVIEW_TOOLS.includes(tool)
@@ -938,7 +943,7 @@ export const register: Register = on => {
       const ssrf = ssrfOf(reachesOf(launch) ?? [], Boolean(why))
 
       if (ssrf?.text !== undefined || opensChannel(launch)) {
-        return { deny: `${$.plugin.name}: ${ssrf?.text ?? C2}` }
+        return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, launch)
       }
 
       if (ssrf?.what !== undefined) {
@@ -977,11 +982,7 @@ export const register: Register = on => {
       const ssrf = ssrfOf(reachesOf(command) ?? [], Boolean(why))
 
       if (ssrf?.text !== undefined || opensChannel(command)) {
-        const text = ssrf?.text ?? C2
-
-        await logDecision($, { tool, rule: ssrf?.rule ?? 'c2-channel', decision: 'deny', reason: text, input: command })
-
-        return { deny: `${$.plugin.name}: ${text}` }
+        return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, command)
       }
 
       if (ssrf?.what !== undefined) {
@@ -1013,11 +1014,7 @@ export const register: Register = on => {
           const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, command)
 
           if (what !== undefined) {
-            const text = denial(reason, what)
-
-            await logDecision($, { tool, rule: 'shell-sink', decision: 'deny', reason: text, input: command })
-
-            return { deny: `${$.plugin.name}: ${text}` }
+            return refuse('shell-sink', denial(reason, what), command)
           }
         }
       }
@@ -1026,9 +1023,9 @@ export const register: Register = on => {
         await taint($, found.sources[0] ?? 'a download')
       }
 
-      await logDecision($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
+      const out = await settle($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
 
-      return next(e)
+      return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
     }
 
     if ((LOCAL_SINK.test(tool) || SINK_TOOLS.includes(tool) || ((tool === 'Agent' || tool === 'Task') && input.isolation === 'remote')) && why) {
@@ -1058,9 +1055,7 @@ export const register: Register = on => {
       const ssrf = ssrfOf(reachOf(url, /^[a-z][\w+.-]*:\/\//i.test(url) ? [] : [url]), Boolean(why))
 
       if (ssrf?.text !== undefined) {
-        await logDecision($, { tool, rule: ssrf.rule, decision: 'deny', reason: ssrf.text, input: url })
-
-        return { deny: `${$.plugin.name}: ${ssrf.text}` }
+        return refuse(ssrf.rule, ssrf.text, url)
       }
 
       if (ssrf?.what !== undefined) {

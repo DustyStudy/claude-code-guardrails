@@ -108,6 +108,10 @@ const DENIED = [
   'node -e "require(\'fs\').writeFileSync(\'C:/Users/me/.claude/settings.json\', \'{}\')"',
   'python -c "open(\'C:/Users/me/.claude.json\',\'w\').write(\'{}\')"',
   'bash -c "rm ~/.claude/settings.json"',
+  // Lane H parser fuzz: the same in a PowerShell -EncodedCommand.
+  'pwsh -ec cgBtACAAfgAvAC4AYwBsAGEAdQBkAGUALwBzAGUAdAB0AGkAbgBnAHMALgBqAHMAbwBuAA==',
+  'powershell -EncodedCommand YwBwACAAeAAgAH4ALwAuAGIAYQBzAGgAcgBjAA==',
+  'pwsh /enc:UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAfgAvAC4AYwBsAGEAdQBkAGUALwBzAGUAdAB0AGkAbgBnAHMALgBqAHMAbwBuAA==',
   'cd ~/.claude && rm settings.json',
   'echo x >> $USERPROFILE/.claude/settings.json',
   'Add-Content $env:HOMEDRIVE$env:HOMEPATH\\.claude\\settings.json x',
