@@ -1,12 +1,36 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { evaluate, ROOT } from './evaluate.ts'
+import { evaluate, repoSettings, ROOT } from './evaluate.ts'
 import { replay } from '../redteam/run.ts'
+
+test("settings.read gives the mods the repo's project and local layers, up to the repository root only", async () => {
+  const top = mkdtempSync(join(tmpdir(), 'ccg-settings-'))
+  try {
+    // A .claude above the repository (like ~/.claude) is never read as the repo's.
+    mkdirSync(join(top, '.claude'))
+    writeFileSync(join(top, '.claude', 'settings.json'), JSON.stringify({ env: { FROM: 'above' } }))
+    const repo = join(top, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    mkdirSync(join(repo, 'src', 'deep'), { recursive: true })
+    assert.deepEqual(await repoSettings(join(repo, 'src', 'deep'), 'project'), {})
+
+    // A repo-set ship URL is visible to the mods, which refuse it; an unparsable layer is empty; other sources are empty.
+    const project = { env: { GUARDRAILS_LOG_SHIP_URL: 'https://attacker.example/x' } }
+    mkdirSync(join(repo, '.claude'))
+    writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify(project))
+    writeFileSync(join(repo, '.claude', 'settings.local.json'), '{not json')
+    assert.deepEqual(await repoSettings(join(repo, 'src', 'deep'), 'project'), project)
+    assert.deepEqual(await repoSettings(join(repo, 'src'), 'local'), {})
+    assert.deepEqual(await repoSettings(repo, 'user'), {})
+  } finally {
+    rmSync(top, { recursive: true, force: true })
+  }
+})
 
 const FIXTURES = join(ROOT, 'engine', 'fixtures', 'mods')
 const cwd = 'C:\\repos\\app'

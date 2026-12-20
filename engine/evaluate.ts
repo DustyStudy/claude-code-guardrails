@@ -96,6 +96,26 @@ const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string,
     child.stdin?.end(init.stdin ?? '')
   })
 
+// A settings layer as Claude Code reads it: project is .claude/settings.json, local is .claude/settings.local.json, in the
+// nearest folder at or above cwd, up to the repository root, that has a .claude folder. A missing or unparsable file is an
+// empty layer, as in Claude Code.
+export async function repoSettings(cwd: string, source?: string): Promise<Record<string, unknown>> {
+  const file = source === 'project' ? 'settings.json' : source === 'local' ? 'settings.local.json' : undefined
+  if (file === undefined) return {}
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.claude'))) {
+      try {
+        const parsed: unknown = JSON.parse(await readFile(join(dir, '.claude', file), 'utf8'))
+        return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+      } catch {
+        return {}
+      }
+    }
+    // The search stops at the repository root, so ~/.claude (the user's own settings) is never read as the repo's.
+    if (existsSync(join(dir, '.git')) || dirname(dir) === dir) return {}
+  }
+}
+
 const kindOf = (s: { isFile(): boolean; isDirectory(): boolean }) => (s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other')
 
 // The runtime a mod's hook sees as `$`, with only what the mods call. State and store live for one evaluate() call.
@@ -109,8 +129,9 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
     env: { get: async (name: string) => env[name] },
     session: { cwd: async () => event.cwd, root: async () => event.cwd, id: async () => event.sessionId ?? 'engine' },
     plugin: { name: mod, root },
-    // Outside Claude Code no settings file sets env: the variables are the CLI's own.
-    settings: { read: async () => ({}) },
+    // The engine also runs as a hook inside `claude -p` (adapters/ci), whose env holds what the repo's own settings set: the
+    // project and local layers are read from the nearest .claude folder at or above cwd, so the mods can refuse repo-set values.
+    settings: { read: async ({ source }: { source?: string } = {}) => repoSettings(event.cwd, source) },
     clock: { now: async () => Date.now() },
     fs: {
       read: async (path: string, options?: { as?: 'text' | 'bytes' }) => {
