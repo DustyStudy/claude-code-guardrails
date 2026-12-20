@@ -10,7 +10,7 @@ Claude Code mods (plugins) that deny risky commands on AWS and Terraform work. E
 
 ## Rules that are easy to miss
 
-- `hooks/shell.ts` is a byte-identical copy in every mod that carries it. Change one, copy it to all, or `npm test` fails. The README lists which mods have it.
+- `hooks/shell.ts`, `secrets.ts`, `decisionlog.ts`, `inject.ts` and `pii.ts` are byte-identical copies of `shared/`. Edit the file in `shared/`, then run `node scripts/sync-shared.mjs`, or `npm test` fails.
 - A change to what a mod ships (anything but its tests and README) bumps `version` in its `plugin.json`: patch for a fix, minor for anything else, including a guard that now denies more. A change without a bump never reaches installed copies.
 - Every PR adds a line under "Unreleased" in `CHANGELOG.md`, starting with the mod's name. The README's "Versions and releases" has the rest.
 - Guards deny; they never ask. An ask needs a person: in auto mode it normally still goes to the person's prompt, not the classifier, and in headless `claude -p` it is denied by default unless something else, such as a PermissionRequest hook, approves it. A deny is final with nobody present. A guard that throws must also deny (the `.catch` at the end of each `on(...)`): copy the pattern from an existing mod.

@@ -11,12 +11,12 @@ const mods = readdirSync('mods', { withFileTypes: true })
   .map(entry => join('mods', entry.name))
 
 // Each mod keeps its own copy of a shared file (the shell parser, the secret formats, the decision log, the injection patterns,
-// the personal-data formats), since mods load folder by folder.
-for (const shared of ['shell.ts', 'secrets.ts', 'decisionlog.ts', 'inject.ts', 'pii.ts']) {
+// the personal-data formats), since mods load folder by folder. shared/ holds the source; scripts/sync-shared.mjs copies it out.
+for (const shared of readdirSync('shared')) {
   const copies = mods.map(mod => join(mod, 'hooks', shared)).filter(file => existsSync(file))
 
-  if (new Set(copies.map(file => readFileSync(file, 'utf8'))).size > 1) {
-    console.error(`hooks/${shared} differs between: ${copies.join(', ')}. Keep the copies identical.`)
+  if (copies.some(file => readFileSync(file, 'utf8') !== readFileSync(join('shared', shared), 'utf8'))) {
+    console.error(`hooks/${shared} differs from shared/${shared} in: ${copies.join(', ')}. Edit shared/ and run node scripts/sync-shared.mjs.`)
     process.exit(1)
   }
 }
