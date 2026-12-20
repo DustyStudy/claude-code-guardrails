@@ -40,6 +40,7 @@ test('observe, allow and warn map to their own actions, and a policy rule is kep
   assert.equal(toOcsf({ decision: 'observe', policy_rule: 'p1' }).finding_info.analytic.uid, 'p1')
   assert.equal(toOcsf({ decision: 'allow' }).action_id, 1)
   assert.equal(toOcsf({ decision: 'warn' }).action_id, 99)
+  assert.equal(toOcsf({ decision: 'approved', policy_rule: 'approval:0123456789abcdef' }).action, 'Approved')
   // An old line with no identity fields still converts.
   assert.equal(toOcsf({ decision: 'deny', ts: 'bad' }).time, 0)
 })
