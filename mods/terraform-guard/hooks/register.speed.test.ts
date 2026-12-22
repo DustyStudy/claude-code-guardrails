@@ -25,6 +25,12 @@ for (const big of [
   // Codex confirm pass: every place a wrapper's call names terraform is read, up to the most that are.
   `sudo ${'terraform '.repeat(16)}${'x '.repeat(31_000)}`,
   `ssh -l ${'terraform '.repeat(16)}${'destroy '.repeat(7_000)}`,
+  // Dec 22 scan: values and flags followed through the line, and a verb looked for after each =.
+  `awk 'system(terraform ${'=x'.repeat(30_000)}'`,
+  `${'V+=$V; '.repeat(8_000)}terraform destroy $V`,
+  `terragrunt ${'--a state '.repeat(6_000)}`,
+  `${'TF_CLI_ARGS=destroy; '.repeat(1_400)}${'terraform apply p; '.repeat(1_500)}`,
+  'yes | (terraform apply $P '.repeat(2_300),
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('env.get', () => ({ value: undefined }))
