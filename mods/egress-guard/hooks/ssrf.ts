@@ -114,7 +114,8 @@ export type Reach = { host: string; path: string; via: string; scheme?: string }
 // scheme://[user[:pass]@]host[:port]/path, with the authority read to its first / ? # or blank. A backslash ends it as browsers
 // read it, and a user part is dropped wherever the last @ stands.
 // curl and URL parsers take one to three slashes (http:/x, http:///x), and http: with none.
-const URL_AT = /\b(?:https?:[\\/]{0,3}|[a-z][\w+.-]*:[\\/]{1,3})([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
+// A scheme is looked for where a run of its characters starts, so a long word is read once.
+const URL_AT = /(?:\bhttps?:[\\/]{0,3}|(?<![\w+.-])[\d_+.-]*[a-z][\w+.-]*:[\\/]{1,3})([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
 
 const split = (authority: string) => {
   const at = authority.lastIndexOf('@')

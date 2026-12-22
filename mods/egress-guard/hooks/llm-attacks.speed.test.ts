@@ -18,6 +18,15 @@ for (const big of [
   '$(which curl) -d a '.repeat(3_400),
   'base64 | xargs -I'.repeat(3_800),
   'sort -a yq -a '.repeat(4_600),
+  'a'.repeat(64_000),
+  'a.'.repeat(32_000),
+  'printf "\\x63" '.repeat(4_600),
+  '$(echo a)'.repeat(7_000),
+  'cp a > [a-'.repeat(5_800),
+  'cp {a,b}x > y '.repeat(2_000),
+  '(cd a);'.repeat(9_000),
+  `awk '${'system(c) c=c "a"; '.repeat(3_200)}'`,
+  `awk '${'a | getline '.repeat(5_200)}'`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
