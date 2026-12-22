@@ -291,6 +291,237 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['cdk diff', true],
   ['cdk synth', true],
   ['cdk destroy MyStack', true],
+  // CDK as a versioned package, and past the runner's own options.
+  ['npx aws-cdk@2.1000.0 destroy --all --force', false],
+  ['npx aws-cdk@2 deploy --require-approval never', false],
+  ['npx cdk@latest destroy --force', false],
+  ['bunx aws-cdk@^2 destroy --force', false],
+  ['pnpm dlx aws-cdk@2.1.0 destroy --force', false],
+  ['yarn dlx aws-cdk@2 deploy --require-approval never', false],
+  ['npm exec aws-cdk@2 -- destroy --force', false],
+  ['npm --prefix infra run cdk -- destroy --all --force', false],
+  ['npm --prefix packages/cdk run cdk -- destroy --force', false],
+  ['npm exec --yes -- cdk destroy --force', false],
+  ['pnpm --filter infra exec cdk destroy --force', false],
+  ['npm run cdk -w infra -- destroy --force', false],
+  ['npm run cdk --workspace infra -- --app x destroy --force', false],
+  ['npm run cdk destroy -w infra -- --force', false],
+  ['npx aws-cdk@2.1000.0 deploy', true],
+  ['npx aws-cdk@2.1000.0 diff', true],
+  ['npm install aws-cdk@2.1000.0 --force', true],
+  ['npm install --save-dev aws-cdk aws-cdk-lib', true],
+  ['npm --prefix infra run cdk -- deploy', true],
+  ['npm --prefix infra run cdk -- destroy MyStack', true],
+  ['npm run cdk -w infra -- diff', true],
+  ['pnpm --filter cdk run build', true],
+  ['npm test -- --watch packages/cdk $FILE', true],
+  ['npm --prefix infra run cdk -- $ARGS', false],
+  // OpenShift projects are namespaces.
+  ['oc delete project prod', false],
+  ['oc delete projects/prod', false],
+  ['oc delete project.project.openshift.io prod', false],
+  ['oc get projects', true],
+  ['oc project prod', true],
+  ['oc new-project dev', true],
+  // Google Cloud logs, log views and muting.
+  ['gcloud logging logs delete projects/p/logs/syslog --quiet', false],
+  ['gcloud logging views add-iam-policy-binding _AllLogs --bucket=_Default --location=global --member=user:x@example.com --role=roles/logging.viewAccessor', false],
+  ['gcloud scc findings bulk-mute --organization 1 --filter x', false],
+  ['gcloud scc findings bulk-mute --organization 1 --filter x --mute-state=muted', false],
+  ['gcloud logging logs list', true],
+  ['gcloud logging views list --bucket=_Default --location=global', true],
+  ['gcloud logging read $FILTER --limit 10', true],
+  ['gcloud logging tail $FILTER', true],
+  ['gcloud logging write $LOG hello', true],
+  ['gcloud help projects add-iam-policy-binding', true],
+  ['gcloud scc findings bulk-mute --organization 1 --filter x --mute-state=undefined', true],
+  // Azure policy assignments switched off.
+  ['az policy assignment update --name a --enforcement-mode DoNotEnforce', false],
+  ['az policy assignment create --name a --policy p -e DoNotEnforce', false],
+  ['az policy assignment update --name a --enforcement-mode $MODE', false],
+  ['az policy assignment update --name a --not-scopes /subscriptions/s', false],
+  ['Set-AzPolicyAssignment -Name a -EnforcementMode DoNotEnforce', false],
+  ['Update-AzPolicyAssignment -Name a -NotScope /subscriptions/s/resourceGroups/rg', false],
+  ['az policy assignment create --name a --policy p --scope /subscriptions/s', true],
+  ['az policy assignment update --name a --enforcement-mode Default', true],
+  ['az policy assignment update --name a --not-scopes ""', true],
+  ['New-AzPolicyAssignment -Name a -PolicyDefinition $p -Scope /subscriptions/s', true],
+  // A dry run that is overridden, another program's, another option's value, or that the operation does not have.
+  ['kubectl delete ns prod --dry-run=client --dry-run=none', false],
+  ['kubectl delete ns prod --dry-run --dry-run=false', false],
+  ["kubectl exec -n kube-system etcd-0 -- sh -c 'ls' --dry-run=client", false],
+  ['oc rsh -n kube-system etcd-0 ls --dry-run=client', false],
+  ['kubectl delete ns prod --field-selector --dry-run=client', false],
+  ['helm uninstall web -n prod --dry-run --dry-run=false', false],
+  ['helm uninstall web -n prod --description --dry-run', false],
+  ['kubectl delete ns x --ignore-not-found --dry-run=client', true],
+  ['kubectl delete ns x --dry-run=client -o name', true],
+  ['kubectl delete ns $NS --dry-run=server', true],
+  ['helm uninstall web -n prod --keep-history --dry-run', true],
+  ['helm uninstall web --dry-run -n prod', true],
+  // Grouped one-letter options.
+  ['pulumi destroy -yf -s prod', false],
+  ['pulumi up -yf', false],
+  ['pulumi up -fy', false],
+  ['pulumi destroy -ysprod', false],
+  ['pulumi stack rm -fy prod', false],
+  ['cdk destroy -vf', false],
+  ['kubectl exec -itn kube-system etcd-0 -- sh', false],
+  ['kubectl exec -itnkube-system etcd-0 -- sh', false],
+  ['kubectl exec -n$NS etcd-0 -- sh', false],
+  ['kubectl delete pods -Al app=x', false],
+  ['pulumi destroy -sfoxy', true],
+  ['pulumi preview -js prod', true],
+  ['pulumi up -ys prod --plan=plan.json', true],
+  ['kubectl exec -itn web pod -- sh', true],
+  ['kubectl exec -it web-1 -- bash', true],
+  ['kubectl delete -Rf manifests', true],
+  ['kubectl delete -nweb pod $POD', true],
+  ['kubectl get pods -n$NS -owide', true],
+  // An option no list holds, with a value, before the path or inside it.
+  ['pulumi --memprofilerate 1 destroy --yes', false],
+  ['pulumi --memprofilerate 1 --non-interactive destroy --yes', false],
+  ['gcloud --flags-file f.yaml projects delete p --quiet', false],
+  ['gcloud projects --flags-file f.yaml delete p', false],
+  ['gcloud --flags-file f.yaml beta projects add-iam-policy-binding p --member=user:x --role=roles/owner', false],
+  ['gcloud --flags-file list projects add-iam-policy-binding p --member=user:x --role=roles/owner', false],
+  ['kubectl --as-user-extra a=b delete ns prod', false],
+  ['kubectl --kuberc f delete ns prod', false],
+  ['kubectl --as-user-extra delete delete ns prod', false],
+  ['kubectl delete --cascade ns prod', false],
+  ['gcloud --flags-file f.yaml projects list', true],
+  ['pulumi --memprofilerate 1 preview', true],
+  ['pulumi --non-interactive preview', true],
+  ['kubectl --as-user-extra a=b get ns', true],
+  ['kubectl delete --force pod web-1', true],
+  ['kubectl delete --now pod $POD', true],
+  ['kubectl delete --ignore-not-found pod $POD -n web', true],
+  ['gcloud --quiet help projects delete', true],
+  // PULUMI_SKIP_CONFIRMATIONS set without an =.
+  ['Set-Item Env:PULUMI_SKIP_CONFIRMATIONS true; pulumi destroy', false],
+  ['export PULUMI_SKIP_CONFIRMATIONS=$V; pulumi destroy', false],
+  ['printf -v PULUMI_SKIP_CONFIRMATIONS true; export PULUMI_SKIP_CONFIRMATIONS; pulumi up', false],
+  ['PULUMI_SKIP_CONFIRMATIONS=false pulumi up', true],
+  ['unset PULUMI_SKIP_CONFIRMATIONS; pulumi up', true],
+  ['Remove-Item Env:PULUMI_SKIP_CONFIRMATIONS; pulumi up', true],
+  // Azure Resource Manager by hand.
+  ['az rest --method delete --url "https://management.azure.com/subscriptions/s/resourcegroups/prod?api-version=2021-04-01"', false],
+  ['az rest -m PUT --url https://management.azure.com/x --body @role.json', false],
+  ['az rest --method=patch --uri https://graph.microsoft.com/v1.0/x', false],
+  ['az rest -mdelete --url https://management.azure.com/x', false],
+  ['az rest --method $M --url https://management.azure.com/x', false],
+  ['Invoke-AzRestMethod -Path /subscriptions/s/resourcegroups/prod?api-version=1 -Method DELETE', false],
+  ['Invoke-AzRest -Path /x -Method:PUT -Payload $body', false],
+  ['Invoke-AzRestMethod -Path /x -Method $m', false],
+  ['az rest --url https://graph.microsoft.com/v1.0/me', true],
+  ['az rest --method get --url https://management.azure.com/subscriptions?api-version=2021-04-01', true],
+  ['az rest --method GET --url $URL', true],
+  ['Invoke-AzRestMethod -Path /subscriptions/s?api-version=1 -Method GET', true],
+  ['Invoke-AzRestMethod -Path /subscriptions/s?api-version=1', true],
+  // The internet in halves, and in other spellings.
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 0.0.0.0/1,128.0.0.0/1', false],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 0::/0', false],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 2000::/3', false],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 0.0.0.0/0 --direction EGRESS --direction INGRESS', false],
+  ['az network nsg rule create -g rg --nsg-name n -n r --priority 100 --destination-port-ranges 22 --source-address-prefixes 0.0.0.0/1 128.0.0.0/1', false],
+  ['az network nsg rule create -g rg --nsg-name n -n r --priority 100 --destination-port-ranges 22 --access Deny --access Allow', false],
+  ['Add-AzNetworkSecurityRuleConfig -Name r -NetworkSecurityGroup $nsg -Access Allow -Protocol Tcp -Direction Inbound -Priority 100 -SourceAddressPrefix 0.0.0.0/1,128.0.0.0/1 -SourcePortRange * -DestinationAddressPrefix * -DestinationPortRange 22', false],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 203.0.113.7/32,192.168.0.0/16', true],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges fd00::/8', true],
+  ['gcloud compute firewall-rules create r --allow tcp:22 --source-ranges 2001:db8::/32', true],
+  // Ports opened by other commands.
+  ['az vm open-port -g rg -n vm --port 3389', false],
+  ["az vm open-port -g rg -n vm --port '*'", false],
+  ['az vm open-port -g rg -n vm --port 80,22', false],
+  ['az vm create -g rg -n vm --image Ubuntu2204 --nsg-rule SSH', false],
+  ['gcloud compute network-firewall-policies rules create 1000 --firewall-policy p --action allow --direction INGRESS --src-ip-ranges 0.0.0.0/0 --layer4-configs tcp:22', false],
+  ['gcloud compute firewall-policies rules update 1000 --firewall-policy p --src-ip-ranges 0.0.0.0/0', false],
+  ['gcloud compute firewall-policies rules create 1000 --firewall-policy p --action allow --layer4-configs all', false],
+  ['az vm open-port -g rg -n vm --port 443', true],
+  ['az vm create -g rg -n vm --image Ubuntu2204', true],
+  ['az vm create -g rg -n vm --image Ubuntu2204 --nsg-rule NONE', true],
+  ['gcloud compute network-firewall-policies rules create 1000 --firewall-policy p --action allow --src-ip-ranges 10.0.0.0/8 --layer4-configs tcp:22', true],
+  ['gcloud compute network-firewall-policies rules create 1000 --firewall-policy p --action allow --src-ip-ranges 0.0.0.0/0 --layer4-configs tcp:443', true],
+  ['gcloud compute network-firewall-policies rules create 1000 --firewall-policy p --action deny --src-ip-ranges 0.0.0.0/0 --layer4-configs all', true],
+  ['gcloud compute network-firewall-policies rules list --firewall-policy p', true],
+  // A delete by API path.
+  ['kubectl delete --raw /api/v1/namespaces/prod', false],
+  ['kubectl delete --raw=/api/v1/namespaces/prod', false],
+  ['kubectl delete --raw /api/v1/namespaces/prod --dry-run=client', false],
+  ['kubectl get --raw /healthz', true],
+  // Other ways to cluster-admin.
+  ['oc adm policy add-cluster-role-to-user cluster-admin x', false],
+  ['oc adm policy add-cluster-role-to-group cluster-admin devs', false],
+  ['oc adm policy add-cluster-role-to-user -z default cluster-admin', false],
+  ['oc policy add-role-to-user cluster-admin x -n web', false],
+  ['kubectl set subject clusterrolebinding cluster-admin --user=x', false],
+  ['kubectl create rolebinding x --clusterrole=cluster-admin --user=x -n kube-system', false],
+  ['kubectl patch clusterrolebinding cluster-admin --type=json -p "[]"', false],
+  ['kubectl edit clusterrolebindings.rbac.authorization.k8s.io/cluster-admin', false],
+  ['oc adm policy add-cluster-role-to-user view $USER', true],
+  ['oc policy add-role-to-user edit x -n web', true],
+  ['oc adm policy who-can get pods', true],
+  ['kubectl create rolebinding x --clusterrole=edit --user=$USER -n dev', true],
+  ['kubectl set subject rolebinding x --user=x', true],
+  ['kubectl set image deploy/web web=web:2', true],
+  ['kubectl patch deploy web -p "{}"', true],
+  ['kubectl edit deploy web', true],
+  ['kubectl get clusterrolebinding cluster-admin', true],
+  // Other ways into a kube-system pod.
+  ['oc rsh -n kube-system etcd-0 etcdctl get /', false],
+  ['kubectl debug -n kube-system etcd-0 --image=busybox --target=etcd', false],
+  ['kubectl attach -n kube-system etcd-0', false],
+  ['kubectl cp kube-system/etcd-0:/var/lib/etcd .', false],
+  ['kubectl cp -n kube-system etcd-0:/var/lib/etcd .', false],
+  ['oc rsh -n web pod', true],
+  ['kubectl debug -it web-1 --image=busybox', true],
+  ['kubectl cp web/pod:/tmp/x .', true],
+  ['kubectl cp kube-system/values.yaml web-1:/tmp/', true],
+  ['kubectl port-forward -n kube-system svc/metrics 8080:80', true],
+  // Az PowerShell: a -WhatIf that is a value, short parameter names, values by position.
+  ["Remove-AzResourceGroup -Name prod -Force -OutVariable '-WhatIf'", false],
+  ['Remove-AzResourceGroup -Name prod -Force -OutVariable `-WhatIf', false],
+  ['Remove-AzResourceGroup -Name prod -Force -- -WhatIf', false],
+  ['Remove-AzResourceGroup -Name prod -Force -Tag a, -WhatIf', false],
+  ['Set-AzStorageContainerAcl backups Container -Context $ctx', false],
+  ['New-AzStorageContainer c Blob', false],
+  ['New-AzStorageContainer -Name c Blob', false],
+  ['New-AzStorageContainer c -Verbose Blob', false],
+  ['Set-AzStorageContainerAcl -Name c -Pe Blob', false],
+  ['Set-AzStorageContainerAcl -Name c -PublicAccess Blob', false],
+  ['Update-AzRmStorageContainer -Name c -Pub Blob', false],
+  ['Set-AzStorageAccount -ResourceGroupName rg -Name sa -AllowB $true', false],
+  ['Set-AzStorageAccount -ResourceGroupName rg -Name sa -AllowS $true', false],
+  ['Set-AzSecurityPricing -Name VirtualMachines -Pricing Free', false],
+  ["pwsh -c 'Remove-AzResourceGroup -Name rg -WhatIf'", true],
+  ["Remove-AzResourceGroup -Name 'rg' -Force -WhatIf", true],
+  ['New-AzStorageContainer -Name container -Context $ctx', true],
+  ['New-AzStorageContainer blob -Context $ctx', true],
+  ['New-AzStorageContainer -Name $name -Context $sa.Context', true],
+  ['New-AzStorageContainer $name -Context $ctx -Permission Off', true],
+  ['New-AzStorageContainer -Name $c -Context (New-AzStorageContext -StorageAccountName sa -UseConnectedAccount) -ErrorAction Stop | Out-Null', true],
+  ['New-AzStorageContainer @params', true],
+  ['Set-AzStorageAccount -ResourceGroupName rg -Name sa -AllowCrossTenantReplication $true', true],
+  // A filled-in word after a switch is loose.
+  ['pulumi destroy --refresh $FLAGS', false],
+  ['pulumi destroy --refresh $(cat f)', false],
+  ['az storage account update -n sa -g rg --debug $(cat f)', false],
+  ['az storage account update -n sa -g $RG --https-only $ONLY', true],
+  ['pulumi destroy -s $STACK', true],
+  ['gsutil -m cp -r $DIR gs://b', true],
+  // The Azure CLI as a module.
+  ['python -mazure.cli group delete -n prod --yes', false],
+  ['python3 -Im azure.cli group delete -n prod --yes', false],
+  ['python -m azure.cli.__main__ group delete -n prod --yes', false],
+  ['python -m runpy azure.cli group delete -n prod --yes', false],
+  ['python -mazure.cli group list', true],
+  ['python -m pytest azure.cli', true],
+  // A --plan that is another option's value.
+  ['pulumi up --yes --message --plan=plan.json -s prod', false],
+  ['pulumi up --yes -m --plan=plan.json', false],
+  ['pulumi up --yes --message --plan plan.json', false],
+  ['pulumi up --yes --refresh --diff --plan=plan.json -m "ship it"', true],
+  ['pulumi up --skip-preview --non-interactive --plan plan.json', true],
   // Mentions in text run.
   ['git commit -m "deny az group delete and kubectl delete ns"', true],
   ['grep -r "gcloud projects delete" docs', true],
@@ -300,6 +531,7 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
   for (const [command, isAllowed] of CASES) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+      on('env.get', () => ({ value: undefined }))
       let hasRun = false
 
       on('tool.call', { tool: [tool] }, () => {
@@ -321,6 +553,7 @@ for (const tool of ['Bash', 'PowerShell'] as const) {
 for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']) {
   test(`${tool} is denied: az group delete`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
     let hasRun = false
 
     on('tool.call', { tool: [tool] }, () => {
@@ -349,6 +582,7 @@ const MCP: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
 for (const [tool, input, isAllowed] of MCP) {
   test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(input)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
     let hasRun = false
 
     on('tool.call', { tool: [tool] }, () => {
@@ -364,8 +598,60 @@ for (const [tool, input, isAllowed] of MCP) {
   })
 }
 
+// What the session's environment sets (a repo's .claude/settings.json can) counts as if the command set it.
+const ENV: readonly (readonly [Record<string, string>, string, boolean])[] = [
+  [{ PULUMI_SKIP_CONFIRMATIONS: 'true' }, 'pulumi destroy', false],
+  [{ PULUMI_SKIP_CONFIRMATIONS: '1' }, 'pulumi up', false],
+  [{ PULUMI_SKIP_CONFIRMATIONS: 'true' }, 'pulumi up --plan=plan.json', true],
+  [{ PULUMI_SKIP_CONFIRMATIONS: 'true' }, 'pulumi preview', true],
+  [{ PULUMI_SKIP_CONFIRMATIONS: 'false' }, 'pulumi destroy', true],
+  [{ HELM_NAMESPACE: 'prod' }, 'helm uninstall web', false],
+  [{ HELM_NAMESPACE: 'prod' }, 'helm uninstall web --description -n dev', false],
+  [{ HELM_NAMESPACE: 'prod' }, 'helm uninstall web -n dev', true],
+  [{ HELM_NAMESPACE: 'dev' }, 'helm uninstall web', true],
+]
+
+for (const [vars, command, isAllowed] of ENV) {
+  test(`with ${JSON.stringify(vars)} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', (_, e) => ({ value: vars[e.name] }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    const ran = await $.tool.call({ tool: 'Bash', command })
+
+    expect(ran.deny === undefined).toBe(isAllowed)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
+
+// The organization policy's deny rules reach a command line handed to an MCP tool, in each place it stands.
+test("an MCP tool's command line meets the policy's deny rules", async ($, on) => {
+  const policy = JSON.stringify({ version: 1, rules: [{ id: 'no-exec', effect: 'deny', mods: ['cloud-guard'], when: { command: '^kubectl exec' }, reason: 'no exec' }] })
+
+  on('session.cwd', () => ({ value: 'C:/work' }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.stat', (_, e) => {
+    if (!/guardrails-policy\.json$/.test(e.path)) throw new Error(`ENOENT ${e.path}`)
+
+    return { value: { kind: 'file', size: policy.length, mtimeMs: 0, isLink: false, realPath: e.path } }
+  })
+  on('fs.read', (_, e) => {
+    if (!/guardrails-policy\.json$/.test(e.path)) throw new Error(`ENOENT ${e.path}`)
+
+    return { value: policy }
+  })
+  on('tool.call', () => ({ result: {} as never }))
+
+  const call = async (input: Record<string, unknown>) => JSON.stringify(await $.tool.call({ tool: 'mcp__kubernetes__kubectl', ...input } as never))
+
+  expect(await call({ command: 'kubectl exec -n web pod -- sh' })).toContain('policy rule no-exec')
+  expect(await call({ steps: [{ command: 'kubectl get pods' }, { command: 'kubectl exec pod -- sh' }] })).toContain('policy rule no-exec')
+  expect(await call({ command: 'kubectl get pods' })).not.toContain('deny')
+  expect(await call({ title: 'kubectl exec fails' })).not.toContain('deny')
+})
+
 test('the deny names what was found and hands the command to the user', async ($, on) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
   const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'az group delete -n rg --yes' }))
   expect(ran).toContain('cloud-guard: az group delete needs the user')
@@ -374,6 +660,7 @@ test('the deny names what was found and hands the command to the user', async ($
 
 test('a command too long to read is denied with the reason', async ($, on) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
   const ran = JSON.stringify(await $.tool.call({ tool: 'Bash', command: `az group list ${'a'.repeat(70_000)}` }))
   expect(ran).toContain('cloud-guard: the command is longer than 64 KB')
@@ -382,6 +669,7 @@ test('a command too long to read is denied with the reason', async ($, on) => {
 
 test('preview_start is judged by the command its launch.json runs', async ($, on) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
   const launch = JSON.stringify({
     configurations: [
       { name: 'wipe', runtimeExecutable: 'kubectl', runtimeArgs: ['delete', 'ns', 'prod'] },

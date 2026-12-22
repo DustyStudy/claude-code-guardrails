@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 // Each near-64 KB command is read in quickly: many calls to every tool, long option lists, many filled-in words.
 test('long commands are read quickly', async ($, on) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
   for (const command of [
@@ -13,6 +14,13 @@ test('long commands are read quickly', async ($, on) => {
     `pulumi up ${'--plan p.json '.repeat(4_000)}`,
     `Set-AzStorageAccount ${'-Name x '.repeat(7_000)}`,
     'helm list -n prod | '.repeat(3_000),
+    `kubectl ${'--unk delete '.repeat(4_000)}`,
+    `kubectl exec -${'i'.repeat(60_000)} pod -- ls`,
+    `npm run ${'cdk '.repeat(15_000)}`,
+    `pulumi up --yes ${'--message --plan=x '.repeat(3_000)}`,
+    `pulumi destroy ${'unset PULUMI_SKIP_CONFIRMATIONS '.repeat(1_800)}`,
+    `python ${'-mazure.cli '.repeat(5_000)}`,
+    `Remove-AzResourceGroup ${"-Tag '-WhatIf' ".repeat(4_000)}`,
   ]) {
     const started = Date.now()
     await $.tool.call({ tool: 'Bash', command })

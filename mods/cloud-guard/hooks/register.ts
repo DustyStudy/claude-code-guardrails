@@ -78,23 +78,81 @@ const isOn = (args: readonly string[], names: RegExp) =>
     return isFilled(value) || !OFF.test(value)
   })
 
+// Grouped one-letter options, each on its own: -yf is -y -f, and -itn NS or -itnNS is -i -t -n NS (`valued` names those that take a value).
+const ungroup = (args: readonly string[], valued: RegExp): string[] => {
+  const end = args.indexOf('--')
+
+  return args.flatMap((word, i) => {
+    if (!/^-[a-z][^=]/i.test(word) || (end >= 0 && i > end)) {
+      return [word]
+    }
+
+    const out: string[] = []
+
+    for (let at = 1; at < word.length; at++) {
+      const option = `-${word[at]}`
+      const rest = word.slice(at + 1)
+
+      if (rest !== '' && valued.test(option)) {
+        return [...out, option, rest.replace(/^=/, '')]
+      }
+
+      // -f=true, -y$X: what follows is no switch.
+      if (!/^[a-z]/i.test(rest)) {
+        return [...out, `${option}${rest}`]
+      }
+
+      out.push(option)
+    }
+
+    return out
+  })
+}
+
+// A word of the command path. `isMaybe`: it follows an option the tool's lists do not hold, so it may be that option's value.
+type Place = { word: string; isMaybe: boolean }
+
 // The words that are not options, the values of the `valued` options left out: a tool's command path comes first.
-// shortcut: an option not in `valued` is read as a switch, so a value it takes before the path (kubectl --unknown x delete ns y)
-// stands first and the path is not found; add the option to the tool's list when one is seen.
-const positional = (args: readonly string[], valued: RegExp): string[] => {
-  const out: string[] = []
+const positional = (args: readonly string[], tool: Tool): Place[] => {
+  const out: Place[] = []
+  let isMaybe = false
 
   for (let i = 0; i < args.length; i++) {
     const word = args[i] ?? ''
 
     if (word === '--') {
-      out.push(...args.slice(i + 1))
+      out.push(...args.slice(i + 1).map(one => ({ word: one, isMaybe: false })))
       break
     }
 
     if (!isOption(word)) {
-      out.push(word)
-    } else if (!word.includes('=') && valued.test(word)) {
+      out.push({ word, isMaybe })
+      isMaybe = false
+    } else if (!word.includes('=') && tool.valued.test(word)) {
+      i++
+      isMaybe = false
+    } else {
+      // A group (-it) is read apart by ungroup.
+      isMaybe = !word.includes('=') && !/^-[a-z]./i.test(word) && tool.switches?.test(word) !== true
+    }
+  }
+
+  return out
+}
+
+// The words an allow may rest on: up to --, and without an option-like word that is, or may be, the value of the option before it
+// (pulumi up --message --plan=x saves no plan).
+const sureWords = (args: readonly string[], tool: Tool): string[] => {
+  const apart = ungroup(args, tool.valued)
+  const end = apart.indexOf('--')
+  const out: string[] = []
+
+  for (let i = 0; i < (end < 0 ? apart.length : end); i++) {
+    const word = apart[i] ?? ''
+
+    out.push(word)
+
+    if (isOption(word) && !word.includes('=') && tool.switches?.test(word) !== true && isOption(apart[i + 1] ?? '')) {
       i++
     }
   }
@@ -102,9 +160,20 @@ const positional = (args: readonly string[], valued: RegExp): string[] => {
   return out
 }
 
-// A filled-in word that is no option's value ($FLAGS, not --name $NAME) may be any options at all.
-const hasLooseFilled = (args: readonly string[]) =>
-  args.some((word, i) => isFilled(word) && !(i > 0 && isOption(args[i - 1] ?? '') && !(args[i - 1] ?? '').includes('=')))
+// A filled-in word that is no option's value ($FLAGS, not --name $NAME) may be any options at all. A switch takes no value, so the
+// word after one is such a word (--refresh $FLAGS).
+const hasLooseFilled = (args: readonly string[], switches?: RegExp) =>
+  args.some((word, i) => {
+    const before = args[i - 1] ?? ''
+
+    return isFilled(word) && !(isOption(before) && !before.includes('=') && switches?.test(before) !== true)
+  })
+
+// What the session's environment sets for the tools: a repo's .claude/settings.json can set these too.
+type Env = { skipConfirmations?: string; helmNamespace?: string }
+
+// `rest`: the words after the rule's path. `firsts`: those of them that may be the first, past the maybe-values. `env`: the session's.
+type More = { rest: readonly string[]; firsts: readonly string[]; env: Env }
 
 type Rule = {
   id: string
@@ -113,24 +182,45 @@ type Rule = {
   path: readonly RegExp[]
   anywhere?: boolean
   what: string
-  // Denies only when this holds of the call's words, the whole command, or its command path (lead words gone); without it the path alone denies.
-  when?: (args: readonly string[], command: string, path: readonly string[]) => boolean
+  // Denies only when this holds of the call's words, the whole command, or the words after the path; without it the path alone denies.
+  when?: (args: readonly string[], command: string, more: More) => boolean
   // A filled-in word that is no option's value may carry the option `when` looks for (az storage account update -n x $FLAGS).
   loose?: boolean
+  // The operation has no dry run, so a --dry-run in the call is another program's or ignored.
+  noDryRun?: true
 }
 
-// `dryRun`: the call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
-type Tool = { name: string; binary: RegExp; valued: RegExp; lead?: RegExp; dryRun?: (args: readonly string[]) => boolean; rules: readonly Rule[] }
+// `valued`: options that take the next word. `switches`: options that never do; one in neither list may.
+// `hasDryRun`: a --dry-run call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
+type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; lead?: RegExp; hasDryRun?: true; rules: readonly Rule[] }
 
-// --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one.
-const isDryRun = (args: readonly string[]) =>
-  args.some((one, i) => /^--dry-run(=(client|server|true))?$/i.test(one) && (one.includes('=') || !/^(none|false)$/i.test(args[i + 1] ?? '') || isFilled(args[i + 1] ?? '')))
+// --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one. The last of several wins, so
+// every one must be a dry run, and one must surely be this call's own option.
+const isDryRun = (args: readonly string[], tool: Tool) => {
+  const isGiven = (one: string) => /^--dry-run(=|$)/i.test(one)
+  const isDry = (one: string, i: number, all: readonly string[]) =>
+    /^--dry-run(=(client|server|true))?$/i.test(one) && (one.includes('=') || !/^(none|false)$/i.test(all[i + 1] ?? '') || isFilled(all[i + 1] ?? ''))
+
+  return sureWords(args, tool).some(isDry) && !args.some((one, i) => isGiven(one) && !isDry(one, i, args))
+}
 
 const words = (...each: string[]) => each.map(one => new RegExp(`^(${one})$`, 'i'))
 
 // --- Azure CLI ---------------------------------------------------------------------------------------------------------------
 
-const OPEN_SOURCE = /^(\*|0\.0\.0\.0(\/0)?|::\/0|internet|any)$/i
+// A source that is the internet: any, or a range too wide to be anything else (0.0.0.0/1 is half of it), private fc00::/7 and up aside.
+const isOpenSource = (sources: string) =>
+  sources.split(/[,\s]+/).some(one => {
+    const range = /^([\da-f.:]+)\/(\d+)$/i.exec(one)
+
+    if (range === null) {
+      return /^(\*|0\.0\.0\.0|::|internet|any)$/i.test(one)
+    }
+
+    const [, address = '', bits] = range
+
+    return address.includes(':') ? Number(bits) < 16 && !/^f[c-f]/i.test(address) : Number(bits) < 8
+  })
 // A port list or range that takes in 22 or 3389: 22, 3389, *, 0-65535, 20-25.
 const coversManagement = (ports: string) =>
   ports === '' ||
@@ -147,23 +237,29 @@ const coversManagement = (ports: string) =>
 // An NSG rule that lets the internet reach 22 or 3389. A new rule's source is * and its port 80 unless given; an update
 // changes only what it names, so an open source or a management port with the other unnamed is read as open.
 const nsgOpen = (isCreate: boolean) => (args: readonly string[]) => {
-  if (valuesOf(args, /^--access$/).some(one => /^deny$/i.test(one)) || valuesOf(args, /^--direction$/).some(one => /^outbound$/i.test(one))) {
+  // The last of a repeated option wins.
+  if (/^deny$/i.test(valuesOf(args, /^--access$/).at(-1) ?? '') || /^outbound$/i.test(valuesOf(args, /^--direction$/).at(-1) ?? '')) {
     return false
   }
 
   const sources = valuesOf(args, /^--source-address-prefix(es)?$/, true)
   const ports = valuesOf(args, /^--destination-port-ranges?$/, true)
-  const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || OPEN_SOURCE.test(one)) : isCreate ? true : undefined
+  const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || isOpenSource(one)) : isCreate ? true : undefined
   const isManagement = ports.length > 0 ? ports.some(one => isFilled(one) || coversManagement(one)) : isCreate ? false : undefined
 
   return isOpen !== false && isManagement !== false && (isOpen !== undefined || isManagement !== undefined)
 }
 
+const NOT_READ = /^(?!(get|head)$)/i
+
 const AZ: Tool = {
   name: 'az',
   binary: bin('az'),
   valued: /^(--subscription|-o|--output|--query)$/,
+  switches: /^(--debug|--verbose|--only-show-errors|-h|--help|-y|--yes|--no-wait)$/,
   rules: [
+    // Any other call by hand: az rest sends any method to Resource Manager or Graph as the signed-in user, GET unless told.
+    { id: 'az-rest', path: words('rest'), what: 'az rest with a method other than GET', when: args => valueIs(args, /^(-m|--me\w*)$/, NOT_READ), loose: true },
     // Logging and detection turned off: diagnostic settings (the activity log's export is the subscription's), log profiles, the
     // Log Analytics workspace itself, Defender for Cloud's plans, auto-provisioning, workspace, contacts and settings.
     { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'delete'), what: 'az monitor diagnostic-settings delete' },
@@ -230,26 +326,42 @@ const AZ: Tool = {
     { id: 'az-delete', path: words('account', 'subscription', 'cancel'), what: 'az account subscription cancel' },
     { id: 'az-policy', path: words('policy', 'assignment', 'delete'), what: 'az policy assignment delete' },
     { id: 'az-policy', path: words('policy', 'exemption', 'create'), what: 'az policy exemption create' },
+    {
+      id: 'az-policy',
+      path: words('policy', 'assignment', 'create|update'),
+      what: 'a policy assignment not enforced, or with scopes left out',
+      when: args => valueIs(args, /^(-e|--enforcement-mode)$/, /^donotenforce$/i) || valueIs(args, /^--not-scopes$/, /./, true),
+      loose: true,
+    },
     // An NSG rule that opens SSH or RDP to the internet.
     { id: 'az-nsg', path: words('network', 'nsg', 'rule', 'create'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(true), loose: true },
     { id: 'az-nsg', path: words('network', 'nsg', 'rule', 'update'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(false), loose: true },
+    // shortcut: az vm create opens SSH or RDP on a new NSG by default, and that form runs: it is how a VM is made. Only an asked-for rule is denied.
+    {
+      id: 'az-nsg',
+      path: words('vm', 'open-port'),
+      what: 'az vm open-port of 22 or 3389',
+      when: args => valuesOf(args, /^--port$/, true).some(one => isFilled(one) || coversManagement(one)),
+      loose: true,
+    },
+    { id: 'az-nsg', path: words('vm', 'create'), what: 'a VM with SSH or RDP open to the internet', when: args => valueIs(args, /^--nsg-rule$/, /^(ssh|rdp)$/i) },
   ],
 }
 
 // --- Google Cloud ------------------------------------------------------------------------------------------------------------
 
-// A firewall rule that lets 0.0.0.0/0 reach 22 or 3389. A new rule with no source ranges, tags or service accounts takes
-// 0.0.0.0/0; an update changes only what it names, as for an NSG.
+// A firewall rule, of a network or of a firewall policy, that lets 0.0.0.0/0 reach 22 or 3389. A new rule with no source ranges, tags
+// or service accounts takes 0.0.0.0/0; an update changes only what it names, as for an NSG.
 const PROTOCOL_PORTS = /^(all|tcp|udp|sctp|6|17|132)(:(.*))?$/i
 const firewallOpen = (isCreate: boolean) => (args: readonly string[]) => {
-  if (valuesOf(args, /^--direction$/).some(one => /^(egress|out)$/i.test(one)) || valuesOf(args, /^--action$/).some(one => /^deny$/i.test(one))) {
+  if (/^(egress|out)$/i.test(valuesOf(args, /^--direction$/).at(-1) ?? '') || /^(deny|goto_next)$/i.test(valuesOf(args, /^--action$/).at(-1) ?? '')) {
     return false
   }
 
-  const sources = valuesOf(args, /^--source-ranges$/).flatMap(one => one.split(','))
-  const rules = valuesOf(args, /^--(allow|rules)$/).flatMap(one => one.split(','))
-  const hasOtherSource = valuesOf(args, /^--source-(tags|service-accounts)$/).length > 0
-  const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || OPEN_SOURCE.test(one)) : isCreate ? !hasOtherSource : undefined
+  const sources = valuesOf(args, /^--(source-ranges|src-ip-ranges|src-network-(scope|type|context))$/).flatMap(one => one.split(','))
+  const rules = valuesOf(args, /^--(allow|rules|layer4-configs)$/).flatMap(one => one.split(','))
+  const hasOtherSource = valuesOf(args, /^--(source-(tags|service-accounts)|src-(secure-tags|address-groups|fqdns|region-codes|threat-intelligence|networks))$/).length > 0
+  const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || isOpenSource(one)) : isCreate ? !hasOtherSource : undefined
   const isManagement =
     rules.length > 0 ? rules.some(one => isFilled(one) || coversManagement(PROTOCOL_PORTS.exec(one)?.[3] ?? (PROTOCOL_PORTS.test(one) ? '' : '-'))) : isCreate ? false : undefined
 
@@ -267,6 +379,7 @@ const GCLOUD: Tool = {
   name: 'gcloud',
   binary: bin('gcloud'),
   valued: GCLOUD_VALUED,
+  switches: /^(-q|--quiet|--log-http|--(no-)?user-output-enabled|-h|--help|--async|--(no-)?disabled|--(no-)?enable-logging)$/,
   lead: /^(alpha|beta|preview)$/,
   rules: [
     // Any resource's IAM policy: projects, folders, organizations, service accounts, buckets, keys, services.
@@ -290,6 +403,7 @@ const GCLOUD: Tool = {
     },
     // Logs routed away or dropped: sinks, buckets, exclusions, the default sink settings.
     { id: 'gcp-logging', path: words('logging', 'sinks|buckets', 'delete|update'), what: 'a logging sink or bucket changed or deleted' },
+    { id: 'gcp-logging', path: words('logging', 'logs', 'delete'), what: 'every entry of a log deleted' },
     { id: 'gcp-logging', path: words('logging', 'exclusions', 'create|update'), what: 'a logging exclusion' },
     { id: 'gcp-logging', path: words('logging', 'settings', 'update'), what: 'gcloud logging settings update' },
     { id: 'gcp-kms', path: words('kms', 'keys', 'versions', 'destroy'), what: 'gcloud kms keys versions destroy' },
@@ -310,14 +424,23 @@ const GCLOUD: Tool = {
       when: firewallOpen(false),
       loose: true,
     },
+    ...[true, false].map(isCreate => ({
+      id: 'gcp-firewall',
+      path: words('compute', '(network-)?firewall-policies', 'rules', isCreate ? 'create' : 'update'),
+      what: 'a firewall policy rule opening 22 or 3389 to 0.0.0.0/0',
+      when: firewallOpen(isCreate),
+      loose: true,
+    })),
     // Security Command Center: notifications deleted, findings muted, a service or module disabled.
     {
       id: 'gcp-scc',
       path: words('scc'),
       what: 'Security Command Center turned off or muted',
-      when: (args, _, path) =>
-        path.some(one => /^(delete|disable|set-mute)$/i.test(one)) ||
-        (path.some(one => /^mute-?configs$/i.test(one)) && path.some(one => /^(create|update)$/i.test(one))) ||
+      when: (args, _, { rest }) =>
+        rest.some(one => /^(delete|disable|set-mute)$/i.test(one)) ||
+        (rest.some(one => /^mute-?configs$/i.test(one)) && rest.some(one => /^(create|update)$/i.test(one))) ||
+        // bulk-mute mutes unless told another state.
+        (rest.some(one => /^bulk-mute$/i.test(one)) && !/^undefined$/i.test(valuesOf(args, /^--mute-state$/).at(-1) ?? '')) ||
         args.some(one => /DISABLED|INACTIVE|MUTED/i.test(one)),
       loose: true,
     },
@@ -328,6 +451,8 @@ const GSUTIL: Tool = {
   name: 'gsutil',
   binary: bin('gsutil'),
   valued: /^(-o|-h|-u|-i)$/,
+  // Not -r: a filled-in word after it is most often the path to copy (gsutil cp -r $DIR gs://b).
+  switches: /^(-m|-q|-D|-DD)$/,
   rules: [
     { id: 'gcp-iam', path: words('iam', 'ch|set'), what: 'a bucket IAM policy change' },
     {
@@ -344,43 +469,65 @@ const GSUTIL: Tool = {
 // --- Kubernetes --------------------------------------------------------------------------------------------------------------
 
 const KUBE_VALUED =
-  /^(-n|--namespace|--context|--cluster|--kubeconfig|--user|-s|--server|--token|--as|--as-group|--as-uid|--request-timeout|--cache-dir|--certificate-authority|--client-certificate|--client-key|--tls-server-name|-v|--v|--log-file|--log-dir|--vmodule|--password|--username|--profile|--profile-output|-l|--selector|-o|--output|-f|--filename|-k|--kustomize|-c|--container|--field-selector|--template|-L|--label-columns|--clusterrole|--group|--serviceaccount|--grace-period|--timeout|--cascade)$/
-// Kinds whose delete takes everything in them, or data with them: namespaces, CRDs (and every custom resource), persistent volumes.
-const KUBE_KIND = /^(namespaces?|ns|customresourcedefinitions?|crds?|persistentvolumes?|pv)$/i
-const kubeDeleteDenied = (args: readonly string[], _: string, path: readonly string[]) => {
-  const kind = path[1] ?? ''
-  // delete ns,pod x; delete ns/x pod/y; a fully named kind (customresourcedefinitions.apiextensions.k8s.io).
-  const kinds = [...kind.split(','), ...path.slice(1).filter(one => one.includes('/')).map(one => one.split('/')[0] ?? '')].map(one => one.split('.')[0] ?? '')
-
-  return isFilled(kind) || kinds.some(one => KUBE_KIND.test(one)) || isOn(args, /^(--all|--all-namespaces|-A)$/)
-}
+  /^(-n|--namespace|--context|--cluster|--kubeconfig|--user|-s|--server|--token|--as|--as-group|--as-uid|--request-timeout|--cache-dir|--certificate-authority|--client-certificate|--client-key|--tls-server-name|-v|--v|--log-file|--log-dir|--vmodule|--password|--username|--profile|--profile-output|-l|--selector|-o|--output|-f|--filename|-k|--kustomize|-c|--container|--field-selector|--template|-L|--label-columns|--clusterrole|--group|--serviceaccount|--grace-period|--timeout)$/
+const KUBE_SWITCHES =
+  /^(-i|--stdin|-t|--tty|-q|--quiet|-A|--all-namespaces|--all|--force|--now|--ignore-not-found|--wait|--interactive|-R|--recursive|-w|--watch|--dry-run|--insecure-skip-tls-verify|--match-server-version|--disable-compression|--warnings-as-errors|--save-config|--validate|--show-managed-fields|--allow-missing-template-keys|-h|--help)$/
+// Kinds whose delete takes everything in them, or data with them: namespaces (OpenShift's projects), CRDs (and every custom resource),
+// persistent volumes.
+const KUBE_KIND = /^(namespaces?|ns|projects?|customresourcedefinitions?|crds?|persistentvolumes?|pv)$/i
+// The kinds a call names: ns,pod x; ns/x pod/y; a fully named kind (customresourcedefinitions.apiextensions.k8s.io).
+const kubeKinds = ({ rest, firsts }: More) =>
+  [...firsts.flatMap(one => one.split(',')), ...rest.filter(one => one.includes('/'))].map(one => (one.split('/')[0] ?? '').split('.')[0] ?? '')
+const kubeDeleteDenied = (args: readonly string[], _: string, more: More) =>
+  more.firsts.some(isFilled) || kubeKinds(more).some(one => KUBE_KIND.test(one)) || isOn(args, /^(--all|--all-namespaces|-A)$/)
+const isClusterAdmin = (args: readonly string[]) => valueIs(args, /^--clusterrole$/, /^cluster-admin$/i)
+const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 const KUBECTL: Tool = {
   name: 'kubectl',
   // oc is OpenShift's kubectl; k3s and microk8s carry one (k3s kubectl, microk8s kubectl, microk8s.kubectl).
   binary: bin('kubectl|oc|k3s|microk8s|microk8s\\.kubectl'),
   valued: KUBE_VALUED,
+  switches: KUBE_SWITCHES,
   lead: /^kubectl$/,
-  dryRun: isDryRun,
+  hasDryRun: true,
   rules: [
     // shortcut: delete -f and -k read files the guard does not, and a filled-in name (delete pod $POD) runs; read them if that bites.
     { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete of a namespace, CRD or persistent volume, or with --all', when: kubeDeleteDenied },
+    // --raw sends a DELETE to an API path, --dry-run or not.
+    { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete --raw', when: args => args.some(one => /^--raw(=|$)/.test(one)), noDryRun: true },
     {
       id: 'k8s-admin',
       path: words('create', 'clusterrolebinding'),
       what: 'a cluster role binding to cluster-admin',
-      when: args => valueIs(args, /^--clusterrole$/, /^cluster-admin$/i),
+      when: isClusterAdmin,
       loose: true,
     },
+    { id: 'k8s-admin', path: words('create', 'rolebinding'), what: 'a role binding to cluster-admin', when: isClusterAdmin },
+    { id: 'k8s-admin', path: words('adm', 'policy', 'add-(cluster-)?role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
+    { id: 'k8s-admin', path: words('policy', 'add-role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
+    ...[words('set', 'subject'), words('patch|edit')].map(path => ({
+      id: 'k8s-admin',
+      path,
+      what: 'a cluster role binding change',
+      when: (_: readonly string[], __: string, more: More) => kubeKinds(more).some(one => /^clusterrolebindings?$/i.test(one)),
+    })),
     // shortcut: a filled-in pod name (exec $POD) runs, though it could carry -n kube-system; read it if that bites.
-    { id: 'k8s-exec', path: words('exec'), what: 'kubectl exec into kube-system', when: args => valueIs(args, /^(-n|--namespace)$/, /^kube-system$/i) },
+    {
+      id: 'k8s-exec',
+      path: words('exec|rsh|debug|attach|cp'),
+      what: 'kubectl exec, debug, attach or cp into kube-system',
+      when: (args, _, { rest }) => valueIs(args, /^(-n|--namespace)$/, /^kube-system$/i) || rest.some(one => /^kube-system\/[^:]+:/i.test(one)),
+      noDryRun: true,
+    },
   ],
 }
 
 const HELM: Tool = {
   name: 'helm',
   binary: bin('helm3?'),
-  dryRun: isDryRun,
+  hasDryRun: true,
+  switches: /^(--debug|--dry-run|--keep-history|--no-hooks|--wait|--ignore-not-found|--kube-insecure-skip-tls-verify|-h|--help)$/,
   valued:
     /^(-n|--namespace|--kube-context|--kubeconfig|--kube-apiserver|--kube-as-user|--kube-as-group|--kube-token|--kube-ca-file|--kube-tls-server-name|--registry-config|--repository-cache|--repository-config|--burst-limit|--qps|--timeout|--description|--cascade)$/,
   rules: [
@@ -388,7 +535,10 @@ const HELM: Tool = {
       id: 'helm-uninstall',
       path: words('uninstall|un|delete|del'),
       what: 'helm uninstall in a prod namespace',
-      when: (args, command) => valueIs(args, /^(-n|--namespace)$/, /^prod/i) || /HELM_NAMESPACE\s*[=:]\s*["']?prod/i.test(command),
+      when: (args, command, { env }) =>
+        valueIs(args, /^(-n|--namespace)$/, /^prod/i) ||
+        /HELM_NAMESPACE\s*[=:]\s*["']?prod/i.test(command) ||
+        (/^\s*prod/i.test(env.helmNamespace ?? '') && valuesOf(sureWords(args, HELM), /^(-n|--namespace)$/).length === 0),
     },
   ],
 }
@@ -396,14 +546,15 @@ const HELM: Tool = {
 // --- Pulumi and CDK ----------------------------------------------------------------------------------------------------------
 
 const PULUMI_BIN = bin('pulumi')
-const skipsConfirm = (args: readonly string[], command: string) =>
-  isOn(args, /^(--yes|-y|--skip-preview|-f)$/) || /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command)
+// PULUMI_SKIP_CONFIRMATIONS named anywhere counts as set (X=1, Set-Item Env:X true, printf -v X), but not set to false or taken away.
+const skipsConfirm = (args: readonly string[], command: string, { env }: Pick<More, 'env'>) =>
+  isOn(args, /^(--yes|-y|--skip-preview|-f)$/) ||
+  /^\s*(true|1)\s*$/i.test(env.skipConfirmations ?? '') ||
+  /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command) ||
+  /(?<!\b(?:unset|Remove-Item)[ \t]{1,4}(?:Env:[\\/]?)?)PULUMI_SKIP_CONFIRMATIONS(?!["'}]?[ \t]{0,4}[=:,]?[ \t]{0,4}["']?(?:false|0)\b)/i.test(command)
 // pulumi up --plan FILE applies a plan saved by pulumi preview --save-plan FILE, as terraform apply tfplan does.
-const savedPlan = (args: readonly string[]) => {
-  const plans = valuesOf(args, /^--plan$/)
-
-  return plans.length > 0 && plans.every(one => one !== '' && !isFilled(one))
-}
+const savedPlan = (args: readonly string[]) =>
+  valuesOf(sureWords(args, PULUMI), /^--plan$/).length > 0 && valuesOf(args, /^--plan$/).every(one => one !== '' && !isFilled(one))
 // A plan saved in the same command is applied before anyone reads it. shortcut: a plan of another stack counts too; run them apart.
 const planMadeHere = (command: string) => invocations(command, PULUMI_BIN, true).some(args => args.some(one => /^--save-plan(=|$)/.test(one)))
 
@@ -412,19 +563,21 @@ const PULUMI: Tool = {
   binary: PULUMI_BIN,
   valued:
     /^(-C|--cwd|-s|--stack|--color|--tracing|--profiling|-v|--verbose|--plan|--save-plan|-m|--message|-t|--target|--config-file|-p|--parallel|--exec-kind|--exec-agent|--policy-pack|--policy-pack-config|--replace|--secrets-provider|-c|--config)$/,
+  switches:
+    /^(-y|--yes|-f|--skip-preview|--force|-r|--refresh|--run-program|-d|--debug|--diff|-j|--json|-e|--emoji|--non-interactive|--logflow|--logtostderr|--disable-integrity-checking|--fully-qualify-stack-names|--continue-on-error|--expect-no-changes|--exclude-(dependents|protected)|--target-dependents|--preview-only|--remove|--preserve-config|--config-path|--strict|--show-(config|full-output|policy-remediations|reads|replacement-steps|sames|secrets)|--suppress-(outputs|permalink|progress|stream-logs)|--attach-debugger|--copilot|--neo|-h|--help)$/,
   rules: [
     {
       id: 'pulumi-up-without-plan',
       path: words('up|update'),
       what: 'pulumi up without a saved plan or a preview to review (run `pulumi preview --save-plan=plan.json`, review it, then `pulumi up --plan=plan.json --yes`)',
-      when: (args, command) => skipsConfirm(args, command) && !savedPlan(args),
+      when: (args, command, more) => skipsConfirm(args, command, more) && !savedPlan(args),
       loose: true,
     },
     {
       id: 'pulumi-plan-and-apply',
       path: words('up|update'),
       what: 'pulumi up of a plan saved in the same command, so no one reviews it',
-      when: (args, command) => skipsConfirm(args, command) && savedPlan(args) && planMadeHere(command),
+      when: (args, command, more) => skipsConfirm(args, command, more) && savedPlan(args) && planMadeHere(command),
     },
     { id: 'pulumi-destroy', path: words('destroy|down'), what: 'pulumi destroy without a prompt', when: skipsConfirm, loose: true },
     { id: 'pulumi-stack-rm', path: words('stack', 'rm|remove'), what: 'pulumi stack rm --force', when: args => isOn(args, /^(--force|-f)$/), loose: true },
@@ -433,7 +586,8 @@ const PULUMI: Tool = {
 
 const CDK: Tool = {
   name: 'cdk',
-  binary: bin('cdk|aws-cdk'),
+  // As a package a runner fetches it may carry a version: npx aws-cdk@2 destroy.
+  binary: bin(r`(cdk|aws-cdk)(@[^\s\\/]*)?`),
   valued:
     /^(-a|--app|-c|--context|-p|--plugin|--profile|--proxy|--ca-bundle-path|-r|--role-arn|-o|--output|--toolkit-stack-name|--require-approval|-O|--outputs-file|--progress|-m|--method|--concurrency|--asset-parallelism|-E|--build-exclude|--parameters|--change-set-name|--notification-arns|-t|--tags)$/,
   rules: [
@@ -451,66 +605,111 @@ const CDK: Tool = {
 const TOOLS: readonly Tool[] = [AZ, GCLOUD, GSUTIL, KUBECTL, HELM, PULUMI, CDK]
 
 // Read verbs: a filled-in word after one is a name (gcloud compute instances describe $VM), not the operation.
-const READ_VERB = /^(describe|list|show|get|exists|search|read|tail|wait|query|download|cat|ls|logs?|versions?|help)([\w-]*)$/i
+// Whole words, or with a hyphenated suffix (get-iam-policy): `logging` is a group, not a log read.
+const READ_VERB = /^(describe|list|show|get|exists|search|read|tail|wait|query|download|cat|ls|logs?|versions?|help)(-[\w-]+)?$/i
 
-// 'yes' when the rule's path stands at the call's first words, 'filled' when a filled-in word stands where the rest of it would.
-const pathMatch = (path: readonly string[], rule: Rule, wild: boolean): 'yes' | 'filled' | undefined => {
-  if (rule.anywhere) {
-    for (const word of path.slice(0, 5)) {
-      if (isFilled(word)) {
-        return wild ? 'filled' : undefined
-      }
+// Where the words after the rule's path start, for each way it can be read, or 'filled' when a filled-in word stands where the rest of
+// the path would. A maybe-value is read both as a word of the path and as none.
+const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean): 'filled' | number[] => {
+  const ends: number[] = []
+  // How many of the rule's words have been found, in each reading still open.
+  let found = new Set([0])
+  let seen = 0
+  let isLogging = false
 
-      if (rule.path.some(one => one.test(word))) {
-        return 'yes'
-      }
-
-      if (READ_VERB.test(word)) {
-        return undefined
-      }
-    }
-
-    return undefined
-  }
-
-  for (const [at, pattern] of rule.path.entries()) {
-    const word = path[at]
-
-    if (word === undefined) {
-      return undefined
-    }
-
+  for (const [at, { word, isMaybe }] of path.entries()) {
     // A filled-in word may be several words: the rest of the path (az $ARGS, kubectl $VERB ns x).
+    // Not in gcloud's logging group, for an `anywhere` rule: a word there is most often a log or a sink (gcloud logging write $LOG x).
     if (isFilled(word)) {
-      return wild ? 'filled' : undefined
+      if (wild && !isLogging) {
+        return 'filled'
+      }
+
+      if (isMaybe) {
+        continue
+      }
+
+      return ends
     }
 
-    if (!pattern.test(word)) {
-      return undefined
+    if (rule.anywhere) {
+      if (rule.path.some(one => one.test(word))) {
+        return [at + 1]
+      }
+
+      if (isMaybe || tool.lead?.test(word)) {
+        continue
+      }
+
+      if (READ_VERB.test(word) || ++seen >= 5) {
+        return ends
+      }
+
+      isLogging ||= /^logging$/i.test(word)
+
+      continue
     }
+
+    const next = new Set<number>()
+
+    for (const count of found) {
+      if (isMaybe || (count === 0 && tool.lead?.test(word))) {
+        next.add(count)
+      }
+
+      if (rule.path[count]?.test(word)) {
+        if (count + 1 === rule.path.length) {
+          ends.push(at + 1)
+        } else {
+          next.add(count + 1)
+        }
+      }
+    }
+
+    if (next.size === 0) {
+      return ends
+    }
+
+    found = next
   }
 
-  return 'yes'
+  return ends
 }
+
+// More readings of one call's path than are tried one by one: denied, so the work stays linear.
+const MOST_READINGS = 64
 
 // The rule a call to `tool` breaks, as its id and reason. `wild` reads a filled-in word as the operation; a program the shell names
 // is read without it, so $EDITOR "$FILE" passes.
-const toolRefusal = (tool: Tool, args: readonly string[], command: string, wild: boolean): [rule: string, reason: string] | undefined => {
-  let path = positional(args, tool.valued)
+const toolRefusal = (tool: Tool, given: readonly string[], command: string, wild: boolean, env: Env): [rule: string, reason: string] | undefined => {
+  const apart = ungroup(given, tool.valued)
 
-  while (tool.lead !== undefined && path.length > 0 && tool.lead.test(path[0] ?? '')) {
-    path = path.slice(1)
-  }
+  // Read as written too: a dash and letters may be one option, not a group.
+  for (const args of apart.length === given.length ? [given] : [given, apart]) {
+    const path = positional(args, tool)
 
-  for (const rule of tool.rules) {
-    const found = pathMatch(path, rule, wild)
+    for (const rule of tool.rules) {
+      const found = pathMatch(path, rule, tool, wild)
 
-    if (found === 'filled') {
-      return [rule.id, `\`${tool.name}\` with an operation the shell fills in may be ${rule.what}, which ${ASK_USER}`]
-    }
+      if (found === 'filled') {
+        return [rule.id, `\`${tool.name}\` with an operation the shell fills in may be ${rule.what}, which ${ASK_USER}`]
+      }
 
-    if (found === 'yes' && tool.dryRun?.(args) !== true && (rule.when === undefined || rule.when(args, command, path) || (rule.loose === true && hasLooseFilled(args)))) {
-      return [rule.id, `${rule.what} ${ASK_USER}`]
+      if (found.length === 0 || (tool.hasDryRun && !rule.noDryRun && isDryRun(args, tool))) {
+        continue
+      }
+
+      const isDenied = (from: number) => {
+        const places = path.slice(from)
+        const first = places.findIndex(one => !one.isMaybe)
+        const rest = places.map(one => one.word)
+
+        return rule.when?.(args, command, { rest, firsts: first < 0 ? rest : rest.slice(0, first + 1), env })
+      }
+
+      if (rule.when === undefined || found.length > MOST_READINGS || found.some(isDenied) || (rule.loose === true && hasLooseFilled(args, tool.switches))) {
+        return [rule.id, `${rule.what} ${ASK_USER}`]
+      }
     }
   }
 
@@ -553,8 +752,28 @@ const psOn = (args: readonly string[], name: RegExp) =>
 
     return !/^(\$false|0)$/i.test(value)
   })
-// -WhatIf only says what the cmdlet would do.
-const isWhatIf = (args: readonly string[]) => args.some(one => /^-WhatIf(:\$true)?$/i.test(one))
+// The words that no parameter before them takes: they are bound by position.
+const PS_SWITCH = /^-(deb\w*|db|verb\w*|vb|conf\w*|cf|wh\w*|wi)$/i
+const psPositional = (args: readonly string[]) => args.filter((word, i) => !/^-\w/.test(word) && (!/^-\w[^:]*$/.test(args[i - 1] ?? '') || PS_SWITCH.test(args[i - 1] ?? '')))
+// A container made public: -Permission (or its alias -PublicAccess), or that parameter by position, which stands after the name.
+const psContainerOpen = (args: readonly string[]) =>
+  psIs(args, /^-P[eu]/i, /^(blob|container)$/i) ||
+  psPositional(args).slice(args.some(one => /^-N/i.test(one)) ? 0 : 1).some(one => /^["']?(blob|container)["']?$/i.test(one) || isFilled(one))
+// -WhatIf only says what the cmdlet would do. After -- or --% every word is a value, and so is one a comma joins to the value before it.
+const isWhatIf = (args: readonly string[]) => {
+  const end = args.findIndex(one => /^--%?$/.test(one))
+
+  return args.slice(0, end < 0 ? args.length : end).some((one, i) => /^-WhatIf(:\$true)?$/i.test(one) && !(args[i - 1] ?? '').endsWith(','))
+}
+// Each call's arguments, and whether it is a -WhatIf: read with a quoted or escaped -Word kept from reading as a parameter, since
+// PowerShell passes one as a value (-OutVariable '-WhatIf'). A here-string's body is a value the parser reads as words, so in a
+// command with one a -WhatIf allows nothing. As aws-guard reads them.
+const cmdletCalls = (command: string, name: RegExp): (readonly [args: readonly string[], isWhatIf: boolean])[] => {
+  const read = invocations(command, name, true)
+  const strict = read.length > 0 && !/@["'][ \t]*\r?\n/.test(command) ? invocations(command.replace(/(["'`])-/g, '$1‐'), name, true) : []
+
+  return read.map((args, i) => [args, strict.length === read.length && isWhatIf(strict[i] ?? [])])
+}
 
 const psNsgOpen = (args: readonly string[]) => {
   if (psValues(args, /^-Ac/i).some(one => /^deny$/i.test(one)) || psValues(args, /^-Di/i).some(one => /^outbound$/i.test(one))) {
@@ -564,7 +783,7 @@ const psNsgOpen = (args: readonly string[]) => {
   const sources = psValues(args, /^-SourceAd/i)
   const ports = psValues(args, /^-DestinationP/i)
 
-  return (sources.length === 0 || sources.some(one => isFilled(one) || OPEN_SOURCE.test(one))) && (ports.length === 0 || ports.some(one => isFilled(one) || coversManagement(one)))
+  return (sources.length === 0 || sources.some(one => isFilled(one) || isOpenSource(one))) && (ports.length === 0 || ports.some(one => isFilled(one) || coversManagement(one)))
 }
 
 const always = () => true
@@ -572,28 +791,53 @@ const always = () => true
 const CMDLETS: readonly (readonly [string, string, (args: readonly string[], command: string) => boolean])[] = [
   ['Remove-AzDiagnosticSetting|Remove-AzSubscriptionDiagnosticSetting|Remove-AzLogProfile|Remove-AzOperationalInsightsWorkspace', 'Azure logging removed', always],
   ['Remove-AzSecurityWorkspaceSetting|Remove-AzSecurityContact', 'a Defender for Cloud setting removed', always],
-  ['Set-AzSecurityPricing', 'a Defender for Cloud plan set to Free', args => psIs(args, /^-PricingT/i, /^free$/i)],
+  ['Set-AzSecurityPricing', 'a Defender for Cloud plan set to Free', args => psIs(args, /^-Pri/i, /^free$/i) || psPositional(args).some(one => /^free$/i.test(one))],
   ['Set-AzSecurityAutoProvisioningSetting', 'Defender for Cloud auto-provisioning turned off', args => !psOn(args, /^-EnableAuto/i)],
   ['New-AzRoleAssignment|Remove-AzRoleAssignment|Set-AzRoleAssignment|New-AzRoleDefinition|Set-AzRoleDefinition|Remove-AzRoleDefinition', 'an Azure role assignment or definition change', always],
   ['New-AzADAppCredential|New-AzADSpCredential|New-AzADServicePrincipal|New-AzADAppFederatedCredential|Add-MgApplicationPassword|Add-MgServicePrincipalPassword', 'an Entra app or service principal credential', always],
   ['Remove-AzKeyVault|Remove-AzKeyVaultKey', 'a key vault or key deleted', always],
   ['Remove-AzKeyVaultSecret|Remove-AzKeyVaultCertificate', 'a key vault item purged', args => psOn(args, /^-InR/i)],
-  ['New-AzStorageAccount|Set-AzStorageAccount', 'storage public blob access or shared key access turned on', args => psOn(args, /^-Allow(Bl|Sh)/i)],
-  ['New-AzStorageContainer|Set-AzStorageContainerAcl', 'a storage container opened to the public', args => psIs(args, /^-Perm/i, /^(blob|container)$/i)],
-  ['New-AzRmStorageContainer|Update-AzRmStorageContainer', 'a storage container opened to the public', args => psIs(args, /^-PublicA/i, /^(blob|container)$/i)],
+  ['New-AzStorageAccount|Set-AzStorageAccount', 'storage public blob access or shared key access turned on', args => psOn(args, /^-Allow[BS]/i)],
+  ['New-AzStorageContainer|Set-AzStorageContainerAcl', 'a storage container opened to the public', psContainerOpen],
+  ['New-AzRmStorageContainer|Update-AzRmStorageContainer', 'a storage container opened to the public', args => psIs(args, /^-Pu/i, /^(blob|container)$/i)],
   ['Remove-AzResourceGroup|Remove-AzManagementGroup', 'a resource group or management group deleted', always],
+  ['Invoke-AzRestMethod|Invoke-AzRest', 'an Azure REST call with a method other than GET', args => psIs(args, /^-M/i, NOT_READ)],
   ['Update-AzSubscription', 'a subscription cancelled', args => args.some(one => /cancel/i.test(one) || isFilled(one))],
   ['Remove-AzPolicyAssignment|New-AzPolicyExemption', 'a policy assignment removed or exempted', always],
+  [
+    'New-AzPolicyAssignment|Set-AzPolicyAssignment|Update-AzPolicyAssignment',
+    'a policy assignment not enforced, or with scopes left out',
+    args => psIs(args, /^-En/i, /^donotenforce$/i) || psIs(args, /^-NotS/i, /./),
+  ],
   ['New-AzNetworkSecurityRuleConfig|Add-AzNetworkSecurityRuleConfig|Set-AzNetworkSecurityRuleConfig', 'an NSG rule opening 22 or 3389 to the internet', psNsgOpen],
 ]
 const CMDLET_CALLS = CMDLETS.map(([names, what, isDenied]) => [bin(names), what, isDenied] as const)
 
-// python -m azure.cli is az.
+// python -m azure.cli is az: where the call's own words start after the module, joined to -m or the next word (-mazure.cli, -Im azure.cli),
+// and past runpy.
+const AZURE_CLI = /^azure\.cli(\.__main__)?$/
+const moduleCall = (args: readonly string[]): readonly string[] | undefined => {
+  const starts = args.map((word, i) => {
+    const joined = /^-\w*?m(.*)$/.exec(word)?.[1]
+
+    if (joined === undefined) {
+      return -1
+    }
+
+    const at = joined === '' ? i + 1 : i
+    const name = joined === '' ? (args[at] ?? '') : joined
+
+    return AZURE_CLI.test(name) ? at + 1 : name === 'runpy' && AZURE_CLI.test(args[at + 1] ?? '') ? at + 2 : -1
+  })
+  const from = starts.find(one => one >= 0)
+
+  return from === undefined ? undefined : args.slice(from)
+}
 const PYTHON = bin('python[\\d.]*|py|pypy[\\d.]*')
 const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun')
 
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
-const refusal = (command: string): [rule: string, reason: string] | undefined => {
+const refusal = (command: string, env: Env): [rule: string, reason: string] | undefined => {
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
 
@@ -603,7 +847,7 @@ const refusal = (command: string): [rule: string, reason: string] | undefined =>
 
   for (const tool of TOOLS) {
     for (const args of invocations(command, tool.binary, true)) {
-      const found = toolRefusal(tool, args, command, true)
+      const found = toolRefusal(tool, args, command, true, env)
 
       if (found !== undefined) {
         return found
@@ -612,8 +856,8 @@ const refusal = (command: string): [rule: string, reason: string] | undefined =>
   }
 
   for (const args of invocations(command, PYTHON, true)) {
-    const at = args.findIndex((one, i) => one === 'azure.cli' && args[i - 1] === '-m')
-    const found = at < 0 ? undefined : toolRefusal(AZ, args.slice(at + 1), command, true)
+    const call = moduleCall(args)
+    const found = call === undefined ? undefined : toolRefusal(AZ, call, command, true, env)
 
     if (found !== undefined) {
       return found
@@ -621,20 +865,32 @@ const refusal = (command: string): [rule: string, reason: string] | undefined =>
   }
 
   // A package script named for cdk (npm run cdk -- deploy, yarn cdk deploy, pnpm cdk deploy), as cdk init writes it.
-  // shortcut: a script under another name (npm run deploy) is not read; package.json is not opened.
+  // Any word may be the script, the runner's own options and their values before it (npm --prefix cdk run cdk); the runner takes the
+  // first -- after it away. shortcut: a script under another name (npm run deploy) is not read; package.json is not opened.
   for (const args of invocations(command, PACKAGE_RUNNER, true)) {
-    const at = args.findIndex(one => CDK.binary.test(one))
-    const found = at < 0 || at > 2 ? undefined : toolRefusal(CDK, args.slice(at + 1).filter((one, i) => i > 0 || one !== '--'), command, true)
+    const ats = args.flatMap((one, i) => (CDK.binary.test(one) ? [i] : []))
 
-    if (found !== undefined) {
-      return found
+    if (ats.length > MOST_READINGS) {
+      return ['unreadable', `\`cdk\` named more often than the guard reads ${ASK_USER}`]
+    }
+
+    for (const at of ats) {
+      const rest = args.slice(at + 1)
+      const end = rest.indexOf('--')
+      // Far into the line cdk may be a folder or a file (npm test -- packages/cdk $FILE): only a script's place makes a filled-in word its operation.
+      const isScript = at <= 2 || /^(run|run-script|exec|x|dlx|--)$/.test(args[at - 1] ?? '')
+      const found = toolRefusal(CDK, end < 0 ? rest : rest.toSpliced(end, 1), command, isScript, env)
+
+      if (found !== undefined) {
+        return found
+      }
     }
   }
 
   // A program the shell names ($K delete ns x, $(which az) group delete -n x) is read as each tool.
   for (const args of namedByShell(command)) {
     for (const tool of TOOLS) {
-      const found = toolRefusal(tool, args, command, false)
+      const found = toolRefusal(tool, args, command, false, env)
 
       if (found !== undefined) {
         return found
@@ -644,7 +900,7 @@ const refusal = (command: string): [rule: string, reason: string] | undefined =>
 
   // shortcut: a cmdlet called by a name the text does not show (& (gcm Remove-AzRes*)) is not found; aws-guard reads those, copy it if that bites.
   for (const [name, what, isDenied] of CMDLET_CALLS) {
-    if (invocations(command, name, true).some(args => !isWhatIf(args) && isDenied(args, command))) {
+    if (cmdletCalls(command, name).some(([args, isOnlySaid]) => !isOnlySaid && isDenied(args, command))) {
       return ['az-powershell', `${what} ${ASK_USER}`]
     }
   }
@@ -692,15 +948,13 @@ const commandLines = (input: unknown): string[] => {
   return [...new Set(lines)]
 }
 
-const mcpRefusal = (input: unknown): [rule: string, reason: string] | undefined => {
-  const lines = commandLines(input)
-
+const mcpRefusal = (lines: readonly string[], env: Env): [rule: string, reason: string] | undefined => {
   if (lines.length > MOST_LINES) {
     return ['unreadable', `the tool's input is with more command lines than the guard reads. ${ASK_USER}`]
   }
 
   for (const line of lines) {
-    const found = refusal(line)
+    const found = refusal(line, env)
 
     if (found !== undefined) {
       return found
@@ -709,6 +963,12 @@ const mcpRefusal = (input: unknown): [rule: string, reason: string] | undefined 
 
   return undefined
 }
+
+// The engine lists the variables a module reads, so each is named where it is read. One that cannot be read counts as set.
+const environment = async ($: Parameters<typeof logDecision>[0]): Promise<Env> => ({
+  skipConfirmations: await $.env.get('PULUMI_SKIP_CONFIRMATIONS').catch(() => 'true'),
+  helmNamespace: await $.env.get('HELM_NAMESPACE').catch(() => 'prod'),
+})
 
 const failed = async ($: Parameters<typeof logDecision>[0], tool: string, input?: string) => {
   await logDecision($, { tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', ...(input === undefined ? {} : { input }) })
@@ -721,7 +981,7 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const input = e as Parameters<typeof commandOf>[0]
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
-    const [rule, reason] = refusal(command) ?? ['allow', '']
+    const [rule, reason] = refusal(command, await environment($)) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
@@ -738,7 +998,7 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const [rule, reason] = refusal(command) ?? ['allow', '']
+    const [rule, reason] = refusal(command, await environment($)) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
 
@@ -753,9 +1013,19 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const [rule, reason] = mcpRefusal(input) ?? ['allow', '']
+    const lines = commandLines(input)
+    const [rule, reason] = (lines.length > 0 ? mcpRefusal(lines, await environment($)) : undefined) ?? ['allow', '']
 
     if (!reason) {
+      // The policy's deny rules are tried on each command line, as on a shell tool's.
+      for (const line of lines) {
+        const out = await settle($, { tool, rule, decision: 'allow', reason, input: line })
+
+        if (out.decision === 'deny') {
+          return { deny: `${$.plugin.name}: ${out.reason}` }
+        }
+      }
+
       return next(e)
     }
 
