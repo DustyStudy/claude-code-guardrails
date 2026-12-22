@@ -63,10 +63,13 @@ test('a session record that cannot be opened denies every call', () => {
   const before = new Set(existsSync(folder) ? readdirSync(folder) : [])
   assert.equal(decision(runHook('codex', session).stdout), 'allow')
   const file = readdirSync(folder).find(name => !before.has(name))!
-  writeFileSync(join(folder, file), 'not a database'.repeat(100))
-  const denied = runHook('codex', session).stdout
-  assert.equal(decision(denied), 'deny')
-  assert.match(denied, /start a new session/)
+  // Emptied, it is a valid database with no record.
+  for (const text of ['not a database'.repeat(100), '']) {
+    writeFileSync(join(folder, file), text)
+    const denied = runHook('codex', session).stdout
+    assert.equal(decision(denied), 'deny', text)
+    assert.match(denied, /start a new session/)
+  }
 })
 
 test('a deny in a hook process is written to the decision log', () => {

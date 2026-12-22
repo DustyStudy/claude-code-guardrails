@@ -3,7 +3,7 @@
 // changing it), locked for the whole check, so two calls made at once are judged one after the other and neither loses the
 // other's taint. SQLite because its lock goes away with the process that held it, however that process ended.
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -63,12 +63,15 @@ const held = async <T>(dir: string, file: string, use: (session: Session) => Pro
   } catch {
     // open() below fails too when the folder cannot be used.
   }
+  // An empty file is a valid, empty database: only a file this call makes may start clean.
+  const isNew = !existsSync(file)
   try {
     db = open(file)
     const session = newSession()
     const body = db.prepare('SELECT body FROM session WHERE id = 1').get()?.body
-    if (typeof body === 'string') {
-      const saved = JSON.parse(body) as { state: [string, { value: unknown; version: number }][]; started: string[] }
+    if (!isNew || typeof body === 'string') {
+      const saved = typeof body === 'string' ? JSON.parse(body) : undefined
+      if (!Array.isArray(saved?.state) || !Array.isArray(saved.started)) throw new Error(`${file} holds no session record; start a new session`)
       session.state = new Map(saved.state)
       session.started = new Set(saved.started)
     }
@@ -77,6 +80,8 @@ const held = async <T>(dir: string, file: string, use: (session: Session) => Pro
     // Saved before the answer is given: a call is never allowed with its taint unsaved.
     db.prepare('INSERT OR REPLACE INTO session (id, body) VALUES (1, ?)').run(JSON.stringify({ state: [...session.state], started: [...session.started] }))
     db.exec('COMMIT')
+    // Another session's prune can take the file between reading its age and removing it.
+    if (!existsSync(file)) throw new Error('the session record was removed during the check')
     return result
   } finally {
     // Closing without a COMMIT rolls back.

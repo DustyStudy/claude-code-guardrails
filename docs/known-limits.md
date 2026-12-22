@@ -486,7 +486,8 @@ engine with its adapters, cloud-guard, a parser fuzz test and a signed release w
   repo's own `.codex/hooks.json` run unreviewed. The `claude -p` wrapper was run live on 2.1.355 against a repository that sets
   `disableAllHooks` and one that adds its own hook: the guard hook ran and the repository's did not.
 - **Other agents' hook files.** config-guard reads commands: inline code that builds the path (`shutil.rmtree('.github')`, an
-  f-string), an archive unpacked onto `.github` and a recursive copy that lands `.github` itself are not seen. A git command
+  f-string), an archive unpacked onto `.github`, `robocopy`/`xcopy` into it, a wildcard for the whole folder name (`.github/*/x.json`)
+  and a recursive copy that lands `.github` itself are not seen. A git command
   other than `add` that names a `.codex`, `.cursor`, `.gemini` or `.copilot` folder is denied, as it is for `.claude`. The CI composite action and pre-commit itself were not run.
 - **The engine's tool name.** Whether Claude Code's own mod runtime lets a tool argument named `tool` override the tool name
   a hook sees is unverified. The engine had that bug (an input field `tool` replaced the event's tool name) and it is fixed
