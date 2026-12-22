@@ -1,10 +1,15 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
+import { spawn } from 'node:child_process'
 import { evaluate, liveEnv, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
 
 export type { ToolEvent, Verdict }
 
+// Set when the check itself was stopped: every answer after that is this deny, in the agent's own format.
+let stopped: string | undefined
+
 // An engine that throws, or an event that cannot be built, is a deny, the same as a mod guard that throws.
 export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdict> {
+  if (stopped !== undefined) return { decision: 'deny', reason: stopped }
   try {
     const built = typeof event === 'function' ? event() : event
     const verdict = await evaluate({ ...built, env: built.env ?? liveEnv() })
@@ -63,8 +68,52 @@ export const args = (value: unknown): Record<string, unknown> => (typeof value =
 
 export type HookResult = { stdout?: string; stderr?: string; exitCode: number }
 
+// Below the 30 s hook timeout the adapters install, past which Codex, Copilot and (likely) Gemini let the call run.
+const DEADLINE_MS = 20_000
+
 // The entry point of each adapters/<agent>/hook.ts. Tests import adapter.ts instead, so nothing here is skipped by a path check.
-export function run(handle: (stdin: string) => Promise<HookResult>): void {
+// The check runs in a process of its own, which a timer here can end whatever it is stuck in: a slow regex blocks its thread, and
+// a blocked read keeps its process from exiting. One that is ended, or that dies with no answer, is a deny.
+export function run(handle: (stdin: string) => Promise<HookResult>, deadlineMs = DEADLINE_MS): void {
+  if (process.argv.includes('--check')) return answer(handle)
+  let stdin = ''
+  let isDone = false
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], '--check'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  const out: Buffer[] = []
+  const err: Buffer[] = []
+  const finish = (result: HookResult) => {
+    process.stderr.write(result.stderr ?? '', () => process.stdout.write(result.stdout ?? '', () => process.exit(result.exitCode)))
+  }
+  const stop = (why: string) => {
+    if (isDone) return
+    isDone = true
+    child.kill('SIGKILL')
+    stopped = `guardrails: the check ${why}, so the call is denied.`
+    handle(stdin).then(finish, () => finish({ stderr: `${stopped}\n`, exitCode: 2 }))
+  }
+  const timer = setTimeout(() => stop('did not finish in time'), deadlineMs)
+  child.stdout.on('data', chunk => out.push(chunk))
+  child.stderr.on('data', chunk => err.push(chunk))
+  // A check that ends before it has read its input closes the pipe: its exit says the rest.
+  child.stdin.on('error', () => undefined)
+  child.on('error', error => stop(`could not start (${error.message})`))
+  child.on('close', code => {
+    // 0 and 2 are the only codes an adapter answers with.
+    if (code !== 0 && code !== 2) return stop('ended without an answer')
+    if (isDone) return
+    isDone = true
+    clearTimeout(timer)
+    finish({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), exitCode: code })
+  })
+  readStdin().then(text => {
+    stdin = text
+    child.stdin.end(text)
+  }, error => stop(`could not read the call (${error})`))
+}
+
+function answer(handle: (stdin: string) => Promise<HookResult>): void {
+  // Until there is an answer: a check left waiting on nothing ends the process, and a 0 with no output reads as an allow.
+  process.exitCode = 1
   readStdin().then(handle).then(result => {
     if (result.stdout) process.stdout.write(result.stdout)
     if (result.stderr) process.stderr.write(result.stderr)
