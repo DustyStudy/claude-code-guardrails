@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
+import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
 import { handle, toEvent, toEvents } from './adapter.ts'
 
 // Recorded payload shape from https://docs.github.com/en/copilot/reference/hooks-reference: toolArgs is a JSON string.
@@ -43,4 +45,104 @@ test('apply_patch hands over the patch itself: every file in it is checked', asy
   assert.equal(await decision(patch('a.ts')), 'allow')
   assert.equal(await decision(patch('.github/hooks/guard.json')), 'deny')
   assert.equal(await decision({ ...patch('a.ts'), toolArgs: 'no headers' }), 'deny')
+})
+
+// Copilot's own argument names (sources in adapter.ts). The key is put together here so that no scanner reads one in this file.
+const FAKE_KEY = `AKIA${'QWERTYUIOPASDFGH'}`
+const LOCK_OFF = 'package-lock=false\n'
+const file = (name: string, text: string) => (writeFileSync(join(PROJECT, name), text), name)
+// The same call as the PascalCase PreToolUse event sends it: Claude's tool name, Copilot's arguments.
+const claude = (tool_name: string, tool_input: Record<string, unknown>) => ({ hook_event_name: 'PreToolUse', session_id: 's-1', cwd: PROJECT, tool_name, tool_input })
+const reasonOf = async (payload: unknown) => JSON.parse((await handle(JSON.stringify(payload))).stdout ?? '{}').permissionDecisionReason ?? ''
+
+test('a benign create, edit and insert run', async () => {
+  const path = file('app.ts', 'const a = 1\nconst b = 2\n')
+  for (const call of [
+    pre('create', { path: 'new.ts', file_text: 'export const x = 1\n' }),
+    pre('create', { path: 'empty.txt', file_text: '' }),
+    pre('create', { path: 'new.ts', content: 'export const x = 1\n' }),
+    pre('create', { path: 'new.ts', content: 'same', file_text: 'same' }),
+    pre('edit', { path, old_str: 'const a = 1', new_str: 'const a = 3' }),
+    pre('edit', { path, old_str: 'const a = 1\n', new_str: '' }),
+    pre('str_replace_editor', { command: 'create', path: 'new.ts', file_text: 'x' }),
+    pre('str_replace_editor', { command: 'str_replace', path, old_str: 'const a = 1', new_str: 'const a = 3' }),
+    pre('str_replace_editor', { command: 'insert', path, insert_line: 1, new_str: 'const c = 3' }),
+    pre('str_replace_editor', { command: 'view', path }),
+    claude('Write', { path: 'new.ts', file_text: 'x' }),
+    claude('Write', { file_path: 'new.ts', content: 'x' }),
+    claude('Edit', { path, old_str: 'const a = 1', new_str: 'const a = 3' }),
+    claude('Edit', { command: 'insert', path, insert_line: 0, new_str: 'const c = 3' }),
+  ]) assert.equal(await reasonOf(call), '', JSON.stringify(call))
+})
+
+test('what the mods deny as content is denied under Copilot names', async () => {
+  const path = file('app.ts', 'const a = 1\n')
+  const npmrc = file('.npmrc', 'fund=false\n')
+  for (const call of [
+    pre('create', { path: 'new.ts', content: FAKE_KEY }),
+    pre('create', { path: 'new.ts', file_text: FAKE_KEY }),
+    pre('edit', { path, old_str: 'const a = 1', new_str: FAKE_KEY }),
+    pre('str_replace_editor', { command: 'create', path: 'new.ts', file_text: FAKE_KEY }),
+    pre('str_replace_editor', { command: 'edit', path, old_str: 'const a = 1', new_str: FAKE_KEY }),
+    pre('str_replace_editor', { command: 'insert', path, insert_line: 1, new_str: FAKE_KEY }),
+    claude('Write', { path: 'new.ts', file_text: FAKE_KEY }),
+    claude('Edit', { path, old_str: 'const a = 1', new_str: FAKE_KEY }),
+  ]) assert.match(await reasonOf(call), /tf-lint: this would write/, JSON.stringify(call))
+  for (const call of [
+    pre('create', { path: npmrc, content: LOCK_OFF }),
+    pre('create', { path: npmrc, file_text: LOCK_OFF }),
+    pre('edit', { path: npmrc, old_str: 'fund=false', new_str: LOCK_OFF }),
+    pre('str_replace_editor', { command: 'insert', path: npmrc, insert_line: 1, new_str: LOCK_OFF }),
+  ]) assert.match(await reasonOf(call), /supply-chain-guard: this would turn/, JSON.stringify(call))
+})
+
+test('an insert is judged as the whole file it leaves', () => {
+  const path = file('notes.txt', 'one\ntwo\n')
+  const at = (insert_line: unknown, new_str: unknown = 'new', name = path) => toEvent(pre('str_replace_editor', { command: 'insert', path: name, insert_line, new_str }))
+  assert.equal(at(1).tool, 'Write')
+  assert.equal(at(1).input.content, 'one\nnew\ntwo\n')
+  assert.equal(at(0).input.content, 'new\none\ntwo\n')
+  for (const bad of [() => at('1'), () => at(undefined), () => at(1, null), () => at(1, 'x', 'missing.txt'), () => at(1, 'x', '.'), () => at(1, 'x', file('big.txt', 'x'.repeat(1024 * 1024 + 1)))]) assert.throws(bad)
+})
+
+test('a protected path is denied under Copilot names', async () => {
+  for (const call of [
+    pre('create', { path: '.github/hooks/guard.json', file_text: '{}' }),
+    pre('edit', { path: CONFIG_FILE, old_str: '', new_str: '{}' }),
+    pre('str_replace_editor', { command: 'create', path: CONFIG_FILE, file_text: '{}' }),
+    claude('Write', { path: CONFIG_FILE, file_text: '{}' }),
+    claude('Edit', { path: CONFIG_FILE, old_str: '', new_str: '{}' }),
+  ]) assert.match(await reasonOf(call), /config-guard: /, JSON.stringify(call))
+  assert.equal(await decision(pre('str_replace_editor', { command: 'view', path: SECRET_FILE })), 'deny')
+  assert.equal(await decision(claude('Read', { path: SECRET_FILE })), 'deny')
+})
+
+test('arguments that leave open which text is written are denied', async () => {
+  const path = file('app.ts', 'const a = 1\n')
+  const edit = { path, old_str: 'const a = 1', new_str: 'const a = 2' }
+  for (const call of [
+    // Two spellings that differ, whichever holds the hostile text and whatever its type.
+    pre('create', { path: 'new.ts', content: 'x', file_text: 'y' }),
+    pre('create', { path: 'new.ts', content: 'x', file_text: FAKE_KEY }),
+    pre('create', { path: 'new.ts', content: FAKE_KEY, file_text: 'x' }),
+    pre('create', { path: 'new.ts', content: 'x', file_text: [FAKE_KEY] }),
+    pre('create', { path: 'new.ts', content: 'x', file_text: null }),
+    pre('edit', { ...edit, new_string: 'x' }),
+    pre('edit', { ...edit, old_string: 'x' }),
+    pre('create', { path: 'new.ts', file_path: 'other.ts', file_text: 'x' }),
+    claude('Write', { file_path: 'new.ts', content: 'x', file_text: 'y' }),
+    // The plain edit tool ignores command, so a stray one must not turn an edit into a view, a create or an insert.
+    claude('Edit', { ...edit, command: 'view' }),
+    claude('Edit', { ...edit, command: 'create', file_text: 'x' }),
+    claude('Edit', { ...edit, command: 'insert', insert_line: 0 }),
+    pre('edit', { ...edit, file_text: 'x' }),
+    // No text, or a command nobody knows.
+    pre('create', { path: 'new.ts' }),
+    pre('create', { path: 'new.ts', file_text: null }),
+    pre('create', { path: 'new.ts', file_text: ['x'] }),
+    pre('edit', { path, old_str: 'const a = 1' }),
+    pre('edit', { path, old_str: 'const a = 1', new_str: null }),
+    pre('str_replace_editor', { command: 'undo_edit', path }),
+    pre('str_replace_editor', { command: 'constructor', path }),
+  ]) assert.equal(await decision(call), 'deny', JSON.stringify(call))
 })

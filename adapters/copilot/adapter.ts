@@ -2,15 +2,56 @@
 // Docs: https://docs.github.com/en/copilot/reference/hooks-reference and
 // https://docs.github.com/en/copilot/reference/hooks-configuration (read Dec 2026).
 // Payload: sessionId, timestamp, cwd, toolName, toolArgs (a JSON string in practice, an object in some examples: both are read).
-// In Claude-compatible mode (event PreToolUse) it is tool_name / tool_input with Claude's tool names, which pass straight through.
-// Tools: bash, powershell, view, create, edit, glob, grep, web_fetch. MCP tool naming in the payload is not documented:
-// "server/tool" and "server(tool)" are both mapped to mcp__server__tool.
+// In Claude-compatible mode (event PreToolUse) it is tool_name / tool_input with Claude's tool names (create is Write; edit and
+// str_replace_editor are Edit) and still Copilot's own arguments, so both modes are mapped the same way.
+// Tools: bash, powershell, view, create, edit, str_replace_editor, glob, grep, web_fetch. MCP tool naming in the payload is not
+// documented: "server/tool" and "server(tool)" are both mapped to mcp__server__tool.
+// GitHub's docs do not list the arguments. These are from the tool schemas in the published @github/copilot 1.0.60 package
+// (app.js and sdk/index.d.ts on unpkg.com, read Dec 2026; later releases ship a binary, so newer schemas were not read):
+//   create: path, file_text. edit: path, old_str, new_str. Arguments outside the schema are ignored.
+//   str_replace_editor: command (view, create, str_replace, edit, insert) and that command's arguments; insert takes path,
+//   insert_line and new_str, and puts new_str after that line. The package has no tool that takes several edits.
 // Deny: stdout {"permissionDecision":"deny","permissionDecisionReason"} on one line; exit 2 also denies. Copilot denies when a
 // preToolUse hook crashes but lets the call through on a timeout, so keep the hook's timeoutSec well above the engine's run time.
+import { readFileSync, statSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { patchFiles } from '../codex/adapter.ts'
 import { args, checkAll, fileOf, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch' }
+const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch' }
+const COMMANDS: Record<string, string> = { view: 'Read', create: 'Write', str_replace: 'Edit', edit: 'Edit', insert: 'insert' }
+// Copilot's names for the text a call writes, and the ones the mods read.
+const TEXTS = [['file_text', 'content'], ['old_str', 'old_string'], ['new_str', 'new_string']]
+const TAKES: Record<string, string[]> = { Read: [], Write: ['content'], Edit: ['old_string', 'new_string'], insert: ['new_string'] }
+// Past this an insert is refused: a check that runs into the hook's timeout lets the call through.
+const MAX_INSERT = 1024 * 1024
+
+// A view, create or edit under the names the mods read. Text the mods would not see is a throw, which denies the call: two
+// spellings that differ, or an argument of another command (the edit tool ignores command, so that one may be a stray).
+function fileCall(called: string, input: Record<string, unknown>, cwd: string): { tool: string; input: Record<string, unknown> } {
+  const file = fileOf(input)
+  if (file !== undefined) input.file_path = file
+  for (const [from, to] of TEXTS) {
+    if (input[from] === undefined) continue
+    if (input[to] !== undefined && input[to] !== input[from]) throw new Error(`${from} and ${to} hold different text`)
+    input[to] = input[from]
+  }
+  const tool = called === 'Edit' && input.command !== undefined ? str(COMMANDS[String(input.command)]) : called
+  if (tool === undefined) throw new Error('unknown edit command')
+  const stray = TEXTS.find(([, name]) => input[name] !== undefined && !TAKES[tool].includes(name))
+  if (stray) throw new Error(`${stray[0]} does not belong to this call`)
+  if (tool !== 'insert') return { tool, input }
+
+  // No mod knows an insert, so it is checked as a Write of the whole file it leaves.
+  const { new_string: text, insert_line: line } = input
+  if (file === undefined || typeof text !== 'string' || !Number.isInteger(line)) throw new Error('insert needs path, insert_line and new_str')
+  const target = resolve(cwd, file)
+  const info = statSync(target)
+  if (!info.isFile() || info.size > MAX_INSERT) throw new Error(`${file} is not a file of at most 1 MiB: use edit instead of insert`)
+  const lines = readFileSync(target, 'utf8').split('\n')
+  lines.splice(line as number, 0, text)
+  return { tool: 'Write', input: { file_path: file, content: lines.join('\n') } }
+}
 
 // apply_patch hands over the patch itself as toolArgs (captured from CLI 1.0.88, not in GitHub's docs), or an object holding it:
 // one event for each file it touches.
@@ -30,14 +71,10 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   if (!tool) throw new Error('preToolUse payload without toolName')
   const input = args(claudeMode ? payload.tool_input : payload.toolArgs)
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
-  if (claudeMode) return { ...base, tool, input }
   const mcp = /^([\w.-]+)(?:\/([\w.-]+)|\(([\w.-]+)\))$/.exec(tool)
   if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${mcp[2] ?? mcp[3]}`, input }
-  const name = NAMES[tool]
-  // view/create/edit carry the file as path; the mods read file_path.
-  const file = name === 'Read' || name === 'Write' || name === 'Edit' ? fileOf(input) : undefined
-  if (file !== undefined) input.file_path = file
-  return { ...base, tool: name ?? tool, input }
+  const name = NAMES[tool] ?? tool
+  return { ...base, ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
 }
 
 export async function handle(stdin: string): Promise<HookResult> {
