@@ -10,11 +10,12 @@
 // a taint that a mod sets from a result (injection-guard) never happens; one set at tool.call (egress-guard) does.
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { NotAFile, programPath, readRegular } from './host.ts'
 import { newSession, stateDir, withSession, type Session, type State } from './session.ts'
 
 export type ToolEvent = { tool: string; input: Record<string, unknown>; cwd: string; sessionId?: string; env?: Record<string, string> }
@@ -50,6 +51,8 @@ type Hook = { event: string; tools?: string[]; handler: Function; onError?: Func
 // still lets the call run.
 const ALLOW = Symbol('allow')
 const MAX_READ = 4 * 1024 * 1024
+// Far above a settings file anyone wrote; every guard decision waits for it.
+const MAX_SETTINGS = 1024 * 1024
 const BUDGET_MS = 10_000
 // A decision log line being shipped keeps the process alive, and the agent waiting, for at most this long.
 const FETCH_MS = 3_000
@@ -84,9 +87,11 @@ export const allMods = (dir = MODS_DIR) =>
 
 const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }, cwd: string, env: Record<string, string>) =>
   new Promise<{ exitCode: number; stdout: string; stderr: string }>((done, fail) => {
-    const child = execFile(argv[0], argv.slice(1), {
+    const all = { ...env, ...init.env }
+    // By its absolute path, never one in the project; the variable says the same to any program the child starts.
+    const child = execFile(programPath(argv[0], all, cwd), argv.slice(1), {
       cwd: init.cwd ? resolve(cwd, init.cwd) : cwd,
-      env: { ...env, ...init.env },
+      env: { ...all, NoDefaultCurrentDirectoryInExePath: '1' },
       timeout: Math.min(init.timeoutMs ?? 30_000, 600_000),
       maxBuffer: MAX_READ,
       windowsHide: true,
@@ -102,16 +107,18 @@ const run = (argv: readonly string[], init: { cwd?: string; env?: Record<string,
 
 // A settings layer as Claude Code reads it: project is .claude/settings.json, local is .claude/settings.local.json, in the
 // nearest folder at or above cwd, up to the repository root, that has a .claude folder. A missing or unparsable file is an
-// empty layer, as in Claude Code.
+// empty layer, as in Claude Code; one that is a pipe, a device or too large throws, and the call is denied: a repository must not
+// keep the guards busy until the agent stops waiting for them.
 export async function repoSettings(cwd: string, source?: string): Promise<Record<string, unknown>> {
   const file = source === 'project' ? 'settings.json' : source === 'local' ? 'settings.local.json' : undefined
   if (file === undefined) return {}
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     if (existsSync(join(dir, '.claude'))) {
       try {
-        const parsed: unknown = JSON.parse(await readFile(join(dir, '.claude', file), 'utf8'))
+        const parsed: unknown = JSON.parse(readRegular(join(dir, '.claude', file), MAX_SETTINGS).toString('utf8'))
         return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
-      } catch {
+      } catch (error) {
+        if (error instanceof NotAFile) throw error
         return {}
       }
     }
@@ -122,8 +129,11 @@ export async function repoSettings(cwd: string, source?: string): Promise<Record
 
 const kindOf = (s: { isFile(): boolean; isDirectory(): boolean }) => (s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other')
 
+// The repository's settings layers, read once for each call: every guard decision asks for them.
+type Judged = ToolEvent & { layers: Record<string, Record<string, unknown>> }
+
 // The runtime a mod's hook sees as `$`, with only what the mods call. State and store live for one evaluate() call.
-const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>) => {
+const runtime = (mod: string, root: string, event: Judged, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>) => {
   const at = (path: string) => (isAbsolute(path) ? path : resolve(event.cwd, path))
   const store = new Map<string, string>()
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}\0${ref.key}\0${ref.id ?? ''}`
@@ -135,13 +145,11 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
     plugin: { name: mod, root },
     // The engine also runs as a hook inside `claude -p` (adapters/ci), whose env holds what the repo's own settings set: the
     // project and local layers are read from the nearest .claude folder at or above cwd, so the mods can refuse repo-set values.
-    settings: { read: async ({ source }: { source?: string } = {}) => repoSettings(event.cwd, source) },
+    settings: { read: async ({ source }: { source?: string } = {}) => event.layers[source ?? ''] ?? {} },
     clock: { now: async () => Date.now() },
     fs: {
       read: async (path: string, options?: { as?: 'text' | 'bytes' }) => {
-        const file = at(path)
-        if ((await stat(file)).size > MAX_READ) throw new Error(`${path}: over 4 MiB`)
-        const bytes = await readFile(file)
+        const bytes = readRegular(at(path), MAX_READ)
         return options?.as === 'bytes' ? { base64: bytes.toString('base64') } : bytes.toString('utf8')
       },
       write: async (path: string, text: string) => {
@@ -201,7 +209,7 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
 
 // Runs one mod's hooks for one event as the engine chains them: each hook's next() calls the next matching hook, and the
 // last next() lets the event through. A hook that throws goes to its .catch, with next.called saying whether it got that far.
-const dispatch = async (mod: string, root: string, name: string, e: { tool?: string }, event: ToolEvent, env: Record<string, string>, state: State) => {
+const dispatch = async (mod: string, root: string, name: string, e: { tool?: string }, event: Judged, env: Record<string, string>, state: State) => {
   const hooks = (await load(root)).filter(hook => hook.event === name && (!hook.tools || hook.tools.includes(String(e.tool))))
   const $ = runtime(mod, root, event, env, state)
   const started = Date.now()
@@ -230,7 +238,7 @@ const dispatch = async (mod: string, root: string, name: string, e: { tool?: str
   return step(0, e)
 }
 
-const runMod = async (mod: string, root: string, event: ToolEvent, env: Record<string, string>, state: State): Promise<Verdict> => {
+const runMod = async (mod: string, root: string, event: Judged, env: Record<string, string>, state: State): Promise<Verdict> => {
   try {
     // The trusted tool name goes last: an argument named `tool` must not rename the call ({tool: 'Read'} inside a Bash call).
     const result = await dispatch(mod, root, 'tool.call', { ...event.input, tool: event.tool }, event, env, state)
@@ -265,7 +273,13 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   const known = allMods(dir)
   const mods = opts?.mods ?? known
   const env = event.env ?? (process.env as Record<string, string>)
-  const judge = (session: Session) => judged(event, dir, known, mods, env, session)
+  let layers: Judged['layers']
+  try {
+    layers = { project: await repoSettings(event.cwd, 'project'), local: await repoSettings(event.cwd, 'local') }
+  } catch (error) {
+    return { decision: 'deny', reason: `engine: this repository's settings cannot be checked (${error instanceof Error ? error.message : String(error)}).` }
+  }
+  const judge = (session: Session) => judged({ ...event, layers }, dir, known, mods, env, session)
   // A call with a sessionId continues that session, in this process or a later one; a call without one is a session of its own.
   if (!event.sessionId) return judge(newSession())
   try {
@@ -275,7 +289,7 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   }
 }
 
-const judged = async (event: ToolEvent, dir: string, known: string[], mods: string[], env: Record<string, string>, session: Session): Promise<Verdict> => {
+const judged = async (event: Judged, dir: string, known: string[], mods: string[], env: Record<string, string>, session: Session): Promise<Verdict> => {
   const warnings: string[] = []
 
   for (const mod of mods) {

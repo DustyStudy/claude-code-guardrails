@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { basename, extname } from 'node:path'
 import { createInterface } from 'node:readline'
+import { programPath } from '../../engine/host.ts'
 import { check } from '../core.ts'
 
 const split = process.argv.indexOf('--')
@@ -24,11 +25,21 @@ if (!command || !server || !/^[\w.-]+$/.test(server)) {
 }
 
 // shortcut: no shell, so on Windows a .cmd launcher (npx) must be wrapped as `cmd /c npx ...`; add shell resolution if users trip on it.
-const child = spawn(command, commandArgs, { stdio: ['pipe', 'pipe', 'inherit'] })
-child.on('error', error => {
+const failed = (error: Error): never => {
   process.stderr.write(`mcp-proxy: could not start ${command}: ${error.message}\n`)
   process.exit(1)
-})
+}
+// The client may start the proxy in a repository, where Windows would take a node.exe or npx.cmd of the repository's own before
+// PATH's: a bare name is looked up here, and the variable tells cmd.exe (`cmd /c npx`) to leave the working folder out.
+const program = (() => {
+  try {
+    return /[\\/]/.test(command) ? command : programPath(command, process.env)
+  } catch (error) {
+    return failed(error as Error)
+  }
+})()
+const child = spawn(program, commandArgs, { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } })
+child.on('error', failed)
 // 'close' comes after the server's stdout is drained; the empty write flushes what the proxy still has queued for the client.
 child.on('close', (code, signal) => process.stdout.write('', () => process.exit(code ?? (signal ? 1 : 0))))
 

@@ -4,6 +4,7 @@
 //   node adapters/ci/guardrails-check.ts --command "<shell command>"     exit 2 and the reason when it would be denied
 // How the hook is added to each agent: wrap.ts.
 import { spawnSync } from 'node:child_process'
+import { programPath } from '../../engine/host.ts'
 import { check } from '../core.ts'
 import { UNHOOKING_ENV, withHook } from './wrap.ts'
 
@@ -20,7 +21,8 @@ async function main(args: string[]): Promise<number> {
   }
   const [program, ...rest] = withHook(args.slice(1))
   // shortcut: no shell, so a .cmd launcher on Windows needs `cmd /c`-style wrapping by the caller; CI runners are Linux.
-  const result = spawnSync(program, rest, { stdio: 'inherit', env: { ...process.env, ...Object.fromEntries(UNHOOKING_ENV.map(name => [name, undefined])) } })
+  // A bare name is looked up in PATH here: Windows would run a claude.exe in the checked-out repository first.
+  const result = spawnSync(/[\\/]/.test(program) ? program : programPath(program, process.env), rest, { stdio: 'inherit', env: { ...process.env, ...Object.fromEntries(UNHOOKING_ENV.map(name => [name, undefined])) } })
   if (result.error) throw result.error
   return result.status ?? 1
 }

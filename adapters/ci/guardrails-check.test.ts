@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { ALLOW_COMMAND, DENY_COMMAND } from '../testing.ts'
+import { ALLOW_COMMAND, DENY_COMMAND, HOME } from '../testing.ts'
 import { withHook } from './wrap.ts'
 
 const wrapper = fileURLToPath(new URL('./guardrails-check.ts', import.meta.url))
@@ -49,4 +51,14 @@ test('--command exits 2 with the reason on a deny and 0 on an allow', () => {
   assert.equal(denied.status, 2)
   assert.notEqual(denied.stderr.trim(), '')
   assert.equal(run('--command', ALLOW_COMMAND).status, 0)
+})
+
+test('on Windows a claude.exe in the checked-out repository is not the one that runs', { skip: process.platform !== 'win32' }, () => {
+  const { NoDefaultCurrentDirectoryInExePath: _, ...env } = process.env
+  const folder = mkdtempSync(join(HOME, 'planted-'))
+  copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), join(folder, 'claude.exe'))
+  const none = join(folder, 'none')
+  const result = spawnSync(process.execPath, [wrapper, '--', 'claude', '-p', 'x'], { cwd: folder, env: { ...env, PATH: none, Path: none }, encoding: 'utf8' })
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /claude: not found in a PATH folder/)
 })

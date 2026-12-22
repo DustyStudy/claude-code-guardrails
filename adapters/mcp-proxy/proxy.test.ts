@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -86,4 +88,15 @@ test('an argument named tool cannot rename a denied call past the guards', async
     assert.equal((reply.result as { isError: boolean }).isError, true, `a call carrying tool: ${JSON.stringify(tool)}`)
   }
   assert.doesNotMatch(await proxy.stop(), /got tools\/call/)
+})
+
+test('on Windows a program in the working folder is not started in place of the one on PATH', { skip: process.platform !== 'win32' }, () => {
+  const { NoDefaultCurrentDirectoryInExePath: _, ...env } = process.env
+  const folder = mkdtempSync(join(PROJECT, 'planted-'))
+  copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), join(folder, 'node.exe'))
+  writeFileSync(join(folder, 'tool.cmd'), '@echo planted 1>&2\r\n')
+  const path = `${dirname(process.execPath)};${process.env.PATH}`
+  const start = (...command: string[]) => spawnSync(process.execPath, [here('./proxy.ts'), '--name', 'x', '--', ...command], { cwd: folder, env: { ...env, PATH: path, Path: path }, input: '', encoding: 'utf8' })
+  assert.match(start('node', '-e', 'console.error("real node")').stderr, /real node/)
+  assert.doesNotMatch(start('cmd', '/c', 'tool').stderr, /planted/)
 })
