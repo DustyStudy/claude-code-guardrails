@@ -1,0 +1,235 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+// Dec 22: cd src && grep x config/*.ts was denied, since config is also looked for in the folder the command starts in, where it
+// is not. A folder is passed over there only when the command is a plain cd && read and the folder above it was listed without it.
+type On = Parameters<Parameters<typeof test>[1]>[1]
+type Disk = Record<string, string[] | 'EACCES'>
+
+const DISK: Disk = {
+  'c:/repos/app': ['src', 'README.md', 'locked', 'Lib', 'package.json'],
+  'c:/repos/app/src': ['config', 'main.ts', 'vault', 'locked', 'my docs', 'lib', 'app', 'empty', 'deep'],
+  'c:/repos/app/src/config': ['a.ts', 'b.ts'],
+  'c:/repos/app/src/deep': ['one'],
+  'c:/repos/app/src/deep/one': ['a.ts'],
+  'c:/repos/app/src/vault': ['a.ts', '.env', 'prod.tfvars'],
+  'c:/repos/app/src/locked': ['a.ts'],
+  'c:/repos/app/src/my docs': ['config'],
+  'c:/repos/app/src/my docs/config': ['a.ts'],
+  'c:/repos/app/src/lib': ['two'],
+  'c:/repos/app/src/lib/two': ['a.ts'],
+  'c:/repos/app/src/link': 'EACCES',
+  'c:/repos/app/locked': 'EACCES',
+  'c:/repos/app/lib': ['one'],
+  'c:/work/guard': ['adapters', 'secrets'],
+  'c:/work/guard/adapters': ['a.ts', 'b.ts'],
+  'c:/work/guard/secrets': ['server.key'],
+}
+
+const world = (on: On, disk: Disk, env: Record<string, string> = {}, cwd = 'C:\\repos\\app') => {
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me', ...env })
+  on('session.cwd', () => ({ value: cwd }))
+  // The host can answer false for a folder it may not read: what it says is not to be used.
+  on('fs.exists', () => ({ value: false }))
+  // A disk with a folder in capitals is a case-sensitive one. A path under LINK lands in the .aws folder.
+  const isCased = Object.keys(disk).some(path => path !== path.toLowerCase())
+  const pathOf = (e: unknown) => {
+    // From the drive on: a host on Linux may read C:/x as a name in its own folder.
+    const path = String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^.*(?=[a-z]:\/)/i, '')
+
+    return isCased ? path : path.toLowerCase()
+  }
+
+  on('fs.stat', (_, e) => {
+    const path = pathOf(e)
+
+    if (disk[path] === undefined) {
+      throw new Error('ENOENT')
+    }
+
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: path.endsWith('/linked'), realPath: path.replace(/^.*\/linked(?=\/|$)/, 'c:/users/me/.aws') } }
+  })
+  on('fs.list', (_, e) => {
+    const names = disk[pathOf(e)]
+
+    if (names === undefined || names === 'EACCES') {
+      throw new Error(names ?? 'ENOENT')
+    }
+
+    return { value: names.map(name => ({ name, kind: name.includes('.') ? 'file' : 'dir' })) as never }
+  })
+}
+
+const check = (tool: string, command: string, isAllowed: boolean, disk: Disk = DISK, env: Record<string, string> = {}, more: Record<string, unknown> = {}, note = '', cwd?: string) =>
+  test(`${tool} ${isAllowed ? 'runs' : 'is denied'}${note}: ${JSON.stringify(command)}`, async ($, on) => {
+    world(on, disk, env, cwd)
+    let hasRun = false
+
+    on('tool.call', { tool: [tool] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    const said = JSON.stringify(await $.tool.call({ tool, command, ...more } as never))
+
+    expect(hasRun).toBe(isAllowed)
+    expect(said).not.toContain('guard failed')
+  })
+
+for (const command of [
+  'cd src && grep -rn foo config',
+  'cd src && grep -n foo config/*.ts',
+  'cd src && cat config/*.ts',
+  'cd C:/work/guard && cat adapters/*.ts',
+  "cd 'C:/work/guard' && cat adapters/*.ts",
+  'cd "src/my docs" && cat config/*.ts',
+  'cd ./src && cat ./config/*.ts',
+  'cd src && rg foo config',
+  'cd src && cat deep/one/*.ts',
+  // The start has a Lib folder, which was listed, and no two in it.
+  'cd src && cat lib/two/*.ts',
+  'cd src && grep -rnE "foo\\(|bar" config 2>/dev/null | head -20',
+  "cd src && grep -rn 'a|b' config 2>&1 | wc -l",
+  'cd src && cat config/a.ts && cat config/*.ts',
+]) {
+  for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__workspace__bash']) {
+    check(tool, command, true)
+  }
+}
+
+check('Bash', 'cd /c/work/guard && cat adapters/*.ts', true)
+check('PowerShell', 'cd C:\\work\\guard && gc adapters\\*.ts | Select-Object -First 5', true)
+check('PowerShell', 'cd src && sls foo config\\*.ts', true)
+
+const DENIED = [
+  // A credential in the folder moved to, by its name or by the folder's list.
+  'cd src && cat vault/*',
+  'cd src && cat vault/p*',
+  'cd src && grep -rn foo vault',
+  'cd src && cat vault/.env',
+  'cd src && cat config/*.ts vault/p*',
+  'cd C:/work/guard && cat secrets/s*',
+  'cd C:/work/guard && cat adapters/*.ts && cat secrets/*',
+  'cd C:/Users/me && cat .ssh/*',
+  // A folder that is there and cannot be listed, at the start, above, or where the cd leads.
+  'cd src && cat locked/*.ts',
+  'cd src && cat LOCKED/*.ts',
+  'cd src && cat locked./*.ts',
+  'cd src && cat locked/deeper/*.ts',
+  'cd src && cat link/*.ts',
+  'cd src && cat nosuch/*.ts',
+  'cd nosuch && cat config/*.ts',
+  // No cd first, or a cd that may not have moved the read.
+  'cat config/*.ts',
+  'cat config/*.ts && cd src',
+  'cat config/*.ts; cd src && cat config/*.ts',
+  'cd src; cat config/*.ts',
+  'cd src || cat config/*.ts',
+  'cd src & cat config/*.ts',
+  'cd src | cat config/*.ts',
+  'cd src\ncat config/*.ts',
+  'cd src && cat main.ts; cat config/*.ts',
+  'cd src && cat main.ts || cat config/*.ts',
+  'cd src && cat main.ts & cat config/*.ts',
+  'cd src && cat main.ts\ncat config/*.ts',
+  '(cd src && cat main.ts) && cat config/*.ts',
+  '(cd src) && cat config/*.ts',
+  'true && cd src && cat config/*.ts',
+  'cd src extra && cat config/*.ts',
+  'cd -P src && cat config/*.ts',
+  'cd - && cat config/*.ts',
+  'cd "-" && cat config/*.ts',
+  'cd && cat config/*.ts',
+  'cd $DIR && cat config/*.ts',
+  'cd "$(pwd)" && cat config/*.ts',
+  'cd `pwd` && cat config/*.ts',
+  'cd s* && cat config/*.ts',
+  'cd {src,src} && cat config/*.ts',
+  'CDPATH=/c/repos cd src && cat config/*.ts',
+  'cd src && cd - && cat config/*.ts',
+  'cd src && cd .. && cat config/*.ts',
+  'pushd src && popd && cat config/*.ts',
+  // Out of the folder again: through a link, .. is not the folder the guard thinks of.
+  'cd src && cat ../config/*.ts',
+  'cd src && cat ".."/config/*.ts',
+  'cd src/../src && cat config/*.ts',
+  // Something that could make or link the folder first, write, or run another program.
+  'cd src && ln -s ~/.aws ../config && cat config/*.ts',
+  'cd src && cat main.ts > config/x && cat config/*.ts',
+  'cd src && cat main.ts >config/x && cat config/*.ts',
+  'cd src && mkdir -p x && cat config/*.ts',
+  'cd src && cp -r x config && cat config/*.ts',
+  'cd src && tar xf a.tar && cat config/*.ts',
+  'cd src && git -C .. checkout x && cat config/*.ts',
+  'cd src && node x.js && cat config/*.ts',
+  'cd src && sort -o x config/*.ts',
+  'cd src && rg --p"r"e=main.ts foo config',
+  'cd src && rg --pre=main.ts foo config',
+  'cd src && rg --hostname-bin=main.ts foo config',
+  'cd src && ./cat config/*.ts',
+  'cd src && cat main.ts | xargs cat config/*.ts',
+  'cd src && cat main.ts | sh && cat config/*.ts',
+  'cd src && cat $(x) config/*.ts',
+  'cd src && cat "$(x)" config/*.ts',
+  'cd src && cat "`x`" config/*.ts',
+  'cd src && cat <(x) config/*.ts',
+  'cd src && cat {config,config}/*.ts',
+  'cd src && grep "a\\" config/*.ts; ln -s x config; cat "b" config/*.ts',
+  // Quotes PowerShell ends a string at.
+  'cd src && grep \u2018a\u2019 config/*.ts',
+  "cd src && grep 'a\u2019; mklink x; \u2018b' config/*.ts",
+]
+
+for (const command of DENIED) {
+  for (const tool of ['Bash', 'PowerShell']) {
+    check(tool, command, false)
+  }
+}
+
+// PowerShell's backslashes, which the parser also reads as dropped (C:workguard): a folder of that name is judged when it is there.
+check('PowerShell', 'cd C:\\work\\guard && gc secrets\\s*', false)
+check('PowerShell', 'cd C:\\work\\guard && gc nosuch\\*.ts', false)
+check('Bash', 'cd C:\\work\\guard && cat adapters/*.ts', false, { ...DISK, 'c:/repos/app': ['workguard'], 'c:/repos/app/workguard': ['adapters'], 'c:/repos/app/workguard/adapters': 'EACCES' })
+
+// The folder above could not be listed: what it holds is unknown.
+check('Bash', 'cd src && cat config/*.ts', false, { ...DISK, 'c:/repos/app': 'EACCES' }, {}, {}, ' with the start unreadable')
+// A case-sensitive disk: each folder is listed as it is written.
+const CASED: Disk = {
+  'C:/work/MyRepo': ['Src', 'README.md'],
+  'C:/work/MyRepo/Src': ['Config', 'Vault'],
+  'C:/work/MyRepo/Src/Config': ['a.ts'],
+  'C:/work/MyRepo/Src/Vault': ['.env'],
+}
+
+for (const [command, isAllowed] of [
+  ['cd Src && cat Config/*.ts', true],
+  ['cd C:/work/MyRepo/Src && grep -rn foo Config', true],
+  ['cd Src && cat Vault/*', false],
+  ['cd Src && cat Nosuch/*', false],
+] as const) {
+  check('Bash', command, isAllowed, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
+}
+
+// Through a link the files are judged by the names they have there, so the read stays denied: a link to ~/.aws, to sso/cache in it.
+const LINKED: Disk = {
+  ...DISK,
+  'c:/repos/app/tools': ['linked'],
+  'c:/repos/app/tools/linked': ['sso'],
+  'c:/repos/app/tools/linked/sso': ['cache'],
+  'c:/repos/app/tools/linked/sso/cache': ['0a1b.json'],
+  'c:/repos/app/src': ['linked'],
+  'c:/repos/app/src/linked': ['0a1b.json'],
+}
+
+check('Bash', 'cd tools/linked && cat sso/cache/*', false, LINKED)
+check('Bash', 'cd tools/linked/sso && cat cache/*.json', false, LINKED)
+check('Bash', 'cd src && cat linked/*.json', false, LINKED)
+check('PowerShell', 'cd src && gci linked -Recurse | sls x', false, LINKED)
+// CDPATH may send cd src elsewhere.
+check('Bash', 'cd src && cat config/*.ts', false, DISK, { CDPATH: '/c/repos/app/other' }, {}, ' with CDPATH set')
+// The start's own credential is still judged by name and by its list, as before.
+check('Bash', 'cd src && cat config/*', false, { ...DISK, 'c:/repos/app/config': ['prod.tfvars'] }, {}, {}, ' with a credential in the start')
+// The terminal tool's shell is unknown (cmd stays where it is on a cd to another drive, and reads no single quotes).
+check('mcp__terminal__run_in_terminal', 'cd src && cat config/*.ts', false)
+check('mcp__terminal__run_in_terminal', 'cat adapters/*.ts', false, DISK, {}, { cwd: 'C:\\work\\guard' }, ' in a cwd')
+check('mcp__terminal__run_in_terminal', 'cd src && cat config/*.ts', false, DISK, {}, { tab_id: '1' }, ' in a reused tab')

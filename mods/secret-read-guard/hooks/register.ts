@@ -2713,6 +2713,30 @@ const worldsOf = (command: string, world: World): World[] => {
   return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(cwd => ({ ...world, cwd, moved: true }))]
 }
 
+// The folder a plain read leads to, and the read: cd to one written folder, then only programs that read, joined by && and |.
+// The read runs only when the cd worked, and nothing in it can make or link a folder, write, or run another program: a list of
+// what is allowed, so anything else (a second cd, ; || & a newline, a substitution, a brace, an escape, a redirect other than
+// 2>/dev/null and 2>&1) is no plain read. Quoted text is plain ASCII, since PowerShell ends a string at a curly quote.
+const PLAIN_ARG = String.raw`(?:[\w./=,+*?\[\]-]|\\(?=[\w*])|'[ -&(-~]*'|"(?:[ #%-\[\]-_a-~]|\\[ #%-_a-~])*")+`
+const PLAIN_STAGE = String.raw`(?:cat|head|tail|wc|nl|cut|tr|e?grep|fgrep|rg|ls|dir|type|gc|gci|sls|findstr|get-content|get-childitem|select-string|select-object)(?:[ \t]+(?:${PLAIN_ARG}|2>/dev/null|2>&1))*`
+const PLAIN_READ = new RegExp(
+  String.raw`^[ \t]*cd[ \t]+(?<to>(?!-)(?:[a-z]:(?=[\\/]))?[\w./\\-]+|(?<quote>["'])(?!-)(?:[a-z]:(?=[\\/]))?[\w./\\ -]+\k<quote>)[ \t]*&&[ \t]*(?<read>${PLAIN_STAGE}(?:[ \t]*(?:&&|\|)[ \t]*${PLAIN_STAGE})*)[ \t]*$`,
+  'i',
+)
+const plainReadIn = (tool: string, command: string): { to: string; read: string } | undefined => {
+  const bare = command.replace(/["']/g, '')
+
+  // The terminal's shell may be cmd, which reads no single quotes and stays where it is on a cd to another drive. After a cd
+  // through a link, .. is not the folder the guard thinks of. rg --pre and --hostname-bin run a program. A long line is not judged a third time.
+  if (tool === TERMINAL || command.length > 4096 || /\.\.([\\/\s]|$)/.test(bare) || /--(pre|hostname-bin)/i.test(bare.replace(/\\/g, ''))) {
+    return undefined
+  }
+
+  const { to, read } = PLAIN_READ.exec(command)?.groups ?? {}
+
+  return to === undefined || read === undefined ? undefined : { to: to.replace(/["']/g, ''), read }
+}
+
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
 // Credential dumping that names no file: a hive saved from the registry, a dump of lsass's memory, DPAPI decryption, and the
 // tools built for it. A line that only searches for these words (rg MiniDump src) is not one.
@@ -3004,7 +3028,7 @@ export const register: Register = on => {
       found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
     } else if (found === undefined && world.asked.size > 0) {
       // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
-      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too.
+      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too, but for a plain read after a cd (below).
       // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
       // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
       // folder and lets a credential file through.
@@ -3025,6 +3049,50 @@ export const register: Register = on => {
         }
       }
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
+      // cd src && cat config/*.ts: config is looked for where the command starts too. When the command is a plain read in src, a
+      // folder the read does not name from src is passed over if it is not there: a folder above it was listed and does not hold
+      // the name. One that is there and cannot be listed, or whose parent cannot, stays a deny, and so does a read through a link,
+      // whose files have other names than the guard judges. CDPATH can lead the cd elsewhere.
+      const plain = [...files.values()].includes(undefined) && !(await $.env.get('CDPATH')) ? plainReadIn(e.tool, written) : undefined
+      const to = resolve(plain?.to ?? '.', world)
+      // As written, not in lower case, for a case-sensitive disk.
+      const there: World = { ...world, cwd: world.cased.get(to) ?? to, moved: true, globs: new Map(), asked: new Map() }
+      const isItself = async (path: string) => {
+        const { realPath } = await $.fs.stat(path, { resolve: true }).catch(() => ({ realPath: undefined }))
+
+        return realPath !== undefined && norm(realPath) === norm(path)
+      }
+
+      if (
+        plain !== undefined &&
+        denial(e.tool, plain.read, there) === undefined &&
+        (await Promise.all([there.cwd, ...there.asked.values()].map(isItself))).every(Boolean)
+      ) {
+        const isAbsent = async (dir: string, written: string) => {
+          const parts = written.split('/')
+          const from = [norm(cwd), to].find(root => dir.startsWith(`${root}/`))
+
+          for (let at = from?.split('/').length ?? parts.length; at < parts.length; at++) {
+            const above = parts.slice(0, at).join('/')
+            const names = await list(norm(above), above)
+
+            // norm: Windows opens config by "config." too.
+            if (!names?.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
+              return names !== undefined
+            }
+          }
+
+          return false
+        }
+
+        for (const [dir, written] of world.asked) {
+          const named = there.asked.get(dir)
+
+          if (files.get(dir) === undefined) {
+            files.set(dir, named !== undefined ? await list(dir, named) : (await isAbsent(dir, written)) ? [] : undefined)
+          }
+        }
+      }
 
       found = [...files.values()].some(names => names === undefined)
         ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.']
