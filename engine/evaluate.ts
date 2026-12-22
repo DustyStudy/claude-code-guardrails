@@ -3,8 +3,8 @@
 // Mods run one after another, in folder order; the first deny wins. A mod that cannot load, or a hook that throws with no
 // .catch (or whose .catch throws), is a deny: the engine fails closed.
 //
-// Supported: tool.call, and classic.SessionStart run once per session as a fresh `startup` (egress-guard and injection-guard
-// record a clean session there; without it they treat every call as tainted). Not run (registered and ignored):
+// Supported: tool.call, and, for the mods that check tool calls, classic.SessionStart run once per session as a fresh `startup`
+// (egress-guard and injection-guard record a clean session there; without it they treat every call as tainted). Not run (registered and ignored):
 // session.start, prompt.submit, tool.check, command.run and the other classic.* events, so config-pin's scan,
 // prompt-secret-guard's prompt check, done-check and the slash commands do nothing here. Tool results are not seen either:
 // a taint that a mod sets from a result (injection-guard) never happens; one set at tool.call (egress-guard) does.
@@ -12,8 +12,10 @@ import { execFile } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { newSession, stateDir, withSession, type Session, type State } from './session.ts'
 
 export type ToolEvent = { tool: string; input: Record<string, unknown>; cwd: string; sessionId?: string; env?: Record<string, string> }
 // warnings: text a mod adds to an allowed call for the agent to read (tf-lint's findings); never a deny.
@@ -49,6 +51,8 @@ type Hook = { event: string; tools?: string[]; handler: Function; onError?: Func
 const ALLOW = Symbol('allow')
 const MAX_READ = 4 * 1024 * 1024
 const BUDGET_MS = 10_000
+// A decision log line being shipped keeps the process alive, and the agent waiting, for at most this long.
+const FETCH_MS = 3_000
 
 const loaded = new Map<string, Promise<Hook[]>>()
 
@@ -127,7 +131,7 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
 
   return {
     env: { get: async (name: string) => env[name] },
-    session: { cwd: async () => event.cwd, root: async () => event.cwd, id: async () => event.sessionId ?? 'engine' },
+    session: { cwd: async () => event.cwd, root: async () => event.cwd, id: async () => event.sessionId ?? 'engine', model: async () => '' },
     plugin: { name: mod, root },
     // The engine also runs as a hook inside `claude -p` (adapters/ci), whose env holds what the repo's own settings set: the
     // project and local layers are read from the nearest .claude folder at or above cwd, so the mods can refuse repo-set values.
@@ -181,13 +185,19 @@ const runtime = (mod: string, root: string, event: ToolEvent, env: Record<string
         return { isSet: true, version: now.version + 1 }
       },
     },
+    http: {
+      // Only the decision log ships with this. A redirect is refused: it would carry the collector's token to another host.
+      fetch: async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+        const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(FETCH_MS) })
+        await response.body?.cancel()
+        return { status: response.status, ok: response.ok }
+      },
+    },
     process: { run: (argv: readonly string[], init: Parameters<typeof run>[1] = {}) => run(argv, init, event.cwd, env) },
     ui: { status: noop, log: noop, toast: noop },
     command: { register: noop },
   }
 }
-
-type State = Map<string, { value: unknown; version: number }>
 
 // Runs one mod's hooks for one event as the engine chains them: each hook's next() calls the next matching hook, and the
 // last next() lets the event through. A hook that throws goes to its .catch, with next.called saying whether it got that far.
@@ -237,20 +247,13 @@ const runMod = async (mod: string, root: string, event: ToolEvent, env: Record<s
   }
 }
 
-// The state mods keep for a session (egress-guard's taint, injection-guard's mark). A call with a sessionId continues that
-// session in this process; a call without one is a session of its own.
-// shortcut: sessions live in memory, the oldest dropped past MAX_SESSIONS; persist them if an adapter needs taint to
-// survive a restart.
-const MAX_SESSIONS = 1000
-const sessions = new Map<string, { state: State; started: Set<string> }>()
-const sessionOf = (id?: string) => {
-  const fresh = { state: new Map(), started: new Set<string>() }
-  if (id === undefined) return fresh
-  if (!sessions.has(id)) {
-    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!)
-    sessions.set(id, fresh)
-  }
-  return sessions.get(id)!
+/**
+ * The environment for an engine that guards a live agent: this install is named as live guard code, so config-guard denies the
+ * agent changing the engine, the adapters or the mods.
+ */
+export const liveEnv = (): Record<string, string> => {
+  const env = process.env as Record<string, string>
+  return { ...env, CLAUDE_CODE_PLUGIN_DIRS: [env.CLAUDE_CODE_PLUGIN_DIRS, ROOT].filter(Boolean).join(delimiter) }
 }
 
 // opts.mods: only these mods, in this order. opts.modsDir: another folder of mods (an installed copy, a test fixture).
@@ -262,7 +265,19 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   const known = allMods(dir)
   const mods = opts?.mods ?? known
   const env = event.env ?? (process.env as Record<string, string>)
-  const session = sessionOf(event.sessionId)
+  const judge = (session: Session) => judged(event, dir, known, mods, env, session)
+  // A call with a sessionId continues that session, in this process or a later one; a call without one is a session of its own.
+  if (!event.sessionId) return judge(newSession())
+  try {
+    const layers = await Promise.all(['project', 'local'].map(source => repoSettings(event.cwd, source)))
+    const repoSets = (name: string) => layers.some(layer => Object.keys((layer.env ?? {}) as object).some(key => key.toUpperCase() === name))
+    return await withSession(stateDir(env, repoSets), event.sessionId, judge)
+  } catch (error) {
+    return { decision: 'deny', reason: `engine: the session record failed (${error instanceof Error ? error.message : String(error)}).` }
+  }
+}
+
+const judged = async (event: ToolEvent, dir: string, known: string[], mods: string[], env: Record<string, string>, session: Session): Promise<Verdict> => {
   const warnings: string[] = []
 
   for (const mod of mods) {
@@ -275,8 +290,9 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
     }
     // A session begins as a fresh start (egress-guard records the git remotes, injection-guard an unmarked session). A start
     // that fails leaves no record, which those mods read as tainted: closed, not open.
-    if (!session.started.has(root)) {
-      session.started.add(root)
+    // A mod with no tool.call hook (config-pin) only slows the call: what it says at a start is not shown to anyone here.
+    if (session.isKnown && !session.started.has(mod) && (await load(root)).some(hook => hook.event === 'tool.call')) {
+      session.started.add(mod)
       const start = { source: 'startup', cwd: event.cwd, session_id: event.sessionId ?? 'engine' }
       await dispatch(mod, root, 'classic.SessionStart', start, event, env, session.state).catch(() => undefined)
     }

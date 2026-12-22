@@ -5,7 +5,7 @@
 // How the hook is added to each agent: wrap.ts.
 import { spawnSync } from 'node:child_process'
 import { check } from '../core.ts'
-import { withHook } from './wrap.ts'
+import { UNHOOKING_ENV, withHook } from './wrap.ts'
 
 async function main(args: string[]): Promise<number> {
   if (args[0] === '--command' && args.length === 2) {
@@ -20,7 +20,7 @@ async function main(args: string[]): Promise<number> {
   }
   const [program, ...rest] = withHook(args.slice(1))
   // shortcut: no shell, so a .cmd launcher on Windows needs `cmd /c`-style wrapping by the caller; CI runners are Linux.
-  const result = spawnSync(program, rest, { stdio: 'inherit' })
+  const result = spawnSync(program, rest, { stdio: 'inherit', env: { ...process.env, ...Object.fromEntries(UNHOOKING_ENV.map(name => [name, undefined])) } })
   if (result.error) throw result.error
   return result.status ?? 1
 }

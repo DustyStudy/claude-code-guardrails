@@ -22,6 +22,9 @@ Docs: https://geminicli.com/docs/hooks/reference/ (read December 2026).
 
 Needs Node 24 or later.
 
+Copy this repository to a folder outside the project that only an administrator can change, and use the system hook file where
+you can: config-guard denies the agent changing either, but that check reads commands and can be got around.
+
 ## Limits
 
 Gemini lets the call run when a hook exits non-zero (other than 2) or prints something that is not JSON. The adapter always

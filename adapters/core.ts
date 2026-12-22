@@ -1,5 +1,5 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
-import { evaluate, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
+import { evaluate, liveEnv, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
 
 export type { ToolEvent, Verdict }
 
@@ -7,11 +7,25 @@ export type { ToolEvent, Verdict }
 export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdict> {
   try {
     const built = typeof event === 'function' ? event() : event
-    const verdict = await evaluate(built)
-    return verdict?.decision === 'allow' ? verdict : { ...verdict, decision: 'deny', reason: verdict?.reason ?? 'guardrails denied this call.' }
+    const verdict = await evaluate({ ...built, env: built.env ?? liveEnv() })
+    if (verdict?.decision === 'allow') return verdict
+    // The slash commands egress-guard's deny names exist only in Claude Code.
+    const release = /\/(egress|injection)-release/.test(verdict?.reason ?? '') ? ' (That command exists only in Claude Code: here, the user starts a new session.)' : ''
+    return { ...verdict, decision: 'deny', reason: `${verdict?.reason ?? 'guardrails denied this call.'}${release}` }
   } catch (error) {
     return { decision: 'deny', reason: `guardrails: the check failed (${error instanceof Error ? error.message : String(error)}), so the call is denied.` }
   }
+}
+
+// A call that stands for several (a patch over many files): the first deny decides.
+export async function checkAll(build: () => ToolEvent[]): Promise<Verdict> {
+  let events: ToolEvent[] = []
+  let verdict = await check(() => (events = build())[0])
+  for (const event of events.slice(1)) {
+    if (verdict.decision !== 'allow') break
+    verdict = await check(event)
+  }
+  return verdict
 }
 
 export async function readStdin(): Promise<string> {

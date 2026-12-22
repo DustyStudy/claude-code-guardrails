@@ -52,7 +52,23 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart)|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+// The files other coding agents read their hooks from, or that turn hooks off there: the adapters install the guards in them.
+// Cursor (and its .grok folder), Codex, Gemini CLI, Copilot. Sources: each adapters/<agent>/README.md.
+const AGENT_NAMED =
+  /(^|\/)(\.cursor\/(hooks(\.json)?|managed)|\.grok\/hooks|\.codex\/(hooks(\.json)?|[^/]*config\.toml|requirements\.toml|cloud-config-bundle-cache\.json)|\.gemini\/(settings\.json|trusted_hooks\.json|trustedfolders\.json|extensions)|\.copilot\/(settings\.json|config\.json|hooks|installed-plugins|extensions)|\.github\/(hooks|copilot\/settings[^/]*\.json))(\/|$)/
+const AGENT_SAMPLES = [
+  '.cursor/hooks.json',
+  '.grok/hooks',
+  '.codex/hooks.json',
+  '.codex/config.toml',
+  '.gemini/settings.json',
+  '.gemini/extensions',
+  '.copilot/settings.json',
+  '.copilot/hooks',
+  '.github/hooks',
+  '.github/copilot/settings.json',
+]
 // What a wildcard is checked against: one sample per NAMED entry, with its folder where the bare name (*.json, *.ps1) is common.
 // The managed files are matched by their SYSTEM folder instead.
 const SAMPLES = [
@@ -61,6 +77,7 @@ const SAMPLES = [
   '.claude/hooks',
   '.claude/plugins',
   '.claude/guardrails-log',
+  '.claude/guardrails-state',
   '.claude/guardrails-policy.json',
   '.claude.json',
   '.mcp.json',
@@ -69,6 +86,7 @@ const SAMPLES = [
   '.config/fish/config.fish',
   '.config/fish/fish_variables',
   '.config/powershell',
+  ...AGENT_SAMPLES,
 ]
 // Folders a shell reads every file of at startup. A wildcard path is checked against these a level up as well, so a wildcard in the
 // folder's own spelling (fish/func*/ls.fish) or in the file's (fish/conf.d/*.fish) is seen.
@@ -79,6 +97,19 @@ const SYSTEM = [
   '/library/application support/claudecode',
   'c:/program files/claudecode',
   'c:/programdata/claudecode',
+  // The same for the other agents the adapters cover.
+  '/etc/cursor',
+  '/etc/codex',
+  '/etc/gemini-cli',
+  '/etc/github-copilot',
+  '/library/application support/cursor',
+  '/library/application support/geminicli',
+  '/library/application support/githubcopilot',
+  'c:/programdata/cursor',
+  'c:/programdata/openai/codex',
+  'c:/programdata/gemini-cli',
+  'c:/programdata/github/copilot',
+  'c:/program files/githubcopilot',
   '/etc/profile',
   '/etc/profile.d',
   '/etc/bash.bashrc',
@@ -137,7 +168,7 @@ const guardedOf = (
 ): Guarded => ({
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
-    ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile'].map(name => `${norm(home)}/${name}`)),
+    ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile', ...AGENT_SAMPLES.filter(name => !name.startsWith('.github'))].map(name => `${norm(home)}/${name}`)),
     ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
     ...[...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)].flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
     ...userLinks.entries.map(norm),
@@ -176,7 +207,7 @@ const isGuarded = (written: string, guarded: Guarded) => {
   const bare = path.replace(/^[a-z]:(?=\/)/, '')
 
   if (!/[*?[]/.test(path)) {
-    return NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root)) || isUserMarkdown(path, guarded) || isUserMarkdown(bare, guarded)
+    return NAMED.test(path) || AGENT_NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root)) || isUserMarkdown(path, guarded) || isUserMarkdown(bare, guarded)
   }
 
   // A wildcard path is guarded when it can spell a guarded one: ~/.claud*/settings.json, .claude/settings*.json, ~/.z*rc.
@@ -249,7 +280,7 @@ const words = (command: string, home: string) =>
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
-const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
@@ -263,10 +294,18 @@ const mentions = (command: string, cwd: string, home: string, guarded: Guarded, 
     isGuarded(cwd, guarded) ||
     named.some(path => isGuarded(path, guarded)) ||
     used.some(path => HOLDER.test(path.toLowerCase())) ||
-    (used.some(path => /\/\.claude$/i.test(path)) && !keepsClaudeFolder(read, cwd, home, guarded))
+    (used.some(path => AGENT_FOLDER.test(path)) && !keepsClaudeFolder(read, cwd, home, guarded))
   )
 }
 
+// An agent's folder by itself. .github holds much besides hooks, so only removing it, or landing a guarded name in it, counts.
+const AGENT_FOLDER = /\/\.(claude|cursor|grok|codex|gemini|copilot)$/i
+const GITHUB = /\/\.github$/i
+const landsInGithub = (args: readonly string[], cwd: string, home: string) => {
+  const all = paths(args.join(' '), cwd, home)
+
+  return all.some(path => GITHUB.test(path)) && all.length <= MOST_BASES && all.some(path => /\/(hooks|copilot)$/i.test(path))
+}
 // A project's .claude folder (git add .claude, mkdir .claude, cp notes.md .claude/) holds guarded files, so only these run on it: readers,
 // git add, mkdir, and a copy that is not recursive and whose files do not land on a guarded name there (cp settings.json .claude/).
 const COPY = bin('cp|copy|Copy-Item|cpi')
@@ -278,7 +317,7 @@ const landsFree = (args: readonly string[], cwd: string, home: string, guarded: 
   return (
     all.length <= MOST_BASES &&
     !args.some(word => RECURSIVE.test(word)) &&
-    all.filter(path => /\/\.claude$/i.test(path)).every(dir => all.every(path => !isGuarded(`${dir}/${path.slice(path.lastIndexOf('/') + 1)}`, guarded)))
+    all.filter(path => AGENT_FOLDER.test(path)).every(dir => all.every(path => !isGuarded(`${dir}/${path.slice(path.lastIndexOf('/') + 1)}`, guarded)))
   )
 }
 const keepsClaudeFolder = (command: string, cwd: string, home: string, guarded: Guarded) =>
@@ -346,7 +385,7 @@ const flatten = (text: string) =>
 // What follows .claude when a steering file is meant, and the entries Claude Code itself writes there.
 const STEER_AFTER = /^[\\/]+(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s,;|&()<>]{1,255}\.md)(?![\w.-])/i
 const NOT_STEER_AFTER =
-  /^[\\/]+(?:projects|plans|todos|settings[\w.-]*|plugins|hooks|guardrails-log|shell-snapshots|statsig|ide|session-env|file-history|debug|history\.jsonl|tasks|teams|agent-memory|keybindings\.json|statusline[\w.-]*|cache|downloads)(?![\w.-])/i
+  /^[\\/]+(?:projects|plans|todos|settings[\w.-]*|plugins|hooks|guardrails-log|guardrails-state|shell-snapshots|statsig|ide|session-env|file-history|debug|history\.jsonl|tasks|teams|agent-memory|keybindings\.json|statusline[\w.-]*|cache|downloads)(?![\w.-])/i
 const STEER_WORD = /(?<![\w.-])(?:claude\.md|rules|output-styles|skills|agents|commands)(?![\w.-])|\.md(?!\w)/gi
 // A write that may land on a user-level steering file through a path built at run time. Each .claude in the text:
 // - home named anywhere in the command: any .claude not followed by an entry Claude Code writes (projects, plans, todos),
@@ -388,8 +427,8 @@ const unglued = (args: readonly string[]) => args.flatMap(word => (/^-[oCdt][^\s
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
-  removers.some(args => paths(args.join(' '), cwd, home).some(path => /\/\.claude$/i.test(path) || isAbove(path, guarded))) ||
-  placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)))
+  removers.some(args => paths(args.join(' '), cwd, home).some(path => AGENT_FOLDER.test(path) || GITHUB.test(path) || isAbove(path, guarded))) ||
+  placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(unglued(args), cwd, home))
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
@@ -601,6 +640,20 @@ const isConfigChange = (args: readonly string[]) =>
 
     return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
   })
+
+// Another agent's CLI turning its hooks off, or running without the user's: codex features disable hooks, codex --disable hooks,
+// codex -c features.hooks=false, codex -c hooks.PreToolUse=[], copilot config disableAllHooks true, gemini extensions disable x.
+// A -c value is read without its spaces; any other word with a space is a prompt.
+const AGENT_CLI = bin('codex|copilot|gemini|cursor-agent|grok')
+const UNHOOKS =
+  /(^| )(--)?disable[ =](codex_)?hooks( |$)|(^| )(-c|--config)[ =]?["']?(features\.(codex_)?hooks|features=.*hooks|hooks|allow_managed_hooks_only)|(^| )disableAllHooks( |=|$)|(^| )--ignore-user-config( |$)|(^| )(extensions?|plugins?) (disable|uninstall|remove)( |$)/i
+const isUnhook = (args: readonly string[]) =>
+  UNHOOKS.test(
+    args
+      .map((word, at) => (/^(-c|--config)$/.test(args[at - 1] ?? '') || /^(-c|--config=)/.test(word) ? word.replace(/\s+/g, '') : word))
+      .filter(word => !/\s/.test(word))
+      .join(' '),
+  )
 
 // A claude run whose home folder is moved (HOME=/t claude -p ...) reads no ~/.claude/settings.json: the person's rules and hooks are gone.
 const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH`
@@ -940,6 +993,10 @@ export const register: Register = on => {
       return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
     }
 
+    if (invocations(command, AGENT_CLI).some(isUnhook)) {
+      return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, ${DENY}`, command, () => next(e))
+    }
+
     const unmessaged = withoutMessages(command)
 
     if ([unmessaged, expandVariables(unmessaged)].some(text => SETS.test(text) || SETTER.test(text)) || setsPersistently(unmessaged)) {
@@ -1040,7 +1097,7 @@ export const register: Register = on => {
 
     // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
     if (changes || changesLive) {
-      return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
+      return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
     }
 
     const placesAgent = read.some(

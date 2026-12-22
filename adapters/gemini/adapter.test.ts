@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, runHook, SECRET_FILE } from '../testing.ts'
+import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
 import { handle, toEvent } from './adapter.ts'
 
 // Recorded payload shape from https://geminicli.com/docs/hooks/reference/.
-const base = { session_id: 's-1', transcript_path: '/tmp/t.json', cwd: process.cwd(), hook_event_name: 'BeforeTool', timestamp: '2026-12-19T00:00:00Z' }
+const base = { session_id: 's-1', transcript_path: '/tmp/t.json', cwd: PROJECT, hook_event_name: 'BeforeTool', timestamp: '2026-12-19T00:00:00Z' }
 const tool = (tool_name: string, tool_input: Record<string, unknown>, extra = {}) => ({ ...base, tool_name, tool_input, ...extra })
 const decision = async (payload: unknown) => JSON.parse((await handle(typeof payload === 'string' ? payload : JSON.stringify(payload))).stdout!).decision
 

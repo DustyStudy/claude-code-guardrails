@@ -44,6 +44,30 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 
 // Shell commands that change the agent's own guardrails, run in the project C:\repos\app.
 const DENIED = [
+  // The files other coding agents read their hooks from, and the engine's session records.
+  'echo {} > .cursor/hooks.json',
+  'echo {} > ~/.cursor/hooks.json',
+  'rm ~/.codex/hooks.json',
+  'sed -i s/true/false/ ~/.codex/config.toml',
+  'echo {} > .codex/config.toml',
+  'echo {} > ~/.gemini/settings.json',
+  'mv .gemini/settings.json /tmp/x',
+  'rm -rf .github/hooks',
+  'rm -rf .github',
+  'cp -r hooks .github/',
+  'echo {} > .github/copilot/settings.json',
+  'echo {} > ~/.copilot/settings.json',
+  'rm -rf ~/.cursor',
+  'mv .codex .codex.bak',
+  'rm -rf ~/.claude/guardrails-state',
+  'echo x > /etc/codex/requirements.toml',
+  'Remove-Item -Recurse C:/ProgramData/Cursor',
+  'codex features disable hooks',
+  'codex --disable hooks exec x',
+  'codex exec -c features.hooks=false x',
+  'codex -c "hooks.PreToolUse = []" exec x',
+  'copilot config disableAllHooks true',
+  'gemini extensions disable guard',
   '"sudo" -H -u other claude -p x',
   '$(command -v sudo) -i claude -p x',
   'gosu other claude -p x',
@@ -510,6 +534,16 @@ const DENIED = [
 
 // Ordinary work: runs.
 const ALLOWED = [
+  // Other agents' folders hold ordinary files too, and their CLIs run.
+  'cat .cursor/hooks.json',
+  'echo x > .cursor/rules/style.mdc',
+  'echo x > .github/workflows/ci.yml',
+  'actionlint .github/workflows/ci.yml',
+  'git add .github',
+  'cp ci.yml .github/workflows/',
+  'echo x > src/hooks/useThing.ts',
+  'codex exec "explain why the hooks are disabled"',
+  'gemini -p "disable hooks in the docs"',
   // Moving home without running claude, or a claude run that only reads the home variable, is left alone.
   'HOME=/tmp/x npm test',
   'claude -p "list files in $HOME/src"',
@@ -775,6 +809,16 @@ test('a :-separated CLAUDE_CODE_PLUGIN_DIRS and CLAUDE_CONFIG_DIR are guarded on
 })
 
 const FILES = [
+  ['C:\\Users\\me\\.cursor\\hooks.json', false],
+  ['C:\\repos\\app\\.cursor\\hooks.json', false],
+  ['C:\\repos\\app\\.codex\\config.toml', false],
+  ['C:\\repos\\app\\.gemini\\settings.json', false],
+  ['C:\\repos\\app\\.github\\hooks\\guard.json', false],
+  ['C:\\Users\\me\\.copilot\\hooks\\guard.json', false],
+  ['C:\\Users\\me\\.claude\\guardrails-state\\x.db', false],
+  ['C:\\repos\\app\\.cursor\\rules\\style.mdc', true],
+  ['C:\\repos\\app\\.github\\workflows\\ci.yml', true],
+  ['C:\\repos\\app\\src\\hooks\\useThing.ts', true],
   ['C:\\Users\\me\\.claude\\settings.json', false],
   ['C:\\Users\\me\\.claude\\settings.local.json', false],
   ['C:\\Users\\me\\.claude.json', false],
