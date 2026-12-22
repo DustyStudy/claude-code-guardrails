@@ -42,6 +42,8 @@ type Repo = {
   unstaged?: string
   untracked?: Record<string, string>
   ignored?: Record<string, string>
+  // Files committed before and unchanged: only a listing without the repo's git dir shows them.
+  tracked?: Record<string, string>
   merge?: { head: string; isPushed: boolean }
   aliases?: Record<string, string>
   // What git diff hides without a flag: a -diff attribute without --text, a subfolder with diff.relative without --no-relative.
@@ -107,14 +109,22 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
   const listed = (files: Record<string, string>) => {
     const at = args.indexOf('--')
     const specs = at < 0 ? ['.'] : args.slice(at + 1)
-    const under = (spec: string, file: string) => spec === ':/' || `${top}/${file}/`.startsWith(`${join(dir, spec)}/`)
+    // Without a repo (git grep --no-index) :/ is the folder git runs in.
+    const under = (spec: string, file: string) => (spec === ':/' && command !== 'grep') || `${top}/${file}/`.startsWith(`${join(dir, spec === ':/' ? '.' : spec)}/`)
     const names = Object.keys(files).filter(file => specs.some(spec => !spec.startsWith(':!') && under(spec, file)) && !specs.some(spec => spec.startsWith(':!') && under(spec.slice(2), file)))
 
     return names.map(file => (command === 'grep' ? `${top}/${file}`.slice(dir.length + 1) : file)).map(file => `${file}\0`).join('')
   }
 
-  if (repo?.isNew && command === 'grep') {
-    const names = listed({ ...repo.untracked, ...(args.includes('--exclude-standard') ? {} : repo.ignored) })
+  // A path that leads out of the repo, from the folder git runs in, ends the call.
+  const specs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : []
+
+  if (top !== undefined && !args.includes('--no-index') && specs.some(spec => !spec.startsWith(':') && !`${join(dir, spec)}/`.startsWith(`${top}/`))) {
+    return result('', 128, `fatal: ../x: '../x' is outside repository at '${top}'`)
+  }
+
+  if (repo !== undefined && command === 'grep') {
+    const names = listed({ ...repo.tracked, ...repo.untracked, ...(args.includes('--exclude-standard') ? {} : repo.ignored) })
 
     return result(names, names === '' ? 1 : 0)
   }
@@ -180,7 +190,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
     const path = normal(e.path)
 
     for (const [top, repo] of Object.entries(git.repos)) {
-      for (const [file, text] of Object.entries({ ...repo.untracked, ...repo.ignored })) {
+      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.ignored })) {
         if (path.endsWith(`${top}/${file}`)) {
           return { value: { kind: 'file' as const, size: new TextEncoder().encode(text).length, mtimeMs: 0, isLink: false, ...repo.stats?.[file] } }
         }
@@ -204,7 +214,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
         return { value: `${repo.merge.head}\n` }
       }
 
-      for (const [file, text] of Object.entries({ ...repo.untracked, ...repo.ignored })) {
+      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.ignored })) {
         if (path.endsWith(`${top}/${file}`)) {
           return { value: text }
         }
@@ -232,6 +242,8 @@ const staged = (secret: string, file = 'src/app.ts') => ({ '/repo': { staged: di
 
 // A new file with a key beside a clean one, and a folder that is no repo yet.
 const NEW: Record<string, Repo> = { '/repo': { untracked: { 'a.ts': 'const x = 1', 'keys.ts': `k = '${AWS}'` } } }
+const HIST: Record<string, Repo> = { '/repo': { tracked: { 'k.ts': `k = '${AWS}'`, 'a.ts': 'x' } } }
+const PADDED = `${'\0'.repeat(40)}id\0${AWS}\0secret\0${'\0'.repeat(40)}`
 const FRESH: Record<string, Repo> = { '/repo': { isNew: true, untracked: { 'config.json': `{"token": "${GITHUB}"}`, 'a.ts': 'const x = 1' } } }
 
 // command, repos, and the deny it must give (a pattern) or undefined when it must run.
@@ -638,6 +650,35 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   // The folder a cd leaves before git init is not the new repo.
   ['cd /work && mkdir app && cd app && git init && git add . && git commit -m x', { ...clean, '/work': FRESH['/repo'] }, undefined],
   ['git init && git status', FRESH, undefined],
+  // Dec 22 review: a zero-padded binary's fields are parted by NULs, which are not taken out as a UTF-16 file's are.
+  ['gh api -X PUT repos/o/r/contents/conf.txt --input body.json', body('body.json', `{"message":"x","content":"${btoa(PADDED)}"}`), /an AWS access key id/],
+  ['git add -A && git commit -m x', { '/repo': { untracked: { 'db.bin': PADDED } } }, /db\.bin: an AWS access key id/],
+  // git init runs back in the first folder after a subshell, a popd, a nested shell or env -C.
+  ['(cd web && npm ci) && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['pushd web && npm ci && popd && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['Push-Location web; npm ci; Pop-Location; git init; git add -A; git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['bash -c "cd web && npm ci" && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['env -C web npm ci && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['(cd web && npm ci) && git init && git add -A && git commit -m x', { '/repo': { isNew: true, untracked: { 'a.ts': 'x' } } }, undefined],
+  // Only what the first commit adds is read, and the deny says how to leave files out.
+  ['cd /new && git init && git add a.ts && git commit -m "first commit"', { ...clean, '/new': FRESH['/repo'] }, undefined],
+  ['cd /new && git init && git add config.json && git commit -m "first commit"', { ...clean, '/new': FRESH['/repo'] }, /config\.json: a GitHub token/],
+  ['git init && cd web && git add ../config.json && git commit -m x', FRESH, /config\.json: a GitHub token/],
+  ['echo config.json > .gitignore && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token[\s\S]*write \.gitignore in a command of its own first/],
+  // A repo made anew commits every file it held before.
+  ['rm -rf .git && git init && git add -A && git commit -m x', HIST, /k\.ts: an AWS access key id/],
+  ['cd /repo && rm -rf ./.git && git init && git add . && git commit -m x', HIST, /k\.ts: an AWS access key id/],
+  ['Remove-Item -Recurse -Force .git; git init; git add -A; git commit -m x', HIST, /k\.ts: an AWS access key id/],
+  ['rm -rf .git && git init && git add -A && git commit -m x', { '/repo': { tracked: { 'a.ts': 'x' } } }, undefined],
+  ['[ -d .git ] || git init; git add -A && git commit -m x', HIST, undefined],
+  ['rm -f .git/index.lock && git init && git add -A && git commit -m x', HIST, undefined],
+  // An add in one folder and a commit in another of the same repo.
+  ['git add . && git -C sub commit -m x', NEW, /keys\.ts: an AWS access key id/],
+  ['git add keys.ts && git -C sub commit -m x', NEW, /keys\.ts: an AWS access key id/],
+  ['git add a.ts && git -C sub commit -m x', NEW, undefined],
+  ['git -C /other add . && git commit -m x', { ...clean, '/other': staged(AWS)['/repo'] }, undefined],
+  // A path one add leaves out and the next one takes.
+  ["git add ':!keys.ts' && git add keys.ts && git commit -m x", NEW, /keys\.ts: an AWS access key id/],
 ]
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 100)}… (${text.length} characters)` : text)
@@ -721,6 +762,30 @@ const FOLDER_CASES: readonly (readonly [string, string, string, Record<string, R
   ['Bash', 'C:\\repos\\app', 'git commit -F /tmp/x/msg.txt', { ...INFRA, 'C:/Temp/x': { untracked: { 'msg.txt': `token ${NPM}` } } }, /an npm token/],
   ['Bash', 'C:\\repos\\app', 'cd /c/repos/app && git commit -m x', INFRA, undefined],
   ['Bash', 'C:\\repos\\app', 'cd /c/repos/infra && git status', INFRA, undefined],
+  // Dec 22 review: WSL started from PowerShell, and the .\ PowerShell's completion writes after another cd.
+  ['PowerShell', 'C:\\repos\\app', 'wsl git -C /mnt/c/repos/infra commit -m x', INFRA, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'wsl --cd /mnt/c/repos/infra git commit -m x', INFRA, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'wsl -d Ubuntu --cd /mnt/c/repos/infra -- git commit -m x', INFRA, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'wsl --cd /mnt/c/repos/app git commit -m x', INFRA, undefined],
+  ['PowerShell', 'C:\\repos\\app', 'cd ..; cd .\\infra; git commit -m x', INFRA, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'cd ..; cd .\\new; git init; git add -A; git commit -m x', { ...INFRA, 'C:/repos/new': FRESH['/repo'] }, /config\.json: a GitHub token/],
+  ['PowerShell', 'C:\\repos\\infra', 'cd ..; cd .\\app; git status', INFRA, undefined],
+  // A named path after a cd or in -C is that file and its folder's, not the whole repo's.
+  ['Bash', '/repo/web', 'cd . && git add a.ts && git commit -m x', DEEP, undefined],
+  ['Bash', '/', 'cd /repo/web && git add a.ts && git commit -m x', DEEP, undefined],
+  ['Bash', '/', 'git -C /repo/web add a.ts && git -C /repo/web commit -m x', DEEP, undefined],
+  ['PowerShell', '/', 'cd /repo/web; git add a.ts; git commit -m x', DEEP, undefined],
+  ['Bash', '/', 'cd /repo/web && git add ../api/keys.ts && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', '/', 'cd /repo/web && git add /repo/api/keys.ts && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', '/', 'cd /repo/web && git add -A && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', '/', 'cd /repo/api && git add a.ts && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', '/repo/web', 'git -C ../api add keys.ts && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', '/repo/api', 'git add keys.ts && git -C .. commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
+  ['Bash', 'C:\\repos\\app', 'git add /c/repos/app/k.ts && git commit -m x', { 'C:/repos/app': { untracked: { 'k.ts': AWS } } }, /k\.ts: an AWS access key id/],
+  // git add -p stages no new file; -A takes them from the whole repo, however it is written.
+  ['Bash', '/repo/web', 'git add -p && git commit -m x', DEEP, undefined],
+  ['Bash', '/repo/web', 'git add --patch && git commit -m x', DEEP, undefined],
+  ['Bash', '/repo/web', 'git add -vA && git commit -m x', DEEP, /api\/keys\.ts: an AWS access key id/],
   // On another host /c is a folder like any other.
   ['Bash', '/repo', 'cd /c/x && git commit -m x', { ...clean, '/c/x': staged(AWS)['/repo'] }, /an AWS access key id/],
 ]
@@ -751,6 +816,15 @@ const MCP_CASES: readonly (readonly [string, Record<string, unknown>, Record<str
   ['mcp__git__git_commit', { repo_path: '/repo', message: 'x' }, clean, undefined],
   ['mcp__git__git_commit', { repo_path: '/repo', message: 'x' }, { '/repo': { unstaged: diff('a.ts', AWS) } }, undefined],
   ['mcp__git__git_status', { repo_path: '/repo' }, staged(AWS), undefined],
+  ['mcp__git__git-commit', { repo_path: '/other', message: 'x' }, other, /an AWS access key id/],
+  ['mcp__git__gitCommit', { repo_path: '/other', message: 'x' }, other, /an AWS access key id/],
+  ['mcp__git__commit_changes', { repo_path: '/other', message: 'x' }, other, /an AWS access key id/],
+  ['mcp__vcs__commit', { message: 'x' }, staged(AWS), /an AWS access key id/],
+  ['mcp__git__commit_all', { path: '/repo', message: 'x' }, NEW, /keys\.ts: an AWS access key id/],
+  ['mcp__github__createOrUpdateFile', { path: 'a.ts', content: AWS }, clean, /an AWS access key id/],
+  ['mcp__pg__commit', { transaction_id: '1' }, staged(AWS), undefined],
+  ['mcp__svn__commit', { path: '/workspace', message: 'x' }, clean, undefined],
+  ['mcp__git__git_commit', { repo_path: '/repo', message: 'x', files: [''] }, NEW, undefined],
   ['mcp__github__get_commit', { owner: 'o', repo: 'r', sha: 'main' }, staged(AWS), undefined],
 ]
 
