@@ -333,6 +333,27 @@ const MANY: Disk = {
 check('Bash', 'cd src && grep -rn foo clean', false, { ...DEEP, 'c:/repos/app/src/clean/one': 'EACCES' }, {}, {}, ' with a subfolder unreadable')
 check('Bash', 'cd src && grep -rn foo clean', false, MANY, {}, {}, ' with 300 subfolders')
 check('Bash', 'cd src && grep -n foo clean/*.ts', true, MANY, {}, {}, ' with 300 subfolders')
+// Few folders with many files: 2,000 names in all are judged, over every path of the command.
+const filled = (folders: number, files: number): Disk => ({
+  ...DISK,
+  'c:/repos/app/src': ['left', 'right'],
+  ...Object.fromEntries(
+    ['left', 'right'].flatMap(side => [
+      [`c:/repos/app/src/${side}`, Array.from({ length: folders }, (_, at) => `d${at}`)],
+      ...Array.from({ length: folders }, (_, at) => [`c:/repos/app/src/${side}/d${at}`, Array.from({ length: files }, (_, i) => `f${i}.ts`)]),
+    ]),
+  ),
+})
+
+for (const tool of ['Bash', 'PowerShell']) {
+  check(tool, 'cd src && grep -rn foo left', false, filled(7, 300), {}, {}, ' with 2,100 files in subfolders')
+  check(tool, 'cd src && grep -rn foo left', true, filled(4, 300), {}, {}, ' with 1,200 files in subfolders')
+  check(tool, 'cd src && grep -rn foo left right', false, filled(4, 300), {}, {}, ' with 1,200 files in each')
+  check(tool, 'cd src && grep -rn foo left right', false, filled(150, 1), {}, {}, ' with 150 subfolders in each')
+}
+for (const [files, isAllowed] of [[2001, false], [1500, true]] as const) {
+  check('Bash', 'cd src && cat config/*.ts', isAllowed, { ...DISK, 'c:/repos/app': ['src', ...Array.from({ length: files - 1 }, (_, i) => `f${i}.ts`)] }, {}, {}, ` with ${files} entries in the start`)
+}
 // CDPATH may send cd src elsewhere.
 check('Bash', 'cd src && cat config/*.ts', false, DISK, { CDPATH: '/c/repos/app/other' }, {}, ' with CDPATH set')
 // The start's own credential is still judged by name and by its list, as before.

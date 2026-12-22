@@ -2742,7 +2742,7 @@ const plainReadIn = (tool: string, command: string): { to: string; read: string 
 // A plain read that may go into subfolders: a program that can, or a grep with a word like -r, -d or --recursive. Taking in too
 // much only has more folders checked.
 const WALKS = /(^|[\s|&])(rg|ls|dir|gci|get-childitem|findstr)(\s|$)|grep.*\s-(-[rd]|[^-\s]*[rd])/i
-// The most folders such a read is followed into; past that it stays denied.
+// The most folders one command's reads are followed into, all paths together, with MAX_ENTRIES names in them; past either it stays denied.
 const MAX_WALKED = 256
 
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
@@ -3072,9 +3072,13 @@ export const register: Register = on => {
           const above = parts.slice(0, at).join('/')
           const names = await list(norm(above), above)
 
+          if (names === undefined || names.length > MAX_ENTRIES) {
+            return false
+          }
+
           // norm: Windows opens config by "config." too.
-          if (!names?.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
-            return names !== undefined
+          if (!names.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
+            return true
           }
         }
 
@@ -3090,6 +3094,8 @@ export const register: Register = on => {
       const isDeep = WALKS.test((plain?.read ?? '').replace(/["'\\]/g, ''))
       // A path the read names is no link, nor led to through one: its files have other names than the guard judges. The same goes for
       // what a folder it reads holds and, when the read may go into subfolders, for theirs, which may hold no credential either.
+      let walked = 0
+      let seen = 0
       const isPlain = async (path: string) => {
         const isListed = [...there.asked.values()].includes(path)
         const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
@@ -3100,16 +3106,22 @@ export const register: Register = on => {
 
         let dirs = stat.kind === 'dir' && (isListed || (isDeep && path !== there.cwd)) ? [path] : []
 
-        for (let left = MAX_WALKED; dirs.length > 0; ) {
-          left -= dirs.length
+        while (dirs.length > 0) {
+          walked += dirs.length
 
-          if (left < 0) {
+          if (walked > MAX_WALKED) {
             return false
           }
 
-          const entries = (
-            await Promise.all(dirs.map(dir => $.fs.list(dir).then(found => found.map(entry => ({ ...entry, path: `${dir}/${entry.name}` })), () => [undefined])))
-          ).flat()
+          const lists = await Promise.all(dirs.map(dir => $.fs.list(dir).catch(() => [undefined])))
+
+          seen += lists.reduce((sum, found) => sum + found.length, 0)
+
+          if (seen > MAX_ENTRIES) {
+            return false
+          }
+
+          const entries = lists.flatMap((found, at) => found.map(entry => entry && { ...entry, path: `${dirs[at]}/${entry.name}` }))
 
           if (entries.some(one => one === undefined || one.isLink || !/^(file|dir)$/.test(one.kind) || (isDeep && one.kind === 'file' && isSecretFile(norm(one.path), world)))) {
             return false
