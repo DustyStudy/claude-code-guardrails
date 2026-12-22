@@ -19,6 +19,11 @@ test('long commands are read quickly', async ($, on) => {
     `npm run ${'cdk '.repeat(15_000)}`,
     `pulumi up --yes ${'--message --plan=x '.repeat(3_000)}`,
     `pulumi destroy ${'unset PULUMI_SKIP_CONFIRMATIONS '.repeat(1_800)}`,
+    `pulumi up; ${`unset ${'a'.repeat(60)} b c d e f PULUMI_SKIP_CONFIRMATIONS; `.repeat(500)}`,
+    `pulumi up; ${'PULUMI_SKIP_CONFIRMATIONS= '.repeat(2_300)}`,
+    `helm uninstall web; ${'HELM_NAMESPACE=dev '.repeat(3_300)}`,
+    `Add-AzNetworkSecurityRuleConfig ${'-DestinationPortRange 443, 80, 81 '.repeat(1_800)}`,
+    `Add-AzNetworkSecurityRuleConfig -DestinationPortRange ${'443, '.repeat(12_000)}80`,
     `python ${'-mazure.cli '.repeat(5_000)}`,
     `Remove-AzResourceGroup ${"-Tag '-WhatIf' ".repeat(4_000)}`,
   ]) {

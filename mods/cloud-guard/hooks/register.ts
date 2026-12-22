@@ -152,7 +152,7 @@ const sureWords = (args: readonly string[], tool: Tool): string[] => {
 
     out.push(word)
 
-    if (isOption(word) && !word.includes('=') && tool.switches?.test(word) !== true && isOption(apart[i + 1] ?? '')) {
+    if (isOption(word) && !word.includes('=') && tool.switches?.test(word) !== true && word !== tool.bare && isOption(apart[i + 1] ?? '')) {
       i++
     }
   }
@@ -191,8 +191,9 @@ type Rule = {
 }
 
 // `valued`: options that take the next word. `switches`: options that never do; one in neither list may.
+// `bare`: an option that takes no option after it as its value, though a plain word after it is still read as one that may be.
 // `hasDryRun`: a --dry-run call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
-type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; lead?: RegExp; hasDryRun?: true; rules: readonly Rule[] }
+type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; bare?: string; lead?: RegExp; hasDryRun?: true; rules: readonly Rule[] }
 
 // --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one. The last of several wins, so
 // every one must be a dry run, and one must surely be this call's own option.
@@ -208,7 +209,8 @@ const words = (...each: string[]) => each.map(one => new RegExp(`^(${one})$`, 'i
 
 // --- Azure CLI ---------------------------------------------------------------------------------------------------------------
 
-// A source that is the internet: any, or a range too wide to be anything else (0.0.0.0/1 is half of it), private fc00::/7 and up aside.
+// A source that is the internet: any, or a range too wide to be anything else (0.0.0.0/1 is half of it). Of the wide IPv6 ranges only
+// those inside fc00::/7 and above are private: fc00::/0 is every address.
 const isOpenSource = (sources: string) =>
   sources.split(/[,\s]+/).some(one => {
     const range = /^([\da-f.:]+)\/(\d+)$/i.exec(one)
@@ -219,7 +221,7 @@ const isOpenSource = (sources: string) =>
 
     const [, address = '', bits] = range
 
-    return address.includes(':') ? Number(bits) < 16 && !/^f[c-f]/i.test(address) : Number(bits) < 8
+    return address.includes(':') ? Number(bits) < 16 && !(Number(bits) >= 7 && /^f[c-f][\da-f]{2}:/i.test(address)) : Number(bits) < 8
   })
 // A port list or range that takes in 22 or 3389: 22, 3389, *, 0-65535, 20-25.
 const coversManagement = (ports: string) =>
@@ -481,6 +483,17 @@ const kubeKinds = ({ rest, firsts }: More) =>
 const kubeDeleteDenied = (args: readonly string[], _: string, more: More) =>
   more.firsts.some(isFilled) || kubeKinds(more).some(one => KUBE_KIND.test(one)) || isOn(args, /^(--all|--all-namespaces|-A)$/)
 const isClusterAdmin = (args: readonly string[]) => valueIs(args, /^--clusterrole$/, /^cluster-admin$/i)
+// Into kube-system: by the namespace option, or a copy's namespace/pod:path. `own`: the words where a filled-in namespace counts.
+const isInKubeSystem = (args: readonly string[], own: readonly string[], rest: readonly string[]) =>
+  valueIs(own, /^(-n|--namespace)$/, /^kube-system$/i) ||
+  valuesOf(args, /^(-n|--namespace)$/).some(one => /^kube-system$/i.test(one)) ||
+  rest.some(one => /^kube-system\/[^:]+:/i.test(one))
+// The words before the command run in the pod, whose own -n is no namespace: up to --, and for rsh also up to the pod's name.
+const beforePodCommand = (args: readonly string[], pod?: string) => {
+  const ends = [args.indexOf('--'), pod === undefined ? -1 : args.lastIndexOf(pod)].filter(at => at >= 0)
+
+  return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
+}
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 const KUBECTL: Tool = {
@@ -489,6 +502,7 @@ const KUBECTL: Tool = {
   binary: bin('kubectl|oc|k3s|microk8s|microk8s\\.kubectl'),
   valued: KUBE_VALUED,
   switches: KUBE_SWITCHES,
+  bare: '--cascade',
   lead: /^kubectl$/,
   hasDryRun: true,
   rules: [
@@ -513,15 +527,27 @@ const KUBECTL: Tool = {
       when: (_: readonly string[], __: string, more: More) => kubeKinds(more).some(one => /^clusterrolebindings?$/i.test(one)),
     })),
     // shortcut: a filled-in pod name (exec $POD) runs, though it could carry -n kube-system; read it if that bites.
+    { id: 'k8s-exec', path: words('exec'), what: 'kubectl exec into kube-system', when: (args, _, { rest }) => isInKubeSystem(args, args, rest), noDryRun: true },
     {
       id: 'k8s-exec',
-      path: words('exec|rsh|debug|attach|cp'),
-      what: 'kubectl exec, debug, attach or cp into kube-system',
-      when: (args, _, { rest }) => valueIs(args, /^(-n|--namespace)$/, /^kube-system$/i) || rest.some(one => /^kube-system\/[^:]+:/i.test(one)),
+      path: words('rsh'),
+      what: 'oc rsh into kube-system',
+      when: (args, _, { rest, firsts }) => isInKubeSystem(args, beforePodCommand(args, firsts.at(-1)), rest),
+      noDryRun: true,
+    },
+    {
+      id: 'k8s-exec',
+      path: words('debug|attach|cp|rsync'),
+      what: 'a debug, attach or copy into kube-system',
+      when: (args, _, { rest }) => isInKubeSystem(args, beforePodCommand(args), rest),
       noDryRun: true,
     },
   ],
 }
+
+// HELM_NAMESPACE given prod or a filled-in value by any setter (X=$NS, Set-Item Env:X prod, printf -v X prod); $X alone reads it.
+const HELM_SETS_PROD =
+  /(?<!\$\{?)HELM_NAMESPACE["'}]?[ \t]{0,4}(?:(?:[=,]|<<<|-Value\b:?)[ \t]{0,4})?["']?(?:prod|(?!\$(?:null|false)\b)[$`%!])/i
 
 const HELM: Tool = {
   name: 'helm',
@@ -538,7 +564,7 @@ const HELM: Tool = {
       when: (args, command, { env }) =>
         valueIs(args, /^(-n|--namespace)$/, /^prod/i) ||
         /HELM_NAMESPACE\s*[=:]\s*["']?prod/i.test(command) ||
-        (/^\s*prod/i.test(env.helmNamespace ?? '') && valuesOf(sureWords(args, HELM), /^(-n|--namespace)$/).length === 0),
+        ((/^\s*prod/i.test(env.helmNamespace ?? '') || HELM_SETS_PROD.test(command)) && valuesOf(sureWords(args, HELM), /^(-n|--namespace)$/).length === 0),
     },
   ],
 }
@@ -546,15 +572,37 @@ const HELM: Tool = {
 // --- Pulumi and CDK ----------------------------------------------------------------------------------------------------------
 
 const PULUMI_BIN = bin('pulumi')
-// PULUMI_SKIP_CONFIRMATIONS named anywhere counts as set (X=1, Set-Item Env:X true, printf -v X), but not set to false or taken away.
+const SKIP_VAR = 'PULUMI_SKIP_CONFIRMATIONS'
+const PS_EMPTY = r`(?:\$null|\$false|""|'')`
+// The mentions of PULUMI_SKIP_CONFIRMATIONS that leave the prompt on, each read from the end of the name.
+const KEEPS_PROMPT = [
+  // Set to false: X=false, 'X', 'false'.
+  r`["'}]?[ \t]{0,4}[=:,]?[ \t]{0,4}["']?(?:false|0)\b`,
+  // Taken away: unset -v A X, export -n X, env -u X, Remove-Item -Path Env:X.
+  r`(?<=(?:\b(?:unset|export[ \t]{1,4}-n)(?:[ \t]{1,4}(?:-v|\w{1,64})){0,8}|[ \t]-u|--unset|\b(?:Remove-Item|ri|rm|del)(?:[ \t]{1,4}-?\w{1,64}){0,6})[ \t=]{0,4}["']?(?:Env:[\\/]?)?${SKIP_VAR})(?!["']?[ \t]{0,4}\+?=)`,
+  // Emptied: X= and X='' in a shell, where PowerShell's $env:X = would take what follows; $env:X = $null; SetEnvironmentVariable('X', $null).
+  r`(?<!Env:[\\/]?${SKIP_VAR})=(?:""|'')?(?=[\s;&|)]|$)`,
+  r`(?<=\$\{?env:${SKIP_VAR})\}?[ \t]{0,4}=[ \t]{0,4}${PS_EMPTY}(?=[ \t]{0,4}(?:[;\r\n}]|$))`,
+  r`["'][ \t]{0,4},[ \t]{0,4}${PS_EMPTY}[ \t]{0,4}[,)]`,
+  // Only read or spoken of: $X, ${X:-}, a whole $env:X, "X is not set".
+  r`(?<=\$\{?${SKIP_VAR})(?![ \t]{0,4}:?=)`,
+  r`(?<=\$env:${SKIP_VAR})(?=["']?[ \t]{0,4}(?:[;|\r\n]|$))`,
+  r`[ \t]is[ \t](?:not[ \t]|un)?set\b`,
+]
+// Any other mention counts as set: X=1, X=$V, Set-Item Env:X true, printf -v X.
+const SETS_SKIP = new RegExp(`${SKIP_VAR}(?!${KEEPS_PROMPT.join('|')})`, 'i')
 const skipsConfirm = (args: readonly string[], command: string, { env }: Pick<More, 'env'>) =>
   isOn(args, /^(--yes|-y|--skip-preview|-f)$/) ||
   /^\s*(true|1)\s*$/i.test(env.skipConfirmations ?? '') ||
   /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command) ||
-  /(?<!\b(?:unset|Remove-Item)[ \t]{1,4}(?:Env:[\\/]?)?)PULUMI_SKIP_CONFIRMATIONS(?!["'}]?[ \t]{0,4}[=:,]?[ \t]{0,4}["']?(?:false|0)\b)/i.test(command)
+  SETS_SKIP.test(command)
 // pulumi up --plan FILE applies a plan saved by pulumi preview --save-plan FILE, as terraform apply tfplan does.
-const savedPlan = (args: readonly string[]) =>
-  valuesOf(sureWords(args, PULUMI), /^--plan$/).length > 0 && valuesOf(args, /^--plan$/).every(one => one !== '' && !isFilled(one))
+const savedPlan = (args: readonly string[]) => {
+  const plans = valuesOf(args, /^--plan$/)
+
+  // Read as written too: sureWords leaves out an option after --plan, which would make a later word its value.
+  return plans.length > 0 && valuesOf(sureWords(args, PULUMI), /^--plan$/).length > 0 && plans.every(one => one !== '' && !isFilled(one))
+}
 // A plan saved in the same command is applied before anyone reads it. shortcut: a plan of another stack counts too; run them apart.
 const planMadeHere = (command: string) => invocations(command, PULUMI_BIN, true).some(args => args.some(one => /^--save-plan(=|$)/.test(one)))
 
@@ -564,7 +612,7 @@ const PULUMI: Tool = {
   valued:
     /^(-C|--cwd|-s|--stack|--color|--tracing|--profiling|-v|--verbose|--plan|--save-plan|-m|--message|-t|--target|--config-file|-p|--parallel|--exec-kind|--exec-agent|--policy-pack|--policy-pack-config|--replace|--secrets-provider|-c|--config)$/,
   switches:
-    /^(-y|--yes|-f|--skip-preview|--force|-r|--refresh|--run-program|-d|--debug|--diff|-j|--json|-e|--emoji|--non-interactive|--logflow|--logtostderr|--disable-integrity-checking|--fully-qualify-stack-names|--continue-on-error|--expect-no-changes|--exclude-(dependents|protected)|--target-dependents|--preview-only|--remove|--preserve-config|--config-path|--strict|--show-(config|full-output|policy-remediations|reads|replacement-steps|sames|secrets)|--suppress-(outputs|permalink|progress|stream-logs)|--attach-debugger|--copilot|--neo|-h|--help)$/,
+    /^(-y|--yes|-f|--skip-preview|--force|-r|--refresh|--run-program|-d|--debug|--diff|-j|--json|-e|--emoji|--non-interactive|--logflow|--logtostderr|--disable-integrity-checking|-Q|--fully-qualify-stack-names|--continue-on-error|--ignore-protect|--skip-config-validation|--skip-plugin-pre-install|--urns|--expect-no-changes|--exclude-(dependents|protected)|--target-dependents|--preview-only|--remove|--preserve-config|--config-path|--strict|--show-(config|full-output|policy-(exceptions|remediations)|reads|replacement-steps|sames|secrets)|--suppress-(outputs|permalink|progress|stream-logs)|--attach-debugger|--copilot|--neo|-h|--help)$/,
   rules: [
     {
       id: 'pulumi-up-without-plan',
@@ -718,7 +766,7 @@ const toolRefusal = (tool: Tool, given: readonly string[], command: string, wild
 
 // --- Az PowerShell -----------------------------------------------------------------------------------------------------------
 
-// A parameter's values: -Name v, -Name:v, a comma list (22,3389). PowerShell takes any unambiguous prefix, so `name` is a prefix pattern.
+// A parameter's values: -Name v, -Name:v, a comma list (22,3389 or 22, 3389). PowerShell takes any unambiguous prefix, so `name` is a prefix pattern.
 // $true and $false are PowerShell's constants here, not variables.
 const psValues = (args: readonly string[], name: RegExp) =>
   args.flatMap((word, i) => {
@@ -732,8 +780,16 @@ const psValues = (args: readonly string[], name: RegExp) =>
       return []
     }
 
-    const next = args[i + 1]
-    const values = colon > 0 ? [word.slice(colon + 1)] : next !== undefined && !/^-\w/.test(next) ? [next] : []
+    const values = colon > 0 ? [word.slice(colon + 1)] : []
+
+    // The next word, and each further one a comma joins to it.
+    for (let at = i + 1; at < args.length && !/^-\w/.test(args[at] ?? ''); at++) {
+      if (values.length > 0 && !(args[at - 1] ?? '').endsWith(',') && !(args[at] ?? '').startsWith(',')) {
+        break
+      }
+
+      values.push(args[at] ?? '')
+    }
 
     return values.flatMap(one => one.split(',')).map(one => one.replace(/^[\s"'@(]+|[\s"')]+$/g, '')).filter(Boolean)
   })
@@ -752,8 +808,8 @@ const psOn = (args: readonly string[], name: RegExp) =>
 
     return !/^(\$false|0)$/i.test(value)
   })
-// The words that no parameter before them takes: they are bound by position.
-const PS_SWITCH = /^-(deb\w*|db|verb\w*|vb|conf\w*|cf|wh\w*|wi)$/i
+// The words that no parameter before them takes: they are bound by position. The common switches, and Set-AzStorageContainerAcl's -PassThru.
+const PS_SWITCH = /^-(deb\w*|db|verb\w*|vb|conf\w*|cf|wh\w*|wi|pa\w*)$/i
 const psPositional = (args: readonly string[]) => args.filter((word, i) => !/^-\w/.test(word) && (!/^-\w[^:]*$/.test(args[i - 1] ?? '') || PS_SWITCH.test(args[i - 1] ?? '')))
 // A container made public: -Permission (or its alias -PublicAccess), or that parameter by position, which stands after the name.
 const psContainerOpen = (args: readonly string[]) =>
