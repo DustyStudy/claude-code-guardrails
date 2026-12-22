@@ -41,21 +41,29 @@ const world = (on: On, disk: Disk, env: Record<string, string> = {}, cwd = 'C:\\
 
   on('fs.stat', (_, e) => {
     const path = pathOf(e)
+    const at = path.lastIndexOf('/')
+    const beside = disk[path.slice(0, at)]
+    const isFile = Array.isArray(beside) && beside.some(name => (isCased ? name : name.toLowerCase()) === path.slice(at + 1))
 
-    if (disk[path] === undefined) {
+    if (disk[path] === undefined && !isFile) {
       throw new Error('ENOENT')
     }
 
-    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: path.endsWith('/linked'), realPath: path.replace(/^.*\/linked(?=\/|$)/, 'c:/users/me/.aws') } }
+    return { value: { kind: disk[path] === undefined ? 'file' : 'dir', size: 0, mtimeMs: 0, isLink: path.endsWith('/linked'), realPath: path.replace(/^.*\/linked(?=\/|$)/, 'c:/users/me/.aws') } }
   })
   on('fs.list', (_, e) => {
-    const names = disk[pathOf(e)]
+    const path = pathOf(e)
+    const names = disk[path]
 
     if (names === undefined || names === 'EACCES') {
       throw new Error(names ?? 'ENOENT')
     }
 
-    return { value: names.map(name => ({ name, kind: name.includes('.') ? 'file' : 'dir' })) as never }
+    return { value: names.map(name => {
+        const isDir = disk[`${path}/${isCased ? name : name.toLowerCase()}`] !== undefined
+
+        return { name, kind: name === 'linked' ? 'other' : isDir ? 'dir' : 'file', isLink: name === 'linked' }
+      }) as never }
   })
 }
 
@@ -210,6 +218,32 @@ for (const [command, isAllowed] of [
   check('Bash', command, isAllowed, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
 }
 
+// Folders that differ only in case: the one the cd leads to is listed, and a read that names both is not followed.
+const TWINS: Disk = {
+  'c:/work/app': ['Src', 'src'],
+  'c:/work/app/Src': ['vault', 'Config', 'config'],
+  'c:/work/app/Src/vault': ['prod.tfvars', '.env'],
+  'c:/work/app/Src/Config': ['prod.tfvars'],
+  'c:/work/app/Src/config': ['a.ts'],
+  'c:/work/app/src': ['vault'],
+  'c:/work/app/src/vault': ['a.ts'],
+}
+
+for (const [command, isAllowed] of [
+  ['cd Src && cat vault/*', false],
+  ['cd Src && grep -rn foo vault', false],
+  ['cd c:/work/app/Src && grep -rn foo vault', false],
+  ['cd Src && cat Config/* config/*', false],
+  ['cd Src && cat Config/p* config/a*', false],
+  ['cd Src && grep -n -r foo Config config', false],
+  ['cd src && cat vault/*', true],
+  ['cd Src && cat config/*', true],
+] as const) {
+  for (const tool of ['Bash', 'PowerShell']) {
+    check(tool, command, isAllowed, TWINS, {}, {}, ' beside a folder that differs in case', 'c:/work/app')
+  }
+}
+
 // Through a link the files are judged by the names they have there, so the read stays denied: a link to ~/.aws, to sso/cache in it.
 const LINKED: Disk = {
   ...DISK,
@@ -225,6 +259,80 @@ check('Bash', 'cd tools/linked && cat sso/cache/*', false, LINKED)
 check('Bash', 'cd tools/linked/sso && cat cache/*.json', false, LINKED)
 check('Bash', 'cd src && cat linked/*.json', false, LINKED)
 check('PowerShell', 'cd src && gci linked -Recurse | sls x', false, LINKED)
+// Dec 22 review: a file, or a folder on the way to it, named through a link beside a plain wildcard, and a link among the files read.
+const BESIDE: Disk = { ...DISK, 'c:/repos/app/src': ['config', 'linked'], 'c:/repos/app/src/linked': ['credentials', 'sso'], 'c:/repos/app/src/linked/sso': ['0a1b.json'] }
+
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const command of [
+    'cd src && cat config/*.ts linked/credentials',
+    'cd src && cat config/*.ts linked/sso/0a1b.json',
+    'cd src && grep -h foo config/*.ts linked/credentials',
+    'cd src && cat config/*.ts && head linked/credentials',
+  ]) {
+    check(tool, command, false, BESIDE, {}, {}, ' through a link')
+  }
+
+  for (const command of ['cd src && cat config/*', 'cd src && grep -rn foo config']) {
+    check(tool, command, false, { ...DISK, 'c:/repos/app/src/config': ['a.ts', 'linked'] }, {}, {}, ' with a link in the folder')
+  }
+}
+
+// A credential further down, which a recursive read reaches, or behind a wildcard in a folder's name.
+const DEEP: Disk = {
+  ...DISK,
+  'c:/repos/app/src': ['config', 'vault', '.hidden', 'clean'],
+  'c:/repos/app/src/.hidden': ['id_rsa'],
+  'c:/repos/app/src/vault': ['prod.tfvars'],
+  'c:/repos/app/src/config': ['a.ts', 'one'],
+  'c:/repos/app/src/config/one': ['two'],
+  'c:/repos/app/src/config/one/two': ['.env'],
+  'c:/repos/app/src/clean': ['a.ts', 'one'],
+  'c:/repos/app/src/clean/one': ['b.ts'],
+}
+
+for (const [tool, command, isAllowed] of [
+  ...['Bash', 'PowerShell'].flatMap(tool =>
+    [
+      'cd src && grep -rn foo config',
+      'cd src && grep -R foo config',
+      'cd src && grep -n -"r" foo config/*',
+      'cd src && grep --recursive foo config',
+      'cd src && grep -d recurse foo config/*',
+      'cd src && egrep -nr foo config',
+      'cd src && rg foo config',
+      'cd src && rg foo config/*',
+      'cd src && cat config/*.ts | grep -r foo',
+      'cd src && cat config/*.ts */p*',
+      'cd src && cat config/*.ts vaul?/*',
+      'cd src && cat config/*.ts v*/*',
+      'cd src && cat config/*.ts vaul[t]/p*',
+      'cd src && cat config/*.ts "v*"/p*',
+    ].map(command => [tool, command, false] as const),
+  ),
+  ['PowerShell', 'cd src && gci config -Recurse | gc', false],
+  ['PowerShell', 'cd src && gci config\\* -Recurse | gc', false],
+  ['PowerShell', 'cd src && findstr /s foo config\\*', false],
+  // A read that stays in the folder, and one whose subfolders are clean.
+  ['Bash', 'cd src && cat config/*.ts', true],
+  ['Bash', 'cd src && grep -n foo config/*.ts | head -20', true],
+  ['PowerShell', 'cd src && gc clean/*.ts | Select-Object -First 5', true],
+  ['Bash', 'cd src && grep -rn foo clean', true],
+  ['PowerShell', 'cd src && gci clean -Recurse | sls foo', true],
+  ['Bash', 'cd src && cat clean/one/b.ts clean/*.ts', true],
+] as const) {
+  check(tool, command, isAllowed, DEEP, {}, {}, ' with a credential further down')
+}
+
+// A folder further down that cannot be listed, and more folders than are followed.
+const MANY: Disk = {
+  ...DEEP,
+  'c:/repos/app/src/clean': ['a.ts', ...Array.from({ length: 300 }, (_, at) => `d${at}`)],
+  ...Object.fromEntries(Array.from({ length: 300 }, (_, at) => [`c:/repos/app/src/clean/d${at}`, ['a.ts']])),
+}
+
+check('Bash', 'cd src && grep -rn foo clean', false, { ...DEEP, 'c:/repos/app/src/clean/one': 'EACCES' }, {}, {}, ' with a subfolder unreadable')
+check('Bash', 'cd src && grep -rn foo clean', false, MANY, {}, {}, ' with 300 subfolders')
+check('Bash', 'cd src && grep -n foo clean/*.ts', true, MANY, {}, {}, ' with 300 subfolders')
 // CDPATH may send cd src elsewhere.
 check('Bash', 'cd src && cat config/*.ts', false, DISK, { CDPATH: '/c/repos/app/other' }, {}, ' with CDPATH set')
 // The start's own credential is still judged by name and by its list, as before.

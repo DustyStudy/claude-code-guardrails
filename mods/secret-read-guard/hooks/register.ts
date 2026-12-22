@@ -58,6 +58,7 @@ const HOME_VAR =
 // moved: the folder a cd in the command leads to. globs: the wildcards already judged in this command.
 // asked: the folders a wildcard or a recursive search was tried in, each with its path as written. files: their names, once
 // listed. cased: each resolved path as written, for the listing: a case-sensitive disk has no folder by the lower-case name.
+// spelled: every resolved path as written, two spellings of one path both kept.
 type World = {
   cwd: string
   home: string
@@ -66,12 +67,13 @@ type World = {
   globs: Map<string, boolean>
   asked: Map<string, string>
   cased: Map<string, string>
+  spelled?: Set<string>
   files?: ReadonlyMap<string, readonly string[]>
 }
 
 // \\?\Volume{guid}\x and \\?\GLOBALROOT\Device\HarddiskVolume3\x name a drive by another name: read as the home folder's.
 const VOLUME = /^[\\/]{2}[?.][\\/](?:volume[^\\/]*|globalroot[\\/]device[\\/][^\\/]+)(?=[\\/]|$)/i
-const resolve = (path: string, { cwd, home, cased }: World) => {
+const resolve = (path: string, { cwd, home, cased, spelled }: World) => {
   // C:.env is .env in drive C's current folder: read as a name in this one.
   const expanded = path
     .replace(HOME_VAR, home)
@@ -81,6 +83,7 @@ const resolve = (path: string, { cwd, home, cased }: World) => {
   const found = norm(whole)
 
   cased.set(found, norm(whole, false))
+  spelled?.add(norm(whole, false))
 
   return found
 }
@@ -2736,6 +2739,11 @@ const plainReadIn = (tool: string, command: string): { to: string; read: string 
 
   return to === undefined || read === undefined ? undefined : { to: to.replace(/["']/g, ''), read }
 }
+// A plain read that may go into subfolders: a program that can, or a grep with a word like -r, -d or --recursive. Taking in too
+// much only has more folders checked.
+const WALKS = /(^|[\s|&])(rg|ls|dir|gci|get-childitem|findstr)(\s|$)|grep.*\s-(-[rd]|[^-\s]*[rd])/i
+// The most folders such a read is followed into; past that it stays denied.
+const MAX_WALKED = 256
 
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
 // Credential dumping that names no file: a hive saved from the registry, a dump of lsass's memory, DPAPI decryption, and the
@@ -3051,45 +3059,82 @@ export const register: Register = on => {
       const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
       // cd src && cat config/*.ts: config is looked for where the command starts too. When the command is a plain read in src, a
       // folder the read does not name from src is passed over if it is not there: a folder above it was listed and does not hold
-      // the name. One that is there and cannot be listed, or whose parent cannot, stays a deny, and so does a read through a link,
-      // whose files have other names than the guard judges. CDPATH can lead the cd elsewhere.
+      // the name. One that is there and cannot be listed, or whose parent cannot, stays a deny. CDPATH can lead the cd elsewhere.
       const plain = [...files.values()].includes(undefined) && !(await $.env.get('CDPATH')) ? plainReadIn(e.tool, written) : undefined
       const to = resolve(plain?.to ?? '.', world)
       // As written, not in lower case, for a case-sensitive disk.
-      const there: World = { ...world, cwd: world.cased.get(to) ?? to, moved: true, globs: new Map(), asked: new Map() }
-      const isItself = async (path: string) => {
-        const { realPath } = await $.fs.stat(path, { resolve: true }).catch(() => ({ realPath: undefined }))
+      const there = { ...world, cwd: world.cased.get(to) ?? to, moved: true, globs: new Map(), asked: new Map<string, string>(), spelled: new Set<string>() }
+      const isAbsent = async (dir: string, written: string) => {
+        const parts = written.split('/')
+        const from = [norm(cwd), to].find(root => dir.startsWith(`${root}/`))
 
-        return realPath !== undefined && norm(realPath) === norm(path)
-      }
+        for (let at = from?.split('/').length ?? parts.length; at < parts.length; at++) {
+          const above = parts.slice(0, at).join('/')
+          const names = await list(norm(above), above)
 
-      if (
-        plain !== undefined &&
-        denial(e.tool, plain.read, there) === undefined &&
-        (await Promise.all([there.cwd, ...there.asked.values()].map(isItself))).every(Boolean)
-      ) {
-        const isAbsent = async (dir: string, written: string) => {
-          const parts = written.split('/')
-          const from = [norm(cwd), to].find(root => dir.startsWith(`${root}/`))
-
-          for (let at = from?.split('/').length ?? parts.length; at < parts.length; at++) {
-            const above = parts.slice(0, at).join('/')
-            const names = await list(norm(above), above)
-
-            // norm: Windows opens config by "config." too.
-            if (!names?.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
-              return names !== undefined
-            }
+          // norm: Windows opens config by "config." too.
+          if (!names?.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
+            return names !== undefined
           }
-
-          return false
         }
 
-        for (const [dir, written] of world.asked) {
-          const named = there.asked.get(dir)
+        return false
+      }
+      // Vault and vault are one folder to the guard and may be two on the disk; a wildcard in a folder's name is not listed.
+      const isFollowed = () => {
+        const above = [...there.spelled].flatMap(path => path.split('/').map((_, at, parts) => parts.slice(0, at).join('/')))
+        const all = new Set([...above, ...there.spelled])
 
-          if (files.get(dir) === undefined) {
-            files.set(dir, named !== undefined ? await list(dir, named) : (await isAbsent(dir, written)) ? [] : undefined)
+        return !above.some(isWild) && new Set([...all].map(path => path.toLowerCase())).size === all.size
+      }
+      const isDeep = WALKS.test((plain?.read ?? '').replace(/["'\\]/g, ''))
+      // A path the read names is no link, nor led to through one: its files have other names than the guard judges. The same goes for
+      // what a folder it reads holds and, when the read may go into subfolders, for theirs, which may hold no credential either.
+      const isPlain = async (path: string) => {
+        const isListed = [...there.asked.values()].includes(path)
+        const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+
+        if (stat?.realPath === undefined || norm(stat.realPath) !== norm(path)) {
+          return stat === undefined && !isListed && isAbsent(norm(path), path)
+        }
+
+        let dirs = stat.kind === 'dir' && (isListed || (isDeep && path !== there.cwd)) ? [path] : []
+
+        for (let left = MAX_WALKED; dirs.length > 0; ) {
+          left -= dirs.length
+
+          if (left < 0) {
+            return false
+          }
+
+          const entries = (
+            await Promise.all(dirs.map(dir => $.fs.list(dir).then(found => found.map(entry => ({ ...entry, path: `${dir}/${entry.name}` })), () => [undefined])))
+          ).flat()
+
+          if (entries.some(one => one === undefined || one.isLink || !/^(file|dir)$/.test(one.kind) || (isDeep && one.kind === 'file' && isSecretFile(norm(one.path), world)))) {
+            return false
+          }
+
+          dirs = isDeep ? entries.flatMap(one => (one?.kind === 'dir' ? [one.path] : [])) : []
+        }
+
+        return true
+      }
+
+      if (plain !== undefined && denial(e.tool, plain.read, there) === undefined && isFollowed()) {
+        // A wildcard's folder is one of asked.
+        const reads = new Set([there.cwd, ...there.asked.values(), ...[...there.spelled].filter(path => !isWild(path))])
+
+        if ((await Promise.all([...reads].map(isPlain))).every(Boolean)) {
+          for (const [dir, written] of world.asked) {
+            const named = there.asked.get(dir)
+
+            // The first listing was of the name in lower case, which may be another folder.
+            if (named !== undefined) {
+              files.set(dir, await list(dir, named))
+            } else if (files.get(dir) === undefined && (await isAbsent(dir, written))) {
+              files.set(dir, [])
+            }
           }
         }
       }

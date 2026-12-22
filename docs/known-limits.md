@@ -347,9 +347,14 @@ when it would be worth lifting.
   as a plain read: one `cd` to a folder written out, then only programs that
   read (`cat`, `grep`, `rg`, `head`, `ls`, `Get-Content`, `Select-String` and
   the like) joined by `&&` or `|`, with the starting folder listed. With `..`,
-  `~`, a variable, a brace, `;`, any other program or redirect, a symbolic link
-  on the way, `CDPATH` set, over 4,096 characters, or in the desktop app's
-  terminal tool, it is denied: name the files, or leave out the `cd`.
+  `~`, a variable, a brace, `;`, any other program or redirect, a wildcard in a
+  folder's name, two spellings of one name (`Config` and `config`), `CDPATH`
+  set, over 4,096 characters, or in the desktop app's terminal tool, it is
+  denied. So it is with a symbolic link among the paths it reads, on the way to
+  one, or in a folder it lists. A read that may go into subfolders (`grep -r`,
+  `rg`, `Get-ChildItem`, `findstr`) is followed into them, and denied when they
+  are more than 256 or hold a link or a credential file, whatever `--include`
+  says. Name the files, or leave out the `cd`.
   So are `grep TODO *`, `git add *` and `tar czf x.tgz *` in a folder that
   holds one. `$env:GITHUB_TOKEN.Length` runs; any other member or index on a
   credential variable is denied.
