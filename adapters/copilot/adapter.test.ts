@@ -32,6 +32,24 @@ test('fails closed on a malformed payload or toolArgs', async () => {
   for (const bad of ['', '{}', JSON.stringify({ ...pre('bash', {}), toolArgs: '{broken' })]) assert.equal(await decision(bad), 'deny', bad)
 })
 
+test('toolArgs encoded more than once is decoded as often as Copilot does', async () => {
+  const again = (toolName: string, toolArgs: Record<string, unknown>, times: number) => {
+    let text = JSON.stringify(toolArgs)
+    for (let i = 0; i < times; i++) text = JSON.stringify(text)
+    return { ...pre(toolName, {}), toolArgs: text }
+  }
+  for (const times of [1, 2, 3]) {
+    assert.match(await reasonOf(again('bash', { command: DENY_COMMAND }, times)), /terraform/)
+    assert.equal(await decision(again('bash', { command: ALLOW_COMMAND }, times)), 'allow')
+    assert.match(await reasonOf({ ...claude('Bash', {}), tool_input: again('bash', { command: DENY_COMMAND }, times).toolArgs }), /terraform/)
+    assert.match(await reasonOf(again('create', { path: 'new.ts', file_text: FAKE_KEY }, times)), /tf-lint: this would write/)
+    assert.equal(await decision(again('create', { path: 'new.ts', file_text: 'x' }, times)), 'allow')
+  }
+  for (const toolArgs of ['null', '[]', '1', '"null"', JSON.stringify(JSON.stringify([DENY_COMMAND])), [DENY_COMMAND], 1]) {
+    assert.equal(await decision({ ...pre('bash', {}), toolArgs }), 'deny', JSON.stringify(toolArgs))
+  }
+})
+
 test('hook.ts exits 2 with the deny JSON', () => {
   const result = runHook('copilot', pre('bash', { command: DENY_COMMAND }))
   assert.equal(result.status, 2)
@@ -115,6 +133,20 @@ test('a protected path is denied under Copilot names', async () => {
   ]) assert.match(await reasonOf(call), /config-guard: /, JSON.stringify(call))
   assert.equal(await decision(pre('str_replace_editor', { command: 'view', path: SECRET_FILE })), 'deny')
   assert.equal(await decision(claude('Read', { path: SECRET_FILE })), 'deny')
+})
+
+test('an apply_patch patch under the name Edit is not hidden by harmless arguments beside it', async () => {
+  const path = file('app.ts', 'const a = 1\n')
+  const text = `*** Begin Patch\n*** Update File: ${CONFIG_FILE}\n+{}\n*** End Patch\n`
+  for (const patch of [{ input: text }, { patch: text }]) {
+    for (const call of [
+      claude('Edit', patch),
+      claude('Edit', { ...patch, command: 'view', path }),
+      claude('Edit', { ...patch, path, old_str: 'const a = 1', new_str: 'const a = 2' }),
+      claude('Edit', { ...patch, file_path: path, old_string: 'const a = 1', new_string: 'const a = 2' }),
+      claude('Write', { ...patch, path: 'new.ts', file_text: 'x' }),
+    ]) assert.match(await reasonOf(call), /holds a patch/, JSON.stringify(call))
+  }
 })
 
 test('arguments that leave open which text is written are denied', async () => {

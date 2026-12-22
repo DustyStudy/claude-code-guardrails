@@ -43,6 +43,10 @@ The argument names come from the `@github/copilot` 1.0.60 package, since GitHub'
 binary. If a release renames them, its creates and edits are denied until this adapter is updated. An `insert` into a file over
 1 MiB is denied.
 
+Copilot asks the hook about every call in one response before it runs any of them, so each edit is checked against the file as it
+was before the response. Edits of one file in the same response are not checked together, so text that only their sum makes is not
+caught. Keep a secret scan on commits as well.
+
 A repository's own settings can turn user-level hooks off (`disableAllHooks` in `.github/copilot/settings.json` or
 `.claude/settings.json`): only the policy folder is safe from the repository.
 

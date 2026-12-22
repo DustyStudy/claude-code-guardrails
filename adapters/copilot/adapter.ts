@@ -11,12 +11,14 @@
 //   create: path, file_text. edit: path, old_str, new_str. Arguments outside the schema are ignored.
 //   str_replace_editor: command (view, create, str_replace, edit, insert) and that command's arguments; insert takes path,
 //   insert_line and new_str, and puts new_str after that line. The package has no tool that takes several edits.
+// The same package decodes the model's argument string until it is an object, however often it was encoded, and asks the hook
+// about every call of one response before it runs any of them.
 // Deny: stdout {"permissionDecision":"deny","permissionDecisionReason"} on one line; exit 2 also denies. Copilot denies when a
 // preToolUse hook crashes but lets the call through on a timeout, so keep the hook's timeoutSec well above the engine's run time.
 import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { patchFiles } from '../codex/adapter.ts'
-import { args, checkAll, fileOf, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, fileOf, obj, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
 const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch' }
 const COMMANDS: Record<string, string> = { view: 'Read', create: 'Write', str_replace: 'Edit', edit: 'Edit', insert: 'insert' }
@@ -26,9 +28,19 @@ const TAKES: Record<string, string[]> = { Read: [], Write: ['content'], Edit: ['
 // Past this an insert is refused: a check that runs into the hook's timeout lets the call through.
 const MAX_INSERT = 1024 * 1024
 
+// A call's arguments, decoded as often as Copilot does. Anything but an object is a throw: the mods would see an empty call.
+function decode(value: unknown): Record<string, unknown> {
+  let decoded = value
+  while (typeof decoded === 'string') decoded = JSON.parse(decoded)
+  if (value != null && (!decoded || typeof decoded !== 'object' || Array.isArray(decoded))) throw new Error('the arguments are not a JSON object')
+  return obj(decoded)
+}
+
 // A view, create or edit under the names the mods read. Text the mods would not see is a throw, which denies the call: two
 // spellings that differ, or an argument of another command (the edit tool ignores command, so that one may be a stray).
 function fileCall(called: string, input: Record<string, unknown>, cwd: string): { tool: string; input: Record<string, unknown> } {
+  // GitHub's docs give apply_patch the name Edit in Claude-compatible mode: other arguments must not hide its patch.
+  if (called !== 'Read' && (input.input !== undefined || input.patch !== undefined)) throw new Error('an edit call that holds a patch')
   const file = fileOf(input)
   if (file !== undefined) input.file_path = file
   for (const [from, to] of TEXTS) {
@@ -69,7 +81,7 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   const claudeMode = str(payload.tool_name) !== undefined
   const tool = claudeMode ? str(payload.tool_name) : str(payload.toolName)
   if (!tool) throw new Error('preToolUse payload without toolName')
-  const input = args(claudeMode ? payload.tool_input : payload.toolArgs)
+  const input = decode(claudeMode ? payload.tool_input : payload.toolArgs)
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
   const mcp = /^([\w.-]+)(?:\/([\w.-]+)|\(([\w.-]+)\))$/.exec(tool)
   if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${mcp[2] ?? mcp[3]}`, input }
