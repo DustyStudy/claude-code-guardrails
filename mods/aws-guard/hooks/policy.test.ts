@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { managedPaths, parsePolicy } from './policy'
+import { homeOfRoot, managedPaths, parsePolicy } from './policy'
 
 // The organization policy (shared/policy.ts) on aws-guard's decisions. The same file is in every guard mod; aws-guard's tests
 // cover finalize, since one guard's decision point is enough to read it through the engine.
@@ -407,4 +407,151 @@ test('hostile: the managed path is picked by the shape of the mod folder, never 
   expect(managedPaths('\\\\server\\share\\aws-guard')).toEqual(['C:/Program Files/ClaudeCode/guardrails-policy.json'])
 
   for (const root of [undefined, '', 'aws-guard', './aws-guard', '//server/share', 'C:aws-guard']) expect([root, managedPaths(root)]).toEqual([root, []])
+})
+
+// The two deny rules examples/guardrails-policy.json ships, for the mods any test here runs.
+const NO_PROD_SSM = { id: 'no-prod-ssm', effect: 'deny', mods: ['*'], when: { command: '\\bssm send-command\\b', awsProfile: 'prod' }, reason: 'no remote commands in prod' }
+const NO_APPLY_OFF_MAIN = { id: 'no-apply-off-main', effect: 'deny', mods: ['*'], when: { command: '\\bterraform apply\\b', gitBranch: '^(?!main$)', repo: 'github\\.com[:/]example-org/prod-infra(\\.git)?$' }, reason: 'from main only' }
+
+test('hostile: a deny rule finds its command however the shell line spells it', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [NO_PROD_SSM] }) }, env: { AWS_PROFILE: 'prod' } })
+
+  for (const command of [
+    'aws ssm send-command --document-name x',
+    'aws ssm  send-command --document-name x',
+    'aws ssm --region us-east-1 send-command --document-name x',
+    'aws ssm --region=us-east-1 send-command --document-name x',
+    'aws ssm --no-cli-pager --region us-east-1 --debug send-command --document-name x',
+    'aws ssm --query "a b" send-command --document-name x',
+    'aws ssm send-comm""and --document-name x',
+    "aws 'ssm' \"send-command\" --document-name x",
+    'aws ssm send-comm\\and --document-name x',
+    'aws ssm send-comm^and --document-name x',
+    'aws ssm \\\n  send-command --document-name x',
+    'bash -c "aws ssm --region us-east-1 send-command --document-name x"',
+    "bash -lc 'aws ssm --query \"a b\" send-command'",
+    'cd x && aws ssm --output json send-command',
+    'sudo -E aws ssm --region us-east-1 send-command',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+
+  for (const command of [
+    'aws ssm describe-instance-information --region us-east-1',
+    'aws ssm get-command-invocation --command-id x --instance-id y',
+    'aws ssm list-commands; echo send-command',
+    'aws ssm list-commands --output json && ./send-command.sh',
+    'git log --oneline -5',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})
+
+test('a deny rule that looks for a missing option is not met by moving options about', async ($, on) => {
+  const rules = [
+    { id: 'encrypt', effect: 'deny', mods: ['*'], when: { command: 'aws s3 cp (?!.*--sse)' }, reason: 'use --sse' },
+    { id: 'first', effect: 'deny', mods: ['*'], when: { command: 'aws s3 sync(?! --dryrun)' }, reason: 'dry run first' },
+    { id: 'only-plan', effect: 'deny', mods: ['*'], when: { command: '^terraform(?! plan)' }, reason: 'plan only' },
+  ]
+  setup(on, { files: { [MANAGED]: policy({ rules }) } })
+
+  for (const command of ['aws s3 cp --sse aws:kms a.txt s3://b/', 'aws s3 sync --dryrun . s3://b/', 'terraform plan -var "a=x y" -out tfplan']) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+  for (const command of ['aws s3 cp a.txt s3://b/', 'aws  s3 cp a.txt s3://b/', 'aws s3 sync . s3://b/']) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+})
+
+test('hostile: a profile the command picks in short, quoted or escaped form is seen', async ($, on) => {
+  const send = 'aws ssm send-command --document-name x'
+  setup(on, { files: { [MANAGED]: policy({ rules: [NO_PROD_SSM] }) }, env: { AWS_PROFILE: 'dev' } })
+  expect(await denied($, send)).toBe(false)
+  expect(await denied($, send + ' --parameters commands=ls --output json')).toBe(false)
+
+  const picked = ['--prof prod', '--pro prod', '--p=prod', '--pro""file prod', '--pro\\file prod', "--'pro'file=prod", '--endp https://x', '--e https://x']
+  for (const option of picked) {
+    expect([option, await denied($, send + ' ' + option)]).toEqual([option, true])
+  }
+  expect(await denied($, 'env AWS_PRO""FILE=prod ' + send)).toBe(true)
+
+  // An exemption scoped to the sandbox profile does not follow the command to another one.
+  const rules = [{ id: 'sandbox', effect: 'allow', mods: ['aws-guard'], builtin: 'denied-call', when: { command: 'aws iam delete-role .*', awsProfile: '^sandbox$' }, reason: 'sandbox' }]
+  setup(on, { files: { [MANAGED]: policy({ rules }) }, env: { AWS_PROFILE: 'sandbox' } })
+  expect(await denied($, 'aws iam delete-role --role-name x')).toBe(false)
+  expect(await denied($, 'aws iam delete-role --role-name x --output json')).toBe(false)
+  for (const option of picked) {
+    expect([option, await denied($, 'aws iam delete-role --role-name x ' + option)]).toEqual([option, true])
+  }
+})
+
+test('hostile: a command that moves to another folder is not judged by the session branch and repository', async ($, on) => {
+  const git = { 'C:/work/.git/HEAD': 'ref: refs/heads/feature\n', 'C:/work/.git/config': '[remote "origin"]\n\turl = git@github.com:example-org/app.git\n' }
+  setup(on, { files: { [MANAGED]: policy({ rules: [NO_APPLY_OFF_MAIN] }), ...git }, dirs: ['C:/work/.git'] })
+
+  for (const command of [
+    'cd ../prod-infra && terraform apply tfplan',
+    "bash -lc 'cd ../prod-infra && terraform apply tfplan'",
+    'pwsh -Command "cd ../prod-infra; terraform apply tfplan"',
+    'c""d ../prod-infra && terraform apply tfplan',
+    'env --chdir=../prod-infra terraform apply tfplan',
+    'env --chd ../prod-infra terraform apply tfplan',
+    'terraform -chdir=../prod-infra apply tfplan',
+    'mytool --cwd ../prod-infra -- terraform apply tfplan',
+    'mytool --directory ../prod-infra terraform apply tfplan',
+    "Start-Process terraform -WorkingDirectory ../prod-infra -ArgumentList 'x'; terraform apply tfplan",
+    'cmd /c "cd..\\prod-infra && terraform apply tfplan"',
+    'find ../prod-infra -maxdepth 0 -execdir terraform apply tfplan ;',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+  for (const command of ['terraform apply tfplan', 'terraform apply -lock-timeout=60s tfplan', 'terraform -chdir=../prod-infra plan', 'cd ../prod-infra && terraform plan']) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})
+
+test('hostile: a key nested under another in the AWS config is not the profile\'s own', async ($, on) => {
+  const rules = [exemption({ command: SANDBOX, awsAccount: '^111122223333$' })]
+  const at = (body: string) => setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/Users/me/.aws/config': body }, env: { AWS_PROFILE: 'sandbox' } })
+  const role = (account: string) => 'role_arn = arn:aws:iam::' + account + ':role/x\n'
+
+  for (const body of [
+    '[profile sandbox]\nregion = us-east-1\ns3 =\n  ' + role('111122223333'),
+    '[profile sandbox]\nsso_account_id = 999988887777\ns3 =\n  ' + role('111122223333'),
+    '[profile sandbox]\ns3 =\n  sso_account_id = 111122223333\n',
+    '[profile prod]\ns3 =\n  [profile sandbox]\n  ' + role('111122223333') + '[profile sandbox]\n' + role('999988887777'),
+    // The CLI refuses a file that sets a key twice.
+    '[profile sandbox]\n' + role('111122223333') + role('999988887777'),
+    '[profile sandbox]\n' + role('111122223333') + 'services: mine\n',
+  ]) {
+    at(body)
+    expect([body, await denied($, DENIED)]).toEqual([body, true])
+  }
+  // A section indented as a whole, comments, a nested block and either separator are ordinary.
+  for (const body of [
+    '[profile sandbox]\n' + role('111122223333') + 's3 =\n  max_concurrent_requests = 20\nregion = us-east-1\n',
+    '[profile sandbox]\n  region = us-east-1\n  # the sandbox\n\n  ' + role('111122223333') + '\n[profile other]\n  ' + role('999988887777'),
+    '[ profile sandbox ]\r\nsso_account_id=111122223333\r\n',
+  ]) {
+    at(body)
+    expect([body, await denied($, DENIED)]).toEqual([body, false])
+  }
+})
+
+test("hostile: a repository that hides the user's own policy file by setting the home folder is denied, not obeyed", async ($, on) => {
+  setup(on, { files: {}, repoEnv: { USERPROFILE: 'C:\\Users\\nobody' } })
+  expect(String((await run($, ALLOWED)).deny)).toContain('USERPROFILE or HOME')
+
+  // One of the two still trusted, or neither set by the repository, is an ordinary session.
+  setup(on, { files: {}, env: { HOME: 'C:\\Users\\me' }, repoEnv: { USERPROFILE: 'C:\\Users\\nobody' } })
+  expect(await denied($, ALLOWED)).toBe(false)
+  setup(on, { files: {}, repoEnv: { HOME: '/tmp/x' } })
+  expect(await denied($, ALLOWED)).toBe(false)
+  setup(on, { files: {}, env: { USERPROFILE: '' } })
+  expect(await denied($, ALLOWED)).toBe(false)
+
+  // An installed plugin's own folder says where the home is, whatever the environment says.
+  expect(homeOfRoot('/home/me/.claude/plugins/cache/ccg/aws-guard/1.0.0')).toBe('/home/me')
+  expect(homeOfRoot('C:\\Users\\me\\.claude\\plugins\\marketplaces\\ccg\\mods\\aws-guard')).toBe('C:/Users/me')
+  for (const root of ['/work/repo/mods/aws-guard', '/work/repo/.claude/plugins/x', '.claude/plugins/cache/x', undefined]) expect([root, homeOfRoot(root)]).toEqual([root, ''])
 })

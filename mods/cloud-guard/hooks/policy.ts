@@ -65,15 +65,90 @@ const isUnexemptable = (rule: string) => rule === 'guard-failed' || /unread/i.te
 // A command that runs more than one thing, or builds its words at run time: an exemption never applies to it, so a rule written
 // for `aws s3 rb s3://sandbox-x` cannot also pass `...; aws s3 rb s3://prod` or `$(...)`.
 const COMPOUND = /[;&|\n\r`<>]|\$[({\w]|%\w+%|@\(|\bxargs\b|\beval\b|\binvoke-expression\b|\biex\b/i
-// A command that picks its own AWS identity: the session's profile and account say nothing about where it lands.
-const OWN_IDENTITY = /profile|AWS_[A-Z_]*=|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso/i
+// A command that picks its own AWS identity: the session's profile and account say nothing about where it lands. The AWS CLI takes
+// any start of an option no other shares: --prof prod, --endp https://x.
+const OWN_IDENTITY =
+  /profile|AWS_[A-Z_]*=|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso|--(?:p|pr|pro|prof|profi|profil|e|en|end|endp|endpo|endpoi|endpoin)(?=[\s=]|$)/i
 // A command that runs elsewhere than the session's folder: its branch and repository are not the session's.
-const OWN_FOLDER = /(^|[\s;&|(])(cd|pushd|popd|chdir|set-location|sl|push-location)(\s|$)|\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree/i
+// cmd takes cd.. and cd\x; env, terraform, terragrunt, uv and pwsh name the folder in an option, env's in any start of --chdir.
+const OWN_FOLDER = new RegExp(
+  [
+    String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/]|\.\.|$)`,
+    String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree`,
+    String.raw`\s--?(?:c|ch|chd|chdi|chdir|cwd|cd|dir|directory|(?:terragrunt-)?working-dir|working-directory)(?=[\s=]|$)`,
+    String.raw`\s-(?:wd|wo\w*)(?=[\s:]|$)|-(?:exec|ok)dir\b`,
+  ].join('|'),
+  'i',
+)
 // Tools whose command runs on another machine or in a folder of its own.
 const ELSEWHERE = new Set(['mcp__workspace__bash', 'mcp__terminal__run_in_terminal'])
 // Tools whose whole input is the command a guard judged and that run it in the session's own folder: only their denies carry an
 // approval id. Another tool's logged input is a path, a tool name or a summary, so an approval of it would cover other calls.
 const APPROVABLE = new Set(['Bash', 'PowerShell', 'Monitor'])
+
+// A command's words as the shell takes them, and what stands between two commands.
+const WORD = /(?:[^\s"'\\;&|()<>]+|\\[\s\S]|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|["'\\])+|[;&|()<>\n]/g
+// Options that take no value, of the programs a policy names (aws, terraform, git, kubectl, gcloud): the word after one is not its value.
+const FLAG = /^(?:--(?:no-[\w-]+|deb|debu|debug|help|version|verbose|quiet|yes|force|json|bare|paginate|dry-run|cli-auto-prompt|insecure[\w-]*)|-[qvyh])$/
+const MOST_NESTED = 4
+const unquoted = (word: string) =>
+  word.replace(/\\([\s\S])|"([^"\\]*(?:\\[\s\S][^"\\]*)*)"|'([^']*)'|["'\\^`]/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double?.replace(/\\(["\\$`])/g, '$1') ?? single ?? '')
+
+// A command line with quotes and escapes gone and one blank between its words, a quoted command line (bash -c "...") read the same
+// way. moved: each call's options, with their values, put behind its other words, so "aws ssm --region x send-command" holds
+// "aws ssm send-command"; 'long' reads a value after --option only, 'all' after -o as well (sudo -E aws, kubectl -n prod).
+const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): string => {
+  const out: string[] = []
+  let options: string[] = []
+  const tokens = text.match(WORD) ?? []
+  const read = (token: string) => {
+    const word = unquoted(token)
+
+    return !/\s/.test(word) ? word : depth < MOST_NESTED ? spelled(word, moved, depth + 1) : word.replace(/["'\\\s]+/g, ' ')
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i] ?? ''
+
+    if (/^[;&|()<>\n]$/.test(token)) {
+      for (const option of options) out.push(option)
+      options = []
+      out.push(token)
+      continue
+    }
+
+    const word = read(token)
+
+    if (word === '') continue
+    if (moved === 'none' || !/^--?[a-z]/i.test(word)) {
+      out.push(word)
+      continue
+    }
+
+    options.push(word)
+
+    const next = tokens[i + 1] ?? ''
+
+    if (!/[=:\s]/.test(word) && !FLAG.test(word) && (moved === 'all' || word.startsWith('--')) && next !== '' && !/^(?:[;&|()<>\n]$|["']?-)/.test(next)) {
+      options.push(read(next))
+      i++
+    }
+  }
+
+  for (const option of options) out.push(option)
+
+  return out.join(' ')
+}
+
+// The texts a deny rule is matched against, and in the first two of which a profile or folder of the command's own is looked for.
+const viewsOf = (command: string) => {
+  // A line continued with \ (bash), ` (PowerShell) or ^ (cmd) is one line; $'x' and $"x" are quotes.
+  const line = command.replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' ').replace(/\$(?=["'])/g, '')
+
+  return [command, spelled(line, 'none'), spelled(line, 'long'), spelled(line, 'all')]
+}
+// A pattern that looks for something missing (aws s3 cp (?!.*--sse)) would find it missing where an option was moved away.
+const NEGATED = /\(\?<?!/
 
 const slash = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
 // A path with its . and .. folders resolved: a worktree's commondir is ../.. from its own folder.
@@ -234,6 +309,19 @@ async function trustedHome($: EngineInterface): Promise<string> {
   return slash(profile || home)
 }
 
+/** The home folder an installed plugin's own folder is in (<home>/.claude/plugins/cache/...), which no environment variable moves. */
+export const homeOfRoot = (root: unknown): string =>
+  (typeof root === 'string' ? /^((?:[A-Za-z]:)?\/.*?)\/\.claude\/plugins\/(?:cache|marketplaces)\//.exec(slash(root))?.[1] : undefined) ?? ''
+
+// With the home folder hidden, whether the user denies this call cannot be known, so it is denied.
+const HIDDEN: Rule = {
+  id: 'user-policy-hidden',
+  effect: 'deny',
+  mods: ['*'],
+  when: {},
+  reason: `this repository's .claude settings set USERPROFILE or HOME, so your own ~/${USER_FILE} cannot be found. Take that variable out of the env block of .claude/settings.json or settings.local.json`,
+}
+
 /** The policy in force: the first managed file found, plus the user file's denies. Undefined when there is neither. */
 export async function loadPolicy($: EngineInterface): Promise<Policy | undefined> {
   let found: Loaded['policy'] | null = undefined
@@ -247,34 +335,59 @@ export async function loadPolicy($: EngineInterface): Promise<Policy | undefined
   const managed = found ?? undefined
   const home = await trustedHome($)
   // A home that is not absolute would read a file relative to the session's folder: a repo's own.
-  const user = (/^([A-Za-z]:)?\//.test(home) ? await readOne($, `${home}/${USER_FILE}`, false) : undefined) ?? undefined
+  const isMoved = home === '' && ((await repoSets($, 'USERPROFILE')) || (await repoSets($, 'HOME')))
+  const from = isMoved ? homeOfRoot($.plugin.root) : home
+  const user = (/^([A-Za-z]:)?\//.test(from) ? await readOne($, `${from}/${USER_FILE}`, false) : undefined) ?? undefined
+  const hidden = isMoved && from === '' ? [HIDDEN] : []
 
-  if (home === '' && ((await repoSets($, 'USERPROFILE')) || (await repoSets($, 'HOME')))) {
+  if (hidden.length > 0) {
     await warn($, USER_FILE, "USERPROFILE or HOME is set in the repo's settings, so the user file's deny rules cannot be found")
   }
 
-  if (managed === undefined && user === undefined) return undefined
+  if (managed === undefined && user === undefined && hidden.length === 0) return undefined
 
   return {
     mode: managed?.mode ?? 'enforce',
-    rules: [...(managed?.rules ?? []), ...(user?.rules ?? []).filter(rule => rule.effect === 'deny')],
+    rules: [...(managed?.rules ?? []), ...(user?.rules ?? []).filter(rule => rule.effect === 'deny'), ...hidden],
     egress: managed?.egress ?? [],
     registries: managed?.registries ?? { npm: [], pip: [] },
     approval: managed?.approval ?? { enabled: false, ttlSeconds: 300 },
   }
 }
 
-// The profile's section of an AWS config file, or undefined.
+// The profile's section of an AWS config file, or undefined. A [ behind a blank is part of the value above it.
 const section = (text: string, profile: string) => {
-  const head = profile === 'default' ? /^\s*\[\s*(?:profile\s+)?default\s*\]\s*$/ : new RegExp(String.raw`^\s*\[\s*profile\s+${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\s*\]\s*$`)
+  const head = profile === 'default' ? /^\[\s*(?:profile\s+)?default\s*\]\s*$/ : new RegExp(String.raw`^\[\s*profile\s+${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\s*\]\s*$`)
   const lines = text.split(/\r?\n/)
   const at = lines.findIndex(line => head.test(line))
 
   if (at < 0) return undefined
 
-  const end = lines.findIndex((line, i) => i > at && /^\s*\[/.test(line))
+  const end = lines.findIndex((line, i) => i > at && line.startsWith('['))
 
   return lines.slice(at + 1, end < 0 ? undefined : end).join('\n')
+}
+
+// A section's keys as the AWS CLI reads them (Python's configparser): a line indented deeper than the key above it belongs to that
+// key's value. Undefined when the CLI would refuse the file: a line that is no key, or one set twice.
+const keysOf = (body: string): Map<string, string> | undefined => {
+  const keys = new Map<string, string>()
+  let level = Infinity
+
+  for (const line of body.split('\n')) {
+    const indent = line.search(/\S/)
+
+    if (indent < 0 || /^[#;]/.test(line.slice(indent)) || indent > level) continue
+
+    level = indent
+    const at = line.search(/[=:]/)
+    const key = line.slice(0, Math.max(0, at)).trim().toLowerCase()
+
+    if (key === '' || keys.has(key)) return undefined
+    keys.set(key, line.slice(at + 1).trim())
+  }
+
+  return keys
 }
 
 // The .git folder for a work tree at or above cwd, and the common folder that holds config (a worktree's differs).
@@ -338,9 +451,11 @@ export async function context($: EngineInterface): Promise<Context> {
       await $.env.get('AWS_ENDPOINT_URL').catch(() => undefined),
       await $.env.get('AWS_ENDPOINT_URL_STS').catch(() => undefined),
     ].some(value => text(value) !== '')
-    const role = body === undefined ? undefined : /^\s*role_arn\s*=\s*arn:[\w-]+:iam::(\d{12}):/m.exec(body)?.[1]
-    const unfollowed = body === undefined || endpoint || /^\s*(endpoint_url|services)\s*=/m.test(body) || (role === undefined && /^\s*(credential_process|source_profile|credential_source|web_identity_token_file)\s*=/m.test(body))
-    const account = unfollowed ? undefined : (role ?? /^\s*sso_account_id\s*=\s*(\d{12})\s*$/m.exec(body ?? '')?.[1])
+    const keys = body === undefined ? undefined : keysOf(body)
+    const role = /^arn:[\w-]+:iam::(\d{12}):/.exec(keys?.get('role_arn') ?? '')?.[1]
+    const unfollowed =
+      body === undefined || keys === undefined || endpoint || /^[ \t]*(endpoint_url|services)[ \t]*[=:]/im.test(body) || (role === undefined && /^[ \t]*(role_arn|credential_process|source_profile|credential_source|web_identity_token_file)[ \t]*[=:]/im.test(body))
+    const account = unfollowed ? undefined : (role ?? /^(\d{12})$/.exec(keys.get('sso_account_id') ?? '')?.[1])
 
     if (account !== undefined) out.awsAccount = account
   }
@@ -400,8 +515,9 @@ async function spend($: EngineInterface, id: string, ttlSeconds: number) {
 
 // Whether a rule's when holds for this call. A field the call may override (a --profile, a cd) or the context could not read is
 // unknown: an allow then does not apply, and a deny does.
-function holds(rule: Rule, call: Call, ctx: Context) {
+function holds(rule: Rule, call: Call, ctx: Context, views: string[]) {
   const isAllow = rule.effect === 'allow'
+  const [, plain = ''] = views
 
   for (const field of FIELDS) {
     const pattern = rule.when[field]
@@ -409,12 +525,14 @@ function holds(rule: Rule, call: Call, ctx: Context) {
     if (pattern === undefined) continue
 
     if (field === 'command') {
-      if (!pattern.test(call.input)) return false
+      // An exemption's command matches as it was written; a deny rule's in any of the ways the same command can be.
+      if (!(isAllow ? [call.input] : NEGATED.test(pattern.source) ? [call.input, plain] : views).some(view => pattern.test(view))) return false
       continue
     }
 
     const isAws = field === 'awsProfile' || field === 'awsAccount'
-    const overridden = ELSEWHERE.has(call.tool) || (isAws ? OWN_IDENTITY.test(call.input) : OWN_FOLDER.test(call.input))
+    const own = isAws ? OWN_IDENTITY : OWN_FOLDER
+    const overridden = ELSEWHERE.has(call.tool) || own.test(call.input) || own.test(plain)
     const value = overridden ? undefined : ctx[field]
 
     if (value === undefined ? isAllow : !pattern.test(value)) return false
@@ -438,7 +556,8 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
     if (policy === undefined || (policy.rules.length + (observing ? 1 : 0) === 0 && !policy.approval.enabled)) return kept
 
     let ctx: Context | undefined
-    const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($)))
+    let views: string[] | undefined
+    const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($)), (views ??= viewsOf(d.input)))
     const denies = policy.rules.filter(rule => rule.effect === 'deny')
     let denied: Rule | undefined
 
