@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { ROOT } from '../engine/evaluate.ts'
+import { edited } from './core.ts'
 import { HOME } from './testing.ts'
 
 // A hook whose check does `body`, with a deadline of its own.
@@ -42,4 +43,15 @@ test('a check that finishes answers as before', () => {
   const { status, stdout } = hook('', 20_000)
   assert.equal(status, 0)
   assert.equal(stdout, '')
+})
+
+test('an edit made of two texts turns the first into the second, wherever its lines also stand', () => {
+  const lines = ['a', 'b', '', '}', 'a']
+  // Every pair of texts of up to four of these lines, so repeats, blanks, empty files and changes at either end all come up.
+  const texts = Array.from({ length: 5 ** 4 }, (_, n) => [0, 1, 2, 3].map(at => lines[Math.floor(n / 5 ** at) % 5]).slice(0, n % 5).join('\n'))
+  for (const [n, before] of texts.entries()) {
+    const after = texts[(n * 7 + 3) % texts.length]
+    const { old_string, new_string } = edited('x', before, after).input as { old_string: string; new_string: string }
+    assert.equal(before.replace(old_string, () => new_string), after, JSON.stringify([before, after]))
+  }
 })

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
-import { handle, toEvent } from './adapter.ts'
+import { handle, toEvents } from './adapter.ts'
 
 // Recorded payload shapes from https://cursor.com/docs/hooks.
 const common = { conversation_id: 'c-1', generation_id: 'g-1', model: 'auto', workspace_roots: [PROJECT] }
@@ -10,9 +12,9 @@ const read = (file_path: string) => ({ ...common, hook_event_name: 'beforeReadFi
 const mcp = (command: string) => ({ ...common, hook_event_name: 'beforeMCPExecution', mcp_server_name: 'terminal', tool_name: 'run_in_terminal', tool_input: JSON.stringify({ command }), command: 'node server.js' })
 
 test('maps each event to the tool the mods know', () => {
-  assert.deepEqual(toEvent(shell('ls')).tool, 'Bash')
-  assert.deepEqual(toEvent(read('a.txt')).input, { file_path: 'a.txt' })
-  assert.deepEqual(toEvent(mcp('ls')), { tool: 'mcp__terminal__run_in_terminal', input: { command: 'ls' }, cwd: PROJECT, sessionId: 'c-1' })
+  assert.deepEqual(toEvents(shell('ls')).map(event => event.tool), ['Bash'])
+  assert.deepEqual(toEvents(read('a.txt')).map(event => event.input), [{ file_path: 'a.txt' }])
+  assert.deepEqual(toEvents(mcp('ls')), [{ tool: 'mcp__terminal__run_in_terminal', input: { command: 'ls' }, cwd: PROJECT, sessionId: 'c-1' }])
 })
 
 test('denies a risky shell command and allows a plain one', async () => {
@@ -51,4 +53,35 @@ test('preToolUse checks file writes and deletes', async () => {
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', content: 'x' })))).exitCode, 0)
   assert.equal((await handle(JSON.stringify(pre('Write', { content: 'x' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', path: '.cursor/hooks.json' })))).exitCode, 2)
+})
+
+test('an edit is judged with the file around it, not by its new text alone', async () => {
+  const SECRET = ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYzQ9mLp2Td8Vs'].join('/').slice(0, 40)
+  const exit = async (tool_name: string, tool_input: Record<string, unknown>) => (await handle(JSON.stringify({ ...common, hook_event_name: 'preToolUse', cwd: PROJECT, tool_name, tool_input }))).exitCode
+  writeFileSync(join(PROJECT, '.npmrc'), 'save-exact=true\npackage-lock=true\n')
+  writeFileSync(join(PROJECT, 'main.tf'), 'locals {\n  aws_secret_access_key = "CHANGEME"\n}\n')
+
+  for (const tool of ['StrReplace', 'Edit']) {
+    assert.equal(await exit(tool, { path: '.npmrc', old_string: 'package-lock=true', new_string: 'package-lock=false' }), 2, tool)
+    assert.equal(await exit(tool, { file_path: '.npmrc', old_string: 'lock=true', new_string: 'lock=false' }), 2, tool)
+    assert.equal(await exit(tool, { file_path: 'main.tf', old_string: 'CHANGEME', new_string: SECRET }), 2, tool)
+    assert.equal(await exit(tool, { file_path: 'main.tf', old_string: 'CHANGEME', new_string: 'from-vault' }), 0, tool)
+    assert.equal(await exit(tool, { file_path: '.npmrc', old_string: 'true\npackage', new_string: 'false\npackage' }), 0, tool)
+    // Fields the adapter does not know are not passed unread.
+    assert.equal(await exit(tool, { file_path: 'main.tf', patch: 'x' }), 2, tool)
+    assert.equal(await exit(tool, { file_path: 'main.tf', new_string: 'x' }), 2, tool)
+  }
+
+  const edits = (...pairs: [string, string][]) => ({ file_path: '.npmrc', edits: pairs.map(([old_string, new_string]) => ({ old_string, new_string })) })
+  assert.equal(await exit('MultiEdit', edits(['save-exact=true', 'x=1'], ['lock=true', 'lock=false'])), 2)
+  // The second edit changes what the first wrote.
+  assert.equal(await exit('MultiEdit', edits(['package-lock=true', 'package-lock=maybe'], ['maybe', 'false'])), 2)
+  assert.equal(await exit('MultiEdit', edits(['save-exact=true', 'save-exact=false'], ['=false', '=true'])), 0)
+  assert.equal(await exit('MultiEdit', edits(['not in the file', 'x'])), 2)
+  assert.equal(await exit('MultiEdit', { file_path: 'main.tf', edits: [{ old_text: 'a', new_text: 'b' }] }), 2)
+  assert.equal(await exit('MultiEdit', { file_path: 'main.tf' }), 2)
+  assert.equal(await exit('MultiEdit', { file_path: 'made.txt', edits: [{ old_string: '', new_string: 'one' }, { old_string: 'one', new_string: 'two' }] }), 0)
+  assert.equal(await exit('Write', { file_path: 'made.txt', text: 'x' }), 2)
+  assert.equal(await exit('Write', { file_path: 'made.txt', content: '' }), 0)
+  assert.equal(await exit('Delete', { file_path: 'made.txt' }), 0)
 })

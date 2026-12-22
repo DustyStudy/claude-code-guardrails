@@ -16,7 +16,7 @@ test('reads the files an apply_patch touches', () => {
   assert.deepEqual(patchFiles('*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n*** Delete File: c.ts\n*** End Patch'), ['a.ts', 'b.ts', 'c.ts'])
   // Any white space before a header, and only a newline ends one.
   assert.deepEqual(patchFiles('*** Add File: a\n\u00a0*** Add File: b\n\f*** Add File: c\r\n*** Add File: d\u2028/../e\n+*** Add File: text'), ['a', 'b', 'c', 'd\u2028/../e'])
-  assert.deepEqual(toEvents(patch('x.txt')).map(event => [event.tool, event.input.file_path]), [['Write', 'x.txt']])
+  assert.deepEqual(toEvents(patch('x.txt')).map(event => [event.tool, event.input.file_path]), [['Write', 'x.txt'], ['Write', 'x.txt']])
 })
 
 test('denies a risky shell command and allows a plain one', async () => {

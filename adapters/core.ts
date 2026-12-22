@@ -1,8 +1,12 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
 import { spawn } from 'node:child_process'
 import { evaluate, liveEnv, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
+import { readRegular } from '../engine/host.ts'
 
 export type { ToolEvent, Verdict }
+
+// The most the mods read of a file.
+const MAX_FILE = 4 * 1024 * 1024
 
 // Set when the check itself was stopped: every answer after that is this deny, in the agent's own format.
 let stopped: string | undefined
@@ -61,6 +65,37 @@ export const fileOf = (input: Record<string, unknown>): string | undefined => {
   const [file, path] = [str(input.file_path), str(input.path)]
   if (file !== undefined && path !== undefined && file !== path) throw new Error('file_path and path name different files')
   return file ?? path
+}
+
+/** The text of a file a tool is about to change, or undefined when it is not there. One that cannot be read is a throw. */
+export const textOf = (path: string): string | undefined => {
+  try {
+    return readRegular(path, MAX_FILE).toString('utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+/**
+ * The one Edit that turns `before` into `after`: the changed lines with a line around them, which is what a guard needs to see a
+ * value beside its name, and from the top of the file when they stand in it more than once.
+ */
+export const edited = (file_path: string, before: string, after: string): Pick<ToolEvent, 'tool' | 'input'> => {
+  const [old, put] = [before.split('\n'), after.split('\n')]
+  const most = Math.min(old.length, put.length)
+  let top = 0
+  while (top < most && old[top] === put[top]) top++
+  let end = 0
+  while (end < most - top && old.at(-1 - end) === put.at(-1 - end)) end++
+  top = Math.max(0, top - 1)
+  end = Math.max(0, end - 1)
+  // Both end in the same line; half of its CRLF would match nothing once a guard reads the file's line breaks as LF.
+  const part = (lines: string[], from: number) => lines.slice(from, lines.length - end).join('\n').replace(/\r$/, '')
+  const at = old.slice(0, top).reduce((sum, line) => sum + line.length + 1, 0)
+  if (before.indexOf(part(old, top)) !== at) top = 0
+
+  return { tool: 'Edit', input: { file_path, old_string: part(old, top), new_string: part(put, top) } }
 }
 
 // Payloads that carry a tool's arguments as a JSON string (Copilot's toolArgs) are parsed; one that does not parse is a throw.

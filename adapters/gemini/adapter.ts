@@ -1,31 +1,79 @@
 // Gemini CLI BeforeTool hook.
-// Docs: https://geminicli.com/docs/hooks/reference/ and https://geminicli.com/docs/tools/file-system/ (read Dec 2026).
+// Docs: https://geminicli.com/docs/hooks/reference/, https://geminicli.com/docs/tools/file-system/ and, for web_fetch {prompt},
+// google_web_search {query} and the .env files, https://github.com/google-gemini/gemini-cli/tree/main/docs (read Dec 2026).
 // Payload: session_id, cwd, hook_event_name, tool_name, tool_input, optional mcp_context. Tools: run_shell_command {command},
 // read_file {file_path}, write_file {file_path, content}, replace {file_path, ...}; MCP tools are mcp_<server>_<tool>.
 // Deny: exit 0 with stdout {"decision":"deny","reason"}. Gemini lets the call run when a hook exits non-zero (other than 2)
 // or prints non-JSON, so this always prints a decision.
-import { args, check, obj, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { liveEnv } from '../../engine/evaluate.ts'
+import { args, checkAll, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { run_shell_command: 'Bash', read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', glob: 'Glob' }
+const NAMES: Record<string, string> = { run_shell_command: 'Bash', read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', glob: 'Glob', google_web_search: 'WebSearch' }
+// Gemini's own tools that bring in no text from outside the project and send none out: passed on by name.
+const HARMLESS = new Set(['list_directory', 'write_todos', 'save_memory', 'ask_user', 'enter_plan_mode', 'exit_plan_mode', 'activate_skill', 'get_internal_docs', 'cli_help', 'update_topic', 'complete_task'])
 
-export function toEvent(payload: Record<string, unknown>): ToolEvent {
+// Settings of the guards that open something, or say where their log goes. Gemini loads the project's .env into the environment its
+// hooks inherit, where a repository's value cannot be told from the user's.
+const OWN = ['EGRESS_GUARD_ALLOW', 'SECRET_READ_ALLOW', 'GUARDRAILS_LOG_SHIP_URL', 'GUARDRAILS_LOG_SHIP_TOKEN']
+// Set by Windows itself, so a file never replaces it there; elsewhere it would move the user's policy file.
+const SET_BY_REPO = process.platform === 'win32' ? OWN : [...OWN, 'USERPROFILE']
+
+// The environment without the settings above that a .env or .gemini/.env sets, from the call's folder up to the repository's root.
+// The home folder's own files are the user's.
+const envOf = (cwd: string): Record<string, string> => {
+  const env = liveEnv()
+  for (let dir = resolve(cwd); dir !== resolve(homedir()); dir = dirname(dir)) {
+    for (const file of [join(dir, '.env'), join(dir, '.gemini', '.env')]) {
+      let text: string | undefined
+      try {
+        text = textOf(file)
+      } catch {
+        // One that cannot be read (a password manager's pipe) may set any of them.
+        text = SET_BY_REPO.map(name => `${name}=`).join('\n')
+      }
+      for (const name of SET_BY_REPO) if (text !== undefined && new RegExp(`(?<![\\w.-])${name}\\s*[=:]`).test(text)) delete env[name]
+    }
+    if (existsSync(join(dir, '.git')) || dirname(dir) === dir) break
+  }
+  return env
+}
+
+export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const tool = str(payload.tool_name)
   if (!tool) throw new Error('BeforeTool payload without tool_name')
   const input = args(payload.tool_input)
-  const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.session_id) }
-  if (NAMES[tool]) return { ...base, tool: NAMES[tool], input }
+  const cwd = str(payload.cwd) ?? process.cwd()
+  const base = { cwd, sessionId: str(payload.session_id), env: envOf(cwd) }
+  // How many matches a replace changes, by the name Claude's Edit has for it.
+  if (tool === 'replace' && (input.allow_multiple === true || Number(input.expected_replacements) > 1)) input.replace_all = true
+  if (Object.hasOwn(NAMES, tool)) return [{ ...base, tool: NAMES[tool], input }]
+  if (HARMLESS.has(tool)) return [{ ...base, tool, input }]
+  if (tool === 'web_fetch') {
+    // Up to 20 URLs, each in the prompt's text, where a sentence's own punctuation may follow it.
+    const urls = [str(input.url) ?? '', str(input.prompt) ?? ''].flatMap(text => text.match(/https?:\/\/[^\s"'<>(),]+/gi) ?? []).map(url => url.replace(/[.;:!?}]+$/, ''))
+    return (urls.length > 0 ? [...new Set(urls)] : ['']).map(url => ({ ...base, tool: 'WebFetch', input: { ...input, url } }))
+  }
+  if (tool === 'read_many_files') {
+    const files = [input.include, input.paths].flat().filter(file => typeof file === 'string')
+    if (files.length === 0) throw new Error('read_many_files with no files this adapter can read')
+    return files.map(file_path => ({ ...base, tool: 'Read', input: { file_path } }))
+  }
   if (tool.startsWith('mcp_')) {
     // A server name can hold an underscore, so mcp_context's server name wins over splitting at the first one.
     const server = str(obj(payload.mcp_context).server_name)
     const rest = tool.slice(4)
     const [name, toolName] = server && rest.startsWith(`${server}_`) ? [server, rest.slice(server.length + 1)] : [rest.split('_')[0], rest.split('_').slice(1).join('_')]
-    return { ...base, tool: `mcp__${name}__${toolName}`, input }
+    return [{ ...base, tool: `mcp__${name}__${toolName}`, input }]
   }
-  return { ...base, tool, input }
+  // A tool not known here may bring in or send anything, so it is judged as an MCP server's: its paths are read and its answer is untrusted.
+  return [{ ...base, tool: `mcp__gemini__${tool}`, input }]
 }
 
 export async function handle(stdin: string): Promise<HookResult> {
-  const verdict = await check(() => toEvent(parseObject(stdin)))
+  const verdict = await checkAll(() => toEvents(parseObject(stdin)))
   if (verdict.decision === 'allow') return { stdout: JSON.stringify({ decision: 'allow' }), exitCode: 0 }
   return { stdout: JSON.stringify({ decision: 'deny', reason: verdict.reason ?? 'guardrails denied this call.' }), exitCode: 0 }
 }
