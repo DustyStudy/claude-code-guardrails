@@ -31,6 +31,11 @@ for (const big of [
   `terragrunt ${'--a state '.repeat(6_000)}`,
   `${'TF_CLI_ARGS=destroy; '.repeat(1_400)}${'terraform apply p; '.repeat(1_500)}`,
   'yes | (terraform apply $P '.repeat(2_300),
+  '{ terraform apply $P; }; '.repeat(2_600),
+  `V=a; V=b; V=c; ${'V+=$V$V$V; '.repeat(5_500)}terraform destroy $V`,
+  `V=a; V=b; V=c; terraform destroy ${'$V'.repeat(30_000)}`,
+  `terragrunt ${'--a apply '.repeat(6_500)}`,
+  `psql -c '${'\\aa'.repeat(20_000)}'`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('env.get', () => ({ value: undefined }))

@@ -46,7 +46,7 @@ const subcommandsAt = (args: readonly string[]) => {
   const found: number[] = []
 
   for (const [i, word] of args.entries()) {
-    if (word === '' || word.startsWith('-') || /^(run|run-all)$/.test(word)) {
+    if (word === '' || word.startsWith('-') || /^(run|run-all|stack)$/.test(word)) {
       continue
     }
 
@@ -97,37 +97,107 @@ const unset = (word: string) => {
 
   return text
 }
-// $'...' inside a word the parser leaves as written (${X:-$'\x2dauto-approve'}), its escapes read.
-const spelled = (word: string) => word.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_, body: string) => decoded(body))
+const character = (point: number) => (point <= 0x10ffff ? String.fromCodePoint(point) : '')
+// $'...' inside a word the parser leaves as written (${X:-$'\x2dauto-approve'}), its escapes read: \U takes up to 8 hex digits, \u up to 4.
+const BASH_POINT = /\\(?:U([\da-fA-F]{1,8})|u([\da-fA-F]{1,4}))/g
+const spelled = (word: string) =>
+  word.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_, body: string) => decoded(body.replace(BASH_POINT, (_, long?: string, short = '') => character(parseInt(long ?? short, 16)))))
 // A variable the command puts together (V=-auto-; V+=approve) or cuts (V=x-auto-approve; ${V#x}, ${V,,}): the parser hands on each value
-// it is given, not their sum. Each name's value is followed in the order written, its last MOST_VALUE characters.
-// shortcut: with an operator (# % / , ^ :) any value that holds the flag's letters counts; the operator itself is not worked out.
-const SETS_VAR = /(?<![\w$@%.-])\$?(\w+)[ \t]*(\+?)=[ \t]*((?:"[^"]*"|'[^']*'|[^\s;&|"'])*)/g
-const USES_VAR = /\$\{(\w+)([^{}]*)\}|\$(\w+)/g
-const LOOSE_APPROVES = /auto[\W_]*approve(?!=(0|f|false)\b)/i
+// it is given, not their sum. Followed in the order written: NAME=, +=, PowerShell's $V = $V + 'x', ${V:=x}, an array, a for loop's words
+// and set --. A name keeps the last MOST_HELD values it was given, each cut to its last MOST_VALUE characters.
+// shortcut: ##*/ and /old/new are worked out; with another operator (# % , ^) any value that holds the flag's letters counts. A value
+// from read, printf -v or a function is not followed.
+const ASSIGNS =
+  /(?<![\w$@%.-])\$?(\w+)[ \t]*([+:]?)=[ \t]*((?:"[^"]*"|'[^']*'|[^\s;&|"'])*)|\b(?:for|foreach|select)[ \t]*\(?[ \t]*\$?(\w+)[ \t]+in\b([^;\n]*)|\bset[ \t]+--([^;\n&|]*)/gi
+const USES_VAR = /\$\{(\w+|[@*])([^{}]*)\}|\$(\w+|[@*])/g
+const LOOSE_APPROVES = /auto(?:[\W_]*|.{0,8})approve(?!=(0|f|false)\b)/i
+// Operators that leave a value whole: a default (:-x, :=x, :?x, :+x, -x) and an array's index.
+const WHOLE = /^(:?[-=?+][\s\S]*|\[[^\]]*\])?$/
+// PowerShell's operators, methods and static calls on the right of an assignment: read by the letters of its strings.
+const EXPRESSION = /(?<=[\s'")])-[ci]?(?:join|replace|split|f)(?![\w=-])/gi
+const CALLS_METHOD = /\.\w+\(|\]::/
 const MOST_VALUE = 256
+const MOST_HELD = 8
 const assembled = (command: string) => {
-  const values = new Map<string, string>()
-  const approving = new Map<string, 'flag' | 'letters'>()
-  const filled = (word: string) => word.replace(USES_VAR, (use, braced?: string, _rest?: string, plain?: string) => values.get(braced ?? plain ?? '') ?? use)
+  const values = new Map<string, string[]>()
+  const approving = new Set<string>()
+  const lettered = new Set<string>()
+  const cut = (value: string, how: string) => {
+    const [, old = '', to = ''] = /^\/\/?([^/]+)\/?([\s\S]*)$/.exec(how) ?? []
 
-  for (const [, name = '', plus, raw = ''] of command.replace(/["'][ \t]*\+[ \t]*["']/g, '').matchAll(SETS_VAR)) {
-    // ${V} for $V, as the quotes that end the name go ("$V"approve).
-    const value = `${plus ? (values.get(name) ?? '') : ''}${filled(cooked(spelled(raw).replace(/\$(\w+)/g, '${$1}')))}`.slice(-MOST_VALUE)
+    return how === '##*/' ? value.replace(/^.*\//, '') : old === '' ? value : how.startsWith('//') ? value.replaceAll(old, () => to) : value.replace(old, () => to)
+  }
+  // What a word can be with the values held put in.
+  const fills = (word: string, most = MOST_HELD * MOST_HELD): string[] => {
+    let texts = ['']
+    let from = 0
 
-    values.set(name, value)
+    for (const use of [...word.matchAll(USES_VAR)].slice(0, MOST_STARTS)) {
+      const [all, braced, how = '', plain] = use
+      const held = values.get(braced ?? plain ?? '')?.map(value => cut(value, how)) ?? [unset(all)]
+      const before = word.slice(from, use.index)
 
-    if (LOOSE_APPROVES.test(value) && approving.get(name) !== 'flag') {
-      approving.set(name, ANY_APPROVES.test(value) ? 'flag' : 'letters')
+      texts = [...new Set(texts.flatMap(text => held.map(value => `${text}${before}${value}`.slice(-MOST_VALUE))))].slice(0, most)
+      from = use.index + all.length
+    }
+
+    return texts.map(text => text + word.slice(from))
+  }
+  const give = (name: string, given: string[], isMore = false) => {
+    const old = values.get(name) ?? []
+    const next = (isMore && old.length > 0 ? old.flatMap(before => given.map(value => before + value)) : given).map(value => value.slice(-MOST_VALUE))
+
+    values.set(name, [...new Set([...next, ...old])].slice(0, MOST_HELD))
+
+    for (const value of next) {
+      if (ANY_APPROVES.test(value)) approving.add(name)
+      if (LOOSE_APPROVES.test(value)) lettered.add(name)
+    }
+  }
+  // ${V} for $V, as the quotes that end the name go ("$V"approve).
+  const read = (raw: string) => fills(cooked(spelled(raw).replace(/\$(\w+)/g, '${$1}')), MOST_HELD)
+  const text = command.replace(/(["'\w}\])])[ \t]*\+[ \t]*(?=["'$])/g, '$1')
+
+  for (const match of text.matchAll(ASSIGNS)) {
+    const [all, name, more, raw = '', looped, list = '', params] = match
+
+    if (looped !== undefined) {
+      give(looped, list.split(/[\s,()]+/).filter(Boolean).slice(0, MOST_HELD).flatMap(read))
+    } else if (params !== undefined) {
+      const words = params.split(/\s+/).filter(Boolean).slice(0, MOST_HELD).map(read)
+
+      words.forEach((given, i) => give(String(i + 1), given))
+      give('@', words.flat())
+      give('*', words.flat())
+    } else if (name !== undefined) {
+      const at = match.index + all.length - raw.length
+      const rest = /^(?:"[^"]*"|'[^']*'|[^;\n"'])*/.exec(text.slice(at, at + MOST_VALUE))?.[0] ?? ''
+      const items = /^@?\(([^)]*)\)/.exec(rest)?.[1]
+
+      if (items !== undefined) {
+        const words = items.split(/[\s,]+/).filter(Boolean).slice(0, MOST_HELD)
+
+        give(name, [...words.flatMap(read), ...read(words.join(''))], more === '+')
+      } else {
+        // ${V:=x} and ${V=x} end at their brace.
+        give(name, read(text[match.index - 1] === '{' ? raw.replace(/\}[\s\S]*$/, '') : raw), more === '+')
+      }
+
+      const letters = rest.replace(EXPRESSION, '').replace(/[^a-z]/gi, '')
+
+      if ((letters.length < rest.replace(/[^a-z]/gi, '').length || CALLS_METHOD.test(rest)) && /auto/i.test(letters) && /approve/i.test(letters)) {
+        approving.add(name)
+      }
     }
   }
 
-  return (word: string) =>
-    ANY_APPROVES.test(filled(word)) ||
-    [...word.matchAll(USES_VAR)].some(([, braced, rest, plain]) => {
-      const found = approving.get(braced ?? plain ?? '')
+  return (word: string, verb: string) =>
+    [...word.matchAll(USES_VAR)].length > MOST_STARTS ||
+    fills(word).some(text => ANY_APPROVES.test(text) || text.split(/\s+/).some(one => isApproval(one, verb))) ||
+    [...word.matchAll(USES_VAR)].some(([, braced, how = '', plain]) => {
+      const name = braced ?? plain ?? ''
 
-      return found === 'flag' || (found === 'letters' && rest !== undefined && rest !== '')
+      return approving.has(name) || (lettered.has(name) && !WHOLE.test(how) && how !== '##*/')
     })
 }
 // A value built in pieces (+=, '-auto-' + 'approve', [char]45, ( ), -replace, -join) can be -auto-approve without the text.
@@ -183,7 +253,7 @@ const setsDynamicName = (command: string) =>
 const FILLED = /[$`{]/
 // Terragrunt's apply-all and destroy-all, and the ways it runs every unit, where it adds -auto-approve itself.
 const VERB = /^(apply|destroy)(-all)?$/
-const EVERY_UNIT = /^(run-all|graph|stack|-a|destroy-all|--(all|graph)(=(?!(0|f|F|false|False|FALSE)$).*)?)$/
+const EVERY_UNIT = /^(run-all|graph|stack|-a|destroy-all|apply-all|--(all|graph)(=(?!(0|f|F|false|False|FALSE)$).*)?)$/
 // --all and --graph set from the environment (TG_ALL=1 terragrunt destroy), in the command or inherited; only an explicit 0 or false passes.
 const TG_EVERY_UNIT = /(?<!\w)TG_(ALL|GRAPH)(?!\w)(?!\s*=\s*['"]?(0|false)\b)/i
 // A file written in the same command that a destroy can take flags from: an env file (dotenv, envdir, chpst, --env-file),
@@ -228,46 +298,136 @@ const isFed = (command: string) => {
   )
 }
 
-// An apply whose prompt is answered: piped into, alone or in a group or loop that is (yes | (cd infra && terraform apply $PLAN)), or its
-// input redirected (not from /dev/null). Narrower than isFed, as an apply with its plan in a variable is everyday work.
+// An apply whose prompt is answered: piped into, or its input redirected (not from /dev/null), alone or in a group, loop, if or case that
+// is (yes | (cd infra && terraform apply $PLAN), while ...; done < f). After exec < f or a coproc, every one is. Its own < /dev/null ends
+// it. Narrower than isFed, as an apply with its plan in a variable is everyday work.
 // shortcut: an alias or function that applies, piped into, is not followed (yes | tf apply $PLAN); isFed's grouped rule if that bites.
 const PARTS = /(?:"[^"]*"|'[^']*'|\\[\s\S]|[<>]&|&>|[^;\n&|])+|[;\n&|]+/g
-const GROUP = /^\s*(?:[({]|(?:while|until|for|if|case|select)\b)/
+const CLOSER: Readonly<Record<string, string>> = { while: 'done', until: 'done', for: 'done', select: 'done', if: 'fi', case: 'esac', '{': '}' }
+const PART_WORD = /[()<>]|[^\s()<>]+/g
+const INPUT = /<(?!\(|\s*\/dev\/null(?=[\s)]|$))/
+const SHELL_INPUT = /(?<![\d}])0?<(?!\(|\s*\/dev\/null(?=[\s)]|$))/
+const NO_INPUT = /^[^<#()`]*(?<![\w&}])0?<\s*\/dev\/null(?=\s|$)[^<#()`]*$/
+// A comment or a heredoc, whose text can hold a } or ) that closes nothing.
+const NOT_CODE = /(?<![^\s(])#|(?<!<)<<(?!<)/
 const applies = (part: string) => /apply/.test(cooked(part)) && (unreadable(part) !== undefined || calls(part).some(args => args.some(word => VERB.test(word))))
+type Group = { end: string; isFed: boolean; isCommand: boolean; from: number; parts: string[] }
 const feedsApply = (command: string) => {
-  let depth = 0
+  const open: Group[] = []
   let isPiped = false
-  // How deep the group a pipe feeds was opened.
-  let fedAt = Infinity
+  let isBlank = false
+  // From an exec < f or a coproc on.
+  let isAllFed = false
+  let notCodeAt = -1
 
-  for (const [part] of command.matchAll(PARTS)) {
+  for (const { 0: part, index: from } of command.matchAll(PARTS)) {
     if (/^[;\n&|]/.test(part)) {
-      isPiped = /^\|(?!\|)/.test(part)
+      // A pipe holds over a line's end, a comment and PowerShell's call operator ('yes' | & terraform ...).
+      isPiped = /(^|[^|])\|(?!\|)/.test(part) || (isPiped && isBlank)
       continue
     }
 
-    const text = part.replace(/"[^"]*"|'[^']*'/g, '')
+    isBlank = /^\s*(#.*)?$/.test(part)
 
-    if (isPiped && GROUP.test(part)) {
-      fedAt = Math.min(fedAt, depth)
-    }
+    const text = part.replace(/"[^"]*"|'[^']*'|\\[\s\S]/g, one => (one === '\\\n' ? ' ' : '_'))
 
-    if ((isPiped || fedAt < Infinity || /<(?!\(|\s*\/dev\/null)/.test(text)) && applies(part)) {
+    if (NOT_CODE.test(text)) notCodeAt = from
+
+    // A script in quotes is a command of its own (bash -c 'yes | terraform apply $PLAN').
+    if ([...part.matchAll(/"([^"]*)"|'([^']*)'/g)].some(([, double, single]) => /apply/.test(double ?? single ?? '') && feedsApply(double ?? single ?? ''))) {
       return true
     }
 
-    depth += (text.match(/[({]/g) ?? []).length - (text.match(/[)}]/g) ?? []).length
-    depth += (/^[\s({]*(?:(?:do|then|else)\s+)?(?:while|until|for|if|case|select)\b/.test(text) ? 1 : 0) - (/^\s*(?:done|fi|esac)\b/.test(text) ? 1 : 0)
+    const closed: Group[] = []
+    let closedAt = text.length
+    let isFed = isAllFed || isPiped || INPUT.test(text) || (open.at(-1)?.isFed ?? false)
+    // Whether a word here is a command's first, where { and the keywords are read; isNamed: the word after function or coproc.
+    let isFirst = true
+    let isNamed = false
+    const push = (end: string, isGroupFed: boolean, isCommand = true) => open.push({ end, isFed: isGroupFed || (open.at(-1)?.isFed ?? false), isCommand, from, parts: [] })
+    const pop = (at: number) => {
+      const group = open.at(-1)
 
-    if (depth <= fedAt) {
-      fedAt = Infinity
+      // A fed group that holds a comment or a heredoc stays open: this can be its text.
+      if (group !== undefined && !(group.isFed && notCodeAt >= group.from)) {
+        open.pop()
+        closed.push(group)
+        closedAt = Math.min(closedAt, at)
+      }
+
+      return group
     }
+
+    for (const { 0: word, index } of text.matchAll(PART_WORD)) {
+      const before = text[index - 1] ?? ''
+
+      if (word === '(') {
+        push(')', isPiped || before === '>', !/[$<>=]/.test(before))
+        isFirst = true
+      } else if (word === ')') {
+        // Not a case's pattern (y) cmd), which opened nothing.
+        isFirst = open.at(-1)?.end === ')' ? (pop(index)?.isCommand ?? true) : true
+      } else if (word === '<' || word === '>') {
+        continue
+      } else if (isFirst && word === open.at(-1)?.end) {
+        pop(index)
+      } else if (isFirst && Object.hasOwn(CLOSER, word)) {
+        push(CLOSER[word] ?? '', isPiped)
+        isFirst = /^(while|until|if|\{)$/.test(word)
+      } else if (/(^|[^$])\{$/.test(word)) {
+        // A PowerShell block (% { ... }) is not given the pipe as its input.
+        push('}', false)
+        isFirst = true
+      } else if (isFirst && /^(function|coproc)$/.test(word)) {
+        isAllFed ||= word === 'coproc'
+        isNamed = true
+      } else if (isFirst && word === 'exec') {
+        isAllFed ||= SHELL_INPUT.test(text)
+      } else if (!(isFirst && /^(then|else|elif|do|time|!)$/.test(word))) {
+        isFirst = isNamed
+        isNamed = false
+      }
+    }
+
+    isFed ||= isAllFed
+
+    const output = />\(([\s\S]*)/.exec(part)?.[1]
+
+    if (output !== undefined && applies(output.replace(/\)[^)]*$/, ''))) {
+      return true
+    }
+
+    if (/apply/.test(cooked(part)) && !NO_INPUT.test(text)) {
+      if (isFed && applies(part)) return true
+
+      ;(closed[0] ?? open.at(-1))?.parts.push(part)
+    }
+
+    // What a group ran is read only once its input is known to be redirected (done < f).
+    const ran = closed.flatMap(group => group.parts)
+
+    if (INPUT.test(text.slice(closedAt)) && ran.some(applies)) return true
+
+    open.at(-1)?.parts.push(...ran)
   }
 
   return false
 }
-// A plan word that is empty when its variables are ($PLAN, "$A$B", $env:PLAN, %PLAN%): terraform then plans afresh. $null always is.
-const canBeEmpty = (word: string) => unset(word.replace(/(\$\{?)\w+:(?=[a-z_])/gi, '$1').replace(/%\w+%/g, '')) === ''
+// A plan word that is empty when its variables are ($PLAN, "$A$B", $env:PLAN, %PLAN%, $@, ${P%x}, ${P[0]}, ${!P}): terraform then plans
+// afresh. A default (${P:-tfplan}) and ${P:?} are not empty. $null always is.
+const canBeEmpty = (word: string) => {
+  let text = cooked(word.replace(/(\$\{?)\w+:(?=[a-z_])/gi, '$1').replace(/%\w+%/g, ''))
+
+  for (let i = 0; i < 4 && text.includes('$'); i++) {
+    text = text.replace(/\$\{([^{}$]*)\}|\$(?:\w+|[@*])/g, (_, inner = '') => {
+      const [, how, value = ''] = /^!?\w+(?:\[[^\]]*\])?:([-=?])([\s\S]*)$/.exec(inner) ?? []
+
+      return how === '?' ? 'x' : value
+    })
+  }
+
+  return text === ''
+}
 
 // What a name set in the same command stands for: an alias (alias tf=terraform, alias -- tf='terraform destroy', Set-Alias, sal,
 // nal, -Name and -Value in any order) or a function (tf() { terraform "$@"; }, function tf { terraform $args }), as its words.
@@ -382,7 +542,9 @@ const calls = (command: string) => {
     }),
     // atmos terraform apply vpc: the first word is the component, not a plan, so it counts as one that can be empty.
     ...invocations(command, ATMOS, true).flatMap(args => {
-      const rest = args[0] === 'terraform' && args[1] === 'apply' ? args.slice(2) : undefined
+      // Past its own flags (atmos --logs-level Debug terraform apply vpc).
+      const words = args.slice(args.indexOf('terraform') + 1)
+      const rest = args.includes('terraform') && positional(words)[0] === 'apply' ? words.toSpliced(words.indexOf('apply'), 1) : undefined
       const component = positional(rest ?? [])[0]
 
       return rest === undefined ? [] : [['apply', ...rest.map(word => (word === component ? '$component' : word))]]
@@ -449,6 +611,12 @@ const withFlags = (args: string[], flags: Flags): string[][] => {
 
   const verbAt = args.findIndex(word => VERB.test(word))
   const starts = subcommandsAt(args)
+
+  // terraform -version shows the version, whatever else is there.
+  if (starts.length === 0 && args.some(isVersion)) {
+    return [args]
+  }
+
   const firstAt = starts.find(at => SURGERY.test(args[at] ?? '')) ?? starts[0] ?? -1
   const secondAt = args.findIndex((word, i) => i > firstAt && !word.startsWith('-'))
   const first = args[firstAt] ?? ''
@@ -461,14 +629,28 @@ const withFlags = (args: string[], flags: Flags): string[][] => {
     ...(verbAt >= 0 ? ([['', verbAt], [args[verbAt]?.startsWith('apply') ? 'apply' : 'destroy', verbAt]] as [string, number][]) : []),
   ]
 
-  return [args, ...places.flatMap(([suffix, at]) => (flags.has(suffix) ? [[...args.slice(0, at + 1), ...(flags.get(suffix) ?? []), ...args.slice(at + 1)]] : []))]
-}
-// A flag's value named apply or destroy hides the subcommand after it (terragrunt --download-dir apply run --all destroy): the call is
-// read once more without such values, when that leaves another.
-const withoutValues = (args: string[]): string[][] => {
-  const masked = args.map((word, i) => (VERB.test(word) && isValue(args, i) ? 'value' : word))
+  // A word the shell fills in can be the subcommand only where none is written: not in terraform graph, or in state list (state rm list
+  // names no resource, so it fails).
+  const isOpen = firstAt < 0 || (SURGERY.test(first) && !READS_STATE.test(args[secondAt] ?? ''))
 
-  return masked.some((word, i) => word !== args[i]) && masked.some(word => VERB.test(word)) ? [args, masked] : [args]
+  return [
+    args,
+    ...places.flatMap(([suffix, at]) => {
+      const words = [...(flags.get(suffix) ?? [])].filter(word => word !== '$x' || isOpen)
+
+      return words.length > 0 ? [[...args.slice(0, at + 1), ...words, ...args.slice(at + 1)]] : []
+    }),
+  ]
+}
+const isVersion = (word: string) => /^--?(v|version)$/.test(word)
+// A flag's value named apply or destroy hides the subcommand after it (terragrunt --download-dir apply run --all destroy): the call is
+// read once more from each later one, up to the first that is no flag's value (--working-dir apply run -- destroy).
+const withoutValues = (args: string[]): string[][] => {
+  const verbs = args.flatMap((word, i) => (VERB.test(word) ? [i] : []))
+  const firstReal = verbs.findIndex(at => !isValue(args, at))
+  const hidden = verbs.slice(1, firstReal < 0 ? undefined : firstReal + 1)
+
+  return hidden.length > MOST_STARTS ? [[DYNAMIC]] : [args, ...hidden.map(at => args.map((word, i) => (i < at && VERB.test(word) ? 'value' : word)))]
 }
 
 // Interpreters that run code from their arguments (python -c, node -e, expect -c) or from stdin, which the parser hands on as
@@ -487,30 +669,61 @@ const NAME_IN_TEXT = /(?<![\w.-])(terraform|tofu|terragrunt|opentofu|terra[fg]~\
 const decoded = (raw: string) =>
   raw.replace(ESCAPE, (_, hex?: string, uni?: string, braced?: string, oct?: string) => {
     const hexed = hex ?? uni ?? braced
-    const point = hexed === undefined ? parseInt(oct ?? '', 8) : parseInt(hexed, 16)
 
-    return point <= 0x10ffff ? String.fromCodePoint(point) : ''
+    return character(hexed === undefined ? parseInt(oct ?? '', 8) : parseInt(hexed, 16))
   })
 // The verb put in a variable counts wherever it stands (v="destroy -auto-approve"; system("terraform " v)), a comparison (== "destroy") not.
-const SETS_VERB = /(?<![=!<>~])=(?!=)\s*(?:"[^"]*|'[^']*|[^\s"';=]*)(?<![\w-])(apply|destroy)(?![\w-])|(?<![\w-])set\s+--\s+["']?(apply|destroy)(?![\w-])/i
+const SETS_VERB =
+  /(?<![=!<>~])=(?!=)\s*(?:"[^"]*|'[^']*|[^\s"';=]*)(?<![\w-])(apply|destroy)(?![\w-])|(?<![\w-])set\s+--\s+["']?(apply|destroy)(?![\w-])|(?<![\w-])for\s+\w+\s+in\s[^;\n]{0,200}?(?<![\w-])(apply|destroy)(?![\w-])/i
+const VERB_IN_TEXT = /(?<![\w-])(apply|destroy)(?![\w-])/i
+// The program itself, not a folder or file named for it (terraform/main.tf, terraform.log).
+const PROGRAM_IN_TEXT = new RegExp(`${NAME_IN_TEXT.source}(?!/|\\.(?!(?:exe|cmd|bat)\\b)\\w)`, 'i')
+// In a shell's line such a variable has to stand where the subcommand does (terraform -chdir=x $v): action=apply; terraform plan does not.
+const VARIABLE_VERB = new RegExp(`${PROGRAM_IN_TEXT.source}["']?(?:\\s+["']?-\\S+)*\\s+["']?[$%]`, 'i')
+const isVerbFirst = (text: string) => SETS_VERB.test(text) && VARIABLE_VERB.test(text)
 // As written and decoded, so a decoded escape cannot hide a name that was readable before.
-const runsVerb = (raw: string) =>
+const runsVerb = (raw: string, isShell = false) =>
   [raw, decoded(raw)].some(text => {
     const code = text.replace(JOINED, '')
     const at = code.search(NAME_IN_TEXT)
 
-    return at >= 0 && (/(?<![\w-])(apply|destroy)(?![\w-])/i.test(code.slice(at)) || SETS_VERB.test(text))
+    return at >= 0 && (VERB_IN_TEXT.test(code.slice(at)) || (isShell ? isVerbFirst(text) : SETS_VERB.test(text)))
   })
 // Editors, pagers, debuggers and database clients that run a command line from an option (vim -c '!...', psql -c '\\! ...', sqlite3
-// '.shell ...', gdb -ex 'shell ...', emacs --eval) or from stdin: read from the word that opens it, as their files and queries can name
-// terraform and apply too (vim terraform/apply.md).
-const ESCAPER = /^(.*[\\/])?(n?vim?|gvim|ex|view|vimdiff|ed|less|emacs(client)?|psql|mysql|mariadb|sqlite3|duckdb|gdb|lldb)(\.exe)?$/i
-const ESCAPE_WORD =
-  /(?<!([;&]|(?<!\w)(if|while)) ?)!(?!=)|(?<![\w-])(shell|system)(list)?(\s*\(|\s+(?!=))|(shell-command|(call|start|make)-process|termopen|jobstart)|(?<![\w-])(compile|term|terminal)\s|(?<!\w)(to|from)\s+program\s|(\.(once|output|import)|\\[go]x?)\s+["']?\|/i
-const escapes = (text: string) => {
-  const at = text.search(ESCAPE_WORD)
+// '.shell ...', gdb -ex 'shell ...', emacs --eval) or from stdin: read from what opens it in that program, as their files and queries can
+// name terraform and apply too (vim terraform/apply.md, insert into log values ('Done! terraform apply ran')). One argument a line.
+const BANG = String.raw`(?<!(?:[;&]|(?<!\w)(?:if|while)) ?)(?<![a-z])!(?!=)`
+const CODE = String.raw`(?:system|systemlist|popen|execute|spawn|termopen|jobstart)\s*["'({[]|subprocess`
+const ESCAPERS: readonly (readonly [program: RegExp, opens: RegExp])[] = [
+  // Not a bang that ends a command (wq!, e!, set nowrap!), but :r!cmd. terminal can be cut to te, makeprg to mp.
+  [
+    /^(.*[\\/])?(n?vim?|gvim|ex|view|vimdiff|ed|less)(\.exe)?$/i,
+    new RegExp(String.raw`${BANG}|(?<![\w-])r(?:e(?:ad?)?)?!|${CODE}|(?<![\w-])te(?:r(?:m(?:i(?:n(?:al?)?)?)?)?)?\s|(?:make|grep|equal|format|keyword)(?:ex)?prg|(?<!\w)[mgefk]p=`, 'i'),
+  ],
+  [/^(.*[\\/])?emacs(client)?(\.exe)?$/i, /process|shell|compile|(?<!\w)term(?!\w)/i],
+  // \! and a backtick in a backslash command, copy ... to program, \o |cmd and \g |cmd.
+  [/^(.*[\\/])?psql(\.exe)?$/i, /\\!|\\\w+[^`\n]{0,200}`|(?<!\w)(to|from)\s+program(?!\w)|\\(o|out|gx?|w|write)\s*["']?\|/i],
+  [/^(.*[\\/])?(mysql|mariadb)(\.exe)?$/i, /\\[!P]|--pager|(?:^|["';]|\\n|(?<!\w)echo\s|^-\w*e|--execute=)\s*(system|pager)\s/im],
+  // A dot command can be cut short (.sh, .sys). edit() runs its second argument.
+  [
+    /^(.*[\\/])?(sqlite3|duckdb)(\.exe)?$/i,
+    /(?:^|["']|\\n|(?<!\w)echo\s)\s*\.(?:s(?:h(?:e(?:ll?)?)?|y(?:s(?:t(?:em?)?)?)?)?\s|(?:o|r|i|e|w)\w*\s[^\n]{0,200}\|)|(?<!\w)edit\s*\(/im,
+  ],
+  [/^(.*[\\/])?(gdb|lldb)(\.exe)?$/i, new RegExp(String.raw`${BANG}|(?<![\w-])(?:shell|pipe|make)\s|${CODE}|^\s*\|`, 'im')],
+]
+// What reads its commands on stdin: not less, whose stdin is the text it shows.
+const READS_STDIN = /^(.*[\\/])?(n?vim?|ex|ed|psql|mysql|mariadb|sqlite3|duckdb|gdb|lldb)(\.exe)?$/i
+const escapes = (text: string, opens: RegExp) => {
+  const at = text.search(opens)
+  const code = at < 0 ? '' : text.slice(at)
 
-  return at >= 0 && runsVerb(text.slice(at))
+  // Quotes as blanks too: a list of arguments (call-process "terraform" nil nil nil "destroy" "-auto-approve") reads joined otherwise.
+  return [code, code.replace(/["']/g, ' ')].some(one => {
+    const joined = decoded(one).replace(JOINED, '')
+    const from = joined.search(PROGRAM_IN_TEXT)
+
+    return from >= 0 && (VERB_IN_TEXT.test(joined.slice(from)) || isVerbFirst(one))
+  })
 }
 // More programs that run a command line this guard does not read as one, when the command names terraform and apply or destroy:
 // at and batch (from stdin), a git alias that starts with ! (git -c alias.d='!terraform destroy' d, git config alias.d ...), git config
@@ -539,11 +752,22 @@ const GIT = /^(.*[\\/])?git(\.exe)?$/i
 const GIT_RUNS_FLAG = /^(-[cxuO]|--(exec|extcmd|upload-pack|receive-pack|open-files-in-pager|(tree|index|msg|commit|env|parent|tag-name)-filter))$/
 const GIT_RUNS_JOINED = /^(-[cxuO].|--(exec|extcmd|upload-pack|receive-pack|open-files-in-pager|(tree|index|msg|commit|env|parent|tag-name)-filter)=)/
 const gitRuns = (args: readonly string[]) =>
-  args.some((word, i) => (GIT_RUNS_FLAG.test(args[i - 1] ?? '') || GIT_RUNS_JOINED.test(word)) && runsVerb(word.replace(/^(-[cxuO]|--[\w-]+=)/, ''))) ||
-  (args.some(word => /^(config|submodule|bisect)$/.test(word)) && runsVerb(args.join(' ')))
+  args.some((word, i) => (GIT_RUNS_FLAG.test(args[i - 1] ?? '') || GIT_RUNS_JOINED.test(word)) && runsVerb(word.replace(/^(-[cxuO]|--[\w-]+=)/, ''), true)) ||
+  (args.some(word => /^(config|submodule|bisect)$/.test(word)) && runsVerb(args.join(' '), true))
 // awk runs a command line only from system(), getline or a print to a pipe: only then is its program read, regexes (/a|b/) aside.
 const AWK = /^(.*[\\/])?[gmn]?awk(\.exe)?$/i
 const AWK_RUNS = /system\s*\(|getline|\|/
+const AWK_COMPARES = /(?:[=!]=|!?~)\s*"[^"]*"/g
+const awkRuns = (code: string) => {
+  const plain = code.replace(/\/[^/\n;"]*\//g, ' ')
+
+  // system( and getline as written too: a division (x=1/1 system(c)/1) reads like a regex. The verb can stand before the program's name in
+  // any form (split("destroy", a), a function's return, for (v in a)), but not in a regex or a comparison.
+  return (
+    (AWK_RUNS.test(plain) || /system\s*\(|getline/.test(code)) &&
+    (runsVerb(code, true) || (PROGRAM_IN_TEXT.test(decoded(code).replace(JOINED, '')) && VERB_IN_TEXT.test(decoded(plain.replace(AWK_COMPARES, ' ')).replace(JOINED, ''))))
+  )
+}
 // GNU sed's e command (1e cmd, /x/e cmd) and s///e flag run a command line.
 // shortcut: an s command with another delimiter than / (s|a|b|e) is not read for its e flag.
 const SED = /^(.*[\\/])?g?sed(\.exe)?$/i
@@ -589,25 +813,23 @@ const runsElsewhere = (command: string) => {
   const copiers = invocations(command, COPIER)
 
   return (
-    invocations(command, ESCAPER, true).some(args => escapes(args.join(' '))) ||
-    // What they read on stdin, a line at a time: psql <<EOF, echo '.shell ...' | sqlite3.
-    (/\||<</.test(command) && command.split('\n').some(escapes) && invocations(command, ESCAPER).length > 0) ||
+    ESCAPERS.some(
+      ([program, opens]) =>
+        invocations(command, program, true).some(args => escapes(args.join('\n'), opens)) ||
+        // What they read on stdin, a line at a time: psql <<EOF, echo '.shell ...' | sqlite3.
+        (/\||<</.test(command) && command.split('\n').some(line => escapes(line, opens)) && invocations(command, program).length > 0 && invocations(command, READS_STDIN).length > 0),
+    ) ||
     // Raw too, where an escape the shell keeps (\x74erraform) is the name.
-    ((runsVerb(text) || runsVerb(command)) &&
+    ((runsVerb(text, true) || runsVerb(command, true)) &&
       (invocations(command, SCHEDULER).length > 0 ||
         RUNNER_TEXT.test(text) ||
         invocations(command, GIT, true).some(gitRuns) ||
-        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word) || SED_EXEC.test(sedScript(word))) && runsVerb(args.join(' '))) ||
+        invocations(command, SED, true).some(args => args.some(word => SED_EXEC.test(word) || SED_EXEC.test(sedScript(word))) && runsVerb(args.join(' '), true)) ||
         ENV_RUNNER.test(text) ||
         invocations(command, MAKE, true).some(makeReadsText) ||
         // A Dockerfile or manifest in a heredoc (docker build - <<EOF, kubectl apply -f - <<EOF).
         ((invocations(command, CONTAINER).length > 0 || invocations(command, KUBE).length > 0) && ANY_APPROVES.test(text)))) ||
-    invocations(command, AWK, true).some(args => {
-      const code = args.join(' ')
-
-      // system( and getline as written too: a division (x=1/1 system(c)/1) reads like a regex.
-      return (AWK_RUNS.test(code.replace(/\/[^/\n;"]*\//g, ' ')) || /system\s*\(|getline/.test(code)) && runsVerb(code)
-    }) ||
+    invocations(command, AWK, true).some(args => awkRuns(args.join(' '))) ||
     // Inline code that names the program can copy it too (python -c "shutil.copy(shutil.which('terraform'), 'tf')").
     (((copiers.length > 0 && (copiers.some(args => args.some(isSource)) || LOOKUP.test(text))) ||
       (DOTNET_COPY.test(text) && (LOOKUP.test(text) || NAMES_BINARY.test(command))) ||
@@ -654,6 +876,15 @@ const plansFirst = (command: string) => {
   )
 }
 const SURGERY = /^(state|workspace|env|force-unlock)$/
+const READS_STATE = /^(list|show|pull|select|new|identities)$/
+// A state or workspace command that a flag or verb from TF_CLI_ARGS can turn into one that drops state: not one that only reads, and not a
+// flag's value before another subcommand (--working-dir state plan).
+const isOpenToFlags = (args: readonly string[]) =>
+  subcommandsAt(args).some(at => {
+    const next = args.slice(at + 1).find(word => !word.startsWith('-')) ?? ''
+
+    return /^(state|workspace|env)$/.test(args[at] ?? '') && !READS_STATE.test(next) && !OTHER_VERB.test(next) && !VERB.test(next)
+  })
 const stateSurgery = (args: readonly string[]): string | undefined => {
   // terragrunt run -- state rm x and run-all state rm x run terraform's own state rm.
   const starts = subcommandsAt(args).filter(at => SURGERY.test(args[at] ?? ''))
@@ -689,7 +920,8 @@ const surgeryAt = (args: readonly string[], at: number): string | undefined => {
     return 'workspace delete -force'
   }
 
-  return first === 'force-unlock' ? 'force-unlock' : undefined
+  // Before another subcommand it is a flag's value (terragrunt --working-dir force-unlock plan); a lock's ID is no such word.
+  return first === 'force-unlock' && !(args[at - 1] !== '--' && isValue(args, at) && (OTHER_VERB.test(second) || VERB.test(second))) ? 'force-unlock' : undefined
 }
 
 type Inherited = { flags?: [name: string, value: string][]; tgAll?: string; tgGraph?: string }
@@ -757,6 +989,10 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
       return ['state-surgery', `terraform ${surgery} changes the state with no plan to review. Give the user the exact command to run themselves with the \`!\` prefix.`]
     }
 
+    if (!isHelp && (isPieced || isDynamic) && isOpenToFlags(args)) {
+      return ['state-surgery', 'TF_CLI_ARGS is set where this guard cannot read it (in pieces, by read, or through a variable name), which can add rm or -force to a state or workspace command. Write its value out as one plain string.']
+    }
+
     // Help changes nothing; another subcommand first means apply is its argument.
     if (isHelp || OTHER_VERB.test(positional(head)[0] ?? '')) {
       continue
@@ -783,7 +1019,7 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
 
     if (verbAt < 0) {
       // Terraform with no subcommand takes it from TF_CLI_ARGS, which is built where this guard cannot read it.
-      if (args.every(word => word.startsWith('-')) && (isInjected || isPieced)) {
+      if (args.every(word => word.startsWith('-')) && !args.some(isVersion) && (isInjected || isPieced || isDynamic)) {
         return ['tf-cli-args-subcommand', `TF_CLI_ARGS can hold the subcommand and -auto-approve. Write the subcommand out. ${HOW}`]
       }
 
@@ -812,7 +1048,7 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
 
     // Terraform reads =1, =t, =TRUE as true too, so only an explicit false passes.
     // Also as a variable's default value (${F:--auto-approve}) or beside an unset one, which a word that starts with $ would pass for a plan file.
-    if (isInjected || args.some(word => isApproval(word, verb) || (word.includes('$') && ([word, spelled(word)].some(one => ANY_APPROVES.test(cooked(one)) || ANY_APPROVES.test(unset(one))) || isAssembled(word))))) {
+    if (isInjected || args.some(word => isApproval(word, verb) || (word.includes('$') && ([word, spelled(word)].some(one => ANY_APPROVES.test(cooked(one)) || ANY_APPROVES.test(unset(one))) || isAssembled(word, verb))))) {
       return ['auto-approve', `-auto-approve is not allowed on ${args[verbAt]}. ${HOW}`]
     }
 
@@ -845,7 +1081,7 @@ const refusal = (command: string, env: Inherited = {}): [rule: string, why: stri
 
     // An unset variable is no plan: harmless while the prompt stands, but a pipe answers it and terragrunt skips it for every unit.
     if (verb === 'apply' && plans.every(canBeEmpty) && (isAll || isFedApply())) {
-      return ['apply-plan-variable', `the plan file is a variable (or an atmos component), which can be empty, and nothing would ask. Write the plan file's name out. ${HOW}`]
+      return ['apply-plan-variable', `the plan file is a variable (or an atmos component), which can be empty, and nothing would ask. Write the plan file's name out${isAll ? '' : ', or add < /dev/null to the apply'}. ${HOW}`]
     }
 
     // A plan made in the same command (terraform plan -destroy -out=p && terraform apply p) is applied before anyone reads it.
@@ -953,9 +1189,35 @@ const commandLines = (input: unknown): string[] | undefined => {
 }
 // Past MOST_LINES only the lines that name terraform, a subcommand that changes things or a flag for one are read.
 const WORTH_READING = /terra|tofu|cdktf|atmos|apply|destroy|deploy|approve|force|state|TF_|TG_/i
-const READ_TOOL = /^(list|get|read|show|describe|search)_?/i
-const BARE_COMMAND = /^\s*(apply|destroy|state|workspace|env|force-unlock|run|run-all)(-all)?(?![\w-])/i
-const OPERATION_KEY = /^((terraform|terragrunt|tofu|tf|tg)_?)?(sub_?)?(command|cmd|action|operation|op)s?$/i
+const READ_TOOL = /^(list|get|read|show|describe|search)_?(?!.*and_?(run|exec|apply|destroy))/i
+// Tools that plan, check or explain an operation and do not run it (create_plan with action destroy).
+const PLAN_TOOL =
+  /^(?:(?:create|make|run|terraform|terragrunt|tofu|tf|tg)[-_]?)*(?:plan|validate|explain|query|fetch|generate|lint|preview|diff|estimate)(?!.*(?:exec|apply|destroy|and_?run))/i
+// A Terraform server's own shell (terraform-sandbox's bash) takes command lines, not bare subcommands.
+const SHELL_TOOL = /(?:^|_)(?:bash|sh|zsh|shell|powershell|pwsh|terminal)(?:_|$)/i
+// The operation as the tool's own name (terraform_destroy).
+const OPERATION_TOOL = /^(?:(?:run|exec|execute|terraform|terragrunt|tofu|tf|tg)[-_]?)*(apply|destroy)(?:[-_]?all)?$/i
+// A line that starts with a subcommand that changes things, past its flags (-chdir=x state rm y), but not the env program (env A=1 make, env -C d).
+const BARE_WORD = /^(apply|destroy|state|workspace|env|force-unlock|run|stack)(-all)?$/i
+const isBareCommand = (line: string) => {
+  const words = line.trim().split(/\s+/)
+  const first = words[0] ?? ''
+
+  return first.startsWith('-')
+    ? subcommandsAt(words).some(at => BARE_WORD.test(words[at] ?? ''))
+    : BARE_WORD.test(first) && !(first === 'env' && /^(\w+=|-\w$)/.test(words[1] ?? ''))
+}
+const OPERATION_KEY = /^((terraform|terragrunt|tofu|tf|tg)_?)?(sub_?)?(command|cmd|action|operation|op|verb|method|task)s?$/i
+// The apply or destroy a bare command is, past the program's name, global flags and terragrunt's run (-chdir=x destroy, run --all apply).
+const operationOf = (text: string): string | undefined => {
+  const words = text.toLowerCase().replace(/["',;]/g, ' ').trim().split(/\s+/)
+  const args = BINARY.test(words[0] ?? '') ? words.slice(1) : words
+  const at = args.findIndex(word => VERB.test(word))
+
+  return at < 0 || args.some(word => HELP.test(word)) || !positional(args.slice(0, at)).every(word => /^(run|run-all|stack)$/.test(word))
+    ? undefined
+    : args[at]?.replace('-all', '')
+}
 const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): [rule: string, why: string] | undefined => {
   const name = tool.replace(/^mcp__.+?__/, '')
   const isTerraform = /terraform|terragrunt|tfe|tfc|hcp|tofu/i.test(server) || /terraform|terragrunt|tofu/i.test(name)
@@ -974,11 +1236,11 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): 
     return undefined
   }
 
-  // A Terraform tool's command can be the subcommand alone (command: 'state rm x').
-  const isBare = (line: string) => isTerraform && !READ_TOOL.test(name) && BARE_COMMAND.test(line)
+  const runsOperation = isTerraform && !READ_TOOL.test(name) && !PLAN_TOOL.test(name)
+  const isShell = SHELL_TOOL.test(name)
 
   for (const line of lines) {
-    const found = refusal(isBare(line) && !/^\s*(apply|destroy)\s*$/i.test(line) ? `terraform ${line}` : line, env)
+    const found = refusal(line, env)
 
     if (found !== undefined) {
       return found
@@ -1021,12 +1283,35 @@ const mcpRefusal = (server: string, input: unknown, env: Inherited, tool = ''): 
 
   // The operation as a bare word (ExecuteTerraformCommand with command destroy): such a tool answers the prompt itself, so a destroy is
   // denied, and an apply with no plan file beside it.
-  const operations = values.flatMap(([key, value]) => (OPERATION_KEY.test(key) && typeof value === 'string' ? [/^\s*(?:run(?:-all)?\s+(?:--?\S+\s+)*)?(apply|destroy)(?:-all)?(?![\w-])/i.exec(value)?.[1]?.toLowerCase()] : []))
-  const hasPlan =
-    values.some(([key, value]) => /^(saved_?)?plan(_?(file|path|file_?path|name))?$/i.test(key) && typeof value === 'string' && value.trim() !== '') ||
-    lines.some(line => /^\s*apply\s/i.test(line) && refusal(`terraform ${line}`, env) === undefined)
+  // A bare subcommand is read as terraform's too (command: 'state rm x'), and so is a value under an operation's key (subcommand: ...).
+  const bare = !runsOperation
+    ? []
+    : [...new Set([...lines, ...values.flatMap(([key, value]) => (OPERATION_KEY.test(key) && typeof value === 'string' ? [value] : []))])].filter(
+        // A shell tool's terraform destroy is a shell's, whose prompt stands.
+        line => !(isShell && BINARY.test(line.trim().split(/\s+/)[0] ?? '')),
+      )
+  const operations = [...bare.map(operationOf), ...(runsOperation ? [OPERATION_TOOL.exec(name)?.[1]?.toLowerCase()] : [])]
+  let hasPlan = values.some(([key, value]) => /^(saved_?)?plan(_?(file|path|file_?path|name))?$/i.test(key) && typeof value === 'string' && value.trim() !== '')
 
-  if (isTerraform && !READ_TOOL.test(name) && (operations.includes('destroy') || (operations.includes('apply') && !hasPlan))) {
+  for (const line of bare) {
+    const isApply = operationOf(line) === 'apply'
+    const isBare = isBareCommand(line)
+
+    if (!isApply && (isShell || !isBare)) {
+      continue
+    }
+
+    const found = refusal(isBare ? `terraform ${line}` : line, env)
+
+    // The plan can stand beside it (action: apply, plan_file: tfplan).
+    if (found !== undefined && !(isApply && found[0] === 'apply-without-plan')) {
+      return found
+    }
+
+    hasPlan ||= isApply && found === undefined
+  }
+
+  if (operations.includes('destroy') || (operations.includes('apply') && !hasPlan)) {
     return ['mcp-operation', `a Terraform tool's apply or destroy runs with no review. ${HOW}`]
   }
 
