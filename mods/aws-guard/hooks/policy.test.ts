@@ -427,6 +427,8 @@ test('hostile: a deny rule finds its command however the shell line spells it', 
     "aws 'ssm' \"send-command\" --document-name x",
     'aws ssm send-comm\\and --document-name x',
     'aws ssm send-comm^and --document-name x',
+    "aws ssm $'\\x73end-command' --document-name x",
+    "aws ssm s$'\\145\\u006ed'-command --document-name x",
     'aws ssm \\\n  send-command --document-name x',
     'bash -c "aws ssm --region us-east-1 send-command --document-name x"',
     "bash -lc 'aws ssm --query \"a b\" send-command'",
@@ -469,11 +471,13 @@ test('hostile: a profile the command picks in short, quoted or escaped form is s
   expect(await denied($, send)).toBe(false)
   expect(await denied($, send + ' --parameters commands=ls --output json')).toBe(false)
 
-  const picked = ['--prof prod', '--pro prod', '--p=prod', '--pro""file prod', '--pro\\file prod', "--'pro'file=prod", '--endp https://x', '--e https://x']
+  const picked = ['--prof prod', '--pro prod', '--p=prod', '--pro""file prod', '--pro\\file prod', "--'pro'file=prod", '--endp https://x', '--e https://x', '--pro{file,}=prod', '{--prof,prod}', '--pro$X prod', "--pro$'\\x66'ile prod"]
   for (const option of picked) {
     expect([option, await denied($, send + ' ' + option)]).toEqual([option, true])
   }
   expect(await denied($, 'env AWS_PRO""FILE=prod ' + send)).toBe(true)
+  expect(await denied($, 'env AWS_PRO{FILE=prod,X=1} ' + send)).toBe(true)
+  expect(await denied($, send + ' --region $R --cli-input-json {"a":1} --filters "Name=x,Values={a,b}"')).toBe(false)
 
   // An exemption scoped to the sandbox profile does not follow the command to another one.
   const rules = [{ id: 'sandbox', effect: 'allow', mods: ['aws-guard'], builtin: 'denied-call', when: { command: 'aws iam delete-role .*', awsProfile: '^sandbox$' }, reason: 'sandbox' }]
@@ -502,10 +506,12 @@ test('hostile: a command that moves to another folder is not judged by the sessi
     "Start-Process terraform -WorkingDirectory ../prod-infra -ArgumentList 'x'; terraform apply tfplan",
     'cmd /c "cd..\\prod-infra && terraform apply tfplan"',
     'find ../prod-infra -maxdepth 0 -execdir terraform apply tfplan ;',
+    '{cd,../prod-infra} && terraform apply tfplan',
+    'env --chdi{r,}=../prod-infra terraform apply tfplan',
   ]) {
     expect([command, await denied($, command)]).toEqual([command, true])
   }
-  for (const command of ['terraform apply tfplan', 'terraform apply -lock-timeout=60s tfplan', 'terraform -chdir=../prod-infra plan', 'cd ../prod-infra && terraform plan']) {
+  for (const command of ['terraform apply tfplan', 'terraform apply -lock-timeout=60s tfplan', 'terraform apply -var x=$X -parallelism=$N tfplan', 'terraform -chdir=../prod-infra plan', 'cd ../prod-infra && terraform plan']) {
     expect([command, await denied($, command)]).toEqual([command, false])
   }
 })
@@ -523,6 +529,11 @@ test('hostile: a key nested under another in the AWS config is not the profile\'
     // The CLI refuses a file that sets a key twice.
     '[profile sandbox]\n' + role('111122223333') + role('999988887777'),
     '[profile sandbox]\n' + role('111122223333') + 'services: mine\n',
+    // Two sections the CLI reads as one profile, whichever is first, and a section's head behind a blank.
+    '[profile sandbox]\n' + role('111122223333') + '[profile "sandbox"]\n' + role('999988887777'),
+    '[profile sandbox]\n' + role('111122223333') + '[profile sandbox] # b\n' + role('999988887777'),
+    '[profile sandbox]\n  [profile a=b]\n  ' + role('111122223333'),
+    '[profile sandbox]\nregion = x\r[profile other]\r' + role('111122223333'),
   ]) {
     at(body)
     expect([body, await denied($, DENIED)]).toEqual([body, true])

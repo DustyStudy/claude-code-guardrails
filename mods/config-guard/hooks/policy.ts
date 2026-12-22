@@ -66,17 +66,17 @@ const isUnexemptable = (rule: string) => rule === 'guard-failed' || /unread/i.te
 // for `aws s3 rb s3://sandbox-x` cannot also pass `...; aws s3 rb s3://prod` or `$(...)`.
 const COMPOUND = /[;&|\n\r`<>]|\$[({\w]|%\w+%|@\(|\bxargs\b|\beval\b|\binvoke-expression\b|\biex\b/i
 // A command that picks its own AWS identity: the session's profile and account say nothing about where it lands. The AWS CLI takes
-// any start of an option no other shares: --prof prod, --endp https://x.
+// any start of an option no other shares: --prof prod, --endp https://x. A brace or variable inside an option's name can spell it out.
 const OWN_IDENTITY =
-  /profile|AWS_[A-Z_]*=|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso|--(?:p|pr|pro|prof|profi|profil|e|en|end|endp|endpo|endpoi|endpoin)(?=[\s=]|$)/i
+  /profile|AWS_\w{0,60}[={]|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso|--(?:p|pr|pro|prof|profi|profil|e|en|end|endp|endpo|endpoi|endpoin)(?=[\s=,}]|$)|\s-[\w-]*[{$]/i
 // A command that runs elsewhere than the session's folder: its branch and repository are not the session's.
 // cmd takes cd.. and cd\x; env, terraform, terragrunt, uv and pwsh name the folder in an option, env's in any start of --chdir.
 const OWN_FOLDER = new RegExp(
   [
-    String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/]|\.\.|$)`,
+    String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/,]|\.\.|$)`,
     String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree`,
     String.raw`\s--?(?:c|ch|chd|chdi|chdir|cwd|cd|dir|directory|(?:terragrunt-)?working-dir|working-directory)(?=[\s=]|$)`,
-    String.raw`\s-(?:wd|wo\w*)(?=[\s:]|$)|-(?:exec|ok)dir\b`,
+    String.raw`\s-(?:wd|wo\w*)(?=[\s:]|$)|-(?:exec|ok)dir\b|\s--?[cdw][\w-]*[{$]`,
   ].join('|'),
   'i',
 )
@@ -140,10 +140,20 @@ const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): strin
   return out.join(' ')
 }
 
+// bash's $'...' takes \x73, \163 and \u0073 for a letter; the quotes stay, so what it holds is still one word.
+const ansi = (text: string) =>
+  text.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_, body: string) => {
+    const read = body.replace(/\\(?:x([\da-f]{1,2})|u([\da-f]{1,4})|([0-7]{1,3})|([\s\S]))/gi, (_all, hex?: string, unicode?: string, octal?: string, other?: string) =>
+      other === undefined ? String.fromCharCode(octal === undefined ? parseInt(hex ?? unicode ?? '', 16) : parseInt(octal, 8) & 255) : /[abefnrtv]/.test(other) ? ' ' : other,
+    )
+
+    return `'${read.replace(/'/g, '')}'`
+  })
+
 // The texts a deny rule is matched against, and in the first two of which a profile or folder of the command's own is looked for.
 const viewsOf = (command: string) => {
   // A line continued with \ (bash), ` (PowerShell) or ^ (cmd) is one line; $'x' and $"x" are quotes.
-  const line = command.replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' ').replace(/\$(?=["'])/g, '')
+  const line = ansi(command).replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' ').replace(/\$(?=["'])/g, '')
 
   return [command, spelled(line, 'none'), spelled(line, 'long'), spelled(line, 'all')]
 }
@@ -355,13 +365,16 @@ export async function loadPolicy($: EngineInterface): Promise<Policy | undefined
   }
 }
 
-// The profile's section of an AWS config file, or undefined. A [ behind a blank is part of the value above it.
+// The profile's section of an AWS config file, or undefined. A [ behind a blank is part of the value above it. The CLI takes
+// [profile "x"] for [profile x] and the last of the two, so a name there twice is not settled here.
 const section = (text: string, profile: string) => {
-  const head = profile === 'default' ? /^\[\s*(?:profile\s+)?default\s*\]\s*$/ : new RegExp(String.raw`^\[\s*profile\s+${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\s*\]\s*$`)
-  const lines = text.split(/\r?\n/)
+  const name = profile === 'default' ? String.raw`(?:profile\s+)?default` : String.raw`profile\s+${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+  const head = new RegExp(String.raw`^\[\s*${name}\s*\]\s*$`)
+  const same = new RegExp(String.raw`^\s*\[\s*${name}\s*\]`)
+  const lines = text.split(/\r\n?|\n/)
   const at = lines.findIndex(line => head.test(line))
 
-  if (at < 0) return undefined
+  if (at < 0 || lines.filter(line => same.test(line.replace(/["'\\]/g, ''))).length > 1) return undefined
 
   const end = lines.findIndex((line, i) => i > at && line.startsWith('['))
 
@@ -369,7 +382,7 @@ const section = (text: string, profile: string) => {
 }
 
 // A section's keys as the AWS CLI reads them (Python's configparser): a line indented deeper than the key above it belongs to that
-// key's value. Undefined when the CLI would refuse the file: a line that is no key, or one set twice.
+// key's value. Undefined when the CLI would refuse the file (a line that is no key, or one set twice) or reads a section's head there.
 const keysOf = (body: string): Map<string, string> | undefined => {
   const keys = new Map<string, string>()
   let level = Infinity
@@ -383,7 +396,7 @@ const keysOf = (body: string): Map<string, string> | undefined => {
     const at = line.search(/[=:]/)
     const key = line.slice(0, Math.max(0, at)).trim().toLowerCase()
 
-    if (key === '' || keys.has(key)) return undefined
+    if (key === '' || key.startsWith('[') || keys.has(key)) return undefined
     keys.set(key, line.slice(at + 1).trim())
   }
 

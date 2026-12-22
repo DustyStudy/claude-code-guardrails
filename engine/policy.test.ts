@@ -17,7 +17,7 @@ test("the user's own deny rules hold in the engine, and a long command is matche
     assert.match((await call('cd x && aws ssm --profile prod send-command')).reason ?? '', /policy rule no-ssm/)
     assert.equal((await call('aws ssm list-commands')).decision, 'allow')
 
-    for (const piece of ['"', "'", '\\', '\\"', '"\\', '" ', '-a ', '--a b ', 'a', ' ', '\n', ';', '"a b" ', '`', '^\n', "$'"]) {
+    for (const piece of ['"', "'", '\\', '\\"', '"\\', '" ', '-a ', '--a b ', 'a', ' ', '\n', ';', '"a b" ', '`', '^\n', "$'", "$'\\", 'AWS_', ' -a-', '{']) {
       const started = performance.now()
       await call(`aws ssm ${piece.repeat(Math.ceil(1_000_000 / piece.length))} send-command`)
       const took = performance.now() - started
