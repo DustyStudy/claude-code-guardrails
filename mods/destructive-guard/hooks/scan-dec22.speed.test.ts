@@ -20,6 +20,13 @@ for (const big of [
   `${'cd a; '.repeat(10_600)}`,
   `${'"GIT_EDITOR='.repeat(5_300)}`,
   `node - <<'EOF'\n${'rm(\n'.repeat(15_000)}\nEOF`,
+  `ls | xargs -n 1 rm;${'ls|xargs a;'.repeat(5_700)}`,
+  'for d in a;[ -f $d/x ]&&rm -r $d;'.repeat(1_900),
+  `rm -rf $d;${'for d in a;'.repeat(5_700)}`,
+  `rm -rf $d;${'read -r '.repeat(7_800)}`,
+  `cd build${' '.repeat(63_000)}& rm -rf *`,
+  `psql -c '${'$a$ '.repeat(15_700)}'`,
+  `psql -c '${'$$'.repeat(31_000)}'`,
 ]) {
   test(`a long or nested command is judged quickly: ${big.slice(0, 40)} (${big.length})`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

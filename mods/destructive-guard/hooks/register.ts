@@ -595,42 +595,79 @@ const MKTEMP_CD = /(^|[\s;&|(])(cd|chdir|pushd)\s+["']?\$\(\s*mktemp\b/i
 type Cwd = { danger: string | undefined; isMoved: boolean }
 // The steps of a line that change where a later delete runs: a group, what joins two commands, a move and its undo, and a delete.
 const STEP =
-  /[(){}]|\|\|\s*|&&|[;\n]|(?<=^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl|push-location|popd|pop-location)(?![\w.-])|(?<=^|[\s;&|(\\/])(?:rm|remove-item|ri|del|erase|rd|rmdir|find|robocopy|rsync)(?:\.exe)?(?=\s)/gi
+  /[(){}]|\|\|\s*(?:(?:true|:)(?=\s*(?:[;\n&)}]|$)))?|&&|(?<=[^\s;&|({=<>][ \t]*)&(?![&>])|[;\n]|(?<![\w$-])!\s*(?=(?:cd|chdir|pushd)\s)|(?<=[\s;])(?:else|elif|fi)(?![\w.-])|(?<=^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl|push-location|popd|pop-location)(?![\w.-])|(?<=^|[\s;&|(\\/])(?:rm|remove-item|ri|del|erase|rd|rmdir|find|robocopy|rsync)(?:\.exe)?(?=\s)/gi
 const STATEMENT = /[^;&|\n)]*/y
 const WALKS_AND_DELETES = /\s(-delete|--del\S*|-(exec|ok)(dir)?|\/{1,2}(mir|purge))(?=\s|$)/i
 // Whether each whole-folder delete of the line (the first delete, when none names a whole folder) runs in a folder moved to: a cd in a
-// ( ) ends with it, popd and cd - go back, a cd to the project is no move, and what follows || runs when the cd failed.
+// ( ) ends with it, popd and cd - go back, a cd to the project is no move, and what follows || or a negated cd runs when the cd failed.
+// Nor does a cd count that ran in the background (cd build & rm), or whose failure is waved through (cd build || true).
 // shortcut: a cd that fails before a ; or a newline is taken to work (cd dist; rm -rf *); deny it too if that bites.
 const isMovedAtDeletes = (command: string) => {
-  const groups: boolean[] = []
+  const mask = masked(command)
+  const groups: { isMoved: boolean; before: boolean }[] = []
   const folders: boolean[] = []
   const deletes: { isWhole: boolean; isMoved: boolean }[] = []
   let isMoved = false
   let depth = 0
   let failed: { depth: number; isMoved: boolean } | undefined
   let readTo = 0
+  // Whether the line had moved before the list it is in, and before the cd just read; and a negated cd, until its fi or its list's end.
+  let before = false
+  let beforeMove: boolean | undefined
+  let negated: { isIf: boolean } | undefined
 
   for (const { 0: step, index } of command.matchAll(STEP)) {
+    const beforeLastMove = beforeMove
+
+    beforeMove = undefined
+
     if (step === '(' || step === '{') {
       depth++
 
       if (step === '(') {
-        groups.push(isMoved)
+        groups.push({ isMoved, before })
+        before = isMoved
       }
     } else if (step === ')' || step === '}') {
       depth--
-      isMoved = step === ')' ? (groups.pop() ?? isMoved) : isMoved
+
+      const group = step === ')' ? groups.pop() : undefined
+
+      isMoved = group?.isMoved ?? isMoved
+      before = group?.before ?? before
     } else if (step.startsWith('||')) {
-      failed ??= { depth, isMoved }
+      failed ??= { depth, isMoved: /(true|:)$/.test(step) ? (beforeLastMove ?? isMoved) : isMoved }
       isMoved = false
+    } else if (step === '&') {
+      // One in quotes (a URL's) ends nothing.
+      if (mask[index] === '&') {
+        isMoved = before
+        failed = undefined
+      }
+    } else if (step.startsWith('!')) {
+      negated = { isIf: /\bif\s+$/.test(command.slice(Math.max(index - 10, 0), index)) }
+    } else if (/^(else|elif|fi)$/i.test(step)) {
+      isMoved ||= negated?.isIf === true
+      negated = undefined
     } else if (/^(&&|;|\n)$/.test(step)) {
       if (failed !== undefined && depth <= failed.depth) {
         isMoved = failed.isMoved
         failed = undefined
       }
+
+      if (step !== '&&') {
+        if (negated?.isIf === false) {
+          isMoved = true
+          negated = undefined
+        }
+
+        before = isMoved
+      }
     } else if (/^pop/i.test(step)) {
       isMoved = folders.pop() ?? false
     } else if (/^(cd|chdir|pushd|set-location|sl|push-location)$/i.test(step)) {
+      beforeMove = isMoved
+
       if (/^push/i.test(step)) {
         folders.push(isMoved)
       }
@@ -640,7 +677,7 @@ const isMovedAtDeletes = (command: string) => {
       if (target !== undefined && (target === '-' || holdsProject(target) || /^\$\(|^\x60|^\$\{?(OLDPWD|CLAUDE_PROJECT_DIR)\b/.test(target))) {
         isMoved = MKTEMP_CD.test(command.slice(index, index + 1000))
       } else if (target !== undefined && !isFilled(target) && folded(target.replace(/\\/g, '/')) !== '') {
-        isMoved = true
+        isMoved = negated === undefined
       }
     } else if (index >= readTo) {
       STATEMENT.lastIndex = index
@@ -1028,29 +1065,125 @@ const isXargsDelete = (args: Args) => {
     i += (/[adEIJLnPRSs]$/.test(letters) && word === `-${letters}`) || (!word.includes('=') && isLong(word, 'arg-file', 'delimiter', 'max-args', 'max-chars', 'max-procs', 'process-slot-var')) ? 2 : 1
   }
 
+  // Past what runs it: xargs -n 1 sudo -u me rm, env A=1 rm, nice -n 5 rm.
+  if (RUNS_NEXT.test(args[i] ?? '')) {
+    while (i < args.length && (RUNS_NEXT.test(args[i] ?? '') || isFlag(args[i] ?? '') || /^(\w+=|\d)/.test(args[i] ?? ''))) {
+      i += /^-[ugU]$/.test(args[i] ?? '') ? 2 : 1
+    }
+  }
+
   return DELETER.test(args[i] ?? '')
 }
+const RUNS_NEXT = /^(.*[\\/])?(sudo|doas|env|g?nice|ionice|g?nohup|time|g?timeout|command|g?stdbuf|setsid|busybox)$/i
+// Whether the xargs a pipe feeds, up to where its stage ends, is one that deletes. A stage that cannot be read alone (a substitution, a
+// quote open at its end) counts as one: this is asked only when some xargs of the command deletes.
+const STAGE = /&?(?:[^|;&\n)]|(?<=[<>])&|&(?=>))*/y
+const isXargsStageDeleting = (command: string, mask: string, from: number) => {
+  STAGE.lastIndex = from
+
+  const stage = command.slice(from, from + (STAGE.exec(mask)?.[0].length ?? 0))
+  const isWhole = !/[(\x60]|\$\{/.test(stage) && !/['"]/.test(stage.replace(QUOTED, '')) && unreadable(stage) === undefined
+  const calls = isWhole ? invocations(stage, XARGS, true) : []
+
+  return calls.length === 0 || calls.some(isXargsDelete)
+}
 const INTO_XARGS = /&?\s*(?:sudo\s+(?:-\S+\s+)*)?(?:\S*[\\/])?g?xargs\s/iy
-// The variables a recursive delete names as its whole target: rm -rf "$d", ./$d, $d/*, Remove-Item -Recurse $d.FullName.
-const variablesDeleted = (command: string) =>
-  new Set(
-    invocations(command, DELETER, true)
+// The variable a delete's word names as its whole target: $d, ./$d, $d/*, ${d:?}, ${d%/}, $d.FullName.
+const WHOLE_VARIABLE = /^(?:\.[\\/])?\$(?:(\w+)|\{(\w+)(?::?\?[^}]*|%%?\/)?\})(?:\.\w+)?[\\/]?\*?$/
+const variablesOf = (words: Args) => [
+  ...new Set(
+    words.flatMap(word => {
+      const match = WHOLE_VARIABLE.exec(word)
+
+      return match?.[1] ?? match?.[2] ?? []
+    }),
+  ),
+]
+// PowerShell's "$($d.FullName)" is $d.FullName.
+const plainVariables = (text: string) => text.replace(/\$\(\s*(\$\w+(?:\.\w+)?)\s*\)/g, '$1')
+const DELETE_STATEMENT = /(?<![\w.-])(?:rm|remove-item|ri|del|erase|rd|rmdir|unlink)(?:\.exe)?\s[^;&|\n]*/gi
+const READ_OPTIONS = String.raw`(?:-\w+\s+(?:(?:''|""|\$'[^']*')\s+)?)*`
+const WHILE_READ = new RegExp(String.raw`&?\s*(?:IFS=\S*\s+)?while\s+(?:IFS=\S*\s+)?read\s+${READ_OPTIONS}(\w+)`, 'iy')
+const WHILE_READS = new RegExp(String.raw`\bwhile\s+(?:IFS=\S*\s+)?read\s+${READ_OPTIONS}(\w+)`, 'gi')
+// done < <(LIST), done <<< "$(LIST)".
+const DONE_FROM = /\bdone\s*(?:<\s*<\(|<<<\s*"?\$\()([^()\n]{0,1000})\)/g
+// Where a name is given a new value, but not from its own (d="./$d").
+const BINDS = new RegExp(
+  String.raw`\bfor\s+(\w+)\s+in\b|\bforeach\s*\(\s*\$(\w+)\s+in\b|\bread\s+${READ_OPTIONS}(\w+)|\$(\w+)\s*=(?!=)(?![^;&\n]{0,200}\$\4\b)|(?<![\w$-])(\w+)=(?![^;&\n]{0,200}\$\{?\5\b)`,
+  'gi',
+)
+// A delete that only runs where a file the loop names is there: [ -f "$d/.stale" ] && rm, if [ -f "$d/.stale" ]; then rm, or
+// [ -f "$d/.stale" ] || continue; rm. Read as find's tests are: a negated one narrows nothing, and .git is no such file.
+const RUNS_WHERE_FOUND =
+  /\[\[?\s+-[defhLrswxS]\s+["']?\$(?:(\w+)["']?\/|\{(\w+)\}["']?\/?)(?!\.git\b)\.?\w[\w-]*(?:[./][\w-]+)*["']?\s+\]\]?\s*(?:&&\s*(?:\{\s*)?|(?:[;\n]\s*then|\|\|\s*continue\s*[;\n])(?:(?!\b(?:fi|else|elif|done)\b)[\s\S])*)(?:sudo\s+)?$/
+// Whether a loop over `list` that sets `name` from an index on (`isBlock`: its body ends at a }, not a done) deletes what it names. A
+// delete past the body counts until the name is given a new value. Where the deletes cannot be placed in the text, any one counts.
+type DeletesInLoop = (name: string, from: number, isBlock: boolean, list: string) => boolean
+const deletesInLoops = (command: string): DeletesInLoop => {
+  const count = (names: string[]) => names.reduce((counts, name) => counts.set(name, (counts.get(name) ?? 0) + 1), new Map<string, number>())
+  const parsed = count(
+    invocations(plainVariables(command), DELETER, true)
       .filter(args => args.some(isRecursive))
-      .flat()
-      .flatMap(word => /^(?:\.[\\/])?\$\{?(\w+)\}?(?:\.\w+)?[\\/]?\*?$/.exec(word)?.[1] ?? []),
+      .flatMap(variablesOf),
   )
-const WHILE_READ = /&?\s*(?:IFS=\S*\s+)?while\s+(?:IFS=\S*\s+)?read\s+(?:-\w+\s+)*(\w+)/iy
+
+  if (parsed.size === 0) {
+    return () => false
+  }
+
+  const written = [...command.matchAll(DELETE_STATEMENT)].flatMap(({ 0: statement, index }) => {
+    const words = plainVariables(statement).replace(/["']/g, '').split(/\s+/)
+    const names = words.some(isRecursive) ? variablesOf(words.map(word => word.replace(/\)+$/, ''))) : []
+    const test = names.length > 0 ? RUNS_WHERE_FOUND.exec(command.slice(Math.max(index - 600, 0), index)) : null
+
+    return names.map(name => ({ name, index, isFound: (test?.[1] ?? test?.[2]) === name }))
+  })
+  const placed = count(written.map(one => one.name))
+  // A function's body runs where it is called, not where it stands.
+  const hasFunction = /\w\s*\(\s*\)|\bfunction\b/i.test(command)
+  const mask = masked(command)
+  const dones = [...mask.matchAll(/(?<=[;\n&})]\s*)done\b/g)].map(match => match.index)
+  const blocks = [...mask.matchAll(/\}/g)].map(match => match.index)
+  const binds = [...command.matchAll(BINDS)].map(match => ({ name: match.slice(1).find(name => name !== undefined), index: match.index }))
+
+  return (name, from, isBlock, list) => {
+    if (!parsed.has(name) || hasFunction || (placed.get(name) ?? 0) < (parsed.get(name) ?? 0)) {
+      return parsed.has(name)
+    }
+
+    const close = (isBlock ? blocks : dones).find(index => index > from)
+    const end = (close === undefined ? undefined : binds.find(bind => bind.name === name && bind.index > close)?.index) ?? Infinity
+    // Only for a list below the working folder: a home, root or parent folder is denied with a test too.
+    const canNarrow = !/[~$\x60:]|\.\.|^\s*["']?[\\/]/.test(list)
+
+    return written.some(one => one.name === name && one.index >= from && one.index < end && !(canNarrow && one.isFound))
+  }
+}
 // for d in LIST; do ... and foreach ($d in LIST) { ... }, with what LIST holds as a listing's words, or as written.
 const LOOP = /\bfor\s+(\w+)\s+in\s+([^;\n]*)|\bforeach\s*\(\s*\$(\w+)\s+in\s+([^{\n]{0,1000})\{/gi
 const FIND_LIST = /^["'\s]*(\$\(|\x60)\s*(\S*[\\/])?(find|fd|fdfind)\s/i
-const loopsDeleted = (command: string, deleted: ReadonlySet<string>) =>
-  [...command.matchAll(LOOP)].filter(match => deleted.has(match[1] ?? match[3] ?? '')).map(match => match[2] ?? match[4] ?? '')
-const listingsDeleted = (command: string, deleted: ReadonlySet<string>) => {
+const loopsDeleted = (command: string, isDeleting: DeletesInLoop) => {
+  const reads = [...command.matchAll(WHILE_READS)]
+
+  return [
+    ...[...command.matchAll(LOOP)].flatMap(({ 0: head, 1: name, 2: list = '', 3: item = '', 4: items = '', index }) =>
+      name !== undefined ? (isDeleting(name, index, false, list) ? [list] : []) : isDeleting(item, index + head.length, true, items) ? [items] : [],
+    ),
+    // while read d; do ... done < <(LIST): the last such loop before it.
+    ...[...command.matchAll(DONE_FROM)].flatMap(({ 1: list = '', index }) => {
+      const read = reads.findLast(match => match.index < index)
+
+      return read !== undefined && isDeleting(read[1] ?? '', read.index, false, list) ? [`$(${list})`] : []
+    }),
+  ]
+}
+const listingsDeleted = (command: string, loops: string[], isDeleting: DeletesInLoop) => {
   const listed: string[] = []
   const isXargsDeleting = invocations(command, XARGS, true).some(isXargsDelete)
+  const mask = isXargsDeleting ? masked(command) : ''
   let start = 0
 
-  for (const list of loopsDeleted(command, deleted)) {
+  for (const list of loops) {
     const isCommand = /^\s*["']?(\$?\(|\x60)/.test(list)
     const from = isCommand ? list.search(/[^\s"'$(\x60]/) : 0
     let end = list.length
@@ -1079,7 +1212,12 @@ const listingsDeleted = (command: string, deleted: ReadonlySet<string>) => {
     INTO_XARGS.lastIndex = pipe + 1
     WHILE_READ.lastIndex = pipe + 1
 
-    if (listing !== null && (INTO_DELETE.test(command) || (isXargsDeleting && INTO_XARGS.test(command)) || deleted.has(WHILE_READ.exec(command)?.[1] ?? ''))) {
+    if (
+      listing !== null &&
+      (INTO_DELETE.test(command) ||
+        (isXargsDeleting && INTO_XARGS.test(command) && isXargsStageDeleting(command, mask, pipe + 1)) ||
+        isDeleting(WHILE_READ.exec(command)?.[1] ?? '', pipe, false, tail))
+    ) {
       listed.push(tail.slice(listing.index + listing[0].length))
     }
   }
@@ -1168,13 +1306,15 @@ const CODE_PATH =
   /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)|\b(?:get-item|gi)\s+([^\s()]+)|DirectoryInfo\]::new\s*\(([^,()]+)|\b(?:rm_rf|rm_r|remove_dir_all)\s*\(?\s*([^,()\s]+)/i
 // A delete call written over several lines, to its closing bracket, read as one line: fs.rmSync(\n '/x',\n { recursive: true }).
 const DELETE_CALL = /\b(?:rmtree|rmSync|rm|rmdirSync|rmdir|rm_rf|rm_r|remove_dir_all|Delete)\s*\(/gi
+// A comment in it is left out, and a bracket in a string closes nothing.
+const COMMENT_OR_STRING = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|(?<!\S)#[^\n]*|\/\*[\s\S]*?\*\//g
 const callsOverLines = (code: string) =>
   (code.includes('\n') ? [...code.matchAll(DELETE_CALL)] : []).slice(0, 200).flatMap(({ index }) => {
     // shortcut: the first 200 calls are read, each up to 1000 characters.
-    const text = code.slice(index, index + 1000)
+    const text = code.slice(index, index + 1000).replace(COMMENT_OR_STRING, piece => (/^["']/.test(piece) ? piece : ' '))
     let depth = 0
 
-    for (const bracket of text.matchAll(/[()]/g)) {
+    for (const bracket of text.replace(COMMENT_OR_STRING, piece => '_'.repeat(piece.length)).matchAll(/[()]/g)) {
       depth += bracket[0] === '(' ? 1 : -1
 
       if (depth === 0) {
@@ -1578,7 +1718,8 @@ const readsStdin = (clients: string) => {
   return { test: (command: string) => isRead(command) || isRead(masked(command)) }
 }
 // The command with the shell's own characters blanked where they are quoted or escaped. The length stays, so positions hold.
-const masked = (command: string) => command.replace(/\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, quoted => quoted.replace(/[\n|;&<>()\\]/g, '_'))
+const QUOTED = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g
+const masked = (command: string) => command.replace(QUOTED, quoted => quoted.replace(/[\n|;&<>()\\]/g, '_'))
 const READS_STDIN = readsStdin(CLIENTS)
 const READS_STDIN_OTHER = readsStdin('redis-cli|valkey-cli|keydb-cli|mongosh|mongo')
 // Comments can stand where a space does (DROP/**/TABLE, MySQL's /*! ... */); a WHERE inside one, or inside a string, is no WHERE.
@@ -1743,30 +1884,47 @@ const withoutAnyComments =(text: string) =>
     .replace(/"(?:[^"]|"")*"|`[^`]*`/g, 'x')
     .replace(/--[^\n]*|(^|\s)#[^\n]*/g, ' ')
 // Two more readings, each one pass from left to right as a database reads it, so a /* in a string or after -- opens no comment, and a
-// quote in a comment opens no string. In the second a backslash escapes a quote, as MySQL has it ('it\'s').
+// quote in a comment opens no string. In the first a backslash escapes a quote only in Postgres's E'it\'s', and $$...$$ is a string; in
+// the second it does everywhere, as MySQL has it ('it\'s'). Each is used for the clients that read so (dialectsOf).
 const SQL_PIECES = [
-  /'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|\x60[^\x60]*(?:\x60|$)|--[^\n]*|(?<!\S)#[^\n]*|\/\*([\s\S]*?)(?:\*\/|$)/g,
-  /'(?:[^'\\]|\\(?:[\s\S]|$)|'')*(?:'|$)|"(?:[^"\\]|\\(?:[\s\S]|$)|"")*(?:"|$)|\x60[^\x60]*(?:\x60|$)|--[^\n]*|(?<!\S)#[^\n]*|\/\*([\s\S]*?)(?:\*\/|$)/g,
+  /(?<!\w)e'(?:[^'\\]|\\(?:[\s\S]|$)|'')*(?:'|$)|(?<![\w$])\$(?<tag>[a-z_]\w*)?\$(?<body>[\s\S]*?)(?:\$\k<tag>\$|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|\x60[^\x60]*(?:\x60|$)|--[^\n]*|(?<!\S)#[^\n]*|\/\*(?<comment>[\s\S]*?)(?:\*\/|$)/gi,
+  /'(?:[^'\\]|\\(?:[\s\S]|$)|'')*(?:'|$)|"(?:[^"\\]|\\(?:[\s\S]|$)|"")*(?:"|$)|\x60[^\x60]*(?:\x60|$)|--[^\n]*|(?<!\S)#[^\n]*|\/\*(?<comment>[\s\S]*?)(?:\*\/|$)/gi,
 ]
-const asDatabasesRead = (text: string) =>
-  SQL_PIECES.map(pieces =>
-    text.replace(pieces, (piece, comment?: string) => {
-      const run = /^M?!\d*/.exec(comment ?? '')?.[0]
+// What a $$ string holds is kept where it is run (DO $$ ... $$, AS $$ ... $$), itself read the same way; past a few levels as written.
+const RUNS_BODY = /\b(DO|AS|EXECUTE|LANGUAGE\s+\w+)\s*$/i
+const asRead = (text: string, pieces: RegExp, depth = 0): string =>
+  text.replace(pieces, (piece, ...found) => {
+    const [at, whole, { body, comment }] = found.slice(-3) as [number, string, { body?: string; comment?: string }]
+    const run = /^M?!\d*/.exec(comment ?? '')?.[0]
 
-      return run !== undefined ? ` ${comment?.slice(run.length)} ` : piece.startsWith("'") ? "''" : /^["\x60]/.test(piece) ? 'x' : ' '
-    }),
-  )
+    return body !== undefined && RUNS_BODY.test(whole.slice(Math.max(at - 40, 0), at))
+      ? ` ${depth < 5 ? asRead(body, pieces, depth + 1) : body} `
+      : run !== undefined
+        ? ` ${comment?.slice(run.length)} `
+        : /^(e?'|\$)/i.test(piece)
+          ? "''"
+          : /^["\x60]/.test(piece)
+            ? 'x'
+            : ' '
+  })
+// Each SELECT is marked (\x02): T-SQL starts a new statement at one with no ; before it. In the other readings it may stand in a string.
+const asDatabasesRead = (text: string, dialects: RegExp[]) => dialects.map(pieces => asRead(text, pieces).replace(/\bSELECT\b/gi, '\x02$&'))
+const STANDARD_CLIENT = /^(.*[\\/])?(psql|sqlite3|sqlcmd|duckdb|pgcli|litecli|cqlsh|sqlplus|usql|invoke-sqlcmd)(\.exe)?$/i
+const BACKSLASH_CLIENT = /^(.*[\\/])?(mysql|mariadb|mycli|mysqlsh|clickhouse-client|clickhouse|bq|snowsql|usql)(\.exe)?$/i
+// The readings of the clients a command names; both where it changes how its client reads a backslash.
+const dialectsOf = (command: string, isNamed: (client: RegExp) => boolean) =>
+  /NO_BACKSLASH_ESCAPES|standard_conforming_strings/i.test(command) ? SQL_PIECES : SQL_PIECES.filter((_, i) => isNamed(i === 0 ? STANDARD_CLIENT : BACKSLASH_CLIENT))
 // A WHERE that matches every row: one OR branch with no column in it (1=1, true, true AND true, NOT false), or a column compared
 // with itself (x = x). A constant that matches none (WHERE false) is denied too: it deletes nothing, so nothing is lost.
 const SQL_CONSTANT = /\b(TRUE|FALSE|NULL|AND|NOT|IS|IN|BETWEEN|LIKE)\b|''|\d+(\.\d+)?|[\s()=<>!+\-*/%,]/gi
 const isAllRows = (branch: string) => branch.replace(SQL_CONSTANT, '') === '' || /^\(*\s*(\w+)\s*=\s*\1\s*\)*$/.test(branch.trim())
-// The statement's own WHERE: not one in a subquery, past the ) that closes the statement, or in sqlcmd's next batch.
+// The statement's own WHERE: not one in a subquery, past the ) that closes the statement, in a SELECT after it, or in sqlcmd's next batch.
 const hasWhere = (statement: string) => {
   let depth = 0
   let isFirst = true
 
   // A bracket in a string ( ':(' ) is no group.
-  for (const { 0: token, index } of statement.replace(/'[^']*'|"[^"]*"/g, text => text.replace(/[()]/g, ' ')).matchAll(/[()]|\bWHERE\b|^[ \t]*GO[ \t]*$/gim)) {
+  for (const { 0: token, index } of statement.replace(/'[^']*'|"[^"]*"/g, text => text.replace(/[()]/g, ' ')).matchAll(/[()]|\x02|\bWHERE\b|^[ \t]*GO(?:[ \t]+\d+)?[ \t]*$/gim)) {
     if (token === '(') {
       depth++
     } else if (token === ')') {
@@ -1782,7 +1940,7 @@ const hasWhere = (statement: string) => {
       }
     }
 
-    if (depth < 0 || /go/i.test(token)) {
+    if (depth < 0 || /go/i.test(token) || (token === '\x02' && depth === 0)) {
       return false
     }
   }
@@ -1949,6 +2107,25 @@ const STRING_RUN = new RegExp(String.raw`(?:${STRING.source})(?:(?:[\s,[\]]|\{\s
 // A string over several lines: Python's """...""" and '''...''', JavaScript's template. Read only where the code hands a string to a
 // shell or a program (RUNS_STRING), as such a string is often a document the code writes.
 const LONG_STRING = /("""|'''|\x60)([\s\S]*?)\1/g
+// Not one the code only writes to a document (doc = """..."""; open("a.md", "w").write(doc)): each place it is used is such a write.
+const DOCUMENT_WRITE = /\b(?:write|write_text|(?:write|append)File(?:Sync)?)\s*\(\s*(?:["'][^"'\n]*["']\s*,\s*)?$/
+const isDocument = (code: string, at: number, length: number) => {
+  const name = /([A-Za-z_]\w*)\s*=\s*[rRbBuU]?$/.exec(code.slice(Math.max(at - 100, 0), at))?.[1]
+  const rest = `${code.slice(0, at)}${' '.repeat(length)}${code.slice(at + length)}`
+  // Its other uses; a keyword argument of that name (run(..., text=True)) is none.
+  const uses = name === undefined ? [at] : [...rest.matchAll(new RegExp(String.raw`(?<!\w)${name}(?!\w|\s*=(?![=>]))`, 'g'))].map(match => match.index)
+
+  return (
+    uses.length > 0 &&
+    uses.every(use => {
+      const before = rest.slice(Math.max(use - 300, 0), use)
+      // The last file opened before it is a document, not a script.
+      const file = [...before.matchAll(/\b(?:open|Path|(?:write|append)File(?:Sync)?)\s*\(\s*([^,()\n]*)/g)].at(-1)?.[1]
+
+      return DOCUMENT_WRITE.test(before) && /\.(md|mdx|txt|rst|adoc|html?)["']\s*$/i.test(file ?? '')
+    })
+  )
+}
 const RUNS_STRING = /\b(system|popen|exec(Sync|File\w*|[lv]\w*)|spawn\w*|check_(call|output)|getoutput|getstatusoutput|create_subprocess_\w+)\s*\(|\bsubprocess\b|\bchild_process\b/i
 
 // How deep in inline code the read is, and how many of its strings were read for this command.
@@ -2027,9 +2204,15 @@ const refusalOf = (command: string): Refusal => {
       return [strings.join(' '), ...strings]
     })
 
-    const long = RUNS_STRING.test(code) ? [...code.matchAll(LONG_STRING)].map(match => match[2] ?? '').filter(text => text.includes('\n')) : []
+    const long = RUNS_STRING.test(code)
+      ? [...code.matchAll(LONG_STRING)]
+          .filter(match => match[2]?.includes('\n'))
+          .slice(0, 50)
+          .filter(match => !isDocument(code, match.index, match[0].length))
+          .map(match => match[2] ?? '')
+      : []
 
-    for (const line of [...[...new Set(lines)].slice(0, 50), ...long.slice(0, 50)]) {
+    for (const line of [...[...new Set(lines)].slice(0, 50), ...long]) {
       if (line === command || codeLines >= MOST_CODE_LINES) {
         continue
       }
@@ -2097,9 +2280,10 @@ const refusalOf = (command: string): Refusal => {
   // folder when it names none, is what is deleted.
   // Also through ForEach-Object ({ Remove-Item $_ }) and xargs, and from echo or printf of a glob: echo ~/* | xargs rm -rf.
   // And from a loop: for d in ~/*; do rm -rf "$d"; done, ls -A | while read d; do rm -rf "$d"; done.
-  const deletedVariables = variablesDeleted(command)
+  const isLoopDeleting = deletesInLoops(command)
+  const loops = loopsDeleted(command, isLoopDeleting)
 
-  for (const listed of listingsDeleted(command, deletedVariables)) {
+  for (const listed of listingsDeleted(command, loops, isLoopDeleting)) {
     const words = listed.trim().split(/\s+/).filter(word => word !== '').map(word => word.replace(/^["']|["']$/g, ''))
     const paths = words.filter((word, i) => !word.startsWith('-') && !/^-(filter|include|exclude|depth|attributes)$/i.test(words[i - 1] ?? ''))
 
@@ -2120,7 +2304,7 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
-  const isPipedToRm = isFindToRm(command) || loopsDeleted(command, deletedVariables).some(list => FIND_LIST.test(list))
+  const isPipedToRm = isFindToRm(command) || loops.some(list => FIND_LIST.test(list))
 
   for (const args of invocations(command, FIND, true)) {
     const why = findRefusal(args, cwd, isPipedToRm)
@@ -2301,15 +2485,16 @@ const refusalOf = (command: string): Refusal => {
       }
     }
 
+    const dialects = dialectsOf(command, client => calls(client).length > 0 || calls(CONTAINER).some(args => args.some(word => client.test(word))))
     // What the client reads on stdin (a heredoc, a pipe) is in the command as written, not in its arguments.
     const what = [
-      ...stdin.flatMap(text => [withoutComments(text), withoutAnyComments(text), ...asDatabasesRead(text)]),
+      ...stdin.flatMap(text => [withoutComments(text), withoutAnyComments(text), ...asDatabasesRead(text, dialects)]),
       // A short option's value attached to it (-e"DROP DATABASE x", -cX, -QX) is read on its own.
       // In a bundle (-veDROP, -Xc"..."), the value may also start after a value-taking letter among the first few.
       ...[...new Set(sqlCalls.map(args => args.flatMap(attachedValues)).flatMap(args => [...args, args.join(' ')]))].flatMap(text => [
         withoutCommentsAndStrings(text),
         withoutAnyComments(text),
-        ...asDatabasesRead(text),
+        ...asDatabasesRead(text, dialects),
         ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : []),
       ]),
     ]
