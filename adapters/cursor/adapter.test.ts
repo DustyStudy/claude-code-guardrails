@@ -50,4 +50,5 @@ test('preToolUse checks file writes and deletes', async () => {
   assert.equal((await handle(JSON.stringify(pre('Delete', { file_path: '.cursor/hooks.json' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', content: 'x' })))).exitCode, 0)
   assert.equal((await handle(JSON.stringify(pre('Write', { content: 'x' })))).exitCode, 2)
+  assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', path: '.cursor/hooks.json' })))).exitCode, 2)
 })

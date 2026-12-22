@@ -19,6 +19,8 @@ runs:
         AGENT: ${{ inputs.agent }}
         PROMPT: ${{ inputs.prompt }}
       run: |
+        # Read as a flag, not as text: --mcp-config=./x.json from an issue title would load the repository's servers.
+        case "$PROMPT" in -*) echo "prompt must not start with a dash" >&2; exit 2 ;; esac
         case "$AGENT" in
           claude) node "$GITHUB_ACTION_PATH/guardrails-check.ts" -- claude -p "$PROMPT" ;;
           codex)  node "$GITHUB_ACTION_PATH/guardrails-check.ts" -- codex exec "$PROMPT" ;;

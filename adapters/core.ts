@@ -17,12 +17,17 @@ export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdi
   }
 }
 
+// Below the 30 s hook timeout the adapters install, past which Codex and Copilot let the call run.
+const CHECK_ALL_MS = 12_000
+
 // A call that stands for several (a patch over many files): the first deny decides.
 export async function checkAll(build: () => ToolEvent[]): Promise<Verdict> {
+  const start = performance.now()
   let events: ToolEvent[] = []
   let verdict = await check(() => (events = build())[0])
   for (const event of events.slice(1)) {
     if (verdict.decision !== 'allow') break
+    if (performance.now() - start > CHECK_ALL_MS) return { decision: 'deny', reason: `guardrails: this patch changes ${events.length} files, too many to check in time. Split it.` }
     verdict = await check(event)
   }
   return verdict
@@ -45,6 +50,13 @@ export const str = (value: unknown): string | undefined => (typeof value === 'st
 
 export const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+
+// The file a tool changes, which agents name file_path or path. Two that differ are a throw: which one the agent uses is not known.
+export const fileOf = (input: Record<string, unknown>): string | undefined => {
+  const [file, path] = [str(input.file_path), str(input.path)]
+  if (file !== undefined && path !== undefined && file !== path) throw new Error('file_path and path name different files')
+  return file ?? path
+}
 
 // Payloads that carry a tool's arguments as a JSON string (Copilot's toolArgs) are parsed; one that does not parse is a throw.
 export const args = (value: unknown): Record<string, unknown> => (typeof value === 'string' ? obj(JSON.parse(value)) : obj(value))

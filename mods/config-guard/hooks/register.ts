@@ -59,13 +59,22 @@ const AGENT_NAMED =
   /(^|\/)(\.cursor\/(hooks(\.json)?|managed)|\.grok\/hooks|\.codex\/(hooks(\.json)?|[^/]*config\.toml|requirements\.toml|cloud-config-bundle-cache\.json)|\.gemini\/(settings\.json|trusted_hooks\.json|trustedfolders\.json|extensions)|\.copilot\/(settings\.json|config\.json|hooks|installed-plugins|extensions)|\.github\/(hooks|copilot\/settings[^/]*\.json))(\/|$)/
 const AGENT_SAMPLES = [
   '.cursor/hooks.json',
+  '.cursor/hooks',
+  '.cursor/managed',
   '.grok/hooks',
   '.codex/hooks.json',
+  '.codex/hooks',
   '.codex/config.toml',
+  '.codex/requirements.toml',
   '.gemini/settings.json',
+  '.gemini/trusted_hooks.json',
+  '.gemini/trustedfolders.json',
   '.gemini/extensions',
   '.copilot/settings.json',
+  '.copilot/config.json',
   '.copilot/hooks',
+  '.copilot/installed-plugins',
+  '.copilot/extensions',
   '.github/hooks',
   '.github/copilot/settings.json',
 ]
@@ -110,6 +119,9 @@ const SYSTEM = [
   'c:/programdata/gemini-cli',
   'c:/programdata/github/copilot',
   'c:/program files/githubcopilot',
+  // $env:ProgramFiles, filled in without its space so that it stays one word.
+  'c:/programfiles/claudecode',
+  'c:/programfiles/githubcopilot',
   '/etc/profile',
   '/etc/profile.d',
   '/etc/bash.bashrc',
@@ -206,15 +218,25 @@ const isGuarded = (written: string, guarded: Guarded) => {
   // A path written /etc/x is read on the session's drive (c:/etc/x) by Windows; Git Bash's and WSL's /etc are the same file.
   const bare = path.replace(/^[a-z]:(?=\/)/, '')
 
+  // Before the wildcard check: .claude/guardrails-state/*.db is in a guarded folder whatever the * is.
+  if (NAMED.test(path) || AGENT_NAMED.test(path)) {
+    return true
+  }
+
   if (!/[*?[]/.test(path)) {
-    return NAMED.test(path) || AGENT_NAMED.test(path) || guarded.roots.some(root => isAt(path, root) || isAt(bare, root)) || isUserMarkdown(path, guarded) || isUserMarkdown(bare, guarded)
+    return guarded.roots.some(root => isAt(path, root) || isAt(bare, root)) || isUserMarkdown(path, guarded) || isUserMarkdown(bare, guarded)
   }
 
   // A wildcard path is guarded when it can spell a guarded one: ~/.claud*/settings.json, .claude/settings*.json, ~/.z*rc.
   const parts = path.split('/')
 
   return (
-    SAMPLES.some(sample => parts.length >= sample.split('/').length && pattern(parts.slice(-sample.split('/').length)).test(sample)) ||
+    SAMPLES.some(sample => {
+      const size = sample.split('/').length
+
+      // A folder is looked for a level up too: .github/h*/guard.json.
+      return (/\/[\w-]+$/.test(sample) ? [parts, parts.slice(0, -1)] : [parts]).some(all => all.length >= size && pattern(all.slice(-size)).test(sample))
+    }) ||
     FOLDER_SAMPLES.some(sample => [parts, parts.slice(0, -1)].some(all => all.length >= 3 && pattern(all.slice(-3)).test(sample))) ||
     guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
     // A wildcard that spells a folder above a guarded path (cp CLAUDE.md ~/.cl*/) puts files into it.
@@ -280,7 +302,7 @@ const words = (command: string, home: string) =>
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
-const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state)|\.github\/copilot|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
@@ -301,10 +323,22 @@ const mentions = (command: string, cwd: string, home: string, guarded: Guarded, 
 // An agent's folder by itself. .github holds much besides hooks, so only removing it, or landing a guarded name in it, counts.
 const AGENT_FOLDER = /\/\.(claude|cursor|grok|codex|gemini|copilot)$/i
 const GITHUB = /\/\.github$/i
+const AGENT_FOLDERS = ['.claude', '.cursor', '.grok', '.codex', '.gemini', '.copilot', '.github']
+// Such a folder, however a wildcard spells it (rm -rf .cod?x).
+const takesFolder = (path: string) => {
+  const name = path.toLowerCase().slice(path.lastIndexOf('/') + 1)
+
+  return AGENT_FOLDERS.some(folder => folder === name || (/[*?[]/.test(name) && pattern([name]).test(folder)))
+}
+// shortcut: a recursive copy that lands .github itself (cp -r x/.github .), and an archive unpacked onto it, are not read.
 const landsInGithub = (args: readonly string[], cwd: string, home: string) => {
   const all = paths(args.join(' '), cwd, home)
 
-  return all.some(path => GITHUB.test(path)) && all.length <= MOST_BASES && all.some(path => /\/(hooks|copilot)$/i.test(path))
+  return (
+    all.some(path => GITHUB.test(path)) &&
+    // cp -r hooks .github/, or a folder's contents poured in: cp -r x/. .github/, rsync -a x/ .github/.
+    (all.some(path => /\/(hooks|copilot)$/i.test(path)) || (GITHUB.test(all.at(-1) ?? '') && args.slice(0, -1).some(word => /[\\/][.*]?$/.test(word))))
+  )
 }
 // A project's .claude folder (git add .claude, mkdir .claude, cp notes.md .claude/) holds guarded files, so only these run on it: readers,
 // git add, mkdir, and a copy that is not recursive and whose files do not land on a guarded name there (cp settings.json .claude/).
@@ -427,7 +461,7 @@ const unglued = (args: readonly string[]) => args.flatMap(word => (/^-[oCdt][^\s
 const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, path.toLowerCase()))
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
-  removers.some(args => paths(args.join(' '), cwd, home).some(path => AGENT_FOLDER.test(path) || GITHUB.test(path) || isAbove(path, guarded))) ||
+  removers.some(args => paths(args.join(' '), cwd, home).some(path => takesFolder(path) || isAbove(path, guarded))) ||
   placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(unglued(args), cwd, home))
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
@@ -643,17 +677,34 @@ const isConfigChange = (args: readonly string[]) =>
 
 // Another agent's CLI turning its hooks off, or running without the user's: codex features disable hooks, codex --disable hooks,
 // codex -c features.hooks=false, codex -c hooks.PreToolUse=[], copilot config disableAllHooks true, gemini extensions disable x.
-// A -c value is read without its spaces; any other word with a space is a prompt.
 const AGENT_CLI = bin('codex|copilot|gemini|cursor-agent|grok')
-const UNHOOKS =
-  /(^| )(--)?disable[ =](codex_)?hooks( |$)|(^| )(-c|--config)[ =]?["']?(features\.(codex_)?hooks|features=.*hooks|hooks|allow_managed_hooks_only)|(^| )disableAllHooks( |=|$)|(^| )--ignore-user-config( |$)|(^| )(extensions?|plugins?) (disable|uninstall|remove)( |$)/i
-const isUnhook = (args: readonly string[]) =>
-  UNHOOKS.test(
-    args
-      .map((word, at) => (/^(-c|--config)$/.test(args[at - 1] ?? '') || /^(-c|--config=)/.test(word) ? word.replace(/\s+/g, '') : word))
-      .filter(word => !/\s/.test(word))
-      .join(' '),
+// The same CLIs run through their own package's script.
+const AGENT_SCRIPT = /@openai[\\/]codex|@github[\\/]copilot|@google[\\/]gemini-cli/i
+const isUnhook = (args: readonly string[]) => {
+  const names = args.filter(word => !word.startsWith('-'))
+  const isAfter = (first: RegExp, then: RegExp) => names.some((word, at) => first.test(word) && names.slice(at + 1).some(later => then.test(later)))
+  const valuesOf = (short: string, long: string) =>
+    args.flatMap((word, at) =>
+      word === short || word === long ? [args[at + 1] ?? ''] : word.startsWith(`${long}=`) ? [word.slice(long.length + 1)] : short !== '' && word.startsWith(short) ? [word.slice(short.length).replace(/^=/, '')] : [],
+    )
+  // A name the shell fills in is not known here.
+  const filledIn = /[$`\0]/
+
+  return (
+    valuesOf('', '--disable').some(value => /^(codex_)?hooks$/i.test(value)) ||
+    valuesOf('-c', '--config').some(value => {
+      const [key = '', ...rest] = value.replace(/[\s"']/g, '').split('=')
+
+      return filledIn.test(key) || (/(^|\.)((codex_)?hooks|allow_managed_hooks_only)(\.|$)/i.test(key) && !/^true$/i.test(rest.join('='))) || (/(^|\.)features$/i.test(key) && /hooks/i.test(rest.join('=')))
+    }) ||
+    args.some(word => /^--(ignore-user-config|dangerously-bypass-hook-trust)$/.test(word) || /^\/hooks\s+disable/i.test(word)) ||
+    names.some((word, at) => /^disableAllHooks(=|$)/i.test(word) && !/^false$/i.test(word.split('=')[1] ?? names[at + 1] ?? '')) ||
+    isAfter(/^features$/, /^disable$/) && isAfter(/^disable$/, /^(codex_)?hooks$|[$`\0]/i) ||
+    isAfter(/^(extensions?|plugins?)$/, /^(disable|uninstall|remove)$/)
   )
+}
+// The variables that move those agents' own config folder, or the hooks in it, out of the way.
+const AGENT_HOME = /(?<![\w])(CODEX_HOME|COPILOT_HOME|GEMINI_CLI_HOME|GEMINI_CLI_(SYSTEM|TRUSTED)_\w+|CURSOR_CONFIG_DIR|GROK_\w+_HOOKS_ENABLED)\s*\+?=/i
 
 // A claude run whose home folder is moved (HOME=/t claude -p ...) reads no ~/.claude/settings.json: the person's rules and hooks are gone.
 const HOMES = String.raw`HOME|USERPROFILE|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH`
@@ -812,10 +863,11 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   const landed = await Promise.all(written.map(dir => lookup(dir).then(stat => stat.realPath, () => undefined)))
   const pluginDirs = [...written, ...landed.filter((dir): dir is string => dir !== undefined)]
 
+  // The folder itself too: the engine's install folder can be a worktree.
+  const parents = pluginDirs.flatMap(dir => [norm(dir), ...[1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/'))].filter(Boolean))
   const links = await Promise.all(
-    pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean)).map(parent => read(`${parent}/.git`).catch(() => '')),
+    parents.map(parent => read(`${parent}/.git`).catch(() => '')),
   )
-  const parents = pluginDirs.flatMap(dir => [1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/')).filter(Boolean))
   const shared = links.flatMap((link, i) => (link === '' ? [] : [linkOf(link, parents[i] ?? '').common]))
 
   // A user-level folder or steering entry that is a link: where it lands is guarded too.
@@ -939,7 +991,7 @@ export const register: Register = on => {
       }
 
       // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
-      const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded))
+      const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded) || (/move|rename|delete|remove|rmdir/i.test(tool) && takesFolder(resolve(item, cwd, home))))
       const hits = named === undefined ? await Promise.all(files.map(file => landsGuarded(lookup, file.replace(HOME_VAR, home), resolve(file, cwd, home), guarded))) : []
       const found = named ?? files[hits.indexOf(true)]
 
@@ -970,6 +1022,8 @@ export const register: Register = on => {
       inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
     const command = placed
       .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
+      .replace(/\$\{?(?:env:)?(?:ProgramData|ALLUSERSPROFILE)(?:\}|(?!\w))|%(?:ProgramData|ALLUSERSPROFILE)%/gi, 'C:/ProgramData')
+      .replace(/\$\{?(?:env:)?(?:ProgramFiles|ProgramW6432)(?:\}|(?![\w(]))|%(?:ProgramFiles|ProgramW6432)%/gi, 'C:/ProgramFiles')
       // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
       .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
@@ -993,8 +1047,15 @@ export const register: Register = on => {
       return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
     }
 
-    if (invocations(command, AGENT_CLI).some(isUnhook)) {
-      return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, ${DENY}`, command, () => next(e))
+    // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
+    const agents = (/codex|copilot|gemini|cursor-agent|grok/i.test(command) ? [command, expandVariables(command)] : []).flatMap(text => [
+      ...invocations(text, AGENT_CLI),
+      ...(AGENT_SCRIPT.test(text) ? invocations(text, /./) : []),
+      ...invocations(text, bin('gh')).filter(args => args[0] === 'copilot'),
+    ])
+
+    if (agents.some(isUnhook) || (agents.length > 0 && (AGENT_HOME.test(command) || /\s--disable[=\s]+["']?[$`]/.test(command) || movesHome(withoutMessages(command))))) {
+      return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
     }
 
     const unmessaged = withoutMessages(command)
@@ -1032,7 +1093,11 @@ export const register: Register = on => {
       view,
       bases: [...new Set(basesOf(view, cwd, home))],
       isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
-      removers: invocations(view, REMOVER),
+      removers: [
+        ...invocations(view, REMOVER),
+        ...invocations(view, bin('find')).filter(args => args.some(word => /^-(delete|exec|execdir)$/.test(word))),
+        ...invocations(view, GIT).filter(args => args.some(word => /^(rm|mv|clean)$/.test(word))),
+      ],
       placers: invocations(view, PLACER),
       // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
       unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),

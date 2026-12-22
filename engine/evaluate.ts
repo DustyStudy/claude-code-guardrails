@@ -269,9 +269,7 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   // A call with a sessionId continues that session, in this process or a later one; a call without one is a session of its own.
   if (!event.sessionId) return judge(newSession())
   try {
-    const layers = await Promise.all(['project', 'local'].map(source => repoSettings(event.cwd, source)))
-    const repoSets = (name: string) => layers.some(layer => Object.keys((layer.env ?? {}) as object).some(key => key.toUpperCase() === name))
-    return await withSession(stateDir(env, repoSets), event.sessionId, judge)
+    return await withSession(stateDir(env), event.sessionId, judge)
   } catch (error) {
     return { decision: 'deny', reason: `engine: the session record failed (${error instanceof Error ? error.message : String(error)}).` }
   }
@@ -291,7 +289,7 @@ const judged = async (event: ToolEvent, dir: string, known: string[], mods: stri
     // A session begins as a fresh start (egress-guard records the git remotes, injection-guard an unmarked session). A start
     // that fails leaves no record, which those mods read as tainted: closed, not open.
     // A mod with no tool.call hook (config-pin) only slows the call: what it says at a start is not shown to anyone here.
-    if (session.isKnown && !session.started.has(mod) && (await load(root)).some(hook => hook.event === 'tool.call')) {
+    if (!session.started.has(mod) && (await load(root)).some(hook => hook.event === 'tool.call')) {
       session.started.add(mod)
       const start = { source: 'startup', cwd: event.cwd, session_id: event.sessionId ?? 'engine' }
       await dispatch(mod, root, 'classic.SessionStart', start, event, env, session.state).catch(() => undefined)

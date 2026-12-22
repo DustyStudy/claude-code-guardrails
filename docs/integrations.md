@@ -17,10 +17,11 @@ const verdict = await evaluate({ tool: 'Bash', input: { command }, cwd, sessionI
 - Tool names and inputs are Claude Code's (`Bash`, `PowerShell`, `Write`, `Edit`, `Read`, `mcp__<server>__<tool>`; `command`,
   `file_path`, `content`). An adapter maps its host's names to these.
 - Pass a stable `sessionId` per agent session: egress-guard's taint carries across calls with the same id, also when each call
-  is a new process. It is kept in `~/.claude/guardrails-state`, one SQLite file per session, removed after 30 days unused.
-  Calls in one session are checked one at a time. A record that cannot be read counts as tainted, and one that cannot be
-  saved denies the call. No id is a fresh session per call.
-- `GUARDRAILS_LOG` and `GUARDRAILS_LOG_SHIP_URL` work as in Claude Code. The process waits up to 3 seconds for a line to ship.
+  is a new process. It is kept in `~/.claude/guardrails-state`, one SQLite file per session. Calls in one session are checked
+  one at a time, and a record that cannot be opened or saved denies the call, so that folder must be writable. A record unused
+  for 30 days is removed: a session resumed after that starts clean. No id is a fresh session per call.
+- `GUARDRAILS_LOG` and `GUARDRAILS_LOG_SHIP_URL` work as in Claude Code. The process stays up to 3 seconds longer while a line ships.
+  Lines have no `model` field.
 - `warnings` is text a mod adds to an allowed call (tf-lint's findings): show it to the agent; it is never a deny.
 - `env` defaults to `process.env`. `cwd` should exist.
 

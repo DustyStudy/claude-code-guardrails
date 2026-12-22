@@ -8,7 +8,7 @@
 // Deny: stdout {"permissionDecision":"deny","permissionDecisionReason"} on one line; exit 2 also denies. Copilot denies when a
 // preToolUse hook crashes but lets the call through on a timeout, so keep the hook's timeoutSec well above the engine's run time.
 import { patchFiles } from '../codex/adapter.ts'
-import { args, checkAll, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, fileOf, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
 const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch' }
 
@@ -35,7 +35,8 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${mcp[2] ?? mcp[3]}`, input }
   const name = NAMES[tool]
   // view/create/edit carry the file as path; the mods read file_path.
-  if (name && input.file_path === undefined && typeof input.path === 'string') input.file_path = input.path
+  const file = name === 'Read' || name === 'Write' || name === 'Edit' ? fileOf(input) : undefined
+  if (file !== undefined) input.file_path = file
   return { ...base, tool: name ?? tool, input }
 }
 

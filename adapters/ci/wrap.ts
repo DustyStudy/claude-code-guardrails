@@ -16,7 +16,8 @@ const hook = fileURLToPath(new URL('../codex/hook.ts', import.meta.url))
 const hookCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)}`
 
 // Flags that would drop the hook or load the repository's settings again. Which of two --settings wins is not documented.
-const UNHOOKS = /^--(bare|safe-mode|settings|setting-sources)(=|$)/
+// --cloud, --bg and --teleport run the agent somewhere the hook is not.
+const UNHOOKS = /^--(bare|safe-mode|settings|setting-sources|cloud|bg|background|teleport)(=|$)/
 // The same switches as environment variables.
 export const UNHOOKING_ENV = ['CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE']
 

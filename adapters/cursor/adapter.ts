@@ -4,7 +4,7 @@
 // mcp_server_name; read adds file_path; preToolUse adds tool_name, tool_input (its fields for a write are not documented: file_path or
 // path, content, contents or new_string are read). Deny: stdout {"permission":"deny","user_message","agent_message"} (exit 2 also blocks).
 // Cursor fails open on a crash or timeout unless the hook entry sets "failClosed": true, so the install snippet sets it.
-import { args, check, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { args, check, fileOf, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
 // The preToolUse tools that change a file. Shell, MCP and reads have events of their own above.
 const WRITES = ['Write', 'StrReplace', 'Edit', 'MultiEdit', 'Delete']
@@ -29,7 +29,7 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
       if (!tool) throw new Error('preToolUse without tool_name')
       const input = args(payload.tool_input)
       if (!WRITES.includes(tool)) return { tool, input, cwd, sessionId }
-      const file_path = str(input.file_path) ?? str(input.path)
+      const file_path = fileOf(input)
       if (!file_path) throw new Error(`${tool} without a file path`)
       return { tool: 'Write', input: { file_path, content: str(input.content) ?? str(input.contents) ?? str(input.new_string) ?? '' }, cwd, sessionId }
     }

@@ -33,4 +33,5 @@ you can: config-guard denies the agent changing either, but that check reads com
 ## Limits
 
 Cursor does not document the fields `preToolUse` sends for a file change. The adapter reads `file_path` or `path` and denies a
-change that names neither. It was not run in Cursor itself.
+change that names neither. It was not run in Cursor itself. A file tool the
+matcher does not name is not checked.

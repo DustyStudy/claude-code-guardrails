@@ -7,10 +7,10 @@
 // Codex fails open when a hook crashes, times out or exits non-zero without a reason, so this always prints a decision.
 import { args, checkAll, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
-// Codex trims a header line before it reads it, so an indented one counts.
+// Codex trims a header line before it reads it, so one behind any white space counts, and only a newline ends it.
 // The files an apply_patch envelope touches ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x").
 export function patchFiles(patch: string): string[] {
-  return [...patch.matchAll(/^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(match => match[1].trim())
+  return patch.split('\n').flatMap(line => /^[\s\u0085]*\*\*\* (?:Add File|Update File|Delete File|Move to): ([\s\S]+)$/.exec(line)?.[1]?.trim() || [])
 }
 
 export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
