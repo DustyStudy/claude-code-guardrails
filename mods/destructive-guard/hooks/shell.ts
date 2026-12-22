@@ -672,6 +672,7 @@ type Command = {
   glued: number[]
   joins: number[]
   targets: number[]
+  called?: string[]
 }
 
 const spend = (state: State, cost: number) => {
@@ -1219,6 +1220,9 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
   let isAfterText = false
   // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
   let parens = 0
+  let lineAt = 0
+  // zsh's alias may bear any name, a call's too: then no call in code is told from a program.
+  let hasAlias: boolean | undefined
 
   const endCommand = (isPiped: boolean) => {
     // Nothing between a pipe and a & or a line end (|& prog, a | at the end of a line): the pipe goes on to the next command.
@@ -1352,13 +1356,24 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
     } else if (char === '\n' || char === ';' || char === '|') {
       endWord()
       endCommand(char === '|')
+      lineAt = char === '\n' ? at + 1 : lineAt
     } else if (char === '(' || char === ')') {
       endWord()
 
       // PowerShell takes ( ) among the arguments as one: terraform destroy ('-auto-approve').
       if (shell !== 'powershell') {
         command.isGroup ||= char === '(' && command.raw.length === 0
+
+        // Only a call that is a command of its own: not in ( ), where a line may be an array's words, nor piped into, nor after
+        // words on a line before it (sudo \).
+        const isAlone =
+          shell === 'bash' && char === '(' && parens === 0 && at - lineAt < 200 &&
+          command.raw.length === 1 && command.dynamic.length === 0 && command.stdin.length === 0 && commands.at(-2)?.isPiped !== true &&
+          !(hasAlias ??= /alias/i.test(text.replace(/["'\\]/g, '')))
+        const called = isAlone ? calledNames(text, lineAt, at, command.raw[0] ?? '') : undefined
+
         endCommand(false)
+        command.called = called
         command.isClosing = char === ')' && parens > 0
         parens = Math.max(0, parens + (char === '(' ? 1 : -1))
       } else if (char === '(') {
@@ -1476,6 +1491,49 @@ const isGlob = (word?: string) => {
   // A name needs written text besides the pattern (terr*, /bin/b?sh): a bare [...] is a list or an index in code (['aws','s3']),
   // and one with = is an assignment in code (sys.argv=['aws']).
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
+}
+// A line that is one call in another language's code and nothing else, its first argument indexed: print(r['a'], x),
+// console.log(rows[0]);, with or without the mark aws-guard puts before a ( . No shell takes the r['a'] for a program: bash stops
+// at a ( glued to a word that is no keyword, before the line runs, and zsh reads the whole call as one glob word, which stands for
+// a file named print if it has the qualifiers in the ( ), or, with those off, for one whose name starts with print (calledNames).
+const INDEX = String.raw`\[(?:\d+|'[\w ]+'|"[\w ]+")\]`
+const CALL_LINE = new RegExp(
+  String.raw`[ \t]*([A-Za-z_][\w.]*)(\uFDD3?)\((([A-Za-z_][\w.]*(?:${INDEX}[\w.]*)+)((?:, (?:[\w.=]|${INDEX}|'[^'\\\n]*'|"[^"\\$\x60\n]*")+)*))\);?[ \t]*\r?(?=\n|$)`,
+  'y',
+)
+// A letter no glob qualifier starts with, or d or l with no number after it: zsh refuses the word, so nothing on the line runs.
+const NO_QUALIFIER = /^(?:[bhijkqvyzBCHJKQVZ_]|[dl][^\d+-])/
+// Commands that print the environment or the shell's variables with no argument: guards look for these in the text, not in a call.
+const PRINTS_ALL = /^(printenv|set|export|declare|typeset|local|readonly|compgen|history|fc)(\.exe)?$/i
+// The names such a call can be to zsh, the word before its ( first, or undefined where it may run something else: a qualifier may
+// run code or add words (e, P) or skip text (u, g, f) up to where the character after its letter stands again.
+// shortcut: zsh's reading is worked out from its manual, not run; what is not plainly harmless there stays refused.
+const calledNames = (text: string, lineAt: number, at: number, program: string): string[] | undefined => {
+  CALL_LINE.lastIndex = lineAt
+  const [, name = '', mark = '', args = '', first = '', rest = ''] = CALL_LINE.exec(text) ?? []
+
+  if (name === '' || name + mark !== program || text.indexOf('(', lineAt) !== at) {
+    return undefined
+  }
+
+  const bare = first.replace(/\[[^\]]*\]/g, index => ' '.repeat(index.length))
+
+  if (!NO_QUALIFIER.test(args) && [...bare.matchAll(/[ugfeP]/g)].some(({ index }) => args[index + 1] === '[' || args.includes(args[index + 1] ?? '', index + 2))) {
+    return undefined
+  }
+
+  let names = [name]
+
+  // Each [ ] is one of its characters. A second argument's comma and blank stand in no program's name.
+  for (const [part] of rest === '' ? first.matchAll(/\[[^\]]*\]|[^[]+/g) : []) {
+    names = names.flatMap(one => (part.startsWith('[') ? [...new Set(part.replace(/[[\]'"]/g, ''))].map(char => one + char) : [one + part]))
+
+    if (names.length > 64) {
+      return undefined
+    }
+  }
+
+  return [name, ...names].some(one => LEAD.test(one) || PRINTS_ALL.test(one) || WRAPPER_NAME.test(one) || CODE_READER.test(one) || SOURCER.test(one)) ? undefined : names
 }
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 const ASSIGNMENT = /^\w+(\[[^\]]*\])?\+?=/
@@ -2039,7 +2097,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     }
 
     for (let i = commands.length - 1; i >= 0; i--) {
-      const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false } = commands[i] ?? {}
+      const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false, called } = commands[i] ?? {}
       const next = commands[i + 1]?.words ?? []
       // A { ends a command: what is piped to coproc JOB { source /dev/stdin; } or time { bash; } reaches the one after it.
       const body = next.length > 0 && leads(next) ? (commands[i + 2]?.words ?? []) : []
@@ -2129,7 +2187,13 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // wrapper: which program runs is not known, so the line is refused. find takes paths, not a program, there. In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
-      if (shell === 'bash' && [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined].some(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))) {
+      // Not the first argument of a call in code (print(r['a'])): the names zsh could read it as are read as programs instead, and
+      // the line's strings as commands, as zsh works out a word in [ ] as arithmetic, which runs code a variable holds.
+      if (called !== undefined && depth === 0) {
+        evaluates = true
+        spend(state, called.join('').length)
+        called.forEach(name => add([name]))
+      } else if (shell === 'bash' && [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined].some(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))) {
         throw new Unreadable('a wildcard in the program word cannot be read')
       }
 
