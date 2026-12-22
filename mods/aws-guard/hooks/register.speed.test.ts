@@ -12,6 +12,25 @@ test('inline code near 64 KB is read quickly', async ($, on) => {
   }
 })
 
+// The Dec 22 patterns stay linear too: SDK arguments, uv run, an assignment's target, and an awscurl package name.
+for (const [name, command] of [
+  ['SDK arguments', `python -c "import boto3; put_object(${"A='a', ".repeat(8_000)})"`],
+  ['a long SDK name', `python -c "import boto3; put_object(${'a'.repeat(60_000)})"`],
+  ['many uv words', `echo boto3 ${'uv '.repeat(20_000)}`],
+  ['many open targets', '$a[;'.repeat(15_000)],
+  ['many quoted targets', '$a,"$b'.repeat(10_000)],
+  ['a long module flag', `uvx -${'m'.repeat(60_000)}`],
+] as const) {
+  test(`${name} near 64 KB are read quickly`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    const started = Date.now()
+    await $.tool.call({ tool: 'PowerShell', command })
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+}
+
 // A python call with many short flags before a shell-filled word is read in linear time (CodeQL flagged backtracking).
 test('python with many -w flags is read quickly', async ($, on) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
