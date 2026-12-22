@@ -9,13 +9,22 @@ node adapters/ci/guardrails-check.ts -- codex exec "<prompt>" [args...]
 node adapters/ci/guardrails-check.ts --command "<shell command>"
 ```
 
-- `claude -p`: adds a `PreToolUse` hook for every tool through `--settings` (inline JSON).
+- `claude -p`: adds a `PreToolUse` hook for every tool through `--settings` (inline JSON), with `onFailure: "block"`, so a hook
+  that crashes or times out blocks the call. The checked-out repository's `.claude/settings*.json` and `.mcp.json` are not
+  loaded (`--setting-sources user --strict-mcp-config`), since they can turn hooks off or add their own; its `CLAUDE.md`,
+  skills and commands are left out with them. `--bare`, `--safe-mode`, `--settings` and `--setting-sources` are refused. Needs
+  Claude Code 2.1.295 or later; pin the version, since Claude Code plans to make `--bare`, which runs no hooks, the default
+  for `-p`.
 - `codex exec`: adds the same hook through `-c hooks.PreToolUse=...` and passes `--dangerously-bypass-hook-trust`, since exec
   mode cannot show the `/hooks` trust review. That flag also lets the checked-out repository's own `.codex/hooks.json` run
-  unreviewed: on a job that checks out untrusted code (a fork's pull request), use Claude Code, or set the hook in the system
-  file `/etc/codex/hooks.json` instead.
+  unreviewed, and its `.codex/config.toml` can turn hooks off where the project is trusted: do not use `codex exec` here on a
+  job that checks out untrusted code.
 - `--command`: checks one shell command and exits 2 with the reason if it would be denied. Use it before a later step runs a
   command the agent wrote, or around tools with no hook (Aider).
+
+**Untrusted code (a fork's pull request).** The wrapper keeps the repository from turning the hook off. It does not make the job
+safe: the agent still reads hostile text, and a command that runs the repository's code (`npm test`) runs whatever the
+repository put there. Give such a job no secrets beyond the model key, a read-only token and a throwaway runner.
 
 The agent's own exit code is passed through. Needs Node 24 or later.
 

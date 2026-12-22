@@ -5,11 +5,12 @@
 // "apply_patch" with {command: <patch>}; MCP tools are mcp__<server>__<tool> with their arguments.
 // Deny: stdout {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason"}}.
 // Codex fails open when a hook crashes, times out or exits non-zero without a reason, so this always prints a decision.
-import { args, check, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
 
+// Codex trims a header line before it reads it, so one behind any white space counts, and only a newline ends it.
 // The files an apply_patch envelope touches ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x").
 export function patchFiles(patch: string): string[] {
-  return [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(match => match[1].trim())
+  return patch.split('\n').flatMap(line => /^[\s\u0085]*\*\*\* (?:Add File|Update File|Delete File|Move to): ([\s\S]+)$/.exec(line)?.[1]?.trim() || [])
 }
 
 export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
@@ -29,12 +30,7 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
 }
 
 export async function handle(stdin: string): Promise<HookResult> {
-  let events: ToolEvent[] = []
-  let verdict = await check(() => (events = toEvents(parseObject(stdin)))[0])
-  for (const event of events.slice(1)) {
-    if (verdict.decision !== 'allow') break
-    verdict = await check(event)
-  }
+  const verdict = await checkAll(() => toEvents(parseObject(stdin)))
   if (verdict.decision === 'allow') return { exitCode: 0 }
   const reason = verdict.reason ?? 'guardrails denied this call.'
   const answer = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }

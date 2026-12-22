@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, runHook, SECRET_FILE } from '../testing.ts'
-import { handle, toEvent } from './adapter.ts'
+import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
+import { handle, toEvent, toEvents } from './adapter.ts'
 
 // Recorded payload shape from https://docs.github.com/en/copilot/reference/hooks-reference: toolArgs is a JSON string.
-const pre = (toolName: string, toolArgs: Record<string, unknown>) => ({ sessionId: 's-1', timestamp: 1766102400000, cwd: process.cwd(), toolName, toolArgs: JSON.stringify(toolArgs) })
+const pre = (toolName: string, toolArgs: Record<string, unknown>) => ({ sessionId: 's-1', timestamp: 1766102400000, cwd: PROJECT, toolName, toolArgs: JSON.stringify(toolArgs) })
 const decision = async (payload: unknown) => {
   const result = await handle(typeof payload === 'string' ? payload : JSON.stringify(payload))
   return result.stdout ? JSON.parse(result.stdout).permissionDecision : 'allow'
@@ -35,4 +35,12 @@ test('hook.ts exits 2 with the deny JSON', () => {
   assert.equal(result.status, 2)
   assert.equal(JSON.parse(result.stdout).permissionDecision, 'deny')
   assert.equal(runHook('copilot', pre('bash', { command: ALLOW_COMMAND })).status, 0)
+})
+
+test('apply_patch hands over the patch itself: every file in it is checked', async () => {
+  const patch = (file: string) => ({ ...pre('apply_patch', {}), toolArgs: `*** Begin Patch\n*** Add File: notes.txt\n+x\n*** Update File: ${file}\n+x\n*** End Patch\n` })
+  assert.deepEqual(toEvents(patch('a.ts')).map(event => event.input.file_path), ['notes.txt', 'a.ts'])
+  assert.equal(await decision(patch('a.ts')), 'allow')
+  assert.equal(await decision(patch('.github/hooks/guard.json')), 'deny')
+  assert.equal(await decision({ ...patch('a.ts'), toolArgs: 'no headers' }), 'deny')
 })

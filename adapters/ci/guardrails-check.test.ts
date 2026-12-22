@@ -10,10 +10,25 @@ const run = (...args: string[]) => spawnSync(process.execPath, [wrapper, ...args
 
 test('adds a PreToolUse hook to claude -p through --settings', () => {
   const argv = withHook(['claude', '-p', 'fix the build'])
-  assert.deepEqual([argv[0], argv[1], argv.slice(3)], ['claude', '--settings', ['-p', 'fix the build']])
-  const hook = JSON.parse(argv[2]).hooks.PreToolUse[0]
+  // The repository's own settings and MCP servers are left out.
+  assert.deepEqual(argv.slice(0, 5), ['claude', '--setting-sources', 'user', '--strict-mcp-config', '--settings'])
+  assert.deepEqual(argv.slice(6), ['-p', 'fix the build'])
+  const settings = JSON.parse(argv[5])
+  assert.equal(settings.disableAllHooks, false)
+  const hook = settings.hooks.PreToolUse[0]
   assert.equal(hook.matcher, '*')
-  assert.match(hook.hooks[0].command, /codex[\\/]+hook\.ts"$/)
+  assert.equal(hook.hooks[0].command, process.execPath)
+  assert.match(hook.hooks[0].args[0], /codex[\\/]+hook\.ts$/)
+  assert.equal(hook.hooks[0].onFailure, 'block')
+})
+
+test('refuses a claude flag that would drop the hook or load the repository settings', () => {
+  for (const flag of ['--bare', '--safe-mode', '--settings', '--settings={}', '--setting-sources', '--setting-sources=project', '--cloud']) {
+    assert.throws(() => withHook(['claude', flag, '-p', 'x']), /would turn the guardrails hook off/, flag)
+    assert.throws(() => withHook(['claude', '-p', 'x', flag]), /would turn the guardrails hook off/, flag)
+  }
+  // A prompt that only mentions one is passed on.
+  assert.equal(withHook(['claude', '-p', 'document the --settings flag']).at(-1), 'document the --settings flag')
 })
 
 test('adds a PreToolUse hook to codex exec through -c', () => {

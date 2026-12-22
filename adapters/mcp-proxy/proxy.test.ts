@@ -3,13 +3,13 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { ALLOW_COMMAND, DENY_COMMAND } from '../testing.ts'
+import { ALLOW_COMMAND, DENY_COMMAND, PROJECT } from '../testing.ts'
 
 const here = (file: string) => fileURLToPath(new URL(file, import.meta.url))
 
 // Starts the proxy in front of the fake server, named "terminal" so calls are checked as mcp__terminal__run_in_terminal.
 function start() {
-  const proxy = spawn(process.execPath, [here('./proxy.ts'), '--name', 'terminal', '--', process.execPath, here('./fake-server.ts')], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const proxy = spawn(process.execPath, [here('./proxy.ts'), '--name', 'terminal', '--', process.execPath, here('./fake-server.ts')], { cwd: PROJECT, stdio: ['pipe', 'pipe', 'pipe'] })
   const replies: Record<string, unknown>[] = []
   const waiting: Array<() => void> = []
   let serverLog = ''

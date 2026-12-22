@@ -36,6 +36,9 @@ timeout = 30
 A user or project hook runs only after you trust it with `/hooks`, and again after it changes. A system hook needs no review.
 Needs Node 24 or later.
 
+Copy this repository to a folder outside the project that only an administrator can change, and use the system hook file where
+you can: config-guard denies the agent changing either, but that check reads commands and can be got around.
+
 ## Limits
 
 Codex lets the call run when a hook crashes, times out, or exits non-zero without a reason. The adapter always answers with a

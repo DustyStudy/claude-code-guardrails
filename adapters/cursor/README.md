@@ -1,7 +1,8 @@
 # Cursor adapter
 
 Runs Cursor's agent hooks through the guardrails engine: `beforeShellExecution` (checked as `Bash`), `beforeMCPExecution`
-(checked as `mcp__<server>__<tool>`) and `beforeReadFile` (checked as `Read`). A deny answers
+(checked as `mcp__<server>__<tool>`), `beforeReadFile` (checked as `Read`) and `preToolUse` for file changes (checked as `Write`).
+A deny answers
 `{"permission":"deny","user_message":...,"agent_message":...}` and exits 2.
 
 Docs: https://cursor.com/docs/hooks (read December 2026).
@@ -18,14 +19,19 @@ cannot override:
   "hooks": {
     "beforeShellExecution": [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
     "beforeMCPExecution":   [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
-    "beforeReadFile":       [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }]
+    "beforeReadFile":       [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
+    "preToolUse":           [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true, "matcher": "Write|StrReplace|Edit|MultiEdit|Delete" }]
   }
 }
 ```
 
 Keep `"failClosed": true`: without it Cursor runs the call when the hook crashes or times out. Needs Node 24 or later.
 
-## Not covered
+Copy this repository to a folder outside the project that only an administrator can change, and use the system hook file where
+you can: config-guard denies the agent changing either, but that check reads commands and can be got around.
 
-Cursor's file writes and edits have no `before` hook in these three events; config-guard's write rules do not apply. Cursor's
-`preToolUse` event covers `Write`, but this adapter does not register for it yet.
+## Limits
+
+Cursor does not document the fields `preToolUse` sends for a file change. The adapter reads `file_path` or `path` and denies a
+change that names neither. It was not run in Cursor itself. A file tool the
+matcher does not name is not checked.
