@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-// The Dec 17 rules' patterns on 64 KB lines built to make a regex backtrack: each is judged well inside the hook's time.
+// The Dec 17 and Dec 22 rules' patterns on 64 KB lines built to make a regex backtrack: each is judged well inside the hook's time.
 for (const big of [
   `sh -c ${'base64 -d x '.repeat(5_400)}`,
   `bash ${'$( '.repeat(21_000)}`,
@@ -11,6 +11,13 @@ for (const big of [
   `Start-Process ${'C:\\Users\\a b\\'.repeat(4_500)}x.exe`,
   `find ${'-r '.repeat(10_000)} | openssl enc ${'x '.repeat(10_000)}`,
   `${'chmod a '.repeat(8_000)}`,
+  'a=$a;'.repeat(13_000),
+  'cat ../a '.repeat(7_200),
+  'cd .claude/a && echo x > b/c '.repeat(2_300),
+  'base64 $( '.repeat(6_400),
+  '$(which curl) -d a '.repeat(3_400),
+  'base64 | xargs -I'.repeat(3_800),
+  'sort -a yq -a '.repeat(4_600),
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

@@ -166,7 +166,7 @@ const AWK_RUNS = /\bsystem\s*\(|\bgetline\b|\|&?\s*["(\w]|"\s*\|/
 const EDITOR_RUNS = /!|\bsystem(list)?\s*\(|\bjobstart\b|\b(async-)?shell-command|\b(call|start)-process/
 const stringsIn = (code: string) => [...code.matchAll(/"((?:[^"\\]|\\[^])*)"|'([^']*)'/g)].map(match => (match[1] ?? match[2] ?? '').replace(/\\(.)/g, '$1'))
 // Text that was encoded or scrambled, and is turned back into a script on the same line.
-const DECODER = /\b(base64|base32|basenc|uudecode|xxd|rev|gunzip|gzip|zcat|bzcat|xzcat|openssl|certutil|tr(?!\s+-d)|FromBase64String)\b/i
+const DECODER = /(?<![\w-])(base64|base32|basenc|uudecode|xxd|rev|gunzip|gzip|zcat|bzcat|xzcat|openssl|certutil|tr(?!\s+-d)|FromBase64String)(?![\w-])/i
 const SHELLS = bin('bash|sh|zsh|dash|ksh|ash|fish|pwsh|powershell')
 const FED_CODE = /\|\s*(((sudo|env)\s+)?([\w.~/\\-]*[\\/])?(python[\d.]*|py|node|perl|ruby|php)(\.exe)?(\s+-)?\s*($|[;&|)\n"'`])|(iex|invoke-expression)\b)/i
 /** Whether a shell or interpreter runs the text a decoder gives: piped in, as the -c script, or as a <( ) file. */
@@ -175,7 +175,11 @@ const runsDecoded = (command: string) => {
     return false
   }
 
-  const isUnreadScript = (word: string | undefined) => word !== undefined && (word === DYNAMIC || /^\s*(\0|\$\{?\w+\}?\s*$)/.test(word))
+  // xargs -I{} hands each word both filled and as written: there only a script that starts with the {} is one it decodes.
+  const mark = /\bxargs\b[^|;&\n]{0,200}?\s(?:-I\s*|--replace=)["']?([^\s"']{1,20})/.exec(command)?.[1]
+  const isUnreadScript = (word: string | undefined) =>
+    word !== undefined &&
+    ((word === DYNAMIC && (mark === undefined || /\$\(|`|<\(/.test(command))) || (mark !== undefined && word.trim().startsWith(mark)) || /^\s*(\0|\$\{?\w+\}?\s*$)/.test(word))
 
   return (
     FED_CODE.test(command) ||
@@ -962,6 +966,9 @@ export const scan = (command: string, tool: string): Scan => {
 
 // One spelling per path: forward slashes, lower case, Git Bash's /c/ as c:/, . and .. resolved.
 const norm = (path: string, cwd = '') => {
+  // No folder known (no home set, as the engine may run): nothing to resolve against.
+  if (path === '' && cwd === '') return ''
+
   let text = path.replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/')
 
   if (!/^([a-z]:)?\//i.test(text) && !text.startsWith('~')) {
