@@ -27,6 +27,8 @@ const TEXTS = [['file_text', 'content'], ['old_str', 'old_string'], ['new_str', 
 const TAKES: Record<string, string[]> = { Read: [], Write: ['content'], Edit: ['old_string', 'new_string'], insert: ['new_string'] }
 // Past this an insert is refused: a check that runs into the hook's timeout lets the call through.
 const MAX_INSERT = 1024 * 1024
+// How many characters beside an insert are read to find text the file holds once.
+const MAX_BESIDE = 100
 
 // A call's arguments, decoded as often as Copilot does. Anything but an object is a throw: the mods would see an empty call.
 function decode(value: unknown): Record<string, unknown> {
@@ -54,15 +56,25 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
   if (stray) throw new Error(`${stray[0]} does not belong to this call`)
   if (tool !== 'insert') return { tool, input }
 
-  // No mod knows an insert, so it is checked as a Write of the whole file it leaves.
+  // No mod knows an insert, so it is checked as the edit that makes the same change: a secret the file already holds elsewhere is
+  // not taken for new text, and one the insert completes is still found. The edit names the shortest text beside the insert
+  // that the file holds once (CRLF read as LF, as the mods do); without one the insert is a Write of the whole file it leaves.
   const { new_string: text, insert_line: line } = input
   if (file === undefined || typeof text !== 'string' || !Number.isInteger(line)) throw new Error('insert needs path, insert_line and new_str')
   const target = resolve(cwd, file)
   const info = statSync(target)
   if (!info.isFile() || info.size > MAX_INSERT) throw new Error(`${file} is not a file of at most 1 MiB: use edit instead of insert`)
-  const lines = readFileSync(target, 'utf8').split('\n')
-  lines.splice(line as number, 0, text)
-  return { tool: 'Write', input: { file_path: file, content: lines.join('\n') } }
+  const before = readFileSync(target, 'utf8').replaceAll('\r\n', '\n')
+  const after = before.split('\n').slice(line as number)
+  const at = before.length - after.join('\n').length
+  const added = after.length > 0 ? `${text}\n` : `\n${text}`
+  const isOnce = (part: string) => part !== '' && before.indexOf(part, before.indexOf(part) + 1) === -1
+  const sizes = Array.from({ length: MAX_BESIDE }, (_, i) => i + 1)
+  const next = sizes.map(size => before.slice(at, at + size)).find(isOnce)
+  if (next !== undefined) return { tool: 'Edit', input: { file_path: file, old_string: next, new_string: added + next } }
+  const last = sizes.map(size => before.slice(Math.max(0, at - size), at)).find(isOnce)
+  if (last !== undefined) return { tool: 'Edit', input: { file_path: file, old_string: last, new_string: last + added } }
+  return { tool: 'Write', input: { file_path: file, content: before.slice(0, at) + added + before.slice(at) } }
 }
 
 // apply_patch hands over the patch itself as toolArgs (captured from CLI 1.0.88, not in GitHub's docs), or an object holding it:

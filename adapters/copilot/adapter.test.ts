@@ -114,13 +114,61 @@ test('what the mods deny as content is denied under Copilot names', async () => 
   ]) assert.match(await reasonOf(call), /supply-chain-guard: this would turn/, JSON.stringify(call))
 })
 
-test('an insert is judged as the whole file it leaves', () => {
+test('an insert is judged as the edit that makes the same change', () => {
   const path = file('notes.txt', 'one\ntwo\n')
   const at = (insert_line: unknown, new_str: unknown = 'new', name = path) => toEvent(pre('str_replace_editor', { command: 'insert', path: name, insert_line, new_str }))
-  assert.equal(at(1).tool, 'Write')
-  assert.equal(at(1).input.content, 'one\nnew\ntwo\n')
-  assert.equal(at(0).input.content, 'new\none\ntwo\n')
+  // The file the event leaves: an Edit must name text the file holds exactly once, where the mods would also place it.
+  const leaves = (text: string, insert_line: number) => {
+    const { tool, input } = at(insert_line, 'new', file('any.txt', text))
+    if (tool === 'Write') return input.content
+    const parts = text.replaceAll('\r\n', '\n').split(String(input.old_string))
+    assert.equal(parts.length, 2, JSON.stringify(input))
+    return parts.join(String(input.new_string))
+  }
+  assert.equal(at(1).tool, 'Edit')
+  for (const [text, line, left] of [
+    ['one\ntwo\n', 0, 'new\none\ntwo\n'],
+    ['one\ntwo\n', 1, 'one\nnew\ntwo\n'],
+    ['one\ntwo\n', 2, 'one\ntwo\nnew\n'],
+    ['one\ntwo', 2, 'one\ntwo\nnew'],
+    ['one\r\ntwo\r\n', 1, 'one\nnew\ntwo\n'],
+    ['a\na\na\n', 1, 'a\nnew\na\na\n'],
+    ['}\n\n\n}\n', 2, '}\n\nnew\n\n}\n'],
+    ['', 0, 'new\n'],
+    ['\n', 1, '\nnew\n'],
+  ] as const) assert.equal(leaves(text, line), left, JSON.stringify([text, line]))
+  // Nothing beside the insert is there once: the whole file is checked.
+  const same = 'x\n'.repeat(500)
+  assert.equal(at(250, 'new', file('any.txt', same)).tool, 'Write')
+  assert.equal(leaves(same, 250), `${'x\n'.repeat(250)}new\n${'x\n'.repeat(250)}`)
   for (const bad of [() => at('1'), () => at(undefined), () => at(1, null), () => at(1, 'x', 'missing.txt'), () => at(1, 'x', '.'), () => at(1, 'x', file('big.txt', 'x'.repeat(1024 * 1024 + 1)))]) assert.throws(bad)
+})
+
+test('an insert into a file that holds a secret is judged by what it adds', async () => {
+  const SECRET_VALUE = 'aB3dE6gH9j' + 'K2mN5pQ8sT' + 'aB3dE6gH9j' + 'K2mN5pQ8sT'
+  const insert = (text: string, insert_line: number, new_str: string, name = 'has.txt') =>
+    reasonOf(pre('str_replace_editor', { command: 'insert', path: file(name, text), insert_line, new_str }))
+  for (const [text, line, added] of [
+    [`id ${FAKE_KEY} tail`, 1, 'y'],
+    [`id = ${FAKE_KEY}\nname = a\nregion = b\n`, 1, 'y'],
+    [`id = ${FAKE_KEY}\nname = a\nregion = b\n`, 3, 'y'],
+    [`id = ${FAKE_KEY}\r\nname = a\r\nregion = b\r\n`, 2, 'y'],
+  ] as const) assert.equal(await insert(text, line, added), '', JSON.stringify([text, line, added]))
+  for (const [text, line, added] of [
+    // A new key beside the old one, in the text itself.
+    [`id ${FAKE_KEY} tail`, 1, FAKE_KEY],
+    [`id = ${FAKE_KEY}\nname = a\n`, 1, `other = ${FAKE_KEY}`],
+    // A value whose name the file already holds on the line before, or a name put above its value.
+    [`id ${FAKE_KEY} tail\naws_secret_access_key =\nregion = b\n`, 2, SECRET_VALUE],
+    ['aws_secret_access_key =\nregion = b\n', 1, SECRET_VALUE],
+    ['aws_secret_access_key =\r\nregion = b\r\n', 1, SECRET_VALUE],
+    ['region = b\naws_secret_access_key =', 2, SECRET_VALUE],
+    [`region = b\n${SECRET_VALUE}\n`, 1, 'aws_secret_access_key ='],
+    [`aws_secret_access_key =\n${'x\n'.repeat(500)}`, 1, SECRET_VALUE],
+  ] as const) assert.match(await insert(text, line, added), /tf-lint: this would write/, JSON.stringify([text, line, added]))
+  // A value for a setting the file already names, in a package manager's config.
+  assert.match(await insert('lockfile:\npackages:\n  - a\n', 1, '  false', 'pnpm-workspace.yaml'), /supply-chain-guard: this would turn/)
+  assert.equal(await insert('note:\npackages:\n  - a\n', 1, '  false', 'pnpm-workspace.yaml'), '')
 })
 
 test('a protected path is denied under Copilot names', async () => {
