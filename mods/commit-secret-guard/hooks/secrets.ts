@@ -31,7 +31,7 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
     false,
   ],
   // PEM, RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
-  ['a private key', /-----BEGIN (?:[A-Z]+ )*PRIVATE[ ]KEY(?: BLOCK)?-----|----[ ]BEGIN SSH2 ENCRYPTED PRIVATE[ ]KEY[ ]----|\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}|AGE-SECRET-KEY-1[0-9A-Z]{50,}/g, true],
+  ['a private key', /-----BEGIN (?:[A-Z]+ )*PRIVATE[ ]KEY(?: BLOCK)?-----|----[ ]BEGIN SSH2 ENCRYPTED PRIVATE[ ]KEY[ ]----|\bPrivate-Lines:\s*\d+[^\S\n]*\n\s*[A-Za-z0-9+/]{20,}|AGE-SECRET-KEY-1[0-9A-Z]{50,}/g, true],
   // Dec 19 red team: a prefix no word ends in is found with no boundary before it ("tokenghp_...", "my_glpat-..."). The
   // others keep their \b: "task-proj-...", "shelf_..." and "pnpm_..." are words.
   ['a Google OAuth client secret', /GOCSPX-[A-Za-z0-9_-]{24,}/g, true],
