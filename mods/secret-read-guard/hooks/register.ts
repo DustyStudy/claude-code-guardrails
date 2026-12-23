@@ -1823,7 +1823,8 @@ const aboveHome = (words: readonly string[], world: World) => {
   // c:, c:/users, c:/users/me: a wildcard that takes one of them in (/c/Users/*) is the same search.
   const above = home.split('/').map((_, i, parts) => [...parts.slice(0, i + 1).join('/')])
 
-  return words
+  // A long line repeats its words: each is judged once.
+  return [...new Set(words)]
     .flatMap(word => pathsOf(word, world))
     .find(
       path =>
@@ -3883,7 +3884,8 @@ const remounted = (command: string) => {
   })
   const drives = [
     ...[...command.matchAll(DRIVE)].map(([, name = '', word = '']) => [name, word.replace(/["']/g, '')] as const),
-    ...invocations(command, bin('New-PSDrive|ndr|mount')).map(args => {
+    // Reading the command's calls is slow, so only where one is named, however it is quoted.
+    ...(/new-psdrive|ndr|mount/i.test(command.replace(/["'\\\x60^]/g, '')) ? invocations(command, bin('New-PSDrive|ndr|mount')) : []).map(args => {
       const plain = args.filter((arg, i) => !arg.startsWith('-') && !/^-\w+$/.test(args[i - 1] ?? ''))
 
       return [optionOf(args, /^-n\w*$/i) ?? plain[0] ?? '', optionOf(args, /^-r\w*$/i) ?? plain.at(-1) ?? ''] as const
