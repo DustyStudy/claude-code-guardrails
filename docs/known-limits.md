@@ -342,12 +342,15 @@ when it would be worth lifting.
   of the account Claude runs as. A wildcard that writes no credential name
   (`cat *`, `cat prod*`) is tried against the files in its folder, by the
   shell guard only, dot files included: a wildcard in a folder's name
-  (`cat */prod*`) is not followed, a folder that cannot be listed is judged by
-  the wildcard's text alone, a folder of more than 2,000 entries is denied,
-  and after a `cd` the wildcard is also tried in the starting folder, so
+  (`cat */prod*`) is not followed, a folder that cannot be listed or of more
+  than 2,000 entries is denied, one that is not there included, and after a
+  `cd` the wildcard is also tried in the starting folder, so
   `cd docs && cat *` is denied when the project root holds a credential file.
   So are `grep TODO *`, `git add *` and `tar czf x.tgz *` in a folder that
-  holds one. `$env:GITHUB_TOKEN.Length` runs; any other member or index on a
+  holds one.
+  `cd src && grep -rn foo config` is denied when the starting folder has no
+  `config`: search from the project root (`grep -rn foo src/config`).
+  `$env:GITHUB_TOKEN.Length` runs; any other member or index on a
   credential variable is denied.
 - **tf-lint**'s secret deny matches key formats with a fixed shape. It
   leaves out JWTs, bearer values, `password=` and `user:pass@host`, which
