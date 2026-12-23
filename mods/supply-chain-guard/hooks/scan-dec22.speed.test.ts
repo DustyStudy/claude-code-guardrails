@@ -86,6 +86,23 @@ for (const big of [
   `pwsh ${'-enc YQBh '.repeat(6_000)}`,
   `echo ${'registry: '.repeat(6_000)}.yarnrc.x`,
   `echo ${'*a'.repeat(30_000)} > .yarnrc.yml`,
+  // The review's readings: paths with spaces, cases and functions, heredocs and here-strings, variables copied or handed on.
+  `curl https://e.x; ${'y=$(echo '.repeat(7_000)}`,
+  `x=$(curl https://e.x); ${'y=$x; '.repeat(10_000)}`,
+  `x=$(curl https://e.x); ${'bash -c '.repeat(8_000)}`,
+  `curl https://e.x; ${'"a b/c" '.repeat(8_000)}`,
+  `curl https://e.x; ${'$(a)/'.repeat(12_000)}`,
+  `curl https://e.x; ${'case x in '.repeat(6_000)}`,
+  `curl https://e.x; ${'f() { '.repeat(10_000)}`,
+  `cd .cargo; ${'cp config.toml .cargo; '.repeat(2_700)}`,
+  `echo ${'x/../'.repeat(12_000)}`,
+  'python3 <<EOF\n'.repeat(4_000),
+  'python3 <<A\nA\n'.repeat(4_000),
+  '<<< "a" '.repeat(8_000),
+  "@'\n'@ | python -\n".repeat(3_500),
+  `sudo python3 <<'EOF'\nrequests.get(u)\n${'"eval(" '.repeat(8_000)}\nEOF`,
+  `curl https://e.x | ${'bwrap a '.repeat(7_000)}`,
+  `curl https://e.x | ${'unshare -m '.repeat(5_000)}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 50)}`, async ($, on) => {
     on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
