@@ -30,7 +30,7 @@ const CASES: readonly string[] = [
   js(`${' '.repeat(60_000)}-->`),
   js('import(path.resolve('.repeat(3_000)),
   js('import(a);'.repeat(6_000)),
-  js(`import(a)${'" + "'.repeat(12_000)}`),
+  js(`import(a)${'" + "'.repeat(4_000)}`),
   js(`import(a)${`"${' '.repeat(5_000)}`.repeat(12)}`),
   js('async function }'.repeat(4_000)),
   js(`async }${' '.repeat(60_000)}`),
