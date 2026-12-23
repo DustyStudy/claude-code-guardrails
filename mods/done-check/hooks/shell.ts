@@ -1028,9 +1028,9 @@ const parenEnd = (text: string, at: number, state: State, depth: number): number
     if (char === '(' || char === ')') {
       open += char === '(' ? 1 : -1
 
-      if (char === '(') {
-        inWord.push(/[$<>=]/.test(text[end - 1] ?? ''))
-      } else {
+      if (state.isExact && char === '(') {
+        inWord.push('$<>='.includes(text[end - 1] ?? ' '))
+      } else if (state.isExact) {
         isOperator = inWord.pop() === false
       }
 
