@@ -327,6 +327,7 @@ const WALKED: [RegExp, string, RegExp][] = [
   [bin('conda|mamba|micromamba|uv'), 'sub', /(?!)/],
   [bin('kubectl|oc'), 'cluster', /(?!)/],
 ]
+const PACKAGE_RUNNERS = agent('dotenv-cli|dotenv-flow-cli|cross-env-shell|run-s|run-p|run-pty|pm2|forever|onchange|chokidar-cli|chokidar|watch-cli|start-server-and-test|wait-on|node-pty|zx|shx|docker|podman|nerdctl|docker-compose|podman-compose|apptainer|singularity')
 /** Whether the word at a place among a wrapper's words may be the program it runs. Anything not known here may. */
 const mayRun = ([, kind, switches]: (typeof WALKED)[number], words: string[], at: number): boolean => {
   const before = words.slice(0, at)
@@ -351,8 +352,9 @@ const mayRun = ([, kind, switches]: (typeof WALKED)[number], words: string[], at
 
     const wrapper = WALKED.find(([program]) => program.test(word))
 
-    // A program not read here is a wrapper if the parser says so.
-    return wrapper ? mayRun(wrapper, words.slice(i + 1), at - i - 1) : !/^[\w./\\@:+-]+$/.test(word) || invocations(`${word} claude`, bin('claude')).length > 0
+    // A program not read here is a wrapper if the parser says so, if it is a package or a container that runs what it is handed,
+    // or if it is a package manager with the name right after it (yarn claude).
+    return wrapper ? mayRun(wrapper, words.slice(i + 1), at - i - 1) : PACKAGE_RUNNERS.test(word) || (at === i + 1 && bin('npm|pnpm|yarn|bun|pipx|uvx').test(word)) || !/^[\w./\\@:+-]+$/.test(word) || invocations(`${word} claude`, bin('claude')).length > 0
   }
 
   return true
@@ -1447,7 +1449,7 @@ const asksOutside = (command: string) => {
 }
 
 const MOST_NESTED = 50
-const MOST_NESTED_TEXT = 200_000
+const MOST_NESTED_TEXT = 130_000
 // The program a $( ) in a program's place looks up: $(which curl), $(command -v nc), & (Get-Command ssh).
 const LOOKED_UP = /\b(?:which|where(?:\.exe)?|command\s+-v|type\s+-\w+|get-command|gcm)\s+(?:-\S+\s+)*["']?([\w.\\/-]+)/gi
 

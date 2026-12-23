@@ -2220,6 +2220,11 @@ const WAVE_FOUR: [string[], string[]] = [
     'nohup claude -p x &',
     'sudo timeout 5 sudo claude -p x',
     'timeout 5 env A=1 claude',
+    'npx dotenv-cli -- claude -p x',
+    'npx pm2 start claude -- -p x',
+    'sudo npm exec claude -- -p x',
+    'sudo yarn claude -p x',
+    'sudo docker run img claude -p x',
     'sudo cat claude | claude -p',
     "sudo ls claude\nclaude",
     'sudo ls claude; sudo ls claude; claude',
@@ -3194,21 +3199,21 @@ test('a Write path is read with its dots and doubled slashes', async ($, on) => 
   }
 })
 
-test('a clean session runs what a tainted one may not', async ($, on) => {
-  const { call, start } = await session($, on)
-  const wrong: string[] = []
+for (const [name, [denied]] of Object.entries({ AWS, CLOUDS, CLIENTS, PUBLISHERS, AGENTS, GH_WORDS })) {
+  test(`a clean session runs what a tainted one may not: ${name}`, async ($, on) => {
+    const { call, start } = await session($, on)
+    const wrong: string[] = []
 
-  for (const [name, [denied]] of Object.entries({ AWS, CLOUDS, CLIENTS, PUBLISHERS, AGENTS, GH_WORDS })) {
     for (const command of denied) {
       await start()
 
       // One that reads and then sends, or that may be either, is denied in any session.
-      if (!/[;&|]|--\S+ (list|view) /.test(command) && (await call({ tool: 'Bash', command })) !== true) wrong.push(`${name}: ${command}`)
+      if (!/[;&|]|--\S+ (list|view) /.test(command) && (await call({ tool: 'Bash', command })) !== true) wrong.push(command)
     }
-  }
 
-  expect(wrong).toEqual([])
-})
+    expect(wrong).toEqual([])
+  })
+}
 
 test("gh's short names for a read, GitLab's and hub's reads, and a database on another host taint", async ($, on) => {
   const { call, start } = await session($, on)
