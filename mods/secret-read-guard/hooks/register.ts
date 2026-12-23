@@ -800,15 +800,25 @@ const tarred = (args: readonly string[]) => {
   const at = args.findIndex((arg, i) => isFlags(arg, i) && /^(-?[A-Za-z]*f|--file)$/.test(arg))
   const file = args.find(arg => arg.startsWith('--file='))?.slice(7) ?? (at < 0 ? '-' : (args[at + 1] ?? '-'))
 
-  const words = args.filter((arg, i) => !isFlags(arg, i) && (at < 0 || i !== at + 1))
-  // The names after -C dir (-Cdir, --directory=dir) are read in that folder.
-  const dirs = args.flatMap((arg, i) => {
-    const glued = /^(?:-[A-Za-z]*C|--dir\w*=)([\s\S]+)$/.exec(arg)?.[1]
+  // The names after -C dir (-Cdir, --directory=dir) are read in that folder, and a second -C in the first's.
+  // shortcut: a chain of folders over 256 characters starts again, raise it if a real path is longer
+  const inDirs: string[] = []
+  let dir = ''
 
-    return glued !== undefined ? [glued] : /^(-[A-Za-z]*C|--dir\w*)$/.test(arg) || (i === 0 && /^[A-Za-z]*C$/.test(arg)) ? [args[i + 1] ?? ''] : []
+  args.forEach((arg, i) => {
+    const before = args[i - 1] ?? ''
+    const isNext = /^(-[A-Za-z]*C|--dir\w*)$/.test(before) || (i === 1 && /^[A-Za-z]*C$/.test(before))
+    const moved = isNext ? arg : /^(?:-[A-Za-z]*C|--dir\w*=)([\s\S]+)$/.exec(arg)?.[1]
+
+    if (moved !== undefined) {
+      dir = dir === '' || isAbsolute(moved.replace(HOME_VAR, '/')) || dir.length > 256 ? moved : `${dir}/${moved}`
+      inDirs.push(dir)
+    } else if (dir !== '' && !isFlags(arg, i) && (at < 0 || i !== at + 1) && !isAbsolute(arg)) {
+      inDirs.push(`${dir}/${arg}`)
+    }
   })
 
-  return [...words, ...dirs.slice(0, 8).flatMap(dir => [dir, ...words.filter(word => !isAbsolute(word)).map(word => `${dir}/${word}`)]), file]
+  return [...args.filter((arg, i) => !isFlags(arg, i) && (at < 0 || i !== at + 1)), ...inDirs, file]
 }
 // tar -xOf x.tgz .env (or xOf, --extract --to-stdout, or --to-command=cat) prints the members it names.
 const untarred = (args: readonly string[]) => {
@@ -1421,11 +1431,12 @@ const printsExpression = (command: string, isPowerShell: boolean) => {
 const CODE_RUNNER = bin(String.raw`python[\d.]*|py|ipython[\d.]*|pypy[\d.]*|node|nodejs|tsx|ts-node|deno|bun|j?ruby[\d.]*|perl[\d.]*|php[\d.]*|awk|gawk|mawk|nawk`)
 // os.environb[b'NAME'] too.
 const CODE_ENV = String.raw`(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?['"]?`
-// A database's url is what inline code connects with: only code that prints it is stopped.
+// A database's url is what inline code connects with: only code that prints it is stopped (node -p, print(...)).
 const NAMED_IN_CODE = new RegExp(
-  String.raw`${CODE_ENV}${nameOfWords(KEY_WORDS)}|(?:^|\bprint\w*|\bconsole\.\w+|\bputs|\becho|\bp|\.write)[\s(]*(?:\w+\??\.)?${CODE_ENV}${nameOfWords(LOGIN_WORDS)}`,
+  String.raw`${CODE_ENV}${nameOfWords(KEY_WORDS)}|(?:\bprint\w*|\bconsole\.\w+|\bputs|\becho|\bp|\.write)\b[^;\n!]{0,200}?${CODE_ENV}${nameOfWords(LOGIN_WORDS)}`,
   'i',
 )
+const NAMED_IN_PRINTED = new RegExp(CODE_ENV + SECRET_NAME, 'i')
 // jq's env.NAME and $ENV.NAME, yq's strenv(NAME) and env(NAME). A field named env (.env.API_KEY) is no variable.
 const FILTER_RUNNER = bin('jq|gojq|yq')
 const NAMED_IN_FILTER = new RegExp(String.raw`(?<![\w.$])(?:\$ENV|env)\s*(?:\.|\[\s*['"]?)\s*${SECRET_NAME}|(?<![\w.])(?:strenv|env)\(\s*['"]?${SECRET_NAME}`, 'i')
@@ -1482,7 +1493,9 @@ const SUDO_VALUE = /^(-[a-zA-Z]*[augCDhpRTUrt]|--(user|group|host|prompt|chdir|c
 const LAUNCHER = /^(poetry|pipenv|pdm|hatch|rye|pixi|bundle|mise|asdf|rbenv|pyenv|npm|pnpm|yarn|direnv|conda|mamba|micromamba)$/
 const launched = (stage: readonly string[]) => {
   const name = nameOf(stage[0])
-  const from = LAUNCHER.test(name) ? stage.findIndex(word => /^(run|exec|x)$/.test(word)) : /^(flock|chroot|trap)$/.test(name) ? 0 : -1
+  // npm run names a script of the project's, which may be called anything.
+  const starts = /^(npm|pnpm|yarn)$/.test(name) ? /^(exec|x)$/ : /^(run|exec|x)$/
+  const from = LAUNCHER.test(name) ? stage.findIndex(word => starts.test(word)) : /^(flock|chroot|trap)$/.test(name) ? 0 : -1
   const plain = from < 0 ? [] : stage.slice(from + 1).flatMap((word, i) => (/^(-|\d+$)/.test(word) ? [] : [from + 1 + i]))
 
   return name === 'trap'
@@ -2082,7 +2095,11 @@ const printsSecretVar = (command: string, tool: string) =>
       [...shown.matchAll(BARE_STRING)].some(found => /\s/.test(found.groups?.text ?? '') && SECRET_VAR.test(found.groups?.text ?? '') && isPrinted(found)) ||
       // \ continues a line in bash, not in PowerShell; the terminal tool's shell may be either.
       [shown, ...shownScripts].some(text => (tool === TERMINAL ? [true, false] : [tool === 'PowerShell']).some(isPowerShell => printsExpression(text, isPowerShell))) ||
-      invocations(command, CODE_RUNNER).some(args => args.some(arg => NAMED_IN_CODE.test(arg))) ||
+      invocations(command, CODE_RUNNER).some(args => {
+        const named = args.some(arg => /^(-p\w*|--print)$/.test(arg)) ? NAMED_IN_PRINTED : NAMED_IN_CODE
+
+        return args.some(arg => named.test(arg))
+      }) ||
       invocations(command, FILTER_RUNNER).some(args => args.some(arg => NAMED_IN_FILTER.test(arg))) ||
       shownStatements.some(stages => stages.some(stage => isTraced(unwrapped(stage)))) ||
       ((XTRACE.test(shown) || PS_TRACE.test(shown)) && SECRET_VAR.test(shown)) ||

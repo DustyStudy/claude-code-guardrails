@@ -12,6 +12,16 @@ for (const big of [
   `rg x -g "${'{a,b}'.repeat(12_000)}"`,
   `cat ${'-1'.repeat(30_000)}`,
   `sed '${'p;/a/p;'.repeat(8_000)}' x`,
+  `jq '{${'env,'.repeat(15_000)}' x`,
+  `jq '${'"\\\\(a'.repeat(15_000)}' x`,
+  `python3 -c "${'os.environ['.repeat(6_000)}"`,
+  `python3 -c "${"os.rename('a',".repeat(5_000)}"`,
+  `node -e "${'print env.db_ur '.repeat(4_000)}"`,
+  `cp ${'-S a -T '.repeat(7_000)} b`,
+  `tar -cC a ${'-Cb c '.repeat(10_000)} x`,
+  'cat <<A | x\n'.repeat(5_000),
+  'startinfo $a.b.c.d.'.repeat(3_000),
+  '$env:A_TOKEN | gh x\n'.repeat(3_000),
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
