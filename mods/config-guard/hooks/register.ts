@@ -883,16 +883,17 @@ const uncheckedBy = (text: string): string[] => {
   // Its own hooks (hooks: in front matter) can answer a permission prompt for it.
   return [
     ...[text, decoded, decoded.replace(/\\+[nrt]|[\s"'\\]+/g, '')].flatMap(view => [...view.matchAll(new RegExp(UNCHECKS, 'gi'))].map(([name]) => name.toLowerCase())),
-    ...(/(^|\\n|\n|[{,])[ \t]*(\\?["'])?hooks(\\?["'])?(\s|\\[nrt])*:/.test(decoded) ? ['hooks'] : []),
+    ...(/(^|\\n|\n|[{,])[ \t]*(?:[?!&][^\s\\]*[ \t]+){0,3}(\\?["'])?hooks(\\?["'])?(\s|\\[nrt])*:/.test(decoded) ? ['hooks'] : []),
   ]
 }
 const unchecks = (text: string) => uncheckedBy(text).length > 0
 // Programs an agent, skill or command file starts by itself, which no hook on a tool call sees: a server its mcpServers defines (a list
 // of names starts none it adds), and an inline shell line (!`x`, or a block opened with ```!) that its own allowed-tools approves. Each
 // is given with its text, so an edit that changes one is told from an edit beside it.
-const MCP_KEY = /(?:^|[\n{,])[ \t]*(?:\?[ \t]+)?["']?mcpServers["']?\s*:/gi
+// A key may carry YAML's ? mark, a tag or an anchor.
+const MCP_KEY = /(?:^|[\n{,])[ \t]*(?:[?!&]\S*[ \t]+){0,3}["']?mcpServers["']?\s*:/gi
 const SERVER_NAME = String.raw`(?:"[\w@./ -]+"|'[\w@./ -]+'|[\w@./-]+)`
-const NAMES_ONLY = new RegExp(String.raw`^[ \t]*(?:\[\s*(?:${SERVER_NAME}\s*(?:,\s*|(?=\])))*\][ \t]*(?=[\n,}#]|$)|(?:#[^\n]*)?(?:\n[ \t]*-[ \t]+${SERVER_NAME}[ \t]*(?:#[^\n]*)?)+(?=\n\S|\n?$))`)
+const NAMES_ONLY = new RegExp(String.raw`^[ \t]*(?:\[\s*(?:${SERVER_NAME}\s*(?:,\s*|(?=\])))*\][ \t]*(?=[\n,}#]|$)|(?:#[^\n]*)?(?:(?:\n[ \t]*)+-[ \t]+${SERVER_NAME}[ \t]*(?:#[^\n]*)?)+(?=(?:\n[ \t]*)*(?:\n[^\s#-]|$)))`)
 const INLINE_SHELL = /!`([^`]*)`?|```!([\s\S]*?)(?:```|$)/g
 // The inline lines that only show what the project holds (git status, gh pr diff, ls): not a dotfile, home or an absolute path.
 const SHOWS = bin('ls|pwd|date|cat|head|tail|wc|echo|tree|basename|dirname')
@@ -903,7 +904,7 @@ const showsOnly = (command: string) => {
   const calls = invocations(command, /./)
   const shown = [
     ...invocations(command, SHOWS),
-    ...invocations(command, GIT).filter(args => isGitRead(args) || (args[0] === 'branch' && args.slice(1).every(word => /^(--show-current|--list|-a|-r|-v|-vv)$/.test(word)))),
+    ...invocations(command, GIT).filter(args => isGitRead(args) || (/^(branch|remote)$/.test(args[0] ?? '') && args.slice(1).every(word => /^(--show-current|--list|-a|-r|-v|-vv)$/.test(word)))),
     ...invocations(command, bin('gh')).filter(args => /^(pr|issue|run|repo|release|workflow)$/.test(args[0] ?? '') && /^(view|list|diff|status|checks)$/.test(args[1] ?? '')),
   ]
 
@@ -911,12 +912,14 @@ const showsOnly = (command: string) => {
 }
 const startsPrograms = (text: string, isJson = false): string[] => {
   const read = unescapedText(text).replace(/\r/g, '')
-  const front = isJson ? read : (/^\s*---([\s\S]*?)(?:\n---|$)/.exec(read.replace(/^\uFEFF/, ''))?.[1] ?? '')
+  const front = isJson ? read : (/^\s*---([\s\S]*?)(?:\n---[ \t]*(?:\n|$)|$)/.exec(read.replace(/^\uFEFF/, ''))?.[1] ?? '')
+  const inline = /allowed-?tools/i.test(front) ? [...new Set([...read.matchAll(INLINE_SHELL)].map(([, line, block]) => (line ?? block ?? '').trim()))].filter(Boolean) : []
   const servers = [...front.matchAll(MCP_KEY)].map(match => front.slice(match.index + match[0].length)).filter(rest => !NAMES_ONLY.test(rest))
 
   return [
     ...servers.slice(0, 1).map(rest => `mcpServers ${rest.split(/\n(?=\w)/)[0]}`),
-    ...(/allowed-?tools/i.test(front) ? [...read.matchAll(INLINE_SHELL)].map(([, line, block]) => (line ?? block ?? '').trim()).filter(line => line !== '' && !showsOnly(line)) : []),
+    // Each line read costs a parse: past 64 of them none is.
+    ...inline.filter(line => inline.length > 64 || !showsOnly(line)),
   ]
 }
 const stringsIn = (value: unknown, depth = 0): string[] =>
@@ -1010,7 +1013,7 @@ const movesHome = (text: string) => {
 }
 // A run with the environment emptied, which drops CLAUDE_CODE_PLUGIN_DIRS: env -i, exec -c, Start-Process -UseNewEnvironment.
 const emptiesEnv = (text: string) =>
-  /(?:^|[;&|(\n])\s*exec\s+(?:-\w+\s+){0,4}-\w*c/.test(text) ||
+  /(?:^|[;&|(\n])\s*exec\s+(?:-\w*a\s+\S+\s+|-\w+\s+){0,4}-\w*c/.test(text) ||
   (/-UseN/i.test(text) && /\b(start-process|saps|start)\b/i.test(text)) ||
   invocations(text, bin('env|genv')).some(args => {
     // -S's value is options too.
@@ -1028,7 +1031,7 @@ const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_COD
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
 // {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
-const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})["'\]]?\s*([:+]?=|\?\?=|,|:(?![-?+]))|\$\{env:(${SETTINGS})\}\s*(?:[-+*/%]|\?\?)?=(?!=)`, 'i')
+const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?:\[[^\]\s]{0,20}\])?["'\]]?\s*([:+]?=|\?\?=|,|:(?![-?+]))|\$\{env:(${SETTINGS})\}\s*(?:[-+*/%]|\?\?)?=(?!=)`, 'i')
 // export X, unset X, env -u X, Remove-Item Env:X, del os.environ['X'], printf -v X: a setter that needs no =.
 const SETTER = new RegExp(
   String.raw`(\b(export|unset|unsetenv|setenv|declare|typeset|local|readonly|read|del|delete|pop|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Set-Variable|Rename-Item|setdefault|putenv|Setenv|Unsetenv)\b|\benv\s+-u|--unset|printf\s+-v)[^;|&\n]{0,40}?(?<![\w])(${SETTINGS})(?![\w])`,
@@ -1036,10 +1039,10 @@ const SETTER = new RegExp(
 )
 // The same with the name further on or glued to its option (unset A B X, env -u A -uX), as a loop's variable or an array, and by PowerShell's
 // Env: drive, where every command but a reader's is a change (Set-Content Env:X, Get-Item Env:X | Remove-Item).
-const SETS_LATER = /^[\s({]*(?:(?:then|do|else|sudo|builtin|command|!)\s+)*(?:export|unset|unsetenv|setenv|declare|typeset|mapfile|readarray|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Rename-Item)\b/i
-const SETS_GLUED = new RegExp(String.raw`\s(?:-[iv0]*u|--unset[=\s])\s*["']?(?:${SETTINGS})(?!\w)`, 'i')
+const SETS_LATER = /^[\s({]*(?:(?:then|do|else|sudo|builtin|command|!|\w+=\S*)\s+)*(?:read\s+-|(?:export|unset|unsetenv|setenv|declare|typeset|mapfile|readarray|getopts|let|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Rename-Item)\b)/i
+const SETS_GLUED = new RegExp(String.raw`[\s'"](?:-[iv0]*u|--unset[=\s])\s*["']?(?:${SETTINGS})(?!\w)`, 'i')
 const SETS_NAMED = new RegExp(String.raw`\bprintf\s+-v\s*["']?(?:${SETTINGS})(?!\w)|\bfor\s+(?:${SETTINGS})\s`, 'i')
-const DRIVE_NAME = new RegExp(String.raw`(?<![$\w{])env:[\\/]*(?:${SETTINGS})(?!\w)`, 'gi')
+const DRIVE_NAME = new RegExp(String.raw`(?<![$\w{])(?:env:|environment::)[\\/]*(?:${SETTINGS})(?!\w)`, 'gi')
 const READS_DRIVE = /^\s*(?:[$\w:.]+\s*=\s*)?(?:Get-\w+|Test-Path|Resolve-Path|gi|gc|gci|ls|dir|cat|type|echo|Write-\w+|rg|grep|Select-String|sls|git|gh|jq|#)(?![\w-])|^[\s"']*$/i
 const CHANGES_READ = /^["']?\s*\)*\.Value\s*\+?=|^[^;&\n]{0,300}\|\s*(?:Remove-Item|ri|rm|del|erase|rd|rmdir|Clear-Item|cli|Set-Item|si|Set-Content|sc|Rename-Item|rni|Copy-Item|cpi|cp|copy|Move-Item|mi|mv|move)(?![\w-])/i
 const NAMES_SETTING = new RegExp(SETTINGS, 'i')

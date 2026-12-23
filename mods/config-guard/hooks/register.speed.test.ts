@@ -41,7 +41,7 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 }
 
 // A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
-for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ']) {
+for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ', 'Get-Item Env:SECRET_READ_ALLOW; ', 'env -u a -u b c; ']) {
   test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
     world(on)
     on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
@@ -55,5 +55,24 @@ for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ',
     }
 
     expect(fastest).toBeLessThan(1000)
+  })
+}
+
+// An agent file's text is checked whole, however long.
+for (const unit of ['mcpServers: [a]\n', ', !a mcpServers', 'mcpServers:\n  - a\n', '!`git status` ', '!`git log -1', '```!\n', '- a\n\n']) {
+  test(`a 1 MB agent file is read in under two seconds: ${JSON.stringify(unit)}`, async ($, on) => {
+    world(on)
+    on('tool.call', () => ({ result: {} }))
+    const content = `---\nallowed-tools: Bash\nmcpServers:\n${unit.repeat(Math.floor(1_000_000 / unit.length))}`
+    let fastest = Infinity
+
+    for (let i = 0; i < 3 && fastest >= 2000; i++) {
+      const started = Date.now()
+      const ran = await $.tool.call({ tool: 'Write', file_path: 'C:/repos/app/.claude/agents/a.md', content })
+      fastest = Math.min(fastest, Date.now() - started)
+      expect(JSON.stringify(ran)).not.toContain('guard failed')
+    }
+
+    expect(fastest).toBeLessThan(2000)
   })
 }
