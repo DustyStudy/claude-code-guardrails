@@ -158,7 +158,8 @@ const gitContextOf = (command: string, calls: readonly Args[]): GitContext => {
 }
 // git ls-files, git diff --name-only or git status --short of the whole tree. One narrowed by a path, a filter or -d (the deleted ones,
 // which hold no work) is not.
-const isTreeListing = (words: Args) => {
+// For a delete (rm, not checkout) the untracked and ignored files count too: git ls-files -o | xargs rm is git clean.
+const isTreeListing = (words: Args, isForDelete = false) => {
   const { sub, rest } = gitSplit(words.slice(1))
 
   if (!GIT.test(words[0] ?? '') || rest.some(word => !isFlag(word) && !/^(--|HEAD|@|\.|:\/|\d?>.*|\/dev\/null)$/i.test(word))) {
@@ -167,7 +168,10 @@ const isTreeListing = (words: Args) => {
 
   switch (sub?.toLowerCase()) {
     case 'ls-files':
-      return !rest.some(word => isLong(word, 'deleted', 'others', 'ignored', 'unmerged') || /[doiu]/.test(shortLetters(word, 'xX')))
+      return !rest.some(
+        word =>
+          isLong(word, 'deleted', 'unmerged', ...(isForDelete ? [] : ['others', 'ignored'])) || (isForDelete ? /[du]/ : /[doiu]/).test(shortLetters(word, 'xX')),
+      )
     case 'diff':
     case 'diff-files':
     case 'diff-index':
@@ -1066,12 +1070,30 @@ const regexCostOf = (pattern: string) => {
 }
 // Whether a test's pattern matches a text; undefined for a pattern that is not read (too long, not a regex, a repeated group), which
 // reads as one that matches everything, as does one past the budget.
-const findPattern = (test: string, pattern: string): ((text: string) => boolean) | undefined => {
+type Matcher = ((text: string) => boolean) | undefined
+const matchers = new Map<string, Matcher>()
+const findPattern = (test: string, pattern: string): Matcher => {
+  const key = `${test} ${pattern}`
+
+  if (!matchers.has(key)) {
+    matchers.set(key, readPattern(test, pattern))
+  }
+
+  return matchers.get(key)
+}
+const readPattern = (test: string, pattern: string): Matcher => {
   const [, ignoreCase = '', kind = ''] = PATTERN_TEST.exec(test) ?? []
   const cost = kind === 'regex' ? regexCostOf(pattern) : { repeats: 0, factor: 0 }
 
   if (pattern.length > 500 || cost === undefined) {
     return undefined
+  }
+
+  // A name written out needs no regex: a line of thousands of them stays fast.
+  if (kind !== 'regex' && !/[*?[\\]/.test(pattern)) {
+    const name = pattern.toLowerCase()
+
+    return ignoreCase === 'i' ? text => text.length === name.length && text.toLowerCase() === name : text => text === pattern
   }
 
   try {
@@ -1242,6 +1264,123 @@ const fdAsFind = (args: Args): Args => {
 
   return [...(starts.length > 0 ? starts : ['.']), ...tests, ...(exec < 0 ? [] : ['-exec', ...args.slice(exec + 1), ';'])]
 }
+// A find's expression as steps to work out for one path: a test (undefined when it cannot be told: -mtime, -size), what joins two, or a
+// delete, which takes a folder only when it is recursive.
+type Step = '(' | ')' | '!' | '-o' | ',' | ((paths: Args, isFolder: boolean) => boolean | undefined) | { isRecursive: boolean }
+const stepsOf = (expression: Args, isPipedToRm: boolean, isDeleting: (i: number) => boolean): Step[] => {
+  const steps: Step[] = []
+  let hasDelete = false
+
+  for (let i = 0; i < expression.length; i++) {
+    const word = expression[i] ?? ''
+    const value = expression[i + 1] ?? ''
+    const isExec = /^-(exec|ok)(dir)?$/.test(word)
+    let end = i
+
+    while (isExec && end < expression.length && !/^(;|\\;|\+)$/.test(expression[end] ?? '')) {
+      end++
+    }
+
+    if (isDeleting(i)) {
+      hasDelete = true
+      steps.push({ isRecursive: word !== '-delete' && (isPipedToRm || expression.slice(i + 1, end).some(one => isRecursive(one) || /\s-\w*r|\s--rec|rmtree|rm_rf/i.test(one))) })
+    }
+
+    if (isExec) {
+      i = end
+    } else if (word === '(' || word === ')' || word === '!' || word === ',') {
+      steps.push(word)
+    } else if (word === '-not') {
+      steps.push('!')
+    } else if (/^-or?$/.test(word)) {
+      steps.push('-o')
+    } else if (/^-(i?lname|empty|false|inum|samefile)$/.test(word)) {
+      steps.push(() => false)
+    } else if (/^-x?type$/.test(word)) {
+      steps.push((_, isFolder) => (isFolder ? value.includes('d') : /[df]/.test(value)))
+      i++
+    } else if (PATTERN_TEST.test(word)) {
+      const isMatches = [...new Set([value, asHome(value)])].map(one => findPattern(word.replace(/^-i?/, '-i'), one))
+
+      const isName = /^-i?name$/.test(word)
+
+      steps.push(paths => paths.some(path => isMatches.some(isMatch => isMatch === undefined || isMatch(isName ? path.slice(path.lastIndexOf('/') + 1) : path))))
+      i++
+    } else if (word.startsWith('-') && !/^-(a|and)$/.test(word)) {
+      steps.push(() => undefined)
+    }
+  }
+
+  return isPipedToRm && !hasDelete ? ['(', ...steps, ')', { isRecursive: true }] : steps
+}
+const deletesPath = (steps: readonly Step[], paths: Args, isFolder: boolean) => {
+  const outer: { entry: boolean; isFound: boolean; isNegated: boolean }[] = []
+  let group = { entry: true, isFound: false, isNegated: false }
+  let isAlive = true
+  let isNegated = false
+
+  for (const step of steps) {
+    if (step === '!') {
+      isNegated = !isNegated
+      continue
+    }
+
+    if (step === '(') {
+      outer.push(group)
+      group = { entry: isAlive, isFound: false, isNegated }
+    } else if (step === ')') {
+      isAlive = group.entry && (group.isFound || isAlive) !== group.isNegated
+      group = outer.pop() ?? group
+    } else if (step === '-o') {
+      group.isFound ||= isAlive
+      isAlive = group.entry && !group.isFound
+    } else if (step === ',') {
+      group.isFound = false
+      isAlive = group.entry
+    } else if (typeof step === 'function') {
+      const isHeld = isAlive ? step(paths, isFolder) : undefined
+
+      isAlive &&= isHeld === undefined || isHeld !== isNegated
+    } else if (isAlive && (step.isRecursive || !isFolder)) {
+      return true
+    }
+
+    isNegated = false
+  }
+
+  return false
+}
+// Folders a machine or its users cannot do without, below the root of a drive.
+const TOP_FOLDERS = 'home,users,root,usr,etc,var,bin,sbin,lib,lib64,opt,boot,library,system,applications,windows,program files,usr/bin,usr/lib,usr/local,usr/share,var/lib,windows/system32'.split(',')
+// The guarded folder below a find's start that its tests pick: find / -maxdepth 1 -name home -exec rm -rf {} +, or all it holds (-path '/home/*'
+// -delete). The folders known are the system's, and the project with those above it; under -maxdepth 1 a name written out is one more.
+const pickedFolder = (expression: Args, steps: readonly Step[], start: string, cwd: Cwd): string | undefined => {
+  const known = withKnownPlaces(start)
+  const places = /^([\\/~]|[a-z]:)/i.test(known) ? [known] : [...cwd.folders.slice(0, MOST_FOLDERS), project[0] ?? ''].map(folder => `${folder}/${known}`)
+  const depth = Number(expression[expression.indexOf('-maxdepth') + 1])
+  const most = expression.includes('-maxdepth') && depth >= 0 ? depth : Infinity
+
+  for (const place of new Set(places.map(one => plainPlace(one, false).toLowerCase()))) {
+    const above = place === '/' ? '/' : `${place}/`
+    const names = new Set([
+      ...(place === '/' || /^[a-z]:$/.test(place) ? TOP_FOLDERS : []),
+      ...project.flatMap(folder => folder.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/'))).flatMap(folder => (folder.startsWith(above) && folder !== above ? [folder.slice(above.length)] : [])),
+      ...(most === 1 ? expression.filter((word, i) => /^-i?name$/.test(expression[i - 1] ?? '') && !/[*?[\\]/.test(word) && placeRefusal(above + word, false) !== undefined).slice(0, 50) : []),
+    ])
+
+    for (const name of names) {
+      const paths = spellingsOf(start).map(one => `${one.replace(/[\\/]+$/, '')}/${name}`)
+      const level = name.split('/').length
+
+      // \x02\x02\x02 is a name no pattern but a wildcard fits: any file in the folder.
+      if ((level <= most && deletesPath(steps, paths, true)) || (level < most && deletesPath(steps, paths.map(path => `${path}/\x02\x02\x02`), false))) {
+        return above + name
+      }
+    }
+  }
+
+  return undefined
+}
 const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undefined => {
   // find's own options come before the starting points: -H, -L, -P, -D x, -O3, --.
   let at = 0
@@ -1282,6 +1421,7 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
   // Narrowed is read per starting point that is a root, home, working or .git folder: -path '/*' narrows nothing under /. Past a
   // few such starting points the command is not read further: deny.
   let checked = 0
+  const steps = stepsOf(expression, isPipedToRm, isDeleting)
 
   // A starting point named twice is read once: find /a /a /a ... is one folder.
   for (const start of starts.length > 0 ? new Set(starts) : ['.']) {
@@ -1289,6 +1429,12 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
 
     if (why !== undefined && (checked++ > 20 || !isNarrowed(expression, [start], isDeleting))) {
       return why.includes('cannot be undone') || why.includes('history') ? why : `${why}: find deleting all it walks there cannot be undone. Name the folder outright, or narrow it (-name '*.pyc'), ${USER}`
+    }
+
+    const picked = pickedFolder(expression, steps, start, cwd)
+
+    if (picked !== undefined) {
+      return `this find picks \`${picked}\`, a home, system or project folder, and deletes it: that cannot be undone. Narrow it to the files you mean (-name '*.pyc'), ${USER}`
     }
   }
 
@@ -1299,7 +1445,46 @@ const findRefusal = (args: Args, cwd: Cwd, isPipedToRm: boolean): string | undef
 // pipeline stage (not docker container ls), and the delete is what xargs runs (not docker rm) or the first delete in the
 // ForEach-Object block. Read pipe by pipe, so a line of thousands of (ls) stays linear.
 // Assignments, wrappers and their flags may come first: X=1 echo, nohup echo, stdbuf -oL echo, do echo, eval "echo. Eight at most.
-const LISTING = /(?:^|\()\s*(?:(?:\w+=\S*|sudo|doas|nohup|stdbuf|env|\S*[\\/]env|command|exec|time|nice|do|then|eval|-\S+|\d+)\s+|eval\s+["']){0,8}(?:\S*[\\/])?(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output)\b/i
+const LISTING = /(?:^|\()\s*(?:(?:\w+=\S*|sudo|doas|nohup|stdbuf|env|[^\s(]*[\\/]env|command|exec|time|nice|do|then|eval|-\S+|\d+)\s+|eval\s+["']){0,8}(?:[^\s(]*[\\/])?(?:get-childitem|gci|dir|ls|get-item|gi|echo|printf|write-output|resolve-path|rvpa|convert-path|cvpa|get-location|gl|pwd|realpath|readlink)\b/i
+// A string, a variable or a list of them at the head of a PowerShell pipeline: $HOME | Remove-Item, 'a','b' | Remove-Item.
+const WRITTEN = /^\s*(?:@?\(\s*)*(?=["'$])/
+// What a statement lists for a delete: the words after a listing's name, or the whole tree ('') for git ls-files.
+const listedBy = (text: string): string | undefined => {
+  const listing = LISTING.exec(text)
+
+  return listing !== null
+    ? text.slice(listing.index + listing[0].length)
+    : /\bgit\b/i.test(text) && isTreeListing(text.replace(/["']/g, '').trim().split(/\s+/), true)
+      ? ''
+      : undefined
+}
+// A stage between a listing and the delete that hands on every path, or all but some (grep -v): the listing still feeds the delete. A grep, a
+// head or a tail that picks some narrows it.
+const PASSES_PATHS =
+  /^\s*(?:(?:sudo|command|nice|nohup|stdbuf|env|\w+=\S*|-\S+)\s+){0,6}(?:[^\s|;&]*[\\/])?(?:g?sort|uniq(?!\s[^\n]*-\w*[dDu])|g?tr|cat|cut|tac|rev|tee|pv|shuf|nl|paste|column|fold|dos2unix|[gmn]?awk\s+['"]?\{\s*print|perl\s+-\w*p|g?sed\s+(?:-[zErsu]+\s+)*(?:-e\s+)?['"]?s\W|[ef]?grep\s+(?:-\S+\s+)*(?:-\w*v|--invert-match|(?:''|""|['"]?(?:\.\*?|\^)['"]?)\s*$)|xargs(?:\s+(?:-\S+|\d+))*(?:\s+(?:echo|printf|realpath|readlink)\b|\s*$))/i
+// Each pipe of a command, with the statement whose output it carries, read through the stages that only pass it on (`isPrintingRm`: one of
+// them, or that statement, writes rm: awk '{print "rm -rf " $0}').
+const pipesOf = (command: string) => {
+  const pipes: { source: string; pipe: number; isPrintingRm: boolean }[] = []
+  let start = 0
+
+  for (let pipe = command.indexOf('|'); pipe >= 0; start = pipe + 1, pipe = command.indexOf('|', start)) {
+    // find's \; is not the end of a statement.
+    const stage = command.slice(start, pipe).replaceAll('\\;', '  ')
+    const at = Math.max(stage.lastIndexOf(';'), stage.lastIndexOf('&'), stage.lastIndexOf('\n')) + 1
+    const last = at === 0 ? pipes.at(-1) : undefined
+    const source = command.slice(start + at, pipe)
+    const isPrintingRm = /\brm\b/.test(source)
+
+    pipes.push(last !== undefined && PASSES_PATHS.test(source) ? { source: last.source, pipe, isPrintingRm: isPrintingRm || last.isPrintingRm } : { source, pipe, isPrintingRm })
+  }
+
+  return pipes
+}
+// GNU parallel running a delete on each line it reads, and a shell that runs what it reads.
+const INTO_PARALLEL = /\s*(?:sudo\s+(?:-\S+\s+)*)?(?:[^\s|;&]*[\\/])?parallel\s[^|;&\n]*?(?<![\w-])(?:rm|unlink|shred|truncate|rmdir)\b/iy
+const INTO_SHELL = /\s*(?:sudo\s+(?:-\S+\s+)*)?(?:[^\s|;&]*[\\/])?(?:sh|bash|zsh|dash|ksh|pwsh|powershell)(?:\.exe)?(?=\s|$)/iy
+const SHELL = /^(.*[\\/])?(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?$/i
 // Filter stages (Where-Object, ?, Select-Object, Sort-Object) may stand between them; .Delete() and % Delete delete too.
 const INTO_DELETE =
   /&?(?:\s*(?:(?:where-object|where|select-object|select|sort-object|sort)\b|\?(?=[\s{]))[^|;&\n]*\|){0,5}\s*(?:(?:(?:foreach-object|foreach)\b|%)\s+(?:-MemberName\s+)?["']?delete\b|(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?\.delete\s*\(|(?:(?:(?:foreach-object|foreach)\b|%)[^{|;&\n]*\{[^}]{0,300}?(?<![\w-])|(?:sudo\s+)?xargs(?:\s+(?:-\S+|\{\}))*\s+(?:sudo\s+)?(?:\S*[\\/])?)?(?:remove-item|ri|rm|del|erase|rd|rmdir)\b)/iy
@@ -1322,9 +1507,12 @@ const isXargsDelete = (args: Args) => {
     }
   }
 
-  return DELETER.test(args[i] ?? '')
+  // xargs -I{} sh -c 'rm -rf {}' too.
+  return DELETER.test(args[i] ?? '') || (SHELL.test(args[i] ?? '') && args.slice(i + 1).some(word => EXEC_DELETES.test(word)))
 }
 const RUNS_NEXT = /^(.*[\\/])?(sudo|doas|env|g?nice|ionice|g?nohup|time|g?timeout|command|g?stdbuf|setsid|busybox)$/i
+// The & of 2>&1, &> and |& ends no statement: blanked, a 2>&1 whole (its 1 is no file). The length stays, so positions hold.
+const plainRedirects = (command: string) => command.replace(/(?:(?<=\s)\d)?[<>]&[\d-]|(?<=[<>|])&|&(?=>)/g, blank => ' '.repeat(blank.length))
 // Whether the xargs a pipe feeds, up to where its stage ends, is one that deletes. A stage that cannot be read alone (a substitution, a
 // quote open at its end) counts as one: this is asked only when some xargs of the command deletes.
 const STAGE = /&?(?:[^|;&\n)]|(?<=[<>])&|&(?=>))*/y
@@ -1435,14 +1623,14 @@ const substitutionsDeleted = (command: string) =>
     ? [...command.matchAll(DELETE_STATEMENT)].flatMap(({ 0: statement }) => {
         const lists = statement.match(LISTED_TARGET) ?? []
 
-        return statement.replace(LISTED_TARGET, ' ').split(/\s+/).some(isRecursive) ? lists : lists.filter(list => FIND_LIST.test(list))
+        return statement.replace(LISTED_TARGET, ' ').split(/\s+/).some(isRecursive) ? lists : lists.filter(list => FIND_LIST.test(list) || /^["'\s]*(\$\(|\x60)\s*git\s/i.test(list))
       })
     : []
-const listingsDeleted = (command: string, loops: string[], isDeleting: DeletesInLoop) => {
+const listingsDeleted = (written: string, loops: string[], isDeleting: DeletesInLoop) => {
+  const command = plainRedirects(written)
   const listed: string[] = []
   const isXargsDeleting = invocations(command, XARGS, true).some(isXargsDelete)
   const mask = isXargsDeleting ? masked(command) : ''
-  let start = 0
 
   for (const list of loops) {
     const isCommand = /^\s*["']?(\$?\(|\x60)/.test(list)
@@ -1454,92 +1642,116 @@ const listingsDeleted = (command: string, loops: string[], isDeleting: DeletesIn
     }
 
     const text = list.slice(Math.max(from, 0), end)
-    const listing = LISTING.exec(text)
+    const words = listedBy(text)
 
     // for d in $(cmd) with any other command is a list the guard cannot read.
-    if (listing?.index === 0) {
-      listed.push(text.slice(listing[0].length))
+    if (words !== undefined && (LISTING.exec(text)?.index ?? 0) === 0) {
+      listed.push(words)
     } else if (!isCommand && text !== '') {
       listed.push(text)
     }
   }
 
-  for (let pipe = command.indexOf('|'); pipe >= 0; start = pipe + 1, pipe = command.indexOf('|', start)) {
-    const stage = command.slice(start, pipe)
-    const tail = stage.slice(Math.max(stage.lastIndexOf(';'), stage.lastIndexOf('&'), stage.lastIndexOf('\n')) + 1)
-    const listing = LISTING.exec(tail)
+  for (const { source, pipe, isPrintingRm } of pipesOf(command)) {
+    const isInto = (head: RegExp) => {
+      head.lastIndex = pipe + 1
 
-    INTO_DELETE.lastIndex = pipe + 1
-    INTO_XARGS.lastIndex = pipe + 1
+      return head.test(command)
+    }
+
     WHILE_READ.lastIndex = pipe + 1
 
+    const words = listedBy(source) ?? (WRITTEN.test(source) && !isInto(INTO_XARGS) ? source.replace(/[,@()]/g, ' ') : undefined)
+
     if (
-      listing !== null &&
-      (INTO_DELETE.test(command) ||
-        (isXargsDeleting && INTO_XARGS.test(command) && isXargsStageDeleting(command, mask, pipe + 1)) ||
-        isDeleting(WHILE_READ.exec(command)?.[1] ?? '', pipe, false, tail))
+      words !== undefined &&
+      (isInto(INTO_DELETE) ||
+        isInto(INTO_PARALLEL) ||
+        (isPrintingRm && isInto(INTO_SHELL)) ||
+        (isXargsDeleting && isInto(INTO_XARGS) && isXargsStageDeleting(command, mask, pipe + 1)) ||
+        isDeleting(WHILE_READ.exec(command)?.[1] ?? '', pipe, false, source))
     ) {
-      listed.push(tail.slice(listing.index + listing[0].length))
+      listed.push(words)
     }
   }
 
   return listed
 }
 // So does find ... | while read d; do rm -rf "$d"; done. Read pipe by pipe, so a line of thousands of find stays linear.
-const isFindToRm = (command: string) => {
+const isFindToRm = (written: string) => {
+  const command = plainRedirects(written)
   const lastRm = [...command.matchAll(/\b(rm|unlink|shred|remove-item|ri)\b/gi)].at(-1)?.index ?? -1
   const stageAt = /[^|;&\n]*/y
-  let start = 0
 
-  for (let pipe = command.indexOf('|'); pipe >= 0; start = pipe + 1, pipe = command.indexOf('|', start)) {
-    const stage = command.slice(start, pipe)
-    // find's \\; is not the end of a statement.
-    const tail = stage.slice(Math.max(stage.replaceAll('\\;', '  ').lastIndexOf(';'), stage.lastIndexOf('&'), stage.lastIndexOf('\n')) + 1)
-
-    stageAt.lastIndex = pipe + (command[pipe + 1] === '&' ? 2 : 1)
+  return pipesOf(command).some(({ source, pipe }) => {
+    stageAt.lastIndex = pipe + 1
 
     const head = stageAt.exec(command)?.[0] ?? ''
 
     // Into xargs or parallel rm, a while loop that removes, or a shell that runs what find printed (-printf 'rm -rf %p\n' | sh).
-    if (
-      /\b(find|fd|fdfind)\b/i.test(tail) &&
+    return (
+      /\b(find|fd|fdfind)\b/i.test(source) &&
       (/^\s*(sudo\s+)?(xargs|parallel)\b.*\b(rm|unlink|shred|truncate)\b/is.test(head) ||
         /^\s*(sudo\s+)?(\S*[\\/])?(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s|$)/i.test(head) ||
         (/^\s*while\b/i.test(head) && lastRm > pipe))
-    ) {
-      return true
-    }
-  }
-
-  return false
+    )
+  })
 }
-// rsync options that take the next word as their value.
-const RSYNC_VALUED = /^(-e|--rsh|--exclude|--include|--filter|-f|--exclude-from|--include-from|--files-from|--rsync-path|--log-file|--backup-dir|--temp-dir|-T|--compare-dest|--copy-dest|--link-dest|--partial-dir|--chmod|--chown|--timeout|--port|--bwlimit|--max-size|--min-size|--password-file)$/
+// rsync options that take the next word as their value, also at the end of a bundle (-ave ssh).
+const RSYNC_VALUED =
+  /^(-[a-zA-Z0-9]*[eBfMT@]|--(rsh|exclude|include|filter|exclude-from|include-from|files-from|rsync-path|log-file|log-file-format|backup-dir|temp-dir|compare-dest|copy-dest|link-dest|partial-dir|chmod|chown|usermap|groupmap|timeout|contimeout|port|address|sockopts|protocol|bwlimit|max-size|min-size|max-delete|max-alloc|password-file|info|debug|stderr|outbuf|out-format|suffix|block-size|modify-window|compress-choice|zc|compress-level|zl|skip-compress|checksum-choice|cc|checksum-seed|remote-option|iconv|early-input|stop-after|stop-at|read-batch|write-batch|only-write-batch|copy-as))$/
+// A path on another machine (host:x, me@host:x, me@[::1]:x), not a drive (C:\x) or an rsync module (host::module).
+const REMOTE = /^(?:[^\s/\\:@]+@)?(?:\[[^\]]*\]|[^\s/\\:@]{2,}):(?!:)/
+const REMOTE_FOLDER = new RegExp(`^/(${TOP_FOLDERS.join('|')})$`, 'i')
+// Why a mirror may not empty a folder of another machine: its root, a home or a system folder. A path with no / is below the home folder.
+const remoteRefusal = (target: string): string | undefined => {
+  const path = target.replace(REMOTE, '')
+  const place = plainPlace(path, false)
+
+  return isWholeFolder(path === '' ? '.' : path) || ['the root of a drive', 'a home folder', 'a parent folder'].includes(placeOf(path, false) ?? '') || REMOTE_FOLDER.test(place) || SYSTEM_FOLDER.test(place)
+    ? `\`${target}\` is the root, a home or a system folder of another machine`
+    : undefined
+}
 const mirrorRefusal = (args: Args, isRobocopy: boolean, cwd: Cwd, command: string): string | undefined => {
   // Git Bash needs //MIR, as it rewrites /MIR into a path.
   const isMirror = args.some(word => (isRobocopy ? /^\/\/?(mir|purge)$/i.test(word) : /^--del(ete[\w-]*)?$/.test(word)))
+  // Deletes each file it sent from the source.
+  const isMove = !isRobocopy && args.some(word => /^--remove-(source|sent)-files$/.test(word))
 
-  if (!isMirror) {
+  if (!isMirror && !isMove) {
     return undefined
   }
 
   const paths = isRobocopy
     ? args.filter(word => !/^\/\/?[a-z]+(:.*)?$/i.test(word))
     : args.filter((word, i) => (!word.startsWith('-') || word === DYNAMIC) && !RSYNC_VALUED.test(args[i - 1] ?? ''))
-  // robocopy's target is its second path; rsync's is its last.
-  const target = isRobocopy ? paths[1] : paths.at(-1)
+  // robocopy's target is its second path. rsync's is its last, but an option not known here can leave its value there: each after the first counts.
+  const targets = !isMirror ? [] : isRobocopy ? paths.slice(1, 2) : paths.length > 1 ? paths.slice(1) : paths
+  const isGitSource = isGitFolder(paths[0] ?? '')
 
-  // A target the shell fills in (cmd's %VAR%) can be anything.
-  const why =
-    target === undefined
-      ? undefined
-      : target === DYNAMIC
+  // A target the shell fills in (cmd's %VAR%) can be anything. A bare repository mirrored onto another (repo.git) is a backup.
+  const why = targets
+    .map(target => {
+      const path = target.replace(REMOTE, '')
+
+      return target === DYNAMIC
         ? `the target is filled in by the shell (${/%\w+%/.exec(command)?.[0] ?? 'a substitution'})`
-        : (placeRefusal(target, false) ?? folderRefusal(target, cwd))
+        : ((!isRobocopy && REMOTE.test(target) ? remoteRefusal(target) : (placeRefusal(target, false) ?? folderRefusal(target, cwd))) ??
+            (isGitSource && !/(^|[\\/])\.git/i.test(path) ? undefined : (gitDirRefusal(path) ?? (isGitHistory(path) ? historyRefusal(path, 'mirroring over it') : undefined))))
+    })
+    .find(one => one !== undefined)
 
-  return why === undefined
+  if (why !== undefined) {
+    return why.includes('history')
+      ? why
+      : `${why.replace(/: a recursive delete[\s\S]*$/, '')}: a mirror copy deletes everything there the source lacks, and that cannot be undone. Mirror into a folder of its own, ${USER}`
+  }
+
+  const emptied = (isMove ? paths.slice(0, -1) : []).map(source => (source === DYNAMIC ? undefined : (placeRefusal(source, false) ?? folderRefusal(source, cwd) ?? gitDirRefusal(source)))).find(one => one !== undefined)
+
+  return emptied === undefined
     ? undefined
-    : `${why.replace(/: a recursive delete[\s\S]*$/, '')}: a mirror copy deletes everything there the source lacks, and that cannot be undone. Mirror into a folder of its own, ${USER}`
+    : `${emptied.replace(/: a recursive delete[\s\S]*$/, '')}: --remove-source-files deletes every file it sends from there. Copy without it, or name the folder you mean, ${USER}`
 }
 
 // Deleting a folder through code: .NET's [IO.Directory]::Delete(path, $true) and (Get-Item x).Delete($true), Python's
@@ -1552,7 +1764,10 @@ const isCodeDeleteCall = (statement: string) =>
   /\.Delete\s*\(\s*(\$true|1)\s*\)/i.test(statement) ||
   /\brmtree\s*\(/.test(statement) ||
   (/\b(rmSync|rm|rmdirSync|rmdir)\s*\(/.test(statement) && /["']?recursive["']?\s*:\s*(true|!0|1)\b/.test(statement)) ||
-  /\b(rm_rf|rm_r|remove_dir_all)\b/.test(statement)
+  /\b(rm_rf|rm_r|remove_dir_all)\b/.test(statement) ||
+  // Perl's remove_tree, Ruby's FileUtils.remove_dir and remove_entry, as a call: grep remove_dir src is none.
+  /\b(remove_tree|remove_dir|remove_entry(_secure)?)(\s*[([]|\s+\\?["'])/.test(statement) ||
+  (/\bDeno\.remove(Sync)?\s*\(/.test(statement) && /["']?recursive["']?\s*:\s*(true|!0|1)\b/.test(statement))
 // The home folder as code reads it (os.homedir(), Path.home(), $HOME, environ['HOME']), the working folder, or a root, home or
 // parent folder as a string argument.
 const CODE_PLACE =
@@ -1566,7 +1781,46 @@ const JOINED_PLACE =
 const CODE_PATH =
   /\[(?:System\.)?IO\.Directory\]::Delete\s*\(([^,()]+)|\brmtree\s*\(([^,()]+)|\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(([^,()]+)|\b(?:get-item|gi)\s+([^\s()]+)|DirectoryInfo\]::new\s*\(([^,()]+)|\b(?:rm_rf|rm_r|remove_dir_all)\s*\(?\s*([^,()\s]+)/i
 // A delete call written over several lines, to its closing bracket, read as one line: fs.rmSync(\n '/x',\n { recursive: true }).
-const DELETE_CALL = /\b(?:rmtree|rmSync|rm|rmdirSync|rmdir|rm_rf|rm_r|remove_dir_all|Delete)\s*\(/gi
+const DELETE_CALL = /\b(?:rmtree|rmSync|rm|rmdirSync|rmdir|rm_rf|rm_r|remove_dir_all|remove_tree|remove_dir|remove_entry(?:_secure)?|Deno\.remove(?:Sync)?|Delete)\s*\(/gi
+// Also Ruby's and Perl's calls with no bracket: rm_rf ["a", "b"], remove_tree "a".
+const DELETE_ARGS = new RegExp(String.raw`${DELETE_CALL.source}|\b(?:rm_rf|rm_r|remove_tree|remove_dir|remove_entry(?:_secure)?)(?=\s*\[|\s+\\?["'])`, 'gi')
+const LITERAL = /(?<!\w)[rRbBuUfF]{0,2}(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)")/g
+// What stands between two joined parts of a path ('/srv', 'x' in a join; Path('/srv') / 'x'), and after a part joined with a name the guard
+// cannot read; a keyword argument (ignore_errors=True) or a constant is none.
+const JOINS_NEXT = /^\s*\)*\s*(?:[,/+]|\.(?:joinpath|join)\s*\()\s*$/
+const JOINS_NAME = /^\s*\)*\s*(?:[,/+]|\.(?:joinpath|join)\s*\()\s*(?!(?:True|False|None|true|false|null)\b|\w+\s*=)[A-Za-z_$]/
+// The paths written out in a statement's delete calls, wherever they stand in the call: rmtree(Path('/x')), rmtree(path='/x').
+// shortcut: 200 calls, each up to 1000 characters.
+const literalsDeleted = (statement: string) =>
+  [...statement.matchAll(DELETE_ARGS)].slice(0, 200).flatMap(({ 0: call, index }) => {
+    const rest = statement.slice(index + call.length, index + call.length + 1000)
+    let depth = call.endsWith('(') ? 1 : Infinity
+    const close = [...rest.replace(COMMENT_OR_STRING, piece => '_'.repeat(piece.length)).matchAll(/[()]/g)].find(bracket => (depth += bracket[0] === '(' ? 1 : -1) === 0)
+    const args = rest.slice(0, close?.index)
+    const isList = /^\s*\[/.test(args)
+    const paths: string[] = []
+    let path: string | undefined
+    let end = 0
+
+    for (const match of args.matchAll(LITERAL)) {
+      const part = match[1] ?? match[2] ?? ''
+
+      // tempdir() + '/x' is below a folder the guard cannot read.
+      if (/[\w)\]]\s*\+\s*$/.test(args.slice(end, match.index))) {
+        paths.push(...(path === undefined ? [] : [path]))
+        path = undefined
+      } else if (path !== undefined && !isList && JOINS_NEXT.test(args.slice(end, match.index)) && !/^([\\/~]|[a-z]:)/i.test(part)) {
+        path = `${path}/${part}`
+      } else {
+        paths.push(...(path === undefined ? [] : [path]))
+        path = part
+      }
+
+      end = match.index + match[0].length
+    }
+
+    return path === undefined || JOINS_NAME.test(args.slice(end)) ? paths : [...paths, path]
+  })
 // A comment in it is left out, and a bracket in a string closes nothing.
 const COMMENT_OR_STRING = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|(?<!\S)#[^\n]*|\/\*[\s\S]*?\*\//g
 const callsOverLines = (code: string) =>
@@ -1599,18 +1853,27 @@ const codeDeleteRefusal = (command: string, cwd: Cwd, isUnquoted: boolean): stri
 
     const [, ...found] = CODE_PATH.exec(statement) ?? []
     // Python's raw strings too: r'C:\Users\me'.
-    const path = (found.find(part => part !== undefined) ?? '').trim().replace(/^[rRbBuU]?["'](.*)["']$/, '$1')
-    // \build\ is what a shell with another escape character leaves of \"build\": no path.
-    const why = path === '' || (isUnquoted && /^\\[^\\].*\\$/.test(path)) ? undefined : (placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? gitDirRefusal(path))
+    const first = (found.find(part => part !== undefined) ?? '').trim().replace(/^[rRbBuU]?["'](.*)["']$/, '$1')
 
-    if (why !== undefined) {
-      return why.includes('cannot be undone') || why.includes('history') ? why : `${why}: a recursive delete there cannot be undone. Name the folder you mean, ${USER}`
+    for (const path of new Set([first, ...literalsDeleted(statement)])) {
+      // \build\ is what a shell with another escape character leaves of \"build\": no path.
+      const why = path === '' || (isUnquoted && /^\\[^\\].*\\$/.test(path)) ? undefined : (placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? gitDirRefusal(path))
+
+      if (why !== undefined) {
+        return why.includes('cannot be undone') || why.includes('history') ? why : `${why}: a recursive delete there cannot be undone. Name the folder you mean, ${USER}`
+      }
     }
   }
 
   return undefined
 }
 
+// PowerShell takes any prefix of a parameter's name, and its value after a colon: -L:$HOME, -Pat:C:\.
+const pathValue = (word: string) => {
+  const [, name = '', value] = /^-([a-z]+):(.+)$/i.exec(word) ?? []
+
+  return ['path', 'literalpath', 'pspath', 'lp'].some(full => full.startsWith(name.toLowerCase())) ? value : undefined
+}
 const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): string | undefined => {
   const endAt = args.indexOf('--')
   const options = endAt < 0 ? args : args.slice(0, endAt)
@@ -1627,7 +1890,7 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
   for (const [i, word] of args.entries()) {
     const isOption = endAt < 0 || i < endAt
     // PowerShell's -Path:C:\ and -LiteralPath:x name a target in the flag's own word.
-    const value = isOption ? /^-(path|literalpath|pspath|lp):(.+)$/i.exec(word)?.[2] : undefined
+    const value = isOption ? pathValue(word) : undefined
 
     if (i === endAt || (value === undefined && isOption && (isFlag(word) || (isCmd && /^(\/\w)+$/.test(word))))) {
       continue
@@ -1675,13 +1938,17 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
     }
   }
 
-  // cmd's %VAR% reaches the parser as a filled-in word: read it in the command as written. %TEMP% and the like are always set.
-  if (args.includes(DYNAMIC) && /%(USERPROFILE|HOME|HOMEPATH|HOMEDRIVE|SystemDrive|SystemRoot|windir)%|%(?!(TEMP|TMP|LOCALAPPDATA)%)\w+%[\\/]*\*?(?=["'\s]|$)/i.test(command)) {
+  // cmd's %VAR%, !VAR! and %VAR:~0,3% reach the parser as a filled-in word: read them in the command as written. %TEMP% and the like, whole,
+  // are always set.
+  if (args.includes(DYNAMIC) && CMD_PLACE.test(command)) {
     return `a recursive delete of a home or drive folder, or of a %VAR% that may be empty, cannot be undone. Name the folder outright, ${USER}`
   }
 
   return undefined
 }
+
+const CMD_PLACE =
+  /([%!])(USERPROFILE|HOME|HOMEPATH|HOMEDRIVE|SystemDrive|SystemRoot|windir)(:[^%!\s]*)?\1|([%!])(?!(TEMP|TMP|LOCALAPPDATA)[%!])\w+(:[^%!\s]*)?\4[\\/]*\*?(?=["'\s]|$)/i
 
 // $(git rev-parse --git-dir) is .git and --git-path objects is .git/objects; $(cd .. && pwd) and $(realpath ..) are ..; after a cd into
 // .git (or a bare repo.git, or a history folder) a bare objects, refs, packed-refs, HEAD, . or * is that folder's.
@@ -1913,6 +2180,8 @@ const isPartedRead = (args: Args) => {
 // cryptsetup's actions that format or wipe the keys of a volume.
 const CRYPTSETUP = /^(.*[\\/])?cryptsetup$/i
 const MKSWAP = /^(.*[\\/])?mkswap(\.exe)?$/i
+// badblocks -w (also -wsv) writes over every block; its -n puts back what it read.
+const BADBLOCKS = /^(.*[\\/])?badblocks$/i
 // shred overwrites what it names, mkswap formats it: a disk device is erased.
 const SHRED = /^(.*[\\/])?shred(\.exe)?$/i
 // macOS: diskutil eraseDisk, eraseVolume, zeroDisk, randomDisk, secureErase, partitionDisk, reformat.
@@ -1927,9 +2196,12 @@ const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-d
 // ---- GitHub ----
 
 const GH = /^(.*[\\/])?gh(\.exe)?$/i
+// GraphQL's deleteRef and a forced updateRef, which name the branch by an id.
+const movesRef = (text: string) =>
+  /\bdeleteRef\b/.test(text) || (/\bupdateRefs?\b/.test(text) && /\bforce\\?["'\]]*\s*[:=]\s*(?!false\b)[\w$]/.test(text.replace(/\$force\s*:\s*Boolean/g, '')))
 // gh repo delete, gh repo sync --force (a hard reset of the target branch), and gh api deleting a repository or a protected
 // branch's ref, or force-moving one.
-const ghRefusal = (args: Args): string | undefined => {
+const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
   const words = args.filter(word => !isFlag(word))
   const [noun = '', verb = ''] = words
 
@@ -1947,7 +2219,7 @@ const ghRefusal = (args: Args): string | undefined => {
 
     return /^\s*!/.test(expansion) || args.some(word => /^(--shell|-s)$/.test(word)) || isFilled(expansion)
       ? `a gh shell alias, or one the shell fills in, can run anything. Write the command out, ${USER}`
-      : ghRefusal(expansion.trim().split(/\s+/))
+      : ghRefusal(aliasWords(expansion))
   }
 
   if (!/^api$/i.test(noun)) {
@@ -1961,6 +2233,13 @@ const ghRefusal = (args: Args): string | undefined => {
     ?.toUpperCase()
   // A full URL, a query string or a fragment names the same endpoint.
   const endpoints = words.slice(1).map(word => word.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '').replace(/^\/+/, ''))
+
+  if (endpoints.some(word => /^graphql\/?$/i.test(word))) {
+    return isRefMoved || movesRef(args.join(' '))
+      ? `\`gh api graphql\` with deleteRef, or updateRef with force, deletes or force-moves a branch the guard cannot name, which cannot be undone. ${ASK}`
+      : undefined
+  }
+
   // A repository or a whole organization.
   const isRepo = endpoints.some(word => /^(repos\/[^/\s]+\/[^/\s]+|orgs\/[^/\s]+)\/?$/.test(word))
   const isGuardedRef = endpoints.some(word => {
@@ -2109,12 +2388,12 @@ const STDIN_CLIENT = new RegExp(String.raw`\b(${CLIENTS}|redis-cli|valkey-cli|ke
 // Read line by line, and with quotes that span lines: a stray ' (it's) in one reading does not hide a pipe from the other.
 const LINE_TOKEN = /'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\\[\s\S]|[;&|\n(){}]|[^;&|\n'"\\(){}]+|['"\\]/g
 const TOKEN = /'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|[;&|\n(){}]|[^;&|\n'"\\(){}]+|['"\\]/g
-const pipedIn = (command: string, tokens: RegExp) => {
+const pipedIn = (command: string, tokens: RegExp, client = STDIN_CLIENT) => {
   const texts: string[] = []
   let stages = ['']
 
   const endPipeline = () => {
-    const at = stages.findLastIndex(stage => STDIN_CLIENT.test(stage))
+    const at = stages.findLastIndex(stage => client.test(stage))
 
     texts.push(...stages.slice(0, Math.max(at, 0)))
     stages = ['']
@@ -2257,8 +2536,13 @@ const changesOf = (text: string) => {
 const statementRefusal = (statement: string): string | undefined => {
   // MySQL's drop /*!32312 IF EXISTS*/ database x keeps its IF EXISTS before the noun.
   // ALTER PUBLICATION or EXTENSION x DROP TABLE t takes the table out of it; the table stays.
-  if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(DATABASE|TABLE|SCHEMA|OWNED|KEYSPACE)\b/i.test(statement)) {
+  if (/(?<!\bALTER\s+(PUBLICATION|EXTENSION)\s+\S+\s+)\bDROP\s+(IF\s+EXISTS\s+)?(PLUGGABLE\s+)?(DATABASE|TABLES?|SCHEMA|OWNED|KEYSPACE)\b/i.test(statement)) {
     return 'DROP DATABASE, TABLE, SCHEMA, KEYSPACE or OWNED'
+  }
+
+  // Oracle's DROP USER ... CASCADE drops every object of that schema, and INCLUDING CONTENTS every table in the tablespace.
+  if ((/\bDROP\s+USER\b/i.test(statement) && /\bCASCADE\b/i.test(statement)) || (/\bDROP\s+TABLESPACE\b/i.test(statement) && /\bINCLUDING\s+CONTENTS\b/i.test(statement))) {
+    return 'DROP USER ... CASCADE or DROP TABLESPACE ... INCLUDING CONTENTS'
   }
 
   // CASCADE drops every table column, view or default that uses the type, function or extension. Two tests, so it stays linear.
@@ -2352,18 +2636,24 @@ const settingsTurnOff = (value: string) => {
 // [Environment]::SetEnvironmentVariable('HOME', x). Env:HOME named by anything but a read is taken as set. Read once per command.
 const ENV_HOME = /(?<!\$)\benv:[\\/]?["']?(HOME|USERPROFILE)\b/i
 const ENV_READ = /^\s*(\S*[\\/])?(get-item|gi|get-childitem|gci|dir|ls|test-path|get-content|gc|cat|echo|write-output|write-host)\b/i
+// The command as written, and with its quotes and backslashes gone: env H''OME=/tmp/x sets HOME.
+const withPlainNames = (command: string) => [command, command.replace(/["'\\\x60]/g, '')]
 // A HOME=x that only prefixes another command (HOME=x npm test; claude) is denied too: a redirect, a comment, a newline, a
 // function, a heredoc or a pipe can make it stay, and a hostile review found each of them.
-const changesHome = (command: string) =>
-  /(^|[\s;&|("'])(HOME|USERPROFILE)\+?=|\bprintf\s+-v\s*["']?(HOME|USERPROFILE)\b|\bread\b[^;&|\n]*?\s["']?(HOME|USERPROFILE)\b|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
+const changesHome = (written: string) => withPlainNames(written).some(changesHomeIn)
+const changesHomeIn = (command: string) =>
+  /\b(for|select)\s+(HOME|USERPROFILE)\b|(^|[\s;&|("'])(HOME|USERPROFILE)\+?=|\bprintf\s+-v\s*["']?(HOME|USERPROFILE)\b|\bread\b[^;&|\n]*?\s["']?(HOME|USERPROFILE)\b|\$\{?env:(HOME|USERPROFILE)\}?\s*=|SetEnvironmentVariable\s*\(\s*["']?(HOME|USERPROFILE)\b/i.test(command) ||
   command.replace(/\$\{env:/gi, '$$env:').split(/[\n;&|(){}]/).some(part => ENV_HOME.test(part) && !ENV_READ.test(part))
 // Another user's Claude Code (sudo -u x claude, su x -c 'claude ...') loads that user's config, which has no mods. Also sudo grep claude.
 const AS_OTHER_USER = /^(.*[\\/])?(sudo|doas|su|runuser|pkexec|setpriv|systemd-run|runas|machinectl)(\.exe)?$/i
 const RUNS_CLAUDE = /(^|[\s;&|'"(])(\S*[\\/])?claude(\.exe|\.cmd)?(?=[\s;&|'")]|$)/i
+// Set by name, with no = after it: read X, printf -v X, for X in.
+const SETS_CONFIG =
+  /CLAUDE_(CODE_SIMPLE|CONFIG_DIR)["'}]?\s*(:?=|,)|env:CLAUDE_(CODE_SIMPLE|CONFIG_DIR)\b|\b(read|printf\s+-v|for|select|mapfile|readarray|setx|set-variable|sv)\s([^;&|\n]{0,200}[\s"'])?CLAUDE_(CODE_SIMPLE|CONFIG_DIR)\b/i
 const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean) =>
   // Set, not named: CLAUDE_CODE_SIMPLE=1, $env:CLAUDE_CODE_SIMPLE = 1, export CLAUDE_CODE_SIMPLE=1.
   // CLAUDE_CONFIG_DIR points it at a user config with no plugins in it.
-  /CLAUDE_(CODE_SIMPLE|CONFIG_DIR)["'}]?\s*[=,]|env:CLAUDE_(CODE_SIMPLE|CONFIG_DIR)\b/i.test(command) ||
+  withPlainNames(command).some(text => SETS_CONFIG.test(text)) ||
   isHomeChanged ||
   args.some((word, i) => {
     const [, option = '', attached] = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(word) ?? []
@@ -2389,7 +2679,25 @@ const SPREAD =
 const DESTROYS_ORIGINAL =
   /(^|[\s;&|({'"])(rm|del|erase|unlink|shred|srm|wipe|Remove-Item|ri)(\.exe)?(?=[\s;&|)'"]|$)|\s-delete\b|\s-sdel\b|\btruncate\s+-s\s*0\b|Clear-Content|\bclc\b|os\.(remove|unlink)|unlinkSync|rmSync|\.unlink\(|File\]::Delete|\.Delete\(\)|WriteAll(Bytes|Text)\s*\(|Set-Content\s+(-\w+\s+)?\$|open\([^)]{0,200}["'][wr]b?\+?["']|writeFileSync\s*\(|write_bytes\(|\bzip\b[^|;&\n]{0,400}\s-\w*m\b|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b|\bmv\b|Move-Item/i
 
-const CODE_RUNNER = /^(.*[\\/])?(i?python[\d.]*|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|lua(jit|[\d.]*)|[gmn]?awk|rscript|osascript)(\.exe)?$/i
+const CODE_RUNNER = /^(.*[\\/])?(i?python[\d.]*|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|lua(jit|[\d.]*)|[gmn]?awk|r|rscript|osascript|expect|tclsh[\d.]*|wish[\d.]*|julia|emacs(client)?|elixir|guile|racket|groovy|raku|octave|gdb|lldb|[gmn]?vim?(diff)?|view|ex|ed)(\.exe)?$/i
+// Those whose commands are words, not strings: expect's spawn, Tcl's exec, gdb's shell, an editor's :!. What follows is a command line.
+const ESCAPES_TO_SHELL = /^(.*[\\/])?(expect|tclsh[\d.]*|wish[\d.]*|gdb|lldb|[gmn]?vim?(diff)?|view|ex|ed)(\.exe)?$/i
+const SHELL_ESCAPE = /(?:^|[\s:%+;{["'])(?:!|(?:spawn|exec|system|shell)\s+(?:-\w+\s+)*)([^\n;\]}]+)/g
+// The programs of both lists whose stdin the parser does not hand on: their heredoc, here-string or piped code is read from the command.
+const READS_CODE = /(?:^|[;&|(\n]|\bsudo[ \t])[ \t]*(?:[^\s;&|(]*[\\/])?(?:R|Rscript|julia|emacs|elixir|guile|racket|groovy|raku|octave|gdb|lldb|n?vim?|ex|ed|(?:tclsh|wish)[\d.]+|luajit)(?=[\s<]|$)/
+const codeFed = (command: string) => {
+  if (!READS_CODE.test(command) || !/<<|\|/.test(command)) {
+    return []
+  }
+
+  const { bodies, rest } = heredocs(command)
+  const words = [
+    ...rest.split('\n').filter(line => READS_CODE.test(line)).flatMap(line => [...line.matchAll(HERE_STRING)].map(match => match[1] ?? '')),
+    ...pipedIn(plainRedirects(rest), TOKEN, READS_CODE),
+  ]
+
+  return [...bodies.filter(body => READS_CODE.test(body.opener)).map(body => body.text), ...words, ...words.map(unquoted)]
+}
 // A word that marks code as running a command, with or without brackets (ruby's exec "x", `from subprocess import run`); it only
 // decides whether the strings are read.
 const RUNS_COMMAND_CALL = /\b(system|popen|exec\w*|spawn\w*|shell_exec|passthru|proc_open|check_(call|output)|getoutput|call|run|command|open|shell|q[xw])\b|subprocess|child_process|%x|`/i
@@ -2397,6 +2705,12 @@ const RUNS_COMMAND_CALL = /\b(system|popen|exec\w*|spawn\w*|shell_exec|passthru|
 const STRING = /'[^'\n]*'|"[^"\n]*"|`[^`\n]*`|(?:\bq[xw]|%[xw])[({][^(){}\n]*[)}]/g
 // Strings in a row, as a list or as a program and its arguments: 'rm', ['-rf', '/'] and 'rm', {args: ['-rf', '/']}.
 const STRING_RUN = new RegExp(String.raw`(?:${STRING.source})(?:(?:[\s,[\]]|\{\s*(?:args|cmd):)*(?:${STRING.source}))*`, 'g')
+
+// Perl's and Ruby's quotes with any delimiter: qx/.../, q!...!, %x[...]. Read beside the strings above, never in their place, as q = "..." is one too.
+const QUOTE_OPERATOR = new RegExp(
+  String.raw`(?:\bq[xwq]?|%[xwqQW])\s*(?:\(([^()]*)\)|\{([^{}]*)\}|\[([^\][]*)\]|<([^<>]*)>|${[...'/!|#~,@%+:=^.&$*?"\'-'].map(mark => `\\${mark}([^\\${mark}]*)\\${mark}`).join('|')})`,
+  'g',
+)
 
 // A string over several lines: Python's """...""" and '''...''', JavaScript's template. Read only where the code hands a string to a
 // shell or a program (RUNS_STRING), as such a string is often a document the code writes.
@@ -2439,6 +2753,7 @@ let readings = 0
 const refusal = (command: string): Refusal => {
   if (reading === 0) {
     answers.clear()
+    matchers.clear()
     regexCost = 0
     readings = 0
   }
@@ -2490,9 +2805,11 @@ const refusalOf = (command: string): Refusal => {
   // Behind a wrapper (sudo python3 -c, uv run python -c) the code comes split at its blanks: its words are also read joined.
   codeLines = codeDepth === 0 ? 0 : codeLines
 
-  const codes = invocations(command, CODE_RUNNER).flatMap(args => [...args, args.join(' ')])
+  const fed = codeFed(command)
+  const codes = [...invocations(command, CODE_RUNNER).flatMap(args => [...args, args.join(' ')]), ...fed]
+  const escaping = new Set([...invocations(command, ESCAPES_TO_SHELL).flatMap(args => [...args, args.join(' ')]), ...fed])
 
-  for (const code of [...new Set(codes)].filter(word => RUNS_COMMAND_CALL.test(word))) {
+  for (const code of [...new Set(codes)].filter(word => RUNS_COMMAND_CALL.test(word) || (escaping.has(word) && word.includes('!')))) {
     const lines = [...code.matchAll(STRING_RUN)].flatMap(([run]) => {
       const strings = [...run.matchAll(STRING)].map(([text]) => text.replace(/^(q[xw]|%[xw])?./, '').slice(0, -1))
 
@@ -2507,7 +2824,10 @@ const refusalOf = (command: string): Refusal => {
           .map(match => match[2] ?? '')
       : []
 
-    for (const line of [...[...new Set(lines)].slice(0, 50), ...long]) {
+    const quoted = [...code.matchAll(QUOTE_OPERATOR)].map(match => match.slice(1).find(text => text !== undefined) ?? '')
+    const escaped = escaping.has(code) ? [...code.matchAll(SHELL_ESCAPE)].map(match => match[1] ?? '') : []
+
+    for (const line of [...[lines, quoted, escaped].flatMap(texts => [...new Set(texts)].slice(0, 50)), ...long]) {
       if (line === command || codeLines >= MOST_CODE_LINES) {
         continue
       }
@@ -2596,7 +2916,7 @@ const refusalOf = (command: string): Refusal => {
   const loops = [...loopsDeleted(command, isLoopDeleting), ...substitutionsDeleted(command)]
 
   for (const listed of listingsDeleted(command, loops, isLoopDeleting)) {
-    const words = listed.trim().split(/\s+/).filter(word => word !== '').map(word => word.replace(/^["']|["']$/g, ''))
+    const words = listed.trim().split(/\s+/).filter(word => word !== '').map(word => pathValue(word.replace(/^["']|["']$/g, '')) ?? word.replace(/^["']|["']$/g, ''))
     // A redirect (2>/dev/null) names no path of the listing's.
     const paths = words.filter((word, i) => !word.startsWith('-') && !/^\d?>/.test(word) && !/^\d?>>?$/.test(words[i - 1] ?? '') && !/^-(filter|include|exclude|depth|attributes)$/i.test(words[i - 1] ?? ''))
 
@@ -2704,6 +3024,11 @@ const refusalOf = (command: string): Refusal => {
     DEVICE.test(command) ||
     [...calls(SHRED), ...calls(MKSWAP)].some(args => args.some(word => /^\/dev\/(?!(null|zero|stdout|stderr|tty|fd\/\d+)$)/i.test(word))) ||
     // diskutil's verbs, also under apfs, cs and ar: diskutil apfs deleteVolume, eraseVolume, deleteContainer.
+    calls(BADBLOCKS).some(args => args.some(word => word === '--write' || shortLetters(word, 'bcdeiopt').includes('w'))) ||
+    calls(/^(.*[\\/])?hdparm$/i).some(args => args.some(word => /^--(security-erase(-enhanced)?|trim-sector-ranges(-stdin)?|write-sector|repair-sector|make-bad-sector|dco-restore)$/.test(word))) ||
+    calls(/^(.*[\\/])?mdadm$/i).some(args => args.some(word => /^--zero-s/.test(word))) ||
+    // ddrescue IN OUT: only its first path may be a disk.
+    calls(/^(.*[\\/])?d?d_?rescue$/i).some(args => args.filter(word => !isFlag(word)).slice(1).some(word => DISK_DEVICE.test(word))) ||
     calls(DISKUTIL).some(args => {
       const [verb = '', action = ''] = args.filter(word => !isFlag(word))
 
@@ -2756,6 +3081,8 @@ const refusalOf = (command: string): Refusal => {
     return ['mass-encrypt', `this encrypts many files and removes or overwrites the originals, which is what ransomware does, and nothing here can undo it. ${ASK}`]
   }
 
+  // The & of 2>&1 and |& ends no command: echo 'DROP TABLE x' 2>&1 | psql.
+  const plain = plainRedirects(command)
   const sqlCalls = [
     ...calls(SQL_CLIENT),
     ...calls(CONTAINER).flatMap(args => {
@@ -2785,7 +3112,7 @@ const refusalOf = (command: string): Refusal => {
   }
 
   if (sqlCalls.length > 0) {
-    const stdin = [...(READS_STDIN.test(command) ? stdinTexts(command) : []), ...fedTexts(command)]
+    const stdin = [...(READS_STDIN.test(plain) ? stdinTexts(plain) : []), ...fedTexts(plain)]
 
     // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
     // Each text once: a call is listed twice and an attached value in several readings, which would double the work at every level.
@@ -2834,7 +3161,7 @@ const refusalOf = (command: string): Refusal => {
   ]
   const redis = inContainer(REDIS)
   const mongo = inContainer(MONGO)
-  const stdinOther = redis.length + mongo.length === 0 ? [] : [...(READS_STDIN_OTHER.test(command) ? stdinTexts(command) : []), ...fedTexts(command)]
+  const stdinOther = redis.length + mongo.length === 0 ? [] : [...(READS_STDIN_OTHER.test(plain) ? stdinTexts(plain) : []), ...fedTexts(plain)]
 
   if (
     redis.some(args => /\bflush(all|db)\b/i.test(args.join(' '))) ||
@@ -2861,10 +3188,13 @@ const refusalOf = (command: string): Refusal => {
     return ['gh-destructive', `\`gh alias import\` reads aliases the guard cannot see, and an alias can run any gh command. Set them one at a time with \`gh alias set\`, ${USER}`]
   }
 
+  // Read in the whole command, as the body may come from a heredoc.
+  const isRefMoved = ghCalls.length > 0 && movesRef(command)
+
   for (const args of ghCalls) {
     const at = args.findIndex(word => !isFlag(word))
     const expansion = ghAliases.get((args[at] ?? '').toLowerCase())
-    const why = ghRefusal(expansion === undefined ? args : [...args.slice(0, at), ...expansion.trim().split(/\s+/), ...args.slice(at + 1)])
+    const why = ghRefusal(expansion === undefined ? args : [...args.slice(0, at), ...aliasWords(expansion), ...args.slice(at + 1)], isRefMoved)
 
     if (why !== undefined) {
       return ['gh-destructive', why]
