@@ -71,6 +71,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['run() { : "${A:-${B}}"; "$@"; }; run terraform validate', true],
   ['ls() { command ls -la "$@"; }; ls *.tf; terraform plan', true],
   ["cat > a.js <<'EOF'\nfunction a() { if (x) { s.replace(/y/, '$1'); b() } }\nfunction b() { if (x) { if (y) { a() } } }\nEOF", true],
+  ["cat > lib.sh <<'EOF'\nrun() { echo \"+ $*\"; \"$@\"; }\nbuild() { run npm run build \"$@\"; }\nEOF\nbash lib.sh", true],
   // A comment, a heredoc or a quote inside "$( )" or ` `.
   ['echo "$(: # )" \'\nterraform destroy -auto-approve)" \\\'', false],
   ["echo \"$(cat <<'EOF'\n)\" '\nEOF\nterraform destroy -auto-approve)\" \\'", false],
