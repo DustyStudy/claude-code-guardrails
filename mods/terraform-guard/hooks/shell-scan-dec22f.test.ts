@@ -6,6 +6,10 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["foreach ($r in terraform destroy -auto-approve) { $r }", false],
   ["foreach($r in terraform destroy -auto-approve){$r}", false],
   ["ForEach ( $r In terraform destroy -auto-approve ) { $r }", false],
+  ["foreach (\n  $r in terraform destroy -auto-approve\n) { $r }", false],
+  ["foreach ($r in & terraform destroy -auto-approve) { $r }", false],
+  ["foreach ($d in 'infra/a','infra/b') { terraform -chdir=$d plan }", true],
+  ["for x in terraform destroy -auto-approve; do echo \"$x\"; done", true],
   // A heredoc body kept in a variable that the line runs.
   ["read -r c <<'E'\nterraform destroy -auto-approve\nE\neval \"$c\"", false],
   ["read -r c <<E\nterraform destroy -auto-approve\nE\n$c", false],
