@@ -34,6 +34,10 @@ for (const big of [
   'cd a;git -C a push;mv b a;'.repeat(2_400),
   'cp x .git/modules/a '.repeat(3_200),
   `mv ${'./././'.repeat(10_000)} && git push`,
+  'GH_PAGER=a/;'.repeat(5_300),
+  `cp ${Array.from({ length: 6_000 }, (_, i) => `/$a${i}/`).join(' ')}`,
+  `cp /${'$x'.repeat(30_000)}`,
+  `echo ${'.git...'.repeat(9_000)}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

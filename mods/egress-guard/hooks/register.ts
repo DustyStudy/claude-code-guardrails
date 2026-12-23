@@ -53,7 +53,7 @@ const MOST_AGENTS = 500
 // Any run of two or more slashes (bash's \\\\host, /\/host), a host that may be a variable, then a separator: cmd //c and //TODO are
 // no share. \\?\GLOBALROOT\Device\Mup\host is one too, and a drive mapped to a URL (net use Z: https://..., New-PSDrive).
 const SHARE =
-  /((^|[\s'"(=,;|&>{]|-\w+:)[\\/]{2,}([?.][\\/]+unc[\\/]+)?(?![?.][\\/]|(localhost|127\.0\.0\.1|wsl\$|wsl\.localhost)([\\/@]|$))[\w$.-]+(@ssl)?(@\d+)?[\\/]|globalroot[\\/]+device[\\/]+mup[\\/]|\bnet(\.exe)?\s+use\b|\bNew-PSDrive\b)/i
+  /((^|[\s'"(=,;|&>{]|-\w+:|::)[\\/]{2,}([?.][\\/]+unc[\\/]+)?(?![?.][\\/]|(localhost|127\.0\.0\.1|wsl\$|wsl\.localhost)([\\/@]|$))[\w$.-]+(@ssl)?(@\d+)?[\\/]|globalroot[\\/]+device[\\/]+mup[\\/]|\bnet(\.exe)?\s+use\b|\bNew-PSDrive\b)/i
 // The text as the shell will see it: quotes and string joins ('\\'+'host') gone, Join-Path's parts joined; a URL's // dropped.
 const plainOf = (text: string) =>
   text
@@ -63,6 +63,22 @@ const plainOf = (text: string) =>
 // A URL's scheme, looked for only where a run of its characters starts: from inside one, a long word would be read over and over.
 const SCHEME = /(?<![\w+.-])[\d_+.-]*[a-z][\w+.-]*:\/\//gi
 const toShare = (text: string) => [text, plainOf(text)].some(view => SHARE.test(view.replace(SCHEME, ' ')))
+/**
+ * The text with each variable that opens a path between two slashes (/${x}/host/share) dropped, as bash does with an empty one. PWD, HOME
+ * and one the line sets are not empty, unless the line sets them to nothing too.
+ */
+const emptied = (text: string) => {
+  const filled = new Set(['PWD', 'HOME', ...[...text.matchAll(/\bfor\s+(\w+)\s+in\b/g)].map(match => match[1] ?? '')])
+  const blank = new Set<string>()
+
+  for (const [, name = '', nothing] of text.matchAll(/(?<!\w)([a-z_]\w*)=((?:""|'')?(?:[\s;&|)]|$))?/gi)) (nothing === undefined ? filled : blank).add(name)
+
+  return text.replace(/((?:^|[\s'"(=,;|&>{])\/)(?:\$(\w+|[@*]|\([ \t]*\)|\{(\w+|[@*])(?::?[-=]["']{0,2})?\}))+(?=\/)/g, (all, start: string, bare?: string, braced?: string) => {
+    const name = braced ?? bare ?? ''
+
+    return filled.has(name) && !blank.has(name) ? all : start
+  })
+}
 // A URL with a $ or a backtick after its scheme: a part the shell fills in.
 const hasFilledUrl = (text: string) =>
   text.split(/\s+/).some(word => {
@@ -481,19 +497,41 @@ const SETS_PROGRAM = new RegExp(
   String.raw`(^|[\s;&|({'"])(\$env:|\$\{env:)?(${PROGRAM_NAMES})\}?\s*\+?=(?!\s*${PLAIN_PROGRAM})|\b(export|read|declare|typeset|local|readonly)\b(\s+-\w+)*\s+(${PROGRAM_NAMES})\b(?!\s*=)`,
   'i',
 )
+// Those gh, glab, man and less run. One plain program (BROWSER=none, MANPAGER=cat) only gets a URL or a file's name added, so it is
+// ordinary, but for one that runs what it is piped; a value with words of its own is the whole command.
+const TOOL_NAMES = String.raw`GH_BROWSER|GH_EDITOR|GH_PAGER|GLAB_PAGER|BROWSER|MANPAGER|LESSOPEN|LESSCLOSE`
+const toolValue = (quote: string) =>
+  String.raw`(?<${quote}>['"]?)(?:(?!(?:[\w.:/\\-]*[\\/])?(?:${CODE_NAMES}|bash|sh|zsh|dash|ksh|ash|fish|pwsh|powershell|cmd|env|sudo|xargs|parallel)(?:\.exe)?(?![\w.-]))[\w.:/\\-]+|(?:less|more|most|vim?|nvim|nano|emacs|code|code-insiders|subl)(?:\s+(?:--wait|-w|-R|-F|-X|-FRX|-FR|-S|-RS))+)\k<${quote}>`
+const PLAIN_TOOL = new RegExp(`^(?:${toolValue('q')})?$`, 'i')
+// $env:X = v, and 'X=v' in quotes, keep a value that starts with a blank; X= v is an empty one before a command. cmd's set takes the
+// rest of the line.
+const SETS_TOOL = new RegExp(
+  String.raw`(?:^|[\s;&|({])(?:${TOOL_NAMES})\+?=(?!(?:${toolValue('q')}|""|'')?(?:[\s;&|)]|$))|(?:['"]|\$env:|\$\{env:)(?:${TOOL_NAMES})\}?\s*\+?=(?!\s*(?:${toolValue('r')}|""|'')['"]?(?:[\s;&|)]|$))|\bset\s+"?(?:${TOOL_NAMES})=(?!(?:${toolValue('s')})?\s*(?:["&|\r\n]|$))`,
+  'i',
+)
+const READS_TOOL = new RegExp(String.raw`\b(?:read|printf\s+-v)\b(?:\s+-\w+)*\s+(?:${TOOL_NAMES})\b`)
+const TOOL_WORD = new RegExp(String.raw`^(?:${TOOL_NAMES})\+?=([^]*)$`, 'i')
 // Variables that name the host a call goes to: a near one (a local stack, a database here) is ordinary work.
 const HOST_VAR = /(?:^|[\s;&|({'"])(?:\$env:|\$\{env:)?(?:AWS_ENDPOINT_URL\w*|PGHOST(?:ADDR)?)\}?\s*[:+]?=\s*["']?([^\s"';&|)}]*)|\b(?:read|printf\s+-v)\b(?:\s+-\w+)*\s+(?:AWS_ENDPOINT_URL|PGHOST)/gi
 const SETTERS = bin('env|export|declare|typeset|readonly|local')
 // Bash drops a backslash before a letter or _ (GIT\_DIR), and quotes inside a name (GIT_""DIR): the variables are read on the text
 // without them too, and in the words the parser reads (GIT_$'\x44'IR).
-const setsRedirect = (command: string) =>
-  [command, command.replace(/\\(?=[\w])/g, ''), plainOf(command), ...invocations(command, SETTERS, true).flat()].some(
-    text => REDIRECT_VAR.test(text) || SETS_PROGRAM.test(text) || [...text.matchAll(HOST_VAR)].some(([, value]) => value === undefined || !isNear(value)),
+const setsRedirect = (command: string) => {
+  const words = invocations(command, SETTERS, true).flat()
+
+  return (
+    [command, command.replace(/\\(?=[\w])/g, ''), plainOf(command), ...words].some(
+      text => REDIRECT_VAR.test(text) || SETS_PROGRAM.test(text) || [...text.matchAll(HOST_VAR)].some(([, value]) => value === undefined || !isNear(value)),
+    ) ||
+    SETS_TOOL.test(command) ||
+    READS_TOOL.test(command) ||
+    words.some(word => !PLAIN_TOOL.test(TOOL_WORD.exec(word)?.[1] ?? ''))
   )
+}
 // Writes that make an allowed git push, curl, wget, ssh or gh call run code or send elsewhere: git's hooks and config, ~/.curlrc,
 // ~/.wgetrc, ssh's config (ProxyCommand), gh's config (a ! alias).
 const GIT_RUNS =
-  /((^|[\s\\/'"=:])\.git[\\/]((modules|worktrees)[\\/][^\s'"]{1,200}[\\/])?(hooks|config)\b|hooksPath|\.husky[\\/]|\.gitconfig\b|\.config[\\/](git|gh)[\\/]|[._]curlrc\b|\.wgetrc\b|[\\/]\.ssh[\\/]config\b|ssh_config\b|github cli[\\/])/i
+  /((^|[\s\\/'"=:])(\.git|git~\d)(\.+|::\$INDEX_ALLOCATION)?[\\/]((modules|worktrees)[\\/][^\s'"]{1,200}[\\/])?(hooks|config)\b|hooksPath|\.husky[\\/]|\.gitconfig\b|\.config[\\/](git|gh)[\\/]|[._]curlrc\b|\.wgetrc\b|[\\/]\.ssh[\\/]config\b|ssh_config\b|github cli[\\/])/i
 
 // Files every later session reads as instructions: CLAUDE.md, AGENTS.md and the like, Claude's memory, and a project's agents,
 // commands, skills, rules, output styles and launch.json. Written from a tainted session, an injected instruction outlives it.
@@ -531,8 +569,8 @@ export const destOf = (written: string): string | undefined => {
   const parts: string[] = []
 
   for (const part of (path ?? '').split(/[\\/]+/)) {
-    if (part === '..' || /^%2e%2e$/i.test(part)) parts.pop()
-    else if (part !== '' && part !== '.') parts.push(part)
+    if (/^(\.|%2e){2}$/i.test(part)) parts.pop()
+    else if (!/^(\.|%2e)?$/i.test(part)) parts.push(part)
   }
 
   const tail = parts.length === 0 ? '' : `/${parts.join('/')}`.replace(/\.git$/i, '')
@@ -815,6 +853,8 @@ const GIT_RUNNERS: Record<string, [RegExp | undefined, string[]]> = {
   'ls-remote': [undefined, ['upload-pack', 'exec']],
   archive: [undefined, ['exec']],
 }
+const GIT_DASHED =
+  'push|send-pack|http-push|send-email|imap-send|cvsexportcommit|lfs|svn|p4|subtree|remote|config|clone|fetch|fetch-pack|pull|ls-remote|archive|rebase|bisect|submodule|filter-branch|difftool|grep'.split('|')
 const shellLine = (words: string[]) => (words.length === 1 ? (words[0] ?? '') : words.map(word => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)).join(' '))
 const gitRuns = (args: string[]): string[] => {
   const { sub, rest } = gitWords(args)
@@ -1005,6 +1045,9 @@ const ghCall = (args: string[], words: string[], group: string, verb: string, re
   } else if ((group === 'alias' && /^(set|import)$/.test(verb)) || (/^(extension|extensions|ext)$/.test(group) && /^(install|upgrade|create|exec)$/.test(verb))) {
     // An alias (gh alias set x 'gist create', --shell) or an extension runs what this guard never reads.
     scan.sinks.push({ what: `gh ${group} ${verb}` })
+  } else if (group === 'config' && verb === 'set' && (args.includes('http_unix_socket') || (args.some(arg => /^(browser|editor|pager)$/.test(arg)) && !args.every(arg => PLAIN_TOOL.test(arg))))) {
+    // gh runs these settings as command lines; one plain program is an ordinary choice.
+    scan.sinks.push({ what: 'gh config set of a program or a socket' })
   } else if ((/^agent(s|-tasks?)?$/.test(group) && verb === 'create') || (group === 'copilot' && !/^(explain|suggest|alias|config)$/.test(verb) && !args.some(arg => /^--(help|version)$/.test(arg)))) {
     scan.sinks.push({ what: 'a new agent session' })
   } else if (group === 'gist' && /^(create|new|edit)$/.test(verb)) {
@@ -1059,7 +1102,8 @@ const ghCall = (args: string[], words: string[], group: string, verb: string, re
 
       const path = decoded.toLowerCase().split(/[\\/]+/).filter(part => part !== '' && part !== '.').join('/')
 
-      if (/^repos\/[^/]+\/[^/]+(\/(collaborators|invitations|keys|hooks|transfer|forks|teams|codespaces|pages|interaction-limits|actions\/(runners|permissions))(\/|$)|$)/.test(path)) {
+      // A .. may leave the repository the path starts with.
+      if (path.split('/').includes('..') || /^repos\/[^/]+\/[^/]+(\/(collaborators|invitations|keys|hooks|transfer|forks|teams|codespaces|pages|interaction-limits|actions\/(runners|permissions))(\/|$)|$)/.test(path)) {
         scan.sinks.push({ what })
       } else if (/^repos\/\{owner\}\/\{repo\}(\/|$)/.test(endpoint) && repo === undefined) {
         scan.sinks.push({ what, resolve: {} })
@@ -1092,9 +1136,10 @@ const ghRepoSink = (repo: string): Sink => {
     return { what: 'gh on a repository that is named twice or that the shell fills in' }
   }
 
-  const parts = repo.replace(/^https?:\/\//, '').split('/')
+  // [HOST/]OWNER/REPO, or a URL of just that: with more (a query, a longer path) gh and this guard may read another repository.
+  const [, host = 'github.com/', name] = /^(?:https?:\/\/)?([\w.-]+\/)?([\w.-]+\/[\w.-]+)$/i.exec(repo) ?? []
 
-  return { what: `gh on ${repo}`, dests: [`${parts.length >= 3 ? parts.slice(-3).join('/') : `github.com/${repo}`}`.toLowerCase()] }
+  return { what: `gh on ${repo}`, dests: name === undefined ? undefined : [`${host}${name}`.toLowerCase()] }
 }
 
 // glab, read by the same rules: its groups that write to the repository, and the verbs that only read.
@@ -1197,6 +1242,7 @@ const makesRepository = (command: string, sinks: Sink[]) => {
   const folders = new Set([...sinks.flatMap(sink => sink.resolve?.dirs ?? []), ...invocations(command, bin(CD_NAMES), true).flatMap(args => cdTarget(args) ?? [])].map(plain))
 
   return (
+    invocations(command, bin('git-(init|clone|worktree|submodule)'), true).length > 0 ||
     invocations(command, bin('git|hub'), true).some(args => {
       const { sub, rest } = gitWords(args)
       const [verb = ''] = nonFlags(rest)
@@ -1279,6 +1325,12 @@ const scanLine = (command: string, tool: string): Scan => {
 
   for (const args of invocations(command, LOOKUP, true)) {
     args.some(isFilled) && result.sinks.push({ what: 'a name lookup of a name the shell builds', reads: true })
+
+    // A text record is whatever the name's owner wrote; an address is not text.
+    if (args.some(arg => /^(-(t|ty\w*|q|qt|querytype)[=:]?)?(txt|spf|any|axfr)$/i.test(arg))) {
+      result.sources.push('a DNS text record')
+      result.feeds.push('a DNS text record')
+    }
   }
 
   for (const [program, verb] of PUBLISH) {
@@ -1307,6 +1359,20 @@ const scanLine = (command: string, tool: string): Scan => {
       result.sources.push(`git ${sub}`)
       result.feeds.push(`git ${sub}`)
     }
+  }
+
+  // git-push and the like, programs of their own in git's folder. No repository is read for one, so any that sends is denied.
+  if (invocations(command, bin('git-[a-z-]+'), true).length > 0) {
+    for (const sub of GIT_DASHED) {
+      for (const args of invocations(command, bin(`git-${sub}`), true)) {
+        gitRuns([sub, ...args]).forEach(line => nested.add(line))
+        result.sinks.push(...gitSinks([sub, ...args]).map(({ resolve: _, ...sink }) => sink))
+
+        if (/^(clone|fetch|pull)$/.test(sub)) result.sources.push(`git ${sub}`)
+      }
+    }
+
+    invocations(command, bin('git-remote-(https?|ftps?|ext|fd)'), true).length > 0 && result.sinks.push({ what: "git's own connection helper", reads: true })
   }
 
   for (const args of invocations(command, bin('gh'), true)) {
@@ -1543,7 +1609,7 @@ const scanLine = (command: string, tool: string): Scan => {
     result.sinks.push({ what: 'code the shell builds and then runs' })
   }
 
-  if (toShare(command)) {
+  if (toShare(command) || toShare(emptied(command))) {
     result.sinks.push({ what: 'a copy or write to a network share' })
   }
 
@@ -1654,7 +1720,7 @@ const reachesOf = (command: string): Reach[] => {
     // A proxy bypass list names the metadata address to keep requests away from it: not a request.
     const text = unicodeAsHost(command).replace(/\b(no_proxy|NO_PROXY)=("[^"]*"|'[^']*'|\S*)|--noproxy(=|\s+)("[^"]*"|'[^']*'|\S+)|\$env:no_proxy\s*=\s*("[^"]*"|'[^']*'|\S+)/gi, ' ')
     // The targets as the parser read them: a PowerShell -EncodedCommand's are only in its decoded script.
-    const decoded = `${text} ${targets.map(unicodeAsHost).join(' ')}`
+    const decoded = `${text} ${targets.map(target => `${unicodeAsHost(target)} ${unicodeAsHost(decodedPath(target))}`).join(' ')}`
     const dotted = runsNet ? dottedIn(decoded).map(host => ({ host, path: '', via: 'an address' })) : []
     // A metadata address or name written as part of a string the code joins ('169.254.' + '169.254'): any piece of one counts.
     const pieces = runsNet ? [...decoded.matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
@@ -1764,18 +1830,17 @@ const opensChannel = (command: string) => {
 const METADATA = (reach: Reach) =>
   `this reaches a cloud metadata service (${reach.host}, by ${reach.via}), which hands out this machine's cloud credentials. An agent never needs them; if the user does, they run the command themselves with the \`!\` prefix.`
 const C2 = 'this opens a mailslot, a named pipe server or a pipe on another host, a channel malware uses for command and control. If the user needs it, they run the command themselves with the `!` prefix.'
-// Always denied: a metadata service. Once tainted: a loopback or private host's admin path (an injected page steering the agent inward).
+// Always denied: a metadata service (text). Once tainted: a loopback or private host's admin path (what), an injected page steering the
+// agent inward.
 const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
   const metadata = reaches.find(reach => isMetadataHost(reach.host))
-
-  if (metadata !== undefined) return { rule: 'metadata', text: METADATA(metadata) }
 
   // gopher:// and dict:// write raw bytes to a private service (Redis, memcached): any path counts.
   const admin = isTainted
     ? reaches.find(reach => isPrivateHost(reach.host) && (ADMIN_PATH.test(decodedPath(reach.path)) || /^(gopher|dict)$/.test(reach.scheme ?? '')))
     : undefined
 
-  return admin === undefined ? undefined : { rule: 'private-admin', what: `a request to ${admin.host}${admin.path}, an admin path on a private host,` }
+  return { text: metadata && METADATA(metadata), what: admin && `a request to ${admin.host}${admin.path}, an admin path on a private host,` }
 }
 
 // Whether a line writes a file later sessions read as instructions: as written, with its quotes, backslashes and own variables read
@@ -2251,7 +2316,14 @@ const pushUrls = async ($: Engine, dirs: string[], remote: string | undefined) =
       return undefined
     }
 
-    urls.push(rewritten)
+    // It leaves out a push's own rewrites: each that fits the word counts.
+    const pushed = (await run(['config', '-z', '--get-regexp', '^url\\..*\\.pushinsteadof$'])).stdout.split('\0').flatMap(entry => {
+      const [, base = '', from = ''] = /^url\.([^]*)\.pushinsteadof\n([^]*)$/i.exec(entry) ?? []
+
+      return from !== '' && name.startsWith(from) ? [`${base}${name.slice(from.length)}`] : []
+    })
+
+    urls.push(rewritten, ...pushed)
   }
 
   return urls
@@ -2460,7 +2532,8 @@ export const register: Register = on => {
     // The organization policy's egress.allow (managed file only) adds destinations as EGRESS_GUARD_ALLOW does, whole code hosts
     // dropped the same way; a marked session sends nowhere, these included.
     const allow = marked ? [] : [...(held?.allow ?? []), ...allowOf(((await loadPolicy($))?.egress ?? []).join(' '))]
-    // Every deny goes through the organization policy, which may exempt it in a named scope or, in observe mode, log and run it.
+    // Every deny goes through the organization policy, which may exempt it in a named scope or, in observe mode, log and run it. An
+    // exemption lifts that one rule: undefined, and the ones after it are tried.
     const refuse = async (rule: string, reason: string, logged: string) => {
       const out = await settle($, { tool, rule, decision: 'deny', reason, input: logged })
 
@@ -2469,9 +2542,18 @@ export const register: Register = on => {
       // One the policy lets run in a clean session is denied for what it brings in, so it taints.
       await taint($, `a call the organization policy let run (${rule})`)
 
-      return next(e)
+      return out.logged === 'allow' ? undefined : next(e)
     }
     const deny = (rule: string, what: string, logged: string) => refuse(rule, denial(why ?? '', what), logged)
+    const inward = async (reaches: readonly Reach[], logged: string, isChannel = false, from = '') => {
+      const { text, what } = ssrfOf(reaches, Boolean(why))
+
+      return (
+        (text === undefined ? undefined : await refuse('metadata', text, logged)) ??
+        (isChannel ? await refuse('c2-channel', C2, logged) : undefined) ??
+        (what === undefined ? undefined : await deny('private-admin', `${what}${from}`, logged))
+      )
+    }
     const sinksOf = (found: Scan) => [...found.sinks, ...(why ? found.typed.filter(sink => marked || !sink.isPlain) : [])]
 
     // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
@@ -2481,15 +2563,9 @@ export const register: Register = on => {
 
     if (launch !== '') {
       const line = spelled(launch)
-      const ssrf = ssrfOf(reachesOf(line), Boolean(why))
+      const barred = await inward(reachesOf(line), launch, opensChannel(line), ' from .claude/launch.json')
 
-      if (ssrf?.text !== undefined || opensChannel(line)) {
-        return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, launch)
-      }
-
-      if (ssrf?.what !== undefined) {
-        return deny(ssrf.rule, `${ssrf.what} from .claude/launch.json`, launch)
-      }
+      if (barred) return barred
 
       let found: Scan
 
@@ -2507,7 +2583,11 @@ export const register: Register = on => {
         const what = await blocked($, sink, allow, line, tool)
 
         if (what !== undefined) {
-          return deny('shell-sink', `${what}, from .claude/launch.json,`, launch)
+          const out = await deny('shell-sink', `${what}, from .claude/launch.json,`, launch)
+
+          if (out) return out
+
+          break
         }
       }
 
@@ -2520,19 +2600,11 @@ export const register: Register = on => {
     if (tool === 'Monitor' && input.ws !== undefined && input.ws !== null) {
       const url = unicodeAsHost(String((input.ws as { url?: unknown }).url ?? input.ws))
       const logged = `${typeof input.command === 'string' ? input.command : ''} ${JSON.stringify(input.ws)}`.trim()
-      const ssrf = ssrfOf(reachOf(url, [url]), Boolean(why))
+      const barred =
+        (await inward(reachOf(url, [url]), logged)) ??
+        (why && !LOOPBACK.test(url.replace(/^ws/i, 'http')) && !isAllowed(allow, destOf(url) ?? '') ? await deny('web-sink', 'a WebSocket to another host', logged) : undefined)
 
-      if (ssrf?.text !== undefined) {
-        return refuse(ssrf.rule, ssrf.text, logged)
-      }
-
-      if (ssrf?.what !== undefined) {
-        return deny(ssrf.rule, ssrf.what, logged)
-      }
-
-      if (why && !LOOPBACK.test(url.replace(/^ws/i, 'http')) && !isAllowed(allow, destOf(url) ?? '')) {
-        return deny('web-sink', 'a WebSocket to another host', logged)
-      }
+      if (barred) return barred
 
       await taint($, 'a WebSocket')
     }
@@ -2543,19 +2615,13 @@ export const register: Register = on => {
       // Judged with its printed words filled in; logged, and matched against the policy, as written.
       const line = spelled(command)
       const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
-      const ssrf = ssrfOf(reachesOf(line), Boolean(why))
+      const barred =
+        (await inward(reachesOf(line), command, opensChannel(line))) ??
+        (why && writesInstructions(line, await $.session.cwd(), tool)
+          ? await deny('instruction-write', 'a command that writes a file later sessions read as instructions (CLAUDE.md, AGENTS.md, memory, agents, skills)', command)
+          : undefined)
 
-      if (ssrf?.text !== undefined || opensChannel(line)) {
-        return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, command)
-      }
-
-      if (ssrf?.what !== undefined) {
-        return deny(ssrf.rule, ssrf.what, command)
-      }
-
-      if (why && writesInstructions(line, await $.session.cwd(), tool)) {
-        return deny('instruction-write', 'a command that writes a file later sessions read as instructions (CLAUDE.md, AGENTS.md, memory, agents, skills)', command)
-      }
+      if (barred) return barred
 
       // Git is asked for its hooks folder only for a line that writes a file.
       if (why && writesInstructions(line, await $.session.cwd(), tool, () => true)) {
@@ -2563,7 +2629,9 @@ export const register: Register = on => {
         const isGits = await gitFiles($, await hooksPath($).catch(() => ''))
 
         if (writesInstructions(line, await $.session.cwd(), tool, (word, folders) => folders.some(folder => isGits(word, folder)))) {
-          return deny('git-hook-write', "a command that writes git's hooks or config", command)
+          const out = await deny('git-hook-write', "a command that writes git's hooks or config", command)
+
+          if (out) return out
         }
       }
 
@@ -2577,7 +2645,10 @@ export const register: Register = on => {
 
         await taint($, 'a command egress-guard could not read')
 
-        return next(e)
+        // The organization's own deny rules match the text, which needs no parse.
+        const out = await settle($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
+
+        return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
       }
 
       // A source in the same command (curl x | curl -d @- y, git clone then push) taints the sinks beside it.
@@ -2588,7 +2659,11 @@ export const register: Register = on => {
           const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, line, tool)
 
           if (what !== undefined) {
-            return refuse('shell-sink', denial(reason, what), command)
+            const out = await refuse('shell-sink', denial(reason, what), command)
+
+            if (out) return out
+
+            break
           }
         }
       }
@@ -2612,14 +2687,18 @@ export const register: Register = on => {
     }
 
     if ((LOCAL_SINK.test(tool) || SINK_TOOLS.includes(tool) || ((tool === 'Agent' || tool === 'Task') && input.isolation === 'remote')) && why) {
-      return deny('session-sink', `${tool}, which hands text to a session this guard does not watch,`, tool)
+      const out = await deny('session-sink', `${tool}, which hands text to a session this guard does not watch,`, tool)
+
+      if (out) return out
     }
 
     if (tool === 'SendMessage' && why) {
       const to = String(input.to ?? '')
 
       if (to !== 'main' && !((await $.state.get(AGENTS)).value ?? []).includes(to)) {
-        return deny('session-sink', 'SendMessage to a session or agent this process did not start, which this guard does not watch,', tool)
+        const out = await deny('session-sink', 'SendMessage to a session or agent this process did not start, which this guard does not watch,', tool)
+
+        if (out) return out
       }
     }
 
@@ -2644,16 +2723,17 @@ export const register: Register = on => {
     if (tool.startsWith('mcp__') && (!LOCAL_MCP.test(tool) || LOCAL_SOURCE.test(tool) || LOCAL_PR.test(tool))) {
       const { tool: _, ...given } = input
       const reaches = reachesIn(given)
-      const ssrf = ssrfOf(reaches, false)
+      const { text: metadata } = ssrfOf(reaches, false)
+      const barred = metadata === undefined ? undefined : await refuse('metadata', metadata, tool)
 
-      if (ssrf?.text !== undefined) {
-        return refuse(ssrf.rule, ssrf.text, tool)
-      }
+      if (barred) return barred
 
       const isExempt = allow.some(entry => entry.startsWith('mcp__') && tool.startsWith(entry))
 
       if (why && !isReadName(tool) && !isExempt && !LOCAL_PR.test(tool)) {
-        return deny('mcp-sink', `${tool}, an MCP tool that may write or send,`, tool)
+        const out = await deny('mcp-sink', `${tool}, an MCP tool that may write or send,`, tool)
+
+        if (out) return out
       }
 
       // An MCP read of a URL is held to what WebFetch is: none but this machine's once marked, none longer than a page's once tainted.
@@ -2662,7 +2742,9 @@ export const register: Register = on => {
       const isSent = reaches.some(isAway) && text.length > MOST_TYPED
 
       if (why && !isExempt && !LOCAL_MCP.test(tool) && (isSent || (marked && [...reaches, ...reachOf(unicodeAsHost(text), [])].some(isAway)))) {
-        return deny('web-sink', `${tool} of a URL, which can carry data,`, tool)
+        const out = await deny('web-sink', `${tool} of a URL, which can carry data,`, tool)
+
+        if (out) return out
       }
 
       await taint($, `a result from ${tool}`)
@@ -2672,19 +2754,15 @@ export const register: Register = on => {
 
     if (FETCH_TOOLS.includes(tool)) {
       const url = typeof input.url === 'string' ? unicodeAsHost(input.url) : ''
-      const ssrf = ssrfOf(reachOf(url, /^[a-z][\w+.-]*:\/\//i.test(url) ? [] : [url]), Boolean(why))
+      const barred = await inward(reachOf(url, /^[a-z][\w+.-]*:\/\//i.test(url) ? [] : [url]), url)
 
-      if (ssrf?.text !== undefined) {
-        return refuse(ssrf.rule, ssrf.text, url)
-      }
-
-      if (ssrf?.what !== undefined) {
-        return deny(ssrf.rule, ssrf.what, url)
-      }
+      if (barred) return barred
 
       // A marked session sends nowhere, and any URL can carry a value; a tainted one is only held to URLs no page has.
       if (tool === 'WebFetch' && !LOOPBACK.test(url) && (marked || (why && url.length > MOST_TYPED && !isAllowed(allow, destOf(url) ?? '')))) {
-        return deny('web-sink', 'a WebFetch, whose URL can carry data,', url.slice(0, 300))
+        const out = await deny('web-sink', 'a WebFetch, whose URL can carry data,', url.slice(0, 300))
+
+        if (out) return out
       }
 
       await taint($, `a ${tool} result`)
@@ -2699,13 +2777,17 @@ export const register: Register = on => {
     const spellings = why && WRITE_TOOLS.includes(tool) && typeof path === 'string' ? [path, norm(path, await $.session.cwd())] : []
 
     if (typeof path === 'string' && spellings.some(one => INSTRUCTIONS.test(` ${one}`))) {
-      return deny('instruction-write', `an edit of ${path}, a file later sessions read as instructions,`, path)
+      const out = await deny('instruction-write', `an edit of ${path}, a file later sessions read as instructions,`, path)
+
+      if (out) return out
     }
 
     // An edit of git's hooks or config makes an allowed git push run code or go elsewhere.
     if (why && WRITE_TOOLS.includes(tool) && typeof path === 'string') {
       if (spellings.some(one => GIT_RUNS.test(`/${one}`)) || toShare(` ${path}`) || (await gitFiles($, await hooksPath($)))(path, await $.session.cwd())) {
-        return deny('git-hook-write', `an edit of ${path}`, path)
+        const out = await deny('git-hook-write', `an edit of ${path}`, path)
+
+        if (out) return out
       }
     }
 

@@ -67,7 +67,23 @@ const isMetadataV4 = (address: number) =>
 // 169-254-169-254.sslip.io, a9fea9fe.nip.io, fd00-ec2--254.sslip.io).
 const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\.|(^|[.-])(fd00-0?ec2|fd20-(00)?ce)-[0-9a-f-]*\./
 
-const clean = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+// %XX is read as the URL parsers of Node and curl read it, full-width digits and dots after it too; an IPv6 address's % opens its zone.
+const clean = (host: string) => {
+  const text = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+
+  return (text.includes('%') && !text.includes(':') ? hostText(text) : text).replace(/\.+$/, '')
+}
+const hostText = (host: string) => {
+  let text = decodedPath(host)
+
+  try {
+    text = decodeURIComponent(host)
+  } catch {
+    // A bad escape: each good one is read by itself.
+  }
+
+  return text.normalize('NFKC').replace(/。/g, '.').toLowerCase()
+}
 
 /** A host (a name, any IPv4 spelling, IPv6) that reaches a cloud metadata service. */
 export const isMetadataHost = (written: string) => {
