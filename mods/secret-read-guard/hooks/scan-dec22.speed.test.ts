@@ -36,6 +36,25 @@ for (const big of [
   `rclone sync a r:b ${"--exclude '*.a' ".repeat(4_000)}`,
   `gsutil rsync -r -x '${'a.*|'.repeat(12_000)}' a gs://b`,
   `docker inspect -f '${'json . '.repeat(8_000)}' a`,
+  // Second batch, F85's redirections first.
+  `cat < ${'"a'.repeat(30_001)}`,
+  `cat < ${'\\\\"'.repeat(20_000)}`,
+  `cat ${"<'a\"".repeat(15_000)}`,
+  `cat $f; ${'a= "b '.repeat(10_000)}`,
+  `cat <${' '.repeat(60_000)}x`,
+  `mapfile a ${'< <('.repeat(12_000)}`,
+  `vault write ${'auth/'.repeat(12_000)}`,
+  `aws ecr get-login-password${' 2>'.repeat(15_000)}`,
+  `aws ecr get-login-password ${'aws ecr get-login-password 2>x '.repeat(1_500)}`,
+  `python3 -c "${'kms get_parameter '.repeat(3_500)}"`,
+  `python3 -c "${'assume_role'.repeat(5_000)}"`,
+  `terraform output ${'aB-c.'.repeat(12_000)}`,
+  `terraform output ${'dbPass- '.repeat(6_000)}`,
+  `sed -i.a s/a/b/ ${'a.b '.repeat(12_000)}`,
+  `tar -cf x ${'a.b '.repeat(12_000)}`,
+  `fd ${'-H '.repeat(15_000)} -x`,
+  `EDITOR=a sops ${'EDITOR '.repeat(8_000)}`,
+  `printf ${'a\\\\n'.repeat(15_000)} | xargs cat`,
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
