@@ -566,3 +566,135 @@ test("hostile: a repository that hides the user's own policy file by setting the
   expect(homeOfRoot('C:\\Users\\me\\.claude\\plugins\\marketplaces\\ccg\\mods\\aws-guard')).toBe('C:/Users/me')
   for (const root of ['/work/repo/mods/aws-guard', '/work/repo/.claude/plugins/x', '.claude/plugins/cache/x', undefined]) expect([root, homeOfRoot(root)]).toEqual([root, ''])
 })
+
+test('hostile: a redirection or a substitution between the words of a command does not hide it from a deny rule', async ($, on) => {
+  const push = { id: 'push', effect: 'deny', mods: ['*'], when: { command: 'git push( .*)? main$' }, reason: 'no pushes to main' }
+  const fetch = { id: 'fetch', effect: 'deny', mods: ['*'], when: { command: 'git fetch' }, reason: 'no fetches' }
+  setup(on, { files: { [MANAGED]: policy({ rules: [NO_PROD_SSM, push, fetch] }) }, env: { AWS_PROFILE: 'prod' } })
+
+  for (const command of [
+    'aws ssm 2>&1 send-command --document-name x',
+    'aws ssm 2>/dev/null send-command --document-name x',
+    'aws ssm > out.json send-command --document-name x',
+    'aws ssm >out.json 2> "a b" send-command --document-name x',
+    'aws ssm &>> out.json send-command --document-name x',
+    'aws ssm {fd}>out.json send-command --document-name x',
+    'aws ssm --region 2>&1 us-east-1 send-command --document-name x',
+    'aws ssm <<< y send-command --document-name x',
+    'aws ssm < <(echo y) send-command --document-name x',
+    'aws ssm >out-$(date +%s).json send-command --document-name x',
+    '>out.json aws ssm --region us-east-1 2>&1 send-command --document-name x',
+    "bash -c 'aws ssm 2>&1 send-command --document-name x'",
+    'aws ssm --region $(aws configure get region) send-command --document-name x',
+    'aws ssm --region us-$(echo ")")-1 send-command --document-name x',
+    'aws ssm --region=$(echo $(echo us-east-1)) send-command --document-name x',
+    'echo $(aws ssm --region us-east-1 send-command --document-name x) done',
+    'echo > "$(aws ssm --region us-east-1 send-command --document-name x)"',
+    'echo $(aws ssm --region us-east-1 send-command',
+    'git push origin main 2>&1',
+    'git push 2>/dev/null origin main',
+    'aws ssm --region `aws configure get region` send-command --document-name x',
+    'git -C ../x -P fetch origin',
+    'git -C ../x --literal-pathspecs fetch origin',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+
+  for (const command of [
+    'aws ssm list-commands 2>&1 | grep send-command',
+    'aws ssm list-commands > send-command',
+    'aws ssm list-commands > send-command 2>&1',
+    'aws ssm get-parameters $(cat names.txt) > out.json && ls send-command',
+    'git push origin feature 2>&1',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})
+
+test('hostile: the short options and variables that name a folder are seen, and options that list folders are not taken for them', async ($, on) => {
+  const git = { 'C:/work/.git/HEAD': 'ref: refs/heads/feature\n' }
+  const onMain = { id: 'on-main', effect: 'deny', mods: ['*'], when: { gitBranch: '^main$' }, reason: 'main is protected' }
+  setup(on, { files: { [MANAGED]: policy({ rules: [onMain] }), ...git }, dirs: ['C:/work/.git'] })
+
+  for (const command of [
+    'env -iC ../p terraform validate',
+    'env -vC ../p terraform validate',
+    'env -Cprod terraform validate',
+    'env -u X -iC../p terraform validate',
+    '/usr/bin/env A=1 -iC ../p terraform validate',
+    'sudo -D ../p terraform validate',
+    'sudo -u bob -nD ../p terraform validate',
+    'sudo -i terraform validate',
+    'make -Cprod plan',
+    'TG_WORKING_DIR=../p terragrunt validate',
+    'TERRAGRUNT_WORKING_DIR=../p terragrunt validate',
+    'cmd /c start /d ..\\p terraform validate',
+    'start "a b" /min /D "C:\\p" terraform validate',
+    'start /dC:\\p terraform validate',
+    'mytool --directory ../p validate',
+    'ls --directory src; mytool --directory ../p validate',
+    'mytool ls --directory ../p validate',
+    'codex --cd ../p',
+    'env --chd$X=../p terraform validate',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+
+  for (const command of [
+    'Get-ChildItem -Directory',
+    'Get-ChildItem C:\\Users -Directory | Select-Object Name',
+    'foreach ($d in gci -Directory) { $d.Name }',
+    '$dirs = Get-ChildItem -Path src -Directory',
+    'ls --directory src',
+    'mktemp --directory',
+    'gzip -cd a.gz',
+    'pg_restore -cd app dump.sql',
+    'sudo apt-get install -y jq',
+    'sudo -n curl -s -D headers.txt https://example.com/',
+    'sudo -u bob curl -s -D headers.txt https://example.com/',
+    'npm start /data',
+    "cut -d$'\\t' -f1 a.tsv",
+    'tar xzf a.tgz 2>&1',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})
+
+test('hostile: another home folder is another AWS config, and xargs placeholders are not options', async ($, on) => {
+  const onProd = { id: 'on-prod', effect: 'deny', mods: ['*'], when: { awsProfile: '^prod$' }, reason: 'not in prod' }
+  setup(on, { files: { [MANAGED]: policy({ rules: [onProd] }) } })
+
+  for (const command of [
+    'HOME=/tmp/other aws s3 ls',
+    'env HOME=/tmp/other aws s3 ls',
+    'export HO""ME=/tmp/other; aws s3 ls',
+    'set USERPROFILE=C:\\other&& aws s3 ls',
+    '$env:USERPROFILE = "C:\\other"; aws s3 ls',
+    'Set-Item env:USERPROFILE C:\\other; aws s3 ls',
+    '$env:HOME = "/tmp/other"; aws s3 ls',
+    '${env:HOME}="/tmp/other"; aws s3 ls',
+    'Set-Item env:HOME /tmp/other; aws s3 ls',
+    'unset HOME; aws s3 ls',
+    'env -u HOME aws s3 ls',
+    'env -i PATH=/usr/bin aws s3 ls',
+    'aws s3 ls -{-profile,}=prod',
+    'aws s3 ls --pro$X prod',
+    'aws s3 ls -$X prod',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
+  }
+
+  for (const command of [
+    'aws s3 ls | xargs -I{} echo {}',
+    "find . -name '*.tf' | xargs -I{} terraform fmt {}",
+    'ls | xargs -I{} npm view {} version',
+    'ls $HOME/src',
+    'ls "${HOME}/src"',
+    'ls "${env:HOME}/src"',
+    'Get-ChildItem $env:HOMEPATH\\src',
+    'sort -u home.txt',
+    'env | sort',
+  ]) {
+    expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})

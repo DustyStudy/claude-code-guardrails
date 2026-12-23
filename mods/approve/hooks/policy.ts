@@ -66,78 +66,189 @@ const isUnexemptable = (rule: string) => rule === 'guard-failed' || /unread/i.te
 // for `aws s3 rb s3://sandbox-x` cannot also pass `...; aws s3 rb s3://prod` or `$(...)`.
 const COMPOUND = /[;&|\n\r`<>]|\$[({\w]|%\w+%|@\(|\bxargs\b|\beval\b|\binvoke-expression\b|\biex\b/i
 // A command that picks its own AWS identity: the session's profile and account say nothing about where it lands. The AWS CLI takes
-// any start of an option no other shares: --prof prod, --endp https://x. A brace or variable inside an option's name can spell it out.
-const OWN_IDENTITY =
-  /profile|AWS_\w{0,60}[={]|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso|--(?:p|pr|pro|prof|profi|profil|e|en|end|endp|endpo|endpoi|endpoin)(?=[\s=,}]|$)|\s-[\w-]*[{$]/i
-// A command that runs elsewhere than the session's folder: its branch and repository are not the session's.
-// cmd takes cd.. and cd\x; env, terraform, terragrunt, uv and pwsh name the folder in an option, env's in any start of --chdir.
-const OWN_FOLDER = new RegExp(
+// any start of an option no other shares: --prof prod, --endp https://x. A brace or variable inside an option's name can spell it
+// out. Another home folder, or an emptied environment, is another ~/.aws or another profile in it.
+// USERPROFILE is in the first line's profile.
+const HOME_NAMES = 'HOME(?:DRIVE|PATH)?'
+const OWN_IDENTITY = new RegExp(
   [
-    String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/,]|\.\.|$)`,
-    String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree`,
-    String.raw`\s--?(?:c|ch|chd|chdi|chdir|cwd|cd|dir|directory|(?:terragrunt-)?working-dir|working-directory)(?=[\s=]|$)`,
-    String.raw`\s-(?:wd|wo\w*)(?=[\s:]|$)|-(?:exec|ok)dir\b|\s--?[cdw][\w-]*[{$]`,
+    String.raw`profile|AWS_\w{0,60}[={]|\$env:AWS_|credential|role[-_]?arn|assume|aws-vault|granted|endpoint|--region-profile|sso`,
+    String.raw`--(?:p|pr|pro|prof|profi|profil|e|en|end|endp|endpo|endpoi|endpoin)(?=[\s=,}]|$)|\s-(?:-[\w-]*)?[{$]`,
+    String.raw`(?:^|[\s;&|({"'])${HOME_NAMES}(?:\+?=|\{)|(?:\bunset|\s-u|--unset)[\s=]*${HOME_NAMES}(?![\w./-])|env:${HOME_NAMES}\}?\s*=|(?<!\$|\{)env:${HOME_NAMES}`,
+    String.raw`(?:^|[\s;&|({"'/])env\s+(?:-[v0]*i|--i)`,
   ].join('|'),
   'i',
 )
+// A command that runs elsewhere than the session's folder: its branch and repository are not the session's. cmd takes cd.. and
+// cd\x, and start /d x.
+const OWN_FOLDER = new RegExp(
+  [
+    String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/,]|\.\.|$)`,
+    String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree|_WORKING_DIR|-(?:exec|ok)dir\b`,
+    String.raw`(?:^|[\s;&|({"'])start\s+(?:"[^"]*"\s+)?(?:/\w+\s+)*/d(?:[\s"'.\\]|[a-z]:|$)`,
+  ].join('|'),
+  'i',
+)
+// env, terraform, terragrunt, uv and pwsh name the folder in an option, env's in any start of --chdir.
+const FOLDER_OPTION =
+  /^(?:--?(?:c|ch|chd|chdi|chdir|cwd|dir|directory|(?:terragrunt-)?working-dir|working-directory)(?:=|$)|--cd(?:=|$)|-(?:wd|wo\w*)(?:[:=]|$)|-(?:-[cdw]|[cw])[\w-]*[{$])/i
+// Programs whose own short option names the folder, alone or behind others that take no value: env -iC x. sudo -i starts in the
+// other user's home.
+const FOLDER_LETTER = new Map([
+  ['env', /^-[iv0]*C/],
+  ['make', /^-[A-Za-z]*C/],
+  ['sudo', /^-[ABbEeHKklNnPSsVv]*[Di]/],
+])
+// Options of those programs after which the next word is not a value: sudo -E curl.
+const NO_VALUE = /^-[ABbEeHiKklNnPSsVv0]+$/
+// To these --directory (Get-ChildItem -Directory) says what to list or make, not where to run.
+const LISTERS = new Set(['ls', 'dir', 'gci', 'get-childitem', 'mktemp'])
+
+// Whether a command line, spelled out below, has an option that names another folder to run in.
+const namesFolder = (line: string) => {
+  let program = ''
+  let letter: RegExp | undefined
+  let last = ''
+
+  for (const word of line.split(' ')) {
+    if (/^(?:[;&|()\n{=]|in)$/.test(word)) {
+      program = ''
+      letter = undefined
+      continue
+    }
+
+    const name = word.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase()
+    const isSet = /^\w+=/.test(word)
+
+    if (program === '' && !isSet) program = name
+    if (letter?.test(word) || (FOLDER_OPTION.test(word) && !(LISTERS.has(program) && /^--?dir/i.test(word)))) return true
+
+    // The program's own options end at the first word that is neither one nor the value of one.
+    letter = FOLDER_LETTER.get(name) ?? (isSet || word.startsWith('-') || (last.startsWith('-') && !NO_VALUE.test(last)) ? letter : undefined)
+    last = word
+  }
+
+  return false
+}
 // Tools whose command runs on another machine or in a folder of its own.
 const ELSEWHERE = new Set(['mcp__workspace__bash', 'mcp__terminal__run_in_terminal'])
 // Tools whose whole input is the command a guard judged and that run it in the session's own folder: only their denies carry an
 // approval id. Another tool's logged input is a path, a tool name or a summary, so an approval of it would cover other calls.
 const APPROVABLE = new Set(['Bash', 'PowerShell', 'Monitor'])
 
-// A command's words as the shell takes them, and what stands between two commands.
-const WORD = /(?:[^\s"'\\;&|()<>]+|\\[\s\S]|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|["'\\])+|[;&|()<>\n]/g
+// A command's words as the shell takes them, its redirections (2>, &>>, <<<), and what stands between two commands.
+const WORD = /(?:\d+|\*|\{\w+\})?(?:&>>?|<<[<-]?|<>|>>|>\||[<>]&?)|(?:[^\s"'\\;&|()<>]+|\\[\s\S]|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|["'\\])+|[;&|()\n]/g
+const SEPARATOR = /^[;&|()\n]$/
+const REDIRECTION = /^(?:\d+|\*|\{\w+\})?&?[<>]/
 // Options that take no value, of the programs a policy names (aws, terraform, git, kubectl, gcloud): the word after one is not its value.
-const FLAG = /^(?:--(?:no-[\w-]+|deb|debu|debug|help|version|verbose|quiet|yes|force|json|bare|paginate|dry-run|cli-auto-prompt|insecure[\w-]*)|-[qvyh])$/
+const FLAG = /^(?:--(?:no-[\w-]+|deb|debu|debug|help|version|verbose|quiet|yes|force|json|bare|paginate|dry-run|cli-auto-prompt|insecure[\w-]*|[a-z]+-pathspecs|all-namespaces|log-http|user-output-enabled|match-server-version|warnings-as-errors)|-[qvyhpPA])$/
 const MOST_NESTED = 4
 const unquoted = (word: string) =>
   word.replace(/\\([\s\S])|"([^"\\]*(?:\\[\s\S][^"\\]*)*)"|'([^']*)'|["'\\^`]/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double?.replace(/\\(["\\$`])/g, '$1') ?? single ?? '')
 
 // A command line with quotes and escapes gone and one blank between its words, a quoted command line (bash -c "...") read the same
-// way. moved: each call's options, with their values, put behind its other words, so "aws ssm --region x send-command" holds
+// way. A redirection is left out, as it may stand between any two words, and what $(...) or <(...) runs is put behind the line.
+// moved: each call's options, with their values, put behind its other words, so "aws ssm --region x send-command" holds
 // "aws ssm send-command"; 'long' reads a value after --option only, 'all' after -o as well (sudo -E aws, kubectl -n prod).
 const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): string => {
-  const out: string[] = []
+  type Level = { words: string[]; options: string[]; isValue: boolean }
+  // The calls a $( or <( stands in; undefined for a plain (.
+  const outer: (Level | undefined)[] = []
+  const later: string[] = []
+  let words: string[] = []
   let options: string[] = []
-  const tokens = text.match(WORD) ?? []
+  // The last token taken as an option, its value or a redirection's target.
+  let valueAt = -1
+  // Whether the next word is the value of the option before it.
+  let isWanted = false
+  const tokens = [...text.matchAll(WORD)]
+  const at = (i: number) => tokens[i]?.[0] ?? ''
+  const isWord = (i: number) => at(i) !== '' && !SEPARATOR.test(at(i)) && !REDIRECTION.test(at(i))
   const read = (token: string) => {
     const word = unquoted(token)
 
     return !/\s/.test(word) ? word : depth < MOST_NESTED ? spelled(word, moved, depth + 1) : word.replace(/["'\\\s]+/g, ' ')
   }
+  const endCall = () => {
+    for (const option of options) words.push(option)
+    options = []
+  }
 
   for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i] ?? ''
+    const token = at(i)
 
-    if (/^[;&|()<>\n]$/.test(token)) {
-      for (const option of options) out.push(option)
+    if (token === '(' && /[$<>]$/.test(at(i - 1))) {
+      outer.push({ words, options, isValue: valueAt === i - 1 })
+      words = []
       options = []
-      out.push(token)
+      isWanted = false
+      continue
+    }
+
+    const inside = token === ')' ? outer.pop() : undefined
+
+    if (inside !== undefined) {
+      endCall()
+      later.push(';')
+      for (const word of words) later.push(word)
+      words = inside.words
+      options = inside.options
+      // us-$(x)-1: what follows with no blank is still the value.
+      if (inside.isValue && isWord(i + 1) && tokens[i + 1]?.index === (tokens[i]?.index ?? 0) + 1) valueAt = ++i
+      continue
+    }
+
+    if (SEPARATOR.test(token)) {
+      if (token === '(') outer.push(undefined)
+      isWanted = false
+      endCall()
+      words.push(token)
+      continue
+    }
+
+    if (REDIRECTION.test(token)) {
+      if (isWord(i + 1)) i++
+      valueAt = i
+      // A target that is a command line itself, or holds one, is kept.
+      if (REDIRECTION.test(at(i)) || !/[\s$]/.test(at(i))) continue
+      options.push(read(at(i)))
       continue
     }
 
     const word = read(token)
+    const isValue = isWanted && !/^["']?-/.test(token)
 
+    isWanted = false
+    if (isValue) {
+      options.push(word)
+      valueAt = i
+      continue
+    }
     if (word === '') continue
     if (moved === 'none' || !/^--?[a-z]/i.test(word)) {
-      out.push(word)
+      words.push(word)
       continue
     }
 
     options.push(word)
-
-    const next = tokens[i + 1] ?? ''
-
-    if (!/[=:\s]/.test(word) && !FLAG.test(word) && (moved === 'all' || word.startsWith('--')) && next !== '' && !/^(?:[;&|()<>\n]$|["']?-)/.test(next)) {
-      options.push(read(next))
-      i++
-    }
+    valueAt = i
+    isWanted = !/[=:\s]/.test(word) && !FLAG.test(word) && (moved === 'all' || word.startsWith('--'))
   }
 
-  for (const option of options) out.push(option)
+  endCall()
+  // What an unclosed $( holds, and the calls around it.
+  for (const call of outer.reverse()) {
+    if (call === undefined) continue
+    later.push(';')
+    for (const word of words) later.push(word)
+    ;({ words, options } = call)
+    endCall()
+  }
 
-  return out.join(' ')
+  // One by one: a long command has more words than a call takes arguments.
+  for (const word of later) words.push(word)
+
+  return words.join(' ')
 }
 
 // bash's $'...' takes \x73, \163 and \u0073 for a letter; the quotes stay, so what it holds is still one word.
@@ -155,7 +266,10 @@ const viewsOf = (command: string) => {
   // A line continued with \ (bash), ` (PowerShell) or ^ (cmd) is one line; $'x' and $"x" are quotes.
   const line = ansi(command).replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' ').replace(/\$(?=["'])/g, '')
 
-  return [command, spelled(line, 'none'), spelled(line, 'long'), spelled(line, 'all')]
+  // bash's `x` is its $(x); to PowerShell the same marks are escapes, so both readings are kept.
+  const lines = /`[^`]*`/.test(line) ? [line, line.replace(/`([^`]*)`/g, '$($1)')] : [line]
+
+  return [command, spelled(line, 'none'), ...lines.flatMap(one => [spelled(one, 'long'), spelled(one, 'all')])]
 }
 // A pattern that looks for something missing (aws s3 cp (?!.*--sse)) would find it missing where an option was moved away.
 const NEGATED = /\(\?<?!/
@@ -545,7 +659,7 @@ function holds(rule: Rule, call: Call, ctx: Context, views: string[]) {
 
     const isAws = field === 'awsProfile' || field === 'awsAccount'
     const own = isAws ? OWN_IDENTITY : OWN_FOLDER
-    const overridden = ELSEWHERE.has(call.tool) || own.test(call.input) || own.test(plain)
+    const overridden = ELSEWHERE.has(call.tool) || own.test(call.input) || own.test(plain) || (!isAws && namesFolder(plain))
     const value = overridden ? undefined : ctx[field]
 
     if (value === undefined ? isAllow : !pattern.test(value)) return false

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 
 import { evaluate, repoSettings, ROOT } from './evaluate.ts'
+import { programPath } from './host.ts'
 
 const FIXTURES = join(ROOT, 'engine', 'fixtures', 'mods')
 const isWindows = process.platform === 'win32'
@@ -48,6 +49,14 @@ test("a git the repository ships is never the one a mod's git call runs", () => 
 test('git is still found when the session stands in the folder that holds every other', async () => {
   const verdict = await evaluate({ tool: 'Bash', input: { command: 'ls' }, cwd: isWindows ? 'C:\\' : '/', env: process.env as Record<string, string> }, { modsDir: FIXTURES, mods: ['runs'] })
   assert.match(verdict.reason ?? '', /^git version/)
+})
+
+// A Store app's alias cannot be stat'ed, yet it is a program.
+const aliases = join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps')
+test('a program installed as a Windows app alias is found', { skip: !isWindows || !existsSync(aliases) || !readdirSync(aliases).includes('winget.exe') }, () => {
+  assert.equal(programPath('winget', { PATH: aliases }), join(aliases, 'winget.exe'))
+  assert.equal(programPath('winget', { PATH: aliases }, tmpdir()), join(aliases, 'winget.exe'))
+  assert.throws(() => programPath('no-such-program', { PATH: aliases }), /not found in a PATH folder$/)
 })
 
 test('a mod reads regular files only', () => inFolder(async dir => {

@@ -1,6 +1,6 @@
 // What the engine and the adapters ask of the machine while a repository they do not trust is the working folder: which program
 // a bare name is, and what a file holds.
-import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -37,10 +37,19 @@ export const projectOf = (folder: string): string => {
   }
 }
 
+const isFile = (file: string) => {
+  try {
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
 const isProgram = (file: string) => {
   try {
     accessSync(file, constants.X_OK)
-    return statSync(file).isFile()
+    // A Store app's alias on Windows (winget, python) starts but cannot be stat'ed; it reads as a link to the program.
+    return isFile(file) || (isWindows && isFile(readlinkSync(file)))
   } catch {
     return false
   }
@@ -74,7 +83,7 @@ export const programPath = (name: string, env: Record<string, string | undefined
     return file
   }
 
-  throw new Error(`${name}: not found in a PATH folder outside the project`)
+  throw new Error(`${name}: not found in a PATH folder${cwd === undefined ? '' : ' outside the project'}`)
 }
 
 /** Thrown for a path that is there but is not a file to read: a pipe or device can keep a read waiting for ever. */
