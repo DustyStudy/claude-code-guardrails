@@ -1,9 +1,11 @@
 # GitHub Copilot adapter (Copilot CLI and Copilot coding agent)
 
 Runs Copilot's `preToolUse` hook through the guardrails engine. `bash` and `powershell` are checked as `Bash` and `PowerShell`,
-`view` as `Read`, `create` as `Write`, `edit` as `Edit`, `apply_patch` as a `Write` of each file in the patch, and an MCP tool written `server/tool` or `server(tool)` as
-`mcp__server__tool`. In Claude-compatible mode (`PreToolUse`, `tool_name`/`tool_input`) the names pass straight through. A deny
-prints `{"permissionDecision":"deny","permissionDecisionReason":...}` and exits 2.
+`view` as `Read`, `create` as `Write`, `edit` as `Edit`, `str_replace_editor` as what its `command` does (an `insert` as the
+`Edit` that makes the same change), `apply_patch` as a `Write` of each file in the patch, and an MCP tool written `server/tool` or
+`server(tool)` as `mcp__server__tool`. In Claude-compatible mode (`PreToolUse`, `tool_name`/`tool_input`) Claude's tool names are
+kept. In both modes the text in `file_text`, `old_str` and `new_str` is checked; a call that also holds Claude's spelling
+(`content`, `old_string`, `new_string`) with different text is denied. A deny prints `{"permissionDecision":"deny","permissionDecisionReason":...}` and exits 2.
 
 Docs: https://docs.github.com/en/copilot/reference/hooks-reference and
 https://docs.github.com/en/copilot/reference/hooks-configuration (read December 2026).
@@ -36,6 +38,18 @@ Copy this repository to a folder outside the project that only an administrator 
 you can: config-guard denies the agent changing either, but that check reads commands and can be got around.
 
 ## Limits
+
+The argument names come from the `@github/copilot` 1.0.60 package, since GitHub's docs do not list them and later releases ship a
+binary. If a release renames them, its creates and edits are denied until this adapter is updated. An `insert` into a file over
+1 MiB is denied.
+
+An edit whose `old_str` is not in the file word for word, spaces included, is denied, since the check cannot place it: Copilot may
+accept some of these as a "fuzzy" match, but which ones is in compiled code. An edit or insert that touches a key already in the
+file (such as a line added right after a key that ends the file) is denied as writing that key.
+
+Copilot asks the hook about every call in one response before it runs any of them, so each edit is checked against the file as it
+was before the response. Edits of one file in the same response are not checked together, so text that only their sum makes is not
+caught. Keep a secret scan on commits as well.
 
 A repository's own settings can turn user-level hooks off (`disableAllHooks` in `.github/copilot/settings.json` or
 `.claude/settings.json`): only the policy folder is safe from the repository.
