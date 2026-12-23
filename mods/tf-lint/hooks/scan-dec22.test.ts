@@ -10,6 +10,20 @@ const LATE = btoa(`${LOG}aws_access_key_id = ${KEY}\n${LOG}`)
 const SECRET_LINE = `aws_secret_access_${'key'} = ${K}\n`
 const PEM = `Private-${'Lines'}: 1`
 
+// A secret key inside a log, as base64 in lines of the given width.
+const lines = (width: number, text = `${LOG}${SECRET_LINE}${LOG}`) => wrap(btoa(text), width).split('\n')
+// How a base64 text's lines are held together in a file or an argument.
+const JOINS: readonly (readonly [string, (lines: string[]) => Record<string, unknown>])[] = [
+  ['at CR alone', all => ({ tool: 'Write', file_path: 'a.b64', content: all.join('\r') })],
+  ['in a quoted mail', all => ({ tool: 'mcp__host__send', body: all.join('\n> ') })],
+  ['with trailing spaces', all => ({ tool: 'mcp__host__send', body: all.join(' \n') })],
+  ['with empty lines between', all => ({ tool: 'mcp__host__send', body: `Here is the file:\n\n${all.join('\n\n')}` })],
+  ['under a word of its own', all => ({ tool: 'mcp__host__send', body: `attachmentNumberOne\n${all.join('\n')}` })],
+  ['as a JSON array in a string', all => ({ tool: 'mcp__host__send', body: JSON.stringify(all, null, 2) })],
+  ['as a list argument', all => ({ tool: 'mcp__host__send', lines: all })],
+  ['as a JavaScript string', all => ({ tool: 'Write', file_path: 'a.js', content: `const data = "${all.join('" +\n  "')}"\n` })],
+]
+
 // [name, call, denied]
 const CALLS: readonly (readonly [string, Record<string, unknown>, boolean])[] = [
   // Past the first 3,000 bytes of a base64 value, and in one wrapped over lines.
@@ -19,6 +33,15 @@ const CALLS: readonly (readonly [string, Record<string, unknown>, boolean])[] = 
   ['a secret key in base64 wrapped at 76 columns', { tool: 'Write', file_path: 'a.b64', content: wrap(btoa(`${LOG}${SECRET_LINE}${LOG}`), 76) }, true],
   ['a secret key in base64 wrapped at 64 columns with CRLF', { tool: 'mcp__host__upload', content: wrap(btoa(`${LOG}${SECRET_LINE}${LOG}`), 64).replaceAll('\n', '\r\n') }, true],
   ['a secret key in wrapped base64 under a block scalar', { tool: 'Write', file_path: 's.yaml', content: `data:\n  creds: |\n    ${wrap(btoa(`${LOG}${SECRET_LINE}`), 76).replaceAll('\n', '\n    ')}\n` }, true],
+  ...[40, 44, 20].flatMap(width => [
+    [`a secret key in base64 wrapped at ${width} columns`, { tool: 'Write', file_path: 'a.b64', content: lines(width).join('\n') }, true] as const,
+    [`a token in base64 wrapped at ${width} columns`, { tool: 'Write', file_path: 'a.b64', content: lines(width, `${LOG}${TOKEN} \n${LOG}`).join('\n') }, true] as const,
+  ]),
+  ...JOINS.flatMap(([name, call]) => [
+    [`a secret key in base64 lines ${name}`, call(lines(76)), true] as const,
+    [`an ordinary log in base64 lines ${name}, beside the key name`, { ...call(lines(76, LOG)), note: 'rotate AWS_SECRET_ACCESS_KEY' }, false] as const,
+  ]),
+  ['long words beside the key name', { tool: 'Write', file_path: 'a.md', content: 'AWS_SECRET_ACCESS_KEY is read by infrastructure/modules and\nauthenticationProviders/ConfigurationLoader2.\n'.repeat(40) }, false],
   ['an ordinary log as base64', { tool: 'mcp__mail__create_draft', attachments: [{ data: btoa(LOG) }] }, false],
   ['an ordinary log as wrapped base64', { tool: 'Write', file_path: 'a.b64', content: wrap(btoa(LOG), 76) }, false],
   // A secret key encoded alone, beside its name.
@@ -83,10 +106,10 @@ const SAML = 'resource "aws_iam_role" "sso" {\n  assume_role_policy = jsonencode
 
 // [name, content, warning, or null for none]
 const TRUSTS: readonly (readonly [string, string, RegExp | null])[] = [
-  ...['*:ref:refs/heads/main', '*:environment:prod', '*:pull_request', 'repo*', 're?o:acme/infra:*', 'repository_owner:*'].map(
+  ...['*:ref:refs/heads/main', '*:environment:prod', '*:pull_request', 'repo*', 're?o:acme/infra:*', 'repository_owner:*', 'repository_owner:acme*', 'repository_owner_id:1*', 'repository:acme/infra*', 'job_workflow_ref:acme*/ci/x.yml', 'job_workflow_ref:acme/*', 'ref:refs/heads/main:repository:acme/*'].map(
     sub => [`a GitHub sub of ${sub}`, ROLE('r', `${AUD}\n        ${SUB(sub)}`), /wildcard repository \(1 :sub value\)/] as const,
   ),
-  ...['repo:acme/infra:*', 'repo:acme/infra:ref:refs/heads/*', 'repository_owner:acme:ref:refs/heads/*', 'job_workflow_ref:acme/ci/.github/workflows/*', 'repo:${var.org}/${var.repo}:*', '${local.repo}:ref:refs/heads/*'].map(
+  ...['repo:acme/infra:*', 'repo:acme/infra:ref:refs/heads/*', 'repository_owner:acme:ref:refs/heads/*', 'job_workflow_ref:acme/ci/.github/workflows/*', 'repository:acme/infra:environment:*', 'repository_owner_id:1:repo:acme/infra:*', 'repo:${var.org}/${var.repo}:*', '${local.repo}:ref:refs/heads/*'].map(
     sub => [`a GitHub sub of ${sub}`, ROLE('r', `${AUD}\n        ${SUB(sub)}`), null] as const,
   ),
   ['an open role beside a pinned one', PINNED + ROLE('open', AUD), /without a :sub condition/],
@@ -103,6 +126,11 @@ const TRUSTS: readonly (readonly [string, string, RegExp | null])[] = [
   ['a pinned role beside a SAML role', PINNED + SAML, null],
   ['a pinned role beside one whose condition is a reference', PINNED + ROLE('two', '').replace('.arn }\n', '.arn }\n      Condition = local.github_condition\n'), null],
   ['a pinned role beside one with merged conditions', PINNED + ROLE('two', 'StringEquals = merge(local.aud, local.sub)'), null],
+  ['a pinned role beside one whose condition keys are references', PINNED + ROLE('two', 'StringEquals = {\n          (local.sub_key) = "repo:acme/x:ref:refs/heads/main"\n          (local.aud_key) = "sts"\n        }'), null],
+  ['a pinned role beside one whose keys are references on one line', PINNED + ROLE('two', 'StringEquals = { (local.sub_key) = "repo:acme/x:*", (local.aud_key) = "sts" }'), null],
+  ['a pinned role beside a policy document whose variables are references', PINNED + DOCUMENT('b', (TEST('sub', 'repo:acme/x:*') + TEST('aud', 'sts')).replace(/"[^"]*:(sub|aud)"/g, 'local.$1_key')), null],
+  ['a pinned role beside a variable that talks about the provider', `${PINNED}variable "federated" {\n  description = "Federated provider (aws_iam_openid_connect_provider.github.arn)"\n  type        = string\n}\n`, null],
+  ['an open role with a description beside a pinned one', PINNED + ROLE('open', AUD).replace('{\n', '{\n  description = "Federated"\n'), /without a :sub condition/],
   ['a pinned role beside a Deny statement', PINNED + ROLE('two', '').replace('"Allow"', '"Deny"'), null],
   ['two wildcard subs in two roles', ROLE('a', `${AUD}\n        ${SUB('repo:acme/*')}`) + ROLE('b', `${AUD}\n        ${SUB('*')}`), /^(?!.*1 :sub value).*wildcard repository \(2 :sub values\)/],
 ]
@@ -138,6 +166,11 @@ const PATHS: readonly (readonly [string, boolean])[] = [
   ['\\\\?\\UNC\\files.example\\share\\main.tf', false],
   ['\\/files.example\\share\\main.tf', false],
   ['\\\\files.example@8080\\share\\main.tf', false],
+  ...['\\\\?\\GLOBALROOT\\Device\\Mup', '\\\\.\\GLOBALROOT\\Device\\Mup', '\\\\?\\Global\\UNC', '\\\\.\\Global\\UNC', '\\\\.\\.\\UNC', '\\\\.\\x\\..\\UNC', '\\\\.\\C:\\..\\UNC', '\\??\\UNC', '//./UNC', '//?/unc'].map(
+    prefix => [`${prefix}\\files.example\\share\\main.tf`, false] as const,
+  ),
+  ['\\\\.\\C:\\repo\\main.tf', true],
+  ['\\\\?\\UNC\\nas\\work\\main.tf', true],
   ['\\\\wsl.localhost\\Ubuntu\\home\\me\\main.tf', true],
   ['\\\\wsl$\\Ubuntu\\home\\me\\main.tf', true],
   ['\\\\?\\C:\\repo\\main.tf', true],
@@ -178,7 +211,7 @@ for (const [path, isRead] of PATHS) {
       expect(reads > 0).toBe(isRead)
       // An edit the guard cannot check is denied; a shell line loses only its lint.
       expect(hasRun).toBe(isRead || call.tool !== 'Edit')
-      if (!isRead && call.tool === 'Edit') expect(ran.deny).toMatch(/could not read/)
+      if (!isRead && call.tool === 'Edit') expect(ran.deny).toMatch(/could not read .* is on another machine/s)
     })
   }
 }

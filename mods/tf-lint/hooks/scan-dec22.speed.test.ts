@@ -11,6 +11,10 @@ const SLOW: readonly (readonly [string, string])[] = [
   ['open interpolations after closed ones', `aws_secret ${'${x}'.repeat(40_000)}${'${'.repeat(80_000)}`],
   ['one long base64 run beside a secret key name', `aws_secret: ${'QUtJ'.repeat(75_000)}`],
   ['base64 wrapped at 76 columns', `aws_secret: |\n${`${'QUtJ'.repeat(19)}\n`.repeat(4_000)}`],
+  ['base64 wrapped at 40 columns', `aws_secret: |\n${`${'QUtJ'.repeat(10)}\n`.repeat(7_000)}`],
+  ['marks between base64 lines', `${'QUtJ'.repeat(5)}${'"+ \\n'.repeat(9)}`.repeat(5_000)],
+  ['open brackets beside a trust', `${ROLE}${'{('.repeat(100_000)}`],
+  ['open descriptions beside a trust', `${ROLE}${'description = "x\\'.repeat(20_000)}`],
   ['many GitHub trusts', ROLE.repeat(700)],
   ['trust words in nested blocks', `${'{ Federated '.repeat(15_000)}${'}'.repeat(15_000)}`],
 ]

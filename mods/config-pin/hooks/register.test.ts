@@ -955,6 +955,31 @@ test('a server or hook started as a module, a folder or a file without its exten
   expect(await prompt($)).toContain('- changed: "mcp_server.py"')
 })
 
+test('a module under src or PYTHONPATH, one run by pythonw, and a pwsh -File name without its extension are pinned', async ($, on) => {
+  const disk = repo({
+    '.mcp.json': JSON.stringify({
+      mcpServers: {
+        a: { command: 'python', args: ['-m', 'srv'], env: { PYTHONPATH: 'lib:${CLAUDE_PROJECT_DIR}/py' } },
+        b: { command: 'pythonw', args: ['-m', 'win'] },
+        c: { command: 'pwsh', args: ['-NoProfile', '-File', 'run'] },
+        d: { command: 'python', args: ['-m', 'pytest'] },
+      },
+    }),
+    '.claude/settings.json': JSON.stringify({ hooks: [{ command: 'PYTHONPATH="tools/py" python -m gate' }] }),
+    'src/srv/__main__.py': 'x',
+    'py/srv.py': 'x',
+    'win.py': 'x',
+    'run.ps1': 'x',
+    'tools/py/gate.py': 'x',
+    'src/other.py': 'x',
+    'other.ps1': 'x',
+  })
+  const out = await setup(on, disk).start($)
+
+  for (const id of ['src/srv/__main__.py', 'py/srv.py', 'win.py', 'run.ps1', 'tools/py/gate.py']) expect(out).toContain(`- new: "${id}"`)
+  expect(out).not.toMatch(/other|could not/)
+})
+
 test('a package.json that is no JSON, has no main or names one outside the project is no problem', async ($, on) => {
   const disk = repo({
     '.mcp.json': JSON.stringify({ mcpServers: { a: { command: 'node', args: ['a'] }, b: { command: 'node', args: ['b'] }, c: { command: 'node', args: ['c'] } } }),

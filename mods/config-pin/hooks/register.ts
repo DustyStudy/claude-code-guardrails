@@ -38,18 +38,27 @@ const SCRIPT = /\.(sh|bash|zsh|fish|nu|ps1|psm1|psd1|py|js|mjs|cjs|ts|mts|cts|ts
 const PROJECT_DIR =
   /\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%|\$\{?env:CLAUDE_PROJECT_DIR\}?|\$\{?PWD\}?|\$\(\s*pwd(?:\s+-[LP])?\s*\)|`pwd`|\$\(Get-Location\)|%CD%|\$\{(?:workspace(?:Folder|Root)|cwd)\}|\$\(git rev-parse --show-toplevel\)/gi
 // A program that runs the file named next, which may then have no slash and no extension ("bash guard").
-const RUNNER = /^(?:(?:ba|z|da|k|fi)?sh|nu|source|\.|node(?:js)?|bun|deno|tsx|ts-node|uv|py|pypy[\d.]*|python[\d.]*|pwsh|powershell|ruby|perl|php|lua|rscript)(?:\.exe)?$/i
+const RUNNER = /^(?:(?:ba|z|da|k|fi)?sh|nu|source|\.|node(?:js)?|bun|deno|tsx|ts-node|uv|pyw?|pypy[\d.]*|pythonw?[\d.]*|pwsh|powershell|ruby|perl|php|lua|rscript)(?:\.exe)?$/i
 // ${VAR:-default}, and the shell's other forms that fall back to a default.
 const DEFAULT = /\$\{\w+:?[-=]([^}]*)\}/g
 // What an interpreter opens for a name that is no file as written: `node server` and `node tools/mcp` (Node's, Bun's and Deno's
-// extensions, then the folder's index), and a folder handed to Python.
+// extensions, then the folder's index), `pwsh -File run`, and a folder handed to Python.
 const EXTENSIONS = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'tsx', 'jsx']
-const targetsOf = (ref: string) => [...EXTENSIONS.map(ext => `${ref}.${ext}`), ...EXTENSIONS.map(ext => `${ref}/index.${ext}`), `${ref}/__main__.py`]
+const targetsOf = (ref: string) => [...EXTENSIONS.map(ext => `${ref}.${ext}`), ...EXTENSIONS.map(ext => `${ref}/index.${ext}`), `${ref}.ps1`, `${ref}/__main__.py`]
 // What `python -m a.b` runs: the module or the package's __main__, and the __init__ of each package on the way.
 const moduleFilesOf = (name: string) => {
   const parts = name.split('.')
 
   return [`${parts.join('/')}.py`, `${parts.join('/')}/__main__.py`, ...parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}/__init__.py`)]
+}
+// The folders Python looks for a module in besides the current one: src, where a package's own code usually sits, and those a
+// setting names in PYTHONPATH (as an env entry, or before the command).
+const PYTHONPATH = /\bPYTHONPATH[\\"']*\s*[:=]\s*[\\"']*([^\s"'\\,]+)/g
+const pythonPathsOf = (text: string) => {
+  const plain = text.replace(/\\\\/g, '/').replace(DEFAULT, '$1').replace(PROJECT_DIR, '.')
+  const named = [...plain.matchAll(PYTHONPATH)].flatMap(match => (match[1] ?? '').split(/;|(?<!^[a-z]|;[a-z]):/i)).filter(Boolean)
+
+  return [...new Set(['.', 'src', ...named.slice(0, 10)])]
 }
 const CD = /^(?:cd|pushd|chdir|sl|set-location|push-location)$/i
 
@@ -230,7 +239,7 @@ const stringsOf = (text: string, max: number) => {
 // the quotes go: Claude Code's docs write "$CLAUDE_PROJECT_DIR"/scripts/x.sh, and `pwd` is spelled with them.
 // `packages`: the package.json of each folder handed to an interpreter, whose "main" names the file that runs.
 // shortcut: a name that leads to no project file (python -m of an installed package) is not reported, say so if that is wanted.
-const scriptsOf = (strings: readonly string[], root: string) => {
+const scriptsOf = (strings: readonly string[], root: string, pythonPaths: readonly string[]) => {
   const found: string[] = []
   const packages: string[] = []
   // Kept from one string to the next: {"command": "python3", "args": ["server"]}.
@@ -270,7 +279,7 @@ const scriptsOf = (strings: readonly string[], root: string) => {
       // -m may be glued to its module (-mserver) or last in a cluster (-um server).
       const module = !runs ? undefined : isModule ? word : /^-m(.+)/.exec(word)?.[1]
 
-      if (module !== undefined && /^\w[\w.]*$/.test(module)) moduleFilesOf(module).forEach(ref => place(ref))
+      if (module !== undefined && /^\w[\w.]*$/.test(module)) moduleFilesOf(module).forEach(ref => pythonPaths.forEach(path => place(`${path}/${ref}`)))
 
       if (runs && !flag && !SCRIPT.test(word)) {
         targetsOf(word).forEach(ref => place(ref))
@@ -566,7 +575,7 @@ export const scanTree = async (
 
     if (words < 0) scan.problems.set(NAMED, `over ${MAX_NAME_CHARS} characters or ${MAX_NAME_WORDS} names: the rest were not checked`)
 
-    const scripts = scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root)
+    const scripts = scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root, pythonPathsOf(text))
 
     return [
       ...scripts.found.map(ref => [ref, depth, 'script'] as Named),

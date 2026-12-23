@@ -258,13 +258,17 @@ const bareSecret = (command: string) =>
 // A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
 // base64decode() argument, a bare tool field), decoded whole and read again.
 const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,})={0,2}/g
-// A line break inside an encoded file (the base64 command wraps at 76 columns, MIME and PEM at 64), as itself or as \n in a string.
-const BASE64_WRAP = /(?<=[A-Za-z0-9+/]{48})(?:\\r)?(?:\r?\n|\\n)[ \t]*(?=[A-Za-z0-9+/])/g
+// What stands between two lines of an encoded file: a line break as itself or as \n in a string, and the marks around it (a quoted
+// mail's >, a list's "," or a string's " + "). A + counts only after another mark, since a line may end in one.
+// shortcut: lines of under 16 characters are not joined, lower the number if a tool that wraps so short turns up.
+const BASE64_WRAP = /(?<=[A-Za-z0-9+/]{16})(?:\\[nrt]|[^A-Za-z0-9+/=])(?:\\[nrt]|[^A-Za-z0-9+/=]|\+(?=[\s"'\x60])){0,39}(?=[A-Za-z0-9+/])/g
 // isNamed: the text around the value names the secret key, so one encoded alone (a Kubernetes Secret's data:) counts too.
 const decodedSecret = (text: string, isNamed = SECRET_NAMED.test(text)) => {
   const joined = text.replace(BASE64_WRAP, '')
+  const values = (from: string) => [...from.matchAll(BASE64_VALUE)].map(match => match[1] ?? '')
 
-  for (const [, value = ''] of [...text.matchAll(BASE64_VALUE), ...(joined === text ? [] : joined.matchAll(BASE64_VALUE))]) {
+  // A word joined before the first line shifts the rest, so what was joined is read from each of its first four characters.
+  for (const value of [...values(text), ...(joined === text ? [] : values(joined).flatMap(one => [0, 1, 2, 3].map(from => one.slice(from))))]) {
     let decoded: string
 
     try {
@@ -572,8 +576,9 @@ const oidcFindings = (text: string, isGithub: boolean): string[] => {
   }
 
   // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in. So does one
-  // in the claim's name (*:ref:refs/heads/main, repo*) or that opens its value (repository_owner:*).
-  const wild = subs.filter(sub => /^[^:]*[*?]|^repo:[^:]*[*?]|^[^:]+:[*?]/.test(sub))
+  // in the claim's name (*:ref:refs/heads/main, repo*), that opens its value (repository_owner:*), or in the owner or repository of
+  // another claim (repository_owner:acme*, job_workflow_ref:acme*/ci/x.yml).
+  const wild = subs.filter(sub => /^[^:]*[*?]|^[^:]+:[*?]|(?:^|:)(?:repo(?:sitory\w*)?:[^:]*|(?:job_)?workflow_ref:[^/:]*(?:\/[^/:]*)?)[*?]/.test(sub))
 
   if (!/:sub"/.test(text)) {
     found.push('trusts GitHub Actions OIDC without a :sub condition, so any repository can assume it; pin it to repo:<org>/<repo>:...')
@@ -699,8 +704,9 @@ const oidcIn = (text: string): string[] => {
   return isGithub || /openid_connect_provider\.[\w-]+/.test(text) ? oidcFindings(text, isGithub) : []
 }
 
-// A condition the text does not spell out: a reference, a merge(), a for expression or a dynamic block.
-const UNREAD_CONDITION = /\b(?:Condition|String(?:Equals|Like)\w*)"?\s*[=:]\s*(?:(?![{\s])|\{\s*for\b)|\bdynamic\s+"?condition\b/
+// A condition the text does not spell out: a reference, a merge(), a for expression, a dynamic block, or a key that is a reference
+// ((local.sub_key) = ..., variable = local.sub_key).
+const UNREAD_CONDITION = /\b(?:Condition|String(?:Equals|Like)\w*)"?\s*[=:]\s*(?:(?![{\s])|\{\s*for\b)|\bdynamic\s+"?condition\b|[{,\n][^\S\n]*\([^()"\n]{1,200}\)\s*[=:](?!=)|\bvariable\s*=\s*(?!["\s])/
 const trustFindings = (source: string): string[] => {
   if (!/AssumeRoleWithWebIdentity|Federated/.test(source)) {
     return []
@@ -708,8 +714,8 @@ const trustFindings = (source: string): string[] => {
 
   const text = unpinned(source)
   // Each statement again on its own, so a role whose trust is pinned does not answer for another in the same file. Braces
-  // inside strings become spaces, so offsets hold.
-  const plain = eachString(text, quoted => quoted.replace(/[{}]/g, ' '))
+  // inside strings become spaces. A description only talks about a trust.
+  const plain = eachString(text, quoted => quoted.replace(/[{}]/g, ' ')).replace(/\bdescription"?\s*[=:]\s*"(?:[^"\\\n]|\\.)*"/gi, '')
   const closed = blocksIn(plain)
   const parents = new Map([...closed.values()].flatMap(block => block.kids.map(kid => [kid, block] as const)))
   const statements = new Set(
@@ -1239,22 +1245,34 @@ const sentSecret = (value: unknown) => {
   // The name may sit in another field than the value ({"name": "AWS_SECRET_ACCESS_KEY", "value": ...}), or be its key.
   const isNamed = [whole, ...leaves].some(one => SECRET_NAMED.test(one))
 
-  return [secretIn(whole), ...leaves.map(leaf => secretInText(leaf, isNamed))].find(found => found !== undefined)
+  // An encoded file may be split over several fields (a list of its lines).
+  return [secretIn(whole), ...leaves.map(leaf => secretInText(leaf, isNamed)), leaves.length > 1 ? decodedSecret(whole, isNamed) : undefined].find(found => found !== undefined)
 }
 
 // A file on another machine (\\host\share\x, //host/share/x, \\?\UNC\host\share\x). Windows signs the user in to that host as
 // soon as the path is opened, so the guard does not open one a call only names. WSL's shares are this machine, and a session
-// that works on a share is signed in to its host already.
-const hostOf = (path: string) => /^[\\/]{2,}(?:[?.][\\/]+UNC[\\/]+)?([^\\/]+)/i.exec(path)?.[1]?.toLowerCase()
-const readText = async ($: EngineInterface, file: string) => {
-  const host = hostOf(file)
+// that works on a share is signed in to its host already. Of the device paths (\\?\, \\.\, \??\) only a drive or a volume is
+// surely this machine's: any other name (GLOBALROOT, Global) can lead to a share, so it counts as a host, ?.
+const hostOf = (path: string) => {
+  const device = /^(?:[\\/]{2,}[?.]|[\\/]\?\?)[\\/]/.exec(path)
 
-  if (host !== undefined && !['?', '.', 'wsl$', 'wsl.localhost'].includes(host) && host !== hostOf(await $.session.cwd().then(String, () => ''))) {
-    return undefined
+  if (device === null) return /^[\\/]{2,}([^\\/]+)/.exec(path)?.[1]?.toLowerCase()
+
+  const parts: string[] = []
+
+  for (const part of path.slice(device[0].length).split(/[\\/]+/)) {
+    if (part === '..') parts.pop()
+    else if (part !== '.' && part !== '') parts.push(part.toLowerCase())
   }
 
-  return $.fs.read(file).then(String, () => undefined)
+  return /^(?:[a-z]:|volume\{[\w-]+\})$/.test(parts[0] ?? '') ? undefined : parts[0] === 'unc' ? (parts[1] ?? '?') : '?'
 }
+const isRemote = async ($: EngineInterface, file: string) => {
+  const host = hostOf(file)
+
+  return host !== undefined && !['wsl$', 'wsl.localhost'].includes(host) && (host === '?' || host !== hostOf(await $.session.cwd().then(String, () => '')))
+}
+const readText = async ($: EngineInterface, file: string) => ((await isRemote($, file)) ? undefined : $.fs.read(file).then(String, () => undefined))
 
 export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
@@ -1273,7 +1291,9 @@ export const register: Register = on => {
     const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
-      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.`, file, () => next(e))
+      const why = (await isRemote($, file)) ? ' It is on another machine, and this guard opens no network path the session does not work on: ask the user to map the share as a drive, or to start the session there.' : ''
+
+      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.${why}`, file, () => next(e))
     }
 
     if (before !== undefined && old !== '' && !before.includes(old)) {
