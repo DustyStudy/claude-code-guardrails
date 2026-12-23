@@ -12,6 +12,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['sudo tfenv exec destroy -auto-approve', false],
   ['tf destroy -auto-approve', false],
   ['tf apply', false],
+  ['~/.tenv/bin/tf destroy -auto-approve', false],
+  ['/usr/local/bin/tf destroy -auto-approve', false],
   ['tf state rm aws_s3_bucket.logs', false],
   ['atmos tf deploy vpc -s prod', false],
   ['atmos tf destroy vpc -s prod -auto-approve', false],

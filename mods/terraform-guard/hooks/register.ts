@@ -15,11 +15,12 @@ const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Cla
 const BINARY =
   /^(.*[\\/#])?(terraform|tofu|terragrunt|opentofu|terra[fg]~\d+)(-bin|[-_.]?v?\d[\w.]*|[-_](linux|darwin|windows|freebsd|openbsd|solaris)[-_]\w+)?(@[\w.-]+)?(\.(exe|cmd|bat))?$/i
 const ATMOS = /^(.*[\\/])?atmos(\.exe)?$/i
-// tfenv exec destroy is what tfenv's own terraform shim runs. tf is tenv's proxy for terraform or tofu.
+// tfenv exec destroy is what tfenv's own terraform shim runs. tf is tenv's proxy for terraform or tofu,
+// by name or full path: ./tf is a file of the folder's own.
 const VERSION_MANAGER = /^(.*[\\/])?(tfenv|tofuenv|tgenv)(\.(exe|cmd|bat))?$/i
 // cmake -E env, not cmake --build terraform --target apply.
 const CMAKE = /^(.*[\\/])?cmake(\.exe)?$/i
-const TF = /^(.*[\\/])?tf(\.(exe|cmd|bat))?$/i
+const TF = /^((~|[A-Za-z]:)?[\\/](.*[\\/])?)?tf(\.(exe|cmd|bat))?$/i
 // Programs that run the one named after them and are not among the shared parser's wrappers: a shell's builtin and noglob, and the
 // package runners (npx terraform, npm exec, pnpm dlx terraform, yarn dlx tofu, uvx terragrunt, go run), and envdir and chpst.
 // Also terraform's own wrappers (terramate run --, atmos terraform, tfcmt apply --), a machine or container reached another way
