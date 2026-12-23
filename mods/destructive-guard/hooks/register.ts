@@ -2072,6 +2072,11 @@ const historiesMovedTo = (moves: string[]) => {
 
   return []
 }
+// A substitution that prints one written word: $(which psql), $(command -v rm), r$(echo m).
+const PRINTS_WORD = String.raw`\s*(?:command\s+-v|which|whence(?:\s+-p)?|type\s+-[pP]|echo(?:\s+-n)?|printf(?:\s+["']?%s["']?)?)\s+["']?([\w./~+:@=-]+)["']?(?:\s+2>\s*[\w/&]+)?\s*(?:\|\|[^()\x60]*)?`
+const WORD_SUB = new RegExp(String.raw`\$\(${PRINTS_WORD}\)|\x60${PRINTS_WORD}\x60`, 'g')
+// The time before a crontab line's command: 0 3 * * *, */5 * * * mon-fri, @reboot.
+const CRON_TIME = /(?<![^\s'"])(?:@(?:reboot|hourly|daily|midnight|weekly|monthly|yearly|annually)|[\d*][\d*,/-]*(?:[ \t]+(?:[\d*]|[a-z]{3}(?![a-z]))[\da-z*,/-]*){4})[ \t]+/gi
 const standIns = (command: string) => {
   let read = command.replace(GIT_SUB, (whole: string, plain?: string, ticked?: string) => {
     const options = plain ?? ticked ?? ''
@@ -2089,11 +2094,22 @@ const standIns = (command: string) => {
             : whole
   })
     .replace(PARENT_SUB, '..')
+    .replace(WORD_SUB, (_, plain?: string, ticked?: string) => plain ?? ticked ?? '')
+    // r{m..z} -rf ~ runs its first word, rm.
+    .replace(/\{([a-z])\.\.[a-z]\}/gi, '$1')
+    // choom and logsave run the words after their own.
+    .replace(/(^|[\s;&|(])(?:choom\s+(?:-n\s*|--adjust[=\s]\s*)\S+(?:\s+--)?|logsave\s+(?:-\w+\s+)*[^\s-]\S*)\s+/g, '$1')
     // $(realpath x) and $(readlink -f x) are x, with any options: $(realpath .) is the working folder, $(realpath -e -- "$PWD") too.
     .replace(/\$\(\s*(?:realpath|readlink)(?:\s+-[\w=-]*)*\s+("[^"\n()]*"|'[^'\n()]*'|[^\s"'\x60()<>;&|]+)\s*\)/gi, (_, path: string) => path.replace(/^["']|["']$/g, ''))
     .replace(/\$\(\s*cd\s+(?:--\s+)?["']?\.[\\/]?["']?\s*(?:&&|;)\s*pwd(?:\s+-[PL])?\s*\)/gi, '.')
     // env -C x and env --chdir=x run the program in x: read as a cd.
     .replace(/(^|[\s;&|(])env\s+(?:\S+\s+){0,4}?(?:-C\s*|--chdir[=\s]+)([^\s;&|)]+)\s+/gi, (_, before: string, folder: string) => `${before}cd ${folder} && `)
+
+  // What crontab reads on stdin runs later: read as a shell's input, each line without its time.
+  if (/\bcrontab\b/.test(read)) {
+    read = read.replace(CRON_TIME, '').replace(/(^|[\s;&|(])crontab(?:\s+-u\s+\S+)?(?:\s+-)?(?=\s*(?:$|[\n;&|)<]))/g, '$1sh')
+  }
+
   const moves = [...read.matchAll(CD)].map(match => (match[1] ?? '').replace(/["']/g, ''))
   const at = moves.findIndex(path => isGitFolder(path) || isGitHistory(path))
   const histories = historiesMovedTo(moves)
@@ -2599,6 +2615,7 @@ const sqlRefusal = (text: string) =>
 const CLAUDE = /^((.*[\\/])?claude(\.exe|\.cmd|\.ps1)?|.*[\\/]claude[\\/]versions[\\/][^\\/]+)$/i
 // npx @anthropic-ai/claude-code, node .../@anthropic-ai/claude-code/cli.js.
 const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node|corepack)(\.exe|\.cmd)?$/i
+const CLAUDE_PACKAGE = /@anthropic-ai[\\/]+claude-code|claude-code[\\/]+cli\.js/i
 // A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON.
 const parsedJson = (word: string) => {
   try {
@@ -2700,11 +2717,15 @@ const codeFed = (command: string) => {
 }
 // A word that marks code as running a command, with or without brackets (ruby's exec "x", `from subprocess import run`); it only
 // decides whether the strings are read.
-const RUNS_COMMAND_CALL = /\b(system|popen|exec\w*|spawn\w*|shell_exec|passthru|proc_open|check_(call|output)|getoutput|call|run|command|open|shell|q[xw])\b|subprocess|child_process|%x|`/i
+// Also awk's pipes ("cmd" | getline, print "x" | "sh") and calls with a prefix (pcntl_exec, posix_spawn).
+const RUNS_COMMAND_CALL =
+  /\b(system2?|popen|exec\w*|spawn\w*|shell_exec|passthru|proc_open|check_(call|output)|getoutput|call|run|command|open|shell|q[xw]|pipe|readpipe|getline)\b|_(exec|spawnp?|popen)\b|subprocess|child_process|open3|%x|`|\|&?\s*"/i
 // A string literal; also perl's and ruby's qx(...), qw(...), %x(...) and %w(...).
 const STRING = /'[^'\n]*'|"[^"\n]*"|`[^`\n]*`|(?:\bq[xw]|%[xw])[({][^(){}\n]*[)}]/g
 // Strings in a row, as a list or as a program and its arguments: 'rm', ['-rf', '/'] and 'rm', {args: ['-rf', '/']}.
 const STRING_RUN = new RegExp(String.raw`(?:${STRING.source})(?:(?:[\s,[\]]|\{\s*(?:args|cmd):)*(?:${STRING.source}))*`, 'g')
+// R's system2("rm", args = c("-rf", "/")): read beside the runs above, as the list may be the whole command: f("x", c("rm", "-rf", "/")).
+const R_CALL = new RegExp(String.raw`(?:${STRING.source})\s*,\s*(?:args\s*=\s*)?c\((?:[\s,]*(?:${STRING.source}))*`, 'g')
 
 // Perl's and Ruby's quotes with any delimiter: qx/.../, q!...!, %x[...]. Read beside the strings above, never in their place, as q = "..." is one too.
 const QUOTE_OPERATOR = new RegExp(
@@ -2717,7 +2738,8 @@ const QUOTE_OPERATOR = new RegExp(
 const LONG_STRING = /("""|'''|\x60)([\s\S]*?)\1/g
 // Not one the code only writes to a document (doc = """..."""; open("a.md", "w").write(doc)): each place it is used is such a write.
 const DOCUMENT_WRITE = /\b(?:write|write_text|(?:write|append)File(?:Sync)?)\s*\(\s*(?:["'][^"'\n]*["']\s*,\s*)?$/
-const isDocument = (code: string, at: number, length: number) => {
+const DOCUMENT_FILE = /\.(md|mdx|txt|rst|adoc|html?)["']\s*$/i
+const isDocument = (code: string, at: number, length: number, files = DOCUMENT_FILE) => {
   const name = /([A-Za-z_]\w*)\s*=\s*[rRbBuU]?$/.exec(code.slice(Math.max(at - 100, 0), at))?.[1]
   const rest = `${code.slice(0, at)}${' '.repeat(length)}${code.slice(at + length)}`
   // Its other uses; a keyword argument of that name (run(..., text=True)) is none.
@@ -2730,11 +2752,40 @@ const isDocument = (code: string, at: number, length: number) => {
       // The last file opened before it is a document, not a script.
       const file = [...before.matchAll(/\b(?:open|Path|(?:write|append)File(?:Sync)?)\s*\(\s*([^,()\n]*)/g)].at(-1)?.[1]
 
-      return DOCUMENT_WRITE.test(before) && /\.(md|mdx|txt|rst|adoc|html?)["']\s*$/i.test(file ?? '')
+      return DOCUMENT_WRITE.test(before) && files.test(file ?? '')
     })
   )
 }
 const RUNS_STRING = /\b(system|popen|exec(Sync|File\w*|[lv]\w*)|spawn\w*|check_(call|output)|getoutput|getstatusoutput|create_subprocess_\w+)\s*\(|\bsubprocess\b|\bchild_process\b/i
+
+// The name of a program this guard has a rule for, anywhere in a text: a string without one needs no read when a code holds many.
+const MAY_GUARD =
+  /(?<![\w-])(?:rm|ri|rd|del|erase|rmdir|rmtree|rmsync|rm_rf|remove_tree|unlink|shred|srm|truncate|git|hub|gh|g?find|fd|fdfind|robocopy|rsync|mv|move|cp|copy|tee|install|ln|dd|dcfldd|dc3dd|mk[a-z\d]+|newfs\w*|wipefs|blkdiscard|[lpv]v[a-z]+|\w*disk\w*|c?gdisk|parted|badblocks|hdparm|mdadm|cryptsetup|sgdisk|nvme|zpool|zfs|vssadmin|wbadmin|bcdedit|reagentc|wmic|wsl(?:config)?|format|chmod|psql|mysql\w*|mariadb\w*|sqlite3|sqlcmd|sqlplus|duckdb|\w+cli|usql|cqlsh|snowsql|clickhouse|bq|pg_restore|mongo\w*|dropdb|claude)(?:\.exe)?(?![\w-])|\b(?:git|redis|valkey|keydb|remove|clear|set|out|format|initialize|move|rename|copy|new)-[a-z]|>\s*\S*(?:\/dev\/|\.git\b)/i
+// SQL or a wipe a database library runs in inline code: cur.execute('DROP TABLE x'), $pdo->exec(...), db.run(...), r.flushall().
+const SQL_CALL =
+  /\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
+const MONGO_CALL = /\bdrop_?(?:database|collection)\s*\(|\.\s*drop\s*\(\s*\)|\.\s*(?:delete_?many|remove|update_?many)\s*\(\s*\{\s*\}\s*[,)]/i
+const sqlInCode = (code: string) =>
+  SQL_CALL.test(code)
+    ? [...new Set([...code.matchAll(STRING)].map(([text]) => text.slice(1, -1)).concat([...code.matchAll(LONG_STRING)].map(match => match[2] ?? '')))]
+        .flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text)])
+        .map(sqlRefusal)
+        .find(why => why !== undefined)
+    : undefined
+const databaseRefusal = (code: string): Refusal => {
+  if ((/redis|valkey|keydb/i.test(code) && /\bflush_?(?:all|db)\b/i.test(code)) || (/mongo/i.test(code) && MONGO_CALL.test(code))) {
+    return ['datastore-wipe', `Redis FLUSHALL/FLUSHDB, or a MongoDB drop or delete of every document, destroys data for good, from code too. ${ASK}`]
+  }
+
+  // A script the code only writes to a file (a migration) runs nothing. Looked at only once SQL is found, and for the first 50.
+  let left = 50
+  const what =
+    sqlInCode(code) === undefined
+      ? undefined
+      : sqlInCode(code.replace(LONG_STRING, (whole: string, _quote: string, _text: string, at: number) => (whole.includes('\n') && left-- > 0 && isDocument(code, at, whole.length, /(?:)/) ? '""' : whole)))
+
+  return what === undefined ? undefined : ['sql-destructive', `${what} sent to a database from code destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`]
+}
 
 // How deep in inline code the read is, and how many of its strings were read for this command.
 let codeDepth = 0
@@ -2782,6 +2833,65 @@ const refusal = (command: string): Refusal => {
   }
 }
 
+// A command line another program hands on: a string of inline code, an option's value. Text that cannot be read may be no command line, so it
+// is not held against the command as a whole: its statements are read one by one, and one that starts with a guarded program is denied.
+// What the shell fills in is a variable to it. So is a ${ } the parser cannot read, which is most often a JavaScript template's: the text is
+// read again with each innermost one blanked, and with all from the first to the last.
+const STARTS_GUARDED = new RegExp(String.raw`^\s*(?:sudo\s+)?(?:\S*[\\/])?(?:${MAY_GUARD.source})`, 'i')
+const withoutExpansions = (text: string) => {
+  const from = text.indexOf('${')
+  const to = text.lastIndexOf('}')
+  let inner = text
+
+  for (let i = 0; from >= 0 && i < 5; i++) {
+    inner = inner.replace(/\$\{[^{}]*\}/g, () => '$_')
+  }
+
+  return [inner, from >= 0 && to > from ? `${text.slice(0, from)}$_${text.slice(to + 1)}` : text]
+}
+const innerRefusal = (line: string): Refusal => {
+  const text = line.replaceAll('\0', '$_')
+  const why = refusal(text)
+
+  if (why?.[0] !== 'unreadable') {
+    return why
+  }
+
+  for (const written of new Set([text, ...withoutExpansions(text)])) {
+    const parts = [...new Set([written, ...written.split(/[;&|\n]+/)])].filter(part => MAY_GUARD.test(part))
+
+    if (parts.length > 50) {
+      return why
+    }
+
+    for (const part of parts) {
+      const found = refusal(part)
+
+      if (found !== undefined && (found[0] !== 'unreadable' || (STARTS_GUARDED.test(part) && !found[1].includes('${ }')))) {
+        return found
+      }
+    }
+  }
+
+  return undefined
+}
+
+// Options whose value the program runs as a command line: tar --checkpoint-action=exec='rm -rf ~', split --filter, make --eval.
+const RUNS_OPTION: readonly (readonly [RegExp, readonly string[], string])[] = [
+  [/^(.*[\\/])?(g|bsd)?tar(\.exe)?$/i, ['checkpoint-action', 'to-command', 'use-compress-program', 'info-script', 'new-volume-script', 'rsh-command', 'rmt-command'], 'I'],
+  [/^(.*[\\/])?(g|bsd)?tar(\.exe)?$/i, [], 'F'],
+  [/^(.*[\\/])?(g|re)?make(\.exe)?$/i, ['eval'], 'E'],
+  [/^(.*[\\/])?g?split(\.exe)?$/i, ['filter'], ''],
+  [/^(.*[\\/])?g?sort(\.exe)?$/i, ['compress-program'], ''],
+  [/^(.*[\\/])?rsync(\.exe)?$/i, ['rsh'], 'e'],
+]
+const optionLines = (command: string) => [
+  ...RUNS_OPTION.flatMap(([binary, long, short]) => invocations(command, binary, true).flatMap(args => optionValues(args, long, short))),
+  ...invocations(command, /^(.*[\\/])?schtasks(\.exe)?$/i, true).flatMap(args => args.filter((_, i) => /^(\/{1,2}|-)tr$/i.test(args[i - 1] ?? ''))),
+]
+// tar's exec=, make's $(shell ...) and the @, - and + before a recipe's command are not the shell's.
+const asShellLine = (value: string) => value.replace(/^exec=/, '').replace(/\$\(shell\s/g, '$(').replace(/(^|[;\n])\s*[@+-]+(?=\s*\w)/g, '$1')
+
 const refusalOf = (command: string): Refusal => {
   const unread = unreadable(command)
 
@@ -2790,18 +2900,27 @@ const refusalOf = (command: string): Refusal => {
   }
 
   for (const [, , whole, word = ''] of command.matchAll(ENV_RUNS)) {
-    const why = refusal(whole ?? unquoted(word))
+    const why = innerRefusal(whole ?? unquoted(word))
 
-    // The value is cut out of the line as text, so one that cannot be read is not held against it.
-    if (why !== undefined && why[0] !== 'unreadable') {
+    if (why !== undefined) {
       return [why[0], `a variable git runs as a command (GIT_SSH_COMMAND, GIT_EDITOR, PAGER) holds a guarded one: ${why[1]}`]
+    }
+  }
+
+  for (const value of new Set(optionLines(command))) {
+    const why = innerRefusal(asShellLine(value))
+
+    if (why !== undefined) {
+      return [why[0], `an option whose value the program runs as a command holds a guarded one: ${why[1]}`]
     }
   }
 
   // Inline code that runs a command (python -c "os.system('rm -rf ~')", subprocess.run(['rm', '-rf', '/']), node -e execSync): its
   // strings are read as command lines, each alone and each list joined.
-  // shortcut: the first 50 strings of each code word are read, and a command the code builds from pieces is not; lift it if code is parsed.
-  // Code inside a string is read too (os.system('python3 -c ...')): 300 strings in all for one command, so the work stays bounded.
+  // Of a code's strings the first 50 are read, and past them those that name a guarded program.
+  // shortcut: a command the code builds from pieces is not read; lift it if code is parsed.
+  // Code inside a string is read too (os.system('python3 -c ...')): 300 strings in all for one command, so the work stays bounded. One more
+  // that names a guarded program is denied unread.
   // Behind a wrapper (sudo python3 -c, uv run python -c) the code comes split at its blanks: its words are also read joined.
   codeLines = codeDepth === 0 ? 0 : codeLines
 
@@ -2810,7 +2929,7 @@ const refusalOf = (command: string): Refusal => {
   const escaping = new Set([...invocations(command, ESCAPES_TO_SHELL).flatMap(args => [...args, args.join(' ')]), ...fed])
 
   for (const code of [...new Set(codes)].filter(word => RUNS_COMMAND_CALL.test(word) || (escaping.has(word) && word.includes('!')))) {
-    const lines = [...code.matchAll(STRING_RUN)].flatMap(([run]) => {
+    const lines = [...code.matchAll(R_CALL), ...code.matchAll(STRING_RUN)].flatMap(([run]) => {
       const strings = [...run.matchAll(STRING)].map(([text]) => text.replace(/^(q[xw]|%[xw])?./, '').slice(0, -1))
 
       return [strings.join(' '), ...strings]
@@ -2819,34 +2938,46 @@ const refusalOf = (command: string): Refusal => {
     const long = RUNS_STRING.test(code)
       ? [...code.matchAll(LONG_STRING)]
           .filter(match => match[2]?.includes('\n'))
-          .slice(0, 50)
-          .filter(match => !isDocument(code, match.index, match[0].length))
+          .filter((match, i) => i < 50 || MAY_GUARD.test(match[2] ?? ''))
+          // Past 200, one that is only written counts too, so the work stays bounded.
+          .filter((match, i) => i >= 200 || !isDocument(code, match.index, match[0].length))
           .map(match => match[2] ?? '')
       : []
 
     const quoted = [...code.matchAll(QUOTE_OPERATOR)].map(match => match.slice(1).find(text => text !== undefined) ?? '')
     const escaped = escaping.has(code) ? [...code.matchAll(SHELL_ESCAPE)].map(match => match[1] ?? '') : []
 
-    for (const line of [...[lines, quoted, escaped].flatMap(texts => [...new Set(texts)].slice(0, 50)), ...long]) {
-      if (line === command || codeLines >= MOST_CODE_LINES) {
+    for (const line of [...[lines, quoted, escaped].flatMap(texts => [...new Set(texts)].filter((text, i) => i < 50 || MAY_GUARD.test(text))), ...long]) {
+      if (line === command || (codeLines >= MOST_CODE_LINES && !MAY_GUARD.test(line))) {
         continue
       }
 
-      codeLines += 1
+      if (codeLines >= MOST_CODE_LINES && !answers.has(line)) {
+        return ['nested', `its inline code holds more command lines than the guard can read. Split it up, ${USER}`]
+      }
+
+      codeLines += answers.has(line) ? 0 : 1
       codeDepth += 1
 
-      // Text that is no command line (a format string with one quote) is not held against the code.
       const why = (() => {
         try {
-          return refusal(line)
+          return innerRefusal(line)
         } finally {
           codeDepth -= 1
         }
       })()
 
-      if (why !== undefined && why[0] !== 'unreadable') {
+      if (why !== undefined) {
         return why
       }
+    }
+  }
+
+  for (const code of new Set(codes)) {
+    const why = databaseRefusal(code)
+
+    if (why !== undefined) {
+      return why
     }
   }
 
@@ -2908,6 +3039,15 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
+  // $X -rf ~: with a delete's own flags and a root or home folder, it is read as one whatever the shell names.
+  for (const args of shellNamed.filter(args => args.some(isRecursive) && args.some(word => /^-[a-zA-Z]*f/.test(word) || isLong(word, 'force')))) {
+    const why = args.filter(word => !isFlag(word)).map(word => placeRefusal(word, false)).find(why => why !== undefined)
+
+    if (why !== undefined) {
+      return ['recursive-delete', `${why}: a recursive, forced command there, run by a program the shell names, cannot be undone if it is a delete. Write the program out, ${USER}`]
+    }
+  }
+
   // PowerShell pipes what a listing finds into Remove-Item: gci C:\ | Remove-Item -Recurse. The listing's folder, or the working
   // folder when it names none, is what is deleted.
   // Also through ForEach-Object ({ Remove-Item $_ }) and xargs, and from echo or printf of a glob: echo ~/* | xargs rm -rf.
@@ -2920,11 +3060,14 @@ const refusalOf = (command: string): Refusal => {
     // A redirect (2>/dev/null) names no path of the listing's.
     const paths = words.filter((word, i) => !word.startsWith('-') && !/^\d?>/.test(word) && !/^\d?>>?$/.test(words[i - 1] ?? '') && !/^-(filter|include|exclude|depth|attributes)$/i.test(words[i - 1] ?? ''))
 
+    // Get-ChildItem .git -Filter *.lock lists no history.
+    const isPicked = words.some((word, i) => /^-(filt\w*|i\w*)$/i.test(word) && !/^[*.?]*$/.test(words[i + 1] ?? ''))
+
     for (const path of paths.length > 0 ? paths : ['.']) {
-      const why = placeRefusal(path, false) ?? folderRefusal(path, cwd)
+      const why = placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? (isPicked ? undefined : gitDirRefusal(path))
 
       if (why !== undefined) {
-        return ['listing-delete', why.includes('cannot be undone') ? why : `${why}: deleting what a listing of it finds cannot be undone. Name the folder outright, ${USER}`]
+        return ['listing-delete', /cannot be undone|history/.test(why) ? why : `${why}: deleting what a listing of it finds cannot be undone. Name the folder outright, ${USER}`]
       }
     }
   }
@@ -3030,7 +3173,7 @@ const refusalOf = (command: string): Refusal => {
     // ddrescue IN OUT: only its first path may be a disk.
     calls(/^(.*[\\/])?d?d_?rescue$/i).some(args => args.filter(word => !isFlag(word)).slice(1).some(word => DISK_DEVICE.test(word))) ||
     calls(DISKUTIL).some(args => {
-      const [verb = '', action = ''] = args.filter(word => !isFlag(word))
+      const [verb = '', action = ''] = args.filter((word, i) => !isFlag(word) && !(i === 0 && /^quiet$/i.test(word)))
 
       return /^(erase|zero|random|secureErase|partition|reformat|delete|split|merge|resize|destroy)/i.test(/^(apfs|cs|coreStorage|ar|appleRAID)$/i.test(verb) ? action : verb)
     }) ||
@@ -3067,12 +3210,15 @@ const refusalOf = (command: string): Refusal => {
     // vssadmin resize shadowstorage to a small size drops the copies too.
     calls(/^(.*[\\/])?remove-computerrestorepoint$/i).length > 0 ||
     calls(/^(.*[\\/])?vssadmin(\.exe)?$/i).some(args => /^(delete|resize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
-    (/Win32_ShadowCopy/i.test(command) && /\bRemove-(CimInstance|WmiObject)\b|\.Delete\s*\(/i.test(command)) ||
+    (/Win32_ShadowCopy/i.test(command) && /\b(Remove-(CimInstance|WmiObject)|rcim|rwmi)\b|\.Delete\s*\(/i.test(command)) ||
     calls(/^(.*[\\/])?wbadmin(\.exe)?$/i).some(args => /^delete$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?bcdedit(\.exe)?$/i).some(
       args => (args.some(word => /^recoveryenabled$/i.test(word)) && args.some(word => /^(no|off|false|0)$/i.test(word))) || args.some(word => /^ignoreallfailures$/i.test(word)),
     ) ||
-    calls(/^(.*[\\/])?wmic(\.exe)?$/i).some(args => args.some(word => /^shadowcopy$/i.test(word)) && args.some(word => /^delete$/i.test(word)))
+    calls(/^(.*[\\/])?wmic(\.exe)?$/i).some(args => args.some(word => /^(Win32_)?shadowcopy$/i.test(word)) && args.some(word => /^delete$/i.test(word))) ||
+    // diskshadow reads its commands on stdin; the script of its /s is not seen.
+    (/\bdelete\s+shadows\b/i.test(command) && calls(/^(.*[\\/])?diskshadow(\.exe)?$/i).length > 0) ||
+    calls(/^(.*[\\/])?reagentc(\.exe)?$/i).some(args => args.some(word => /^[/-]{1,2}disable$/i.test(word)))
   ) {
     return ['shadow-delete', `deleting Volume Shadow Copies, backups or Windows recovery drops the restore points that recover lost files. ${ASK}`]
   }
@@ -3107,7 +3253,12 @@ const refusalOf = (command: string): Refusal => {
     return ['drop-database', `\`pg_restore --clean\` drops the database's tables before restoring them. ${ASK}`]
   }
 
-  if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => /^rm$/i.test(args.find(word => !isFlag(word)) ?? '')) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
+  if (calls(/^(.*[\\/])?mongorestore(\.exe)?$/i).some(args => args.some(word => /^--drop(=(?!false$)|$)/i.test(word)))) {
+    return ['drop-database', `\`mongorestore --drop\` drops each collection before restoring it. ${ASK}`]
+  }
+
+  // Any word of bq's, as a global option's value stands before its rm: bq --location US rm -r ds.
+  if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => args.some(word => /^rm$/i.test(word))) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
     return ['drop-database', `dropping a database destroys it for good. ${ASK}`]
   }
 
@@ -3117,10 +3268,10 @@ const refusalOf = (command: string): Refusal => {
     // sqlite3's .shell and .system run the rest of their line as a command: sqlite3 app.db '.shell rm -rf ~'. One read per line.
     // Each text once: a call is listed twice and an attached value in several readings, which would double the work at every level.
     for (const text of new Set([...sqlCalls.flat().flatMap(attachedValues), ...stdin])) {
-      // Also their abbreviations (.sys, .she), and a file argument that starts with | (.output '|cmd', .read, .import, .once).
-      // psql's and mysql's \! and mysql's system run the rest of their line too: psql -c '\! rm -rf ~'. So do psql's \o |cmd and \g |cmd,
+      // Also their abbreviations (.sy, .sh), and a file argument that starts with | (.output '|cmd', .read, .import, .once).
+      // psql's and mysql's \! and mysql's system run the rest of their line too: psql -c '\! rm -rf ~'. So do psql's \o, \w and \g |cmd,
       // COPY or \copy ... TO PROGRAM 'cmd', and mysql's pager (\P).
-      for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])(?:\.(?:(?:sys(?:t|te|tem)?|she(?:l|ll)?)\s+|\w+\s+['"]?\|)|\\!\s*|system\s+|\\(?:o|out|g\w*)\s*['"]?\|\s*|(?:to|from)\s+program\s+['"]?|pager\s+|\\P\s*)([^\n]*)/gi)) {
+      for (const [, run = ''] of text.matchAll(/(?:^|[\s;'"])(?:\.(?:(?:sy(?:s|st|ste|stem)?|sh(?:e|el|ell)?)\s+|\w+\s+['"]?\|)|\\!\s*|system\s+|\\(?:o|out|w|write|g\w*)\s*['"]?\|\s*|(?:to|from)\s+program\s+['"]?|pager\s+|\\P\s*)([^\n]*)/gi)) {
         const inner = refusal(run) ?? refusal(run.replace(/['"\s]+$/, ''))
 
         if (inner !== undefined) {
@@ -3201,14 +3352,14 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
-  if (calls(AS_OTHER_USER).some(args => args.some(word => RUNS_CLAUDE.test(word) || /claude-code[\\/]cli\.js|@anthropic-ai[\\/]claude-code/i.test(word)))) {
+  if (calls(AS_OTHER_USER).some(args => args.some(word => RUNS_CLAUDE.test(word) || CLAUDE_PACKAGE.test(word)))) {
     return ['claude-no-hooks', `Claude Code run as another user (sudo -u, su -c, runuser, doas) loads that user's config, which turns on no guard, so every later command runs unchecked. Run it as yourself, ${USER}`]
   }
 
   const claudes = [
     ...invocations(command, CLAUDE, true),
     ...named(/claude/i),
-    ...invocations(command, RUNNER, true).filter(args => args.some(word => /@anthropic-ai\/claude-code/i.test(word))),
+    ...invocations(command, RUNNER, true).filter(args => args.some(word => CLAUDE_PACKAGE.test(word))),
     // pnpm exec claude, yarn claude, npm exec -- claude, bun x claude, pnpm -C app exec claude: read from the claude word on.
     ...invocations(command, RUNNER, true).flatMap(args => {
       const at = args.findIndex(word => CLAUDE.test(word))
@@ -3240,6 +3391,64 @@ const refusalOf = (command: string): Refusal => {
 // and Cowork's mcp__workspace__bash is its Bash (Claude Code maps it with Bash on `command`).
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 
+const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
+
+// What another MCP server's tool is handed to run, as cloud-guard and aws-guard read it: a command line under a command-like key (with the
+// arguments beside it), a script, and SQL under a key or in a tool named for it.
+// shortcut: lists of names, so a command under another key (text, code, input) passes; add the key when a server is seen to use it.
+const COMMAND_KEY = /^(\w+_|cli|shell|bash)?(command|cmd|script)s?(_?(line|string))?$/i
+const ARGS_KEY = /^(args|arguments|argv)$/i
+const SQL_KEY = /^(\w+_)?(sql|statement)s?(_?(query|text|string))?$/i
+const SQL_TOOL = /sql|postgres|maria|database|duckdb|snowflake|bigquery|redshift|clickhouse|oracle|migration|(^|_)db(_|$)|(execute|run|write)_query/i
+const textOf = (value: unknown): string => (Array.isArray(value) ? value.map(textOf).join(' ') : value === null || typeof value === 'object' || value === undefined ? '' : String(value))
+const mcpRefusal = (tool: string, input: Record<string, unknown>): Refusal => {
+  const commands = new Map<string, boolean>()
+  const statements = new Set<string>()
+  const walk = (node: unknown, depth: number) => {
+    if (node === null || typeof node !== 'object' || depth > 8) {
+      return
+    }
+
+    const entries = Array.isArray(node) ? [] : Object.entries(node).map(([key, value]) => [key.replace(/([a-z\d])([A-Z])/g, '$1_$2'), value] as const)
+    const args = textOf(entries.find(([key]) => ARGS_KEY.test(key))?.[1])
+
+    for (const [key, value] of entries) {
+      if (COMMAND_KEY.test(key)) {
+        // A list is one command's words, or commands in a row.
+        for (const line of [`${textOf(value)} ${args}`.trim(), ...(Array.isArray(value) ? [value.map(textOf).join('\n')] : [])]) {
+          commands.set(line, /script/i.test(key))
+        }
+      } else if (SQL_KEY.test(key) || (/^quer(y|ies)$/i.test(key) && SQL_TOOL.test(tool))) {
+        for (const text of Array.isArray(value) ? value : [value]) {
+          statements.add(textOf(text))
+        }
+      }
+    }
+
+    Object.values(node).forEach(value => walk(value, depth + 1))
+  }
+
+  walk(input, 0)
+
+  if (commands.size > 200) {
+    return ['unreadable', `the tool's input holds more command lines than the guard reads. Split it up, ${USER}`]
+  }
+
+  for (const [command, isScript] of commands) {
+    const line = commandOf({ command, cwd: input.cwd })
+    // A script may be in another language, which reads as no shell line.
+    const why = isScript ? innerRefusal(line) : refusal(line)
+
+    if (why !== undefined) {
+      return why
+    }
+  }
+
+  const what = [...statements].flatMap(text => [withoutCommentsAndStrings(text), withoutAnyComments(text)]).map(sqlRefusal).find(why => why !== undefined)
+
+  return what === undefined ? undefined : ['sql-destructive', `${what} sent to a database destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`]
+}
+
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
@@ -3267,7 +3476,7 @@ export const register: Register = on => {
   // The browser pane's preview_start runs the named .claude/launch.json configuration as a command: it is read as one. A url
   // alone runs nothing; a configuration that cannot be read is denied (launchCommandOf throws).
   // A cloud session linked to this machine calls it as mcp__remote-devices__Claude_Browser__preview_start.
-  on('tool.call', { tool: ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start'] }, async ($, e, next) => {
+  on('tool.call', { tool: PREVIEW_TOOLS }, async ($, e, next) => {
     const input = e as { name?: unknown; url?: unknown }
     const launchJson =
       input.name === undefined || input.name === null ? undefined : await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined)
@@ -3294,6 +3503,35 @@ export const register: Register = on => {
     }
 
     await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.', input: String((e as { name?: unknown }).name ?? '') })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
+  // Any other MCP server's tool handed a command line or SQL.
+  on('tool.call', async ($, e, next) => {
+    const { tool, ...input } = e as unknown as { tool: string; [key: string]: unknown }
+
+    if (!tool.startsWith('mcp__') || SHELL_TOOLS.includes(tool) || PREVIEW_TOOLS.includes(tool)) {
+      return next(e)
+    }
+
+    setProject(await $.session.cwd().catch(() => ''))
+
+    const [rule, why] = mcpRefusal(tool, input) ?? ['allow', '']
+
+    if (why === '') {
+      return next(e)
+    }
+
+    const out = await settle($, { tool, rule, decision: 'deny', reason: why, input: JSON.stringify(input) })
+
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
 
     return { deny: `${$.plugin.name}: its guard failed.` }
   })
