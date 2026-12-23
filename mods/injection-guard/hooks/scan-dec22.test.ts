@@ -13,6 +13,7 @@ const session = async ($: Any, on: Any, { git = {}, text = INJECTED }: { git?: R
   mock.store(on, {})
   on('env.get', (_: unknown, e: { name: string }) => ({ value: { USERPROFILE: 'C:\\Users\\me', TEMP: 'C:\\Users\\me\\AppData\\Local\\Temp' }[e.name] }))
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('session.root', () => ({ value: 'C:\\repos\\app' }))
   on('session.id', () => ({ value: 's1' }))
   on('classic.SessionStart', () => ({}))
   on('command.run', () => ({ text: 'no such command' }))

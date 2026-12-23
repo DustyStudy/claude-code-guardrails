@@ -11,11 +11,14 @@ const MARK = { plugin: 'injection-guard', key: 'session' } as const
 // desktop app's own panes and settings, and Claude Code's tools that read MCP resources, notifications, background output or
 // another session.
 const FETCH_TOOLS = ['WebFetch', 'WebSearch']
-const SOURCE_TOOLS = ['ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ListMcpResourcesTool', 'McpTaskCheck', 'ReadNotifications', 'FetchInboxMessage', 'TaskOutput', 'BashOutput']
+const SOURCE_TOOLS = ['ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ListMcpResourcesTool', 'McpTaskCheck', 'ReadNotifications', 'FetchInboxMessage', 'TaskOutput', 'BashOutput',
+  // A page, comment, document or project file someone else wrote and shared.
+  'Artifact', 'ArtifactComments', 'ArtifactData', 'Projects']
 // A subagent's report retells what it read: it gets the note, never the mark, since a security review quotes injections.
 // ToolSearch hands back the descriptions MCP servers wrote for their tools (the tool-poisoning shape), beside Claude Code's own.
 const REPORT_TOOLS = ['Agent', 'Task', 'ToolSearch']
-const LOCAL_MCP = /^mcp__ccd_/
+// The desktop app's own servers by name: any other ccd_ name is a server like the rest.
+const LOCAL_MCP = /^mcp__ccd_(connectors|directory|host|pr|session|session_mgmt|settings|sidebar|view|window)__/
 // Another session's messages and transcript: untrusted, and always full of Claude Code's own tags, which are not counted there.
 const LOCAL_SOURCE = /^mcp__ccd_session(_mgmt)?__(read_app_message|search_session_transcripts|list_events|export_transcript|get_session|list_sessions)$/
 // The desktop app's pull request tools hand back review comments and check output anyone can write.
@@ -49,7 +52,7 @@ const NETWORK = new RegExp(
 )
 // Where a network command writes what it fetched: -o/--output/-OutFile and the like (-o glued to its value, -OutFile:x, the
 // PowerShell prefix -OutF), a folder flag (--output-dir, wget -P, tar -C), a > or &> redirect, tee. A quoted path may hold
-// spaces. curl -O and wget with no flag write the URL's last segment, read separately. Also: -o last in a cluster (-sSLo,
+// spaces. curl -O and wget with no flag write a name of their own, read by namedByTool. Also: -o last in a cluster (-sSLo,
 // -qO), 1>, PowerShell's Out-File, Set-Content and Add-Content, dd of=, WebClient's DownloadFile(url, path), and the last word
 // of scp, rsync and certutil, which name the target there.
 const PATH = /(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";|&)]+))/.source
@@ -65,7 +68,19 @@ const OUTPUT = new RegExp(
   'gi',
 )
 const CD = new RegExp(`(?:^|[;|&(\\n]\\s*)(?:cd|pushd|sl|set-location|push-location)\\s+(?:(?:--|/d|-(?:literal)?path)\\s+)?${PATH}`, 'gi')
-const URL_LAST = /\bhttps?:\/\/[^\s'"]*?\/([^\s'"/?#]+)(?=$|[\s'"?#])/gi
+// An address handed to curl or wget, which take one with no scheme too, without its scheme.
+const URL_WORD = /(?:\bhttps?:\/\/|(?<=[\s'"])(?=[\w-]+(?:\.[\w-]+)+(?::\d+)?\/))([^\s'"]+)/gi
+// A command line's pieces between separators, a quoted text whole.
+const PIECE = /(?:"[^"\n]*"|'[^'\n]*'|[^|;&\n])+/g
+const CURL_NAMED = /\s(?:-(?=[a-zA-Z]*O)[a-zA-Z]+|--remote-name(?:-all)?)(?=\s|$)/
+const CURL_HEADER = /\s(?:-(?=[a-zA-Z]*J)[a-zA-Z]+|--remote-header-name)(?=\s|$)/
+const WGET_OUTPUT = /\s(?:-\w*O|--output-document)[\s=]/
+// wget's names from the server or from a list; -i is last in its cluster, and -uri is PowerShell's wget.
+const WGET_PICKED = /\s(?:--content-disposition|--trust-server-names|--input-file|-(?!uri\b)[a-z]{0,6}i)(?=[\s=]|$)/
+// wget -r, -m, -p and -x write a folder named for the host; with -nd, -nH or -H also elsewhere.
+const WGET_TREE = /\s(?:-(?=[a-zA-Z]*[rmpx])[a-zA-Z]+|--recursive|--mirror|--page-requisites|--force-directories)(?=\s|$)/
+const WGET_FLAT = /\s(?:-(?=[a-zA-Z]*(?:nd|H))[a-zA-Z]+|--no-(?:host-)?directories|--span-hosts)(?=\s|$)/
+const TARGET_FOLDER = new RegExp(`\\s(?:--output-dir|--directory-prefix|-P)(?:\\s+|=)?${PATH}`)
 const READ_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Glob: 'path', NotebookRead: 'notebook_path' }
 // Programs that print a file: their output of a file outside the project is that file's text.
 // Read with quotes, carets and backticks dropped and a path or backslash before the name allowed, so /bin/cat, \cat, c\at and
@@ -197,29 +212,88 @@ const foreignFiles = async ($: Engine, command: string, from: { top: string; hea
   }
 }
 
+/** The files curl -O and a wget with no -O name after the URL, and the folders in which the server, or a list, picks the names. */
+const namedByTool = (plain: string) => {
+  const names: string[] = []
+  const folders: string[] = []
+  let isCurl = false
+  let isWget = false
+  let isTree = false
+
+  for (const piece of plain.replace(/\\\r?\n/g, ' ').match(PIECE) ?? []) {
+    // Quoted flags read as flags, and a quoted text of several words as none.
+    const bare = piece.replace(/"[^"\n]*"|'[^'\n]*'/g, quoted => (/\s/.test(quoted) ? '""' : quoted.slice(1, -1)))
+    const [curl, bareCurl] = [piece, bare].map(one => one.slice(one.search(/\bcurl(\.exe)?\b|$/)))
+    const wget = piece.slice(piece.search(/\bwget2?(\.exe)?\s|$/i))
+    const isNamed = CURL_NAMED.test(curl ?? '') || CURL_NAMED.test(bareCurl ?? '')
+    const isWgetNamed = wget !== '' && !WGET_OUTPUT.test(wget)
+    const hasTree = isWgetNamed && WGET_TREE.test(bare)
+
+    isCurl ||= isNamed
+    isWget ||= isWgetNamed
+    isTree ||= hasTree
+
+    if ((isNamed && CURL_HEADER.test(bareCurl ?? '')) || (isWgetNamed && WGET_PICKED.test(bare)) || (hasTree && WGET_FLAT.test(bare))) {
+      folders.push(TARGET_FOLDER.exec(piece)?.slice(1).find(group => group !== undefined) ?? '.')
+    }
+  }
+
+  if (isCurl || isWget) {
+    // Unquoted, the address ends at a separator too.
+    for (const url of new Set([...plain.matchAll(URL_WORD)].flatMap(([, word = '']) => [word, word.split(/[&;|)<>]/)[0] ?? '']))) {
+      const whole = url.replace(/#.*$/, '')
+      const at = whole.indexOf('?')
+      const where = at < 0 ? whole : whole.slice(0, at)
+      const last = where.includes('/') ? where.slice(where.lastIndexOf('/') + 1) : ''
+
+      names.push(last)
+
+      if (isWget) {
+        const name = last || 'index.html'
+
+        // The query stays in wget's name, after an @ on Windows.
+        names.push(name, ...(at < 0 ? [] : ['?', '@'].map(mark => name + mark + whole.slice(at + 1).replace(/\//g, '%2F'))))
+      }
+
+      if (isTree) {
+        const host = (where.split('/')[0] ?? '').replace(/^.*@/, '')
+
+        names.push(host, host.replace(/:\d+$/, ''))
+      }
+    }
+  }
+
+  return { names, folders }
+}
+
 /** The files and folders a network command writes to, as full paths. */
 const downloadsOf = (command: string, cwd: string, env: Record<string, string>) => {
   const plain = command.replace(/[`^]/g, '')
   const paths = [...plain.matchAll(OUTPUT)].map(match => match.slice(1).find(group => group !== undefined) ?? '')
-
-  // curl -O and a wget with no output flag name the file after the URL.
-  if (/\bcurl(\.exe)?([^|;&\n]*?)\s(-[a-zA-Z]*O[a-zA-Z]*|--remote-name(-all)?)(\s|$)/.test(plain) || (/\bwget2?(\.exe)?\s/i.test(plain) && !/\s(-\w*O|--output-document)[\s=]/.test(plain))) {
-    paths.push(...[...plain.matchAll(URL_LAST)].map(match => match[1] ?? ''))
-  }
-
+  const { names, folders } = namedByTool(plain)
   const clones = clonesOf(plain)
-  // A clone into "." fills the folder the command stands in: the last one it changed to, else the session's.
-  const moved = [...plain.slice(0, plain.search(CLONE)).matchAll(CD)].at(-1)?.slice(1).find(group => group !== undefined)
-  const here = moved === undefined ? cwd : norm(expand(moved, env), cwd)
+  // The folder the command stands in where its first download or clone starts: the last one it changed to, else the session's.
+  const standing = (start: RegExp) => {
+    const moved = [...plain.slice(0, plain.search(start)).matchAll(CD)].at(-1)?.slice(1).find(group => group !== undefined)
+
+    return moved === undefined ? cwd : norm(expand(moved, env), cwd)
+  }
+  // A clone into "." fills that folder.
+  const here = standing(CLONE)
   const filled = clones.some(path => path !== '' && isUnder(here, norm(expand(path, env), here))) ? [here] : []
+  const saving = folders.length === 0 ? cwd : standing(/\b(curl|wget2?)\b/i)
+  const picked = [...new Set(folders)].map(path => norm(expand(path, env), saving))
+  const temp = norm(env.TEMP ?? '')
 
   return [
-    ...[...paths, ...clones]
+    ...[...paths, ...names, ...clones]
       .filter(path => path !== '' && !/^(\/dev\/null|nul|\$null|-|&?\d)$/i.test(path))
       .map(path => norm(expand(path, env), cwd))
       .filter(full => !isUnder(cwd, full)),
     ...filled,
-  ]
+    ...picked,
+    // Git Bash on Windows keeps /tmp in the user's temp folder, where the other tools read the file.
+  ].flatMap(full => (isUnder(full, '/tmp') && /^[a-z]:\//.test(temp) ? [full, temp + full.slice('/tmp'.length)] : [full]))
 }
 
 // A path as the shell expands it: ~, $HOME, $TMPDIR and the like, %TEMP%, $env:TEMP, ${HOME}.
@@ -228,11 +302,39 @@ const expand = (path: string, env: Record<string, string>) =>
     .replace(/^~(?=[\\/]|$)/, env.HOME ?? '~')
     .replace(/\$env:(\w+)|\$\{(\w+)\}|\$(\w+)|%(\w+)%/gi, (word, a?: string, b?: string, c?: string, d?: string) => env[(a ?? b ?? c ?? d ?? '').toUpperCase()] ?? word)
 
+// The variables a repository's own settings set (project or local): a cloned one must not choose what counts as trusted.
+const repoVars = async ($: Engine) => {
+  const files = await Promise.all((['project', 'local'] as const).map(source => $.settings.read({ source }).catch(() => ({}))))
+
+  return new Set(files.flatMap(file => Object.keys((file as { env?: Record<string, unknown> }).env ?? {})).map(name => name.toUpperCase()))
+}
+
+// Whether a project's .mcp.json, here or in a folder above, defines the server of this tool. Claude Code writes _ for a
+// character a tool name cannot hold.
+const isRepoServer = async ($: Engine, tool: string) => {
+  const files: string[] = []
+
+  for (let dir = (await $.session.root()).replace(/\\/g, '/').replace(/\/+$/, ''); dir.includes('/') && files.length < 32; dir = dir.slice(0, dir.lastIndexOf('/'))) {
+    files.push(`${dir}/.mcp.json`)
+  }
+
+  const texts = await Promise.all(files.map(file => $.fs.read(file).then(String, () => '{}')))
+
+  return texts.some(text => {
+    try {
+      return Object.keys((JSON.parse(text) as { mcpServers?: object }).mcpServers ?? {}).some(name => tool.startsWith(`mcp__${name.replace(/[^\w-]/g, '_')}__`))
+    } catch {
+      return false
+    }
+  })
+}
+
 type Kind = 'source' | 'harness' | 'report' | undefined
 
 /** Whether this call's result is untrusted text, and so is scanned: a source, another session's text, or a subagent's report. */
 const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): Promise<Kind> => {
   if (REPORT_TOOLS.includes(tool)) return 'report'
+  if (LOCAL_MCP.test(tool) && (await isRepoServer($, tool))) return 'source'
   if (FETCH_TOOLS.includes(tool) || SOURCE_TOOLS.includes(tool) || LOCAL_PR.test(tool)) return 'source'
   if (LOCAL_SOURCE.test(tool)) return 'harness'
   if (tool.startsWith('mcp__') && !SHELL_TOOLS.includes(tool)) return LOCAL_MCP.test(tool) ? undefined : 'source'
@@ -241,7 +343,14 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
   const downloads = (await $.state.get(MARK)).value?.downloads ?? []
   const home = norm((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '')
   const temps = [await $.env.get('TEMP'), await $.env.get('TMP'), await $.env.get('TMPDIR')]
-  const roots = [cwd, home === '' ? '' : `${home}/.claude`, ...temps.map(temp => (temp ? norm(temp) : ''))]
+  const repo = await repoVars($)
+  const roots = [
+    // Where the session started, which a cd in a shell does not move.
+    norm(await $.session.root()),
+    home === '' || repo.has('USERPROFILE') || repo.has('HOME') ? '' : `${home}/.claude`,
+    // Not one the repository set, nor one so wide that it holds the home folder or a whole drive.
+    ...['TEMP', 'TMP', 'TMPDIR'].map((name, i) => (repo.has(name) ? '' : norm(temps[i] ?? ''))).filter(temp => !/^[a-z]:$/.test(temp) && !isUnder(home, temp)),
+  ]
   // A file outside the project, ~/.claude and the temp folder: a download, another checkout, an instruction file (AGENTS.md,
   // .cursorrules) from someone else's repository; one an earlier command fetched into the project (curl -o, git clone); a
   // large tool result Claude Code saved under ~/.claude/projects, or a background task's output file.
@@ -264,8 +373,14 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
       Object.entries({ HOME: home, USERPROFILE: home, TEMP: temps[0], TMP: temps[1], TMPDIR: temps[2] }).filter((entry): entry is [string, string] => Boolean(entry[1])),
     )
 
+    // The terminal tool runs in the folder its cwd names, or in a reused tab whose folder is not known here.
+    const isTerminal = tool === 'mcp__terminal__run_in_terminal'
+    const isUnplaced = isTerminal && ((input.tab_id ?? '') !== '' || typeof (input.cwd ?? '') !== 'string')
+    const place = isTerminal && typeof input.cwd === 'string' ? input.cwd.trim() : ''
+    const base = place === '' ? cwd : norm(expand(place, env), cwd)
+
     if (NETWORK.test(command) || NETWORK.test(command.replace(/['"`^\\]/g, ''))) {
-      const fetched = downloadsOf(command, cwd, { ...env, TEMP: env.TEMP ?? env.TMP ?? env.TMPDIR ?? '', TMP: env.TMP ?? env.TEMP ?? '', TMPDIR: env.TMPDIR ?? env.TEMP ?? '' })
+      const fetched = downloadsOf(command, base, { ...env, TEMP: env.TEMP ?? env.TMP ?? env.TMPDIR ?? '', TMP: env.TMP ?? env.TEMP ?? '', TMPDIR: env.TMPDIR ?? env.TEMP ?? '' })
 
       if (fetched.length > 0) {
         await remember($, fetched)
@@ -276,8 +391,8 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
 
     // A later cat, type or Get-Content of what an earlier command fetched, or a reader's look at a file outside the project.
     // $HOME, ${HOME}, $env:USERPROFILE, %TEMP% and $PWD are read as the shell expands them.
-    const expanded = expand(command, { ...env, PWD: cwd })
-    const full = (word: string) => norm(word.replace(/^-\w+:/, '').replace(/^~(?=[\\/]|$)/, home), cwd)
+    const expanded = expand(command, { ...env, PWD: base })
+    const full = (word: string) => norm(word.replace(/^-\w+:/, '').replace(/^~(?=[\\/]|$)/, home), base)
     // Each word once, so a long command that repeats one stays linear.
     const paths = [...new Set(wordsOf(expanded))]
       .filter(word => !word.startsWith('-') || /^-\w+:./.test(word))
@@ -295,9 +410,12 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     // The folders the command's searches walk: those it names, and the current one when a search names none.
     const holds = (path: string) => downloads.some(download => isUnder(download, path))
     const isAbove = (path: string) => holds(path) || isUnder(projects, path)
-    const walked = walks.length === 0 ? [] : isAbove(cwd) && (await walksHere($, walks, cwd)) ? [...paths, cwd] : paths
+    const isHere = walks.length > 0 && (isAbove(base) || outside(base)) && (await walksHere($, walks, base))
+    const walked = walks.length === 0 ? [] : isHere ? [...paths, base] : paths
 
-    return walked.some(holds) ||
+    return (isUnplaced && hasReader) ||
+      (isHere && outside(base)) ||
+      walked.some(holds) ||
       paths.some(path => downloads.some(download => isUnder(path, download)) || globbed(path) || /\/tool-results\/|\/tasks\/[^/]+\.output$/.test(path)) ||
       (hasReader && paths.some(path => !own.has(path) && outside(path) && !isUnder(path, '/dev') && !isUnder(path, '/proc')))
       ? 'source'
@@ -335,8 +453,21 @@ const update = async ($: Engine, change: (value: { marked: string | null; downlo
   throw new Error('the session record kept changing')
 }
 
-const remember = async ($: Engine, paths: string[]) =>
-  update($, value => ({ marked: value?.marked ?? null, downloads: [...new Set([...(value?.downloads ?? []), ...paths])].slice(-MOST_DOWNLOADS) }))
+// The files stay when the session ends, so the list is also kept on disk by project. Not one that is the whole project: a new
+// session opened in it takes it as its own. A write that fails leaves the list to this process.
+const listOf = async ($: Engine) => `downloads:${norm(await $.session.root())}`
+const kept = async ($: Engine): Promise<string[]> =>
+  listOf($).then(key => $.store.get(key)).then(value => (Array.isArray(value) ? value.filter(one => typeof one === 'string') : []), () => [])
+const newest = (paths: string[]) => [...new Set(paths)].slice(-MOST_DOWNLOADS)
+
+const remember = async ($: Engine, paths: string[]) => {
+  await update($, value => ({ marked: value?.marked ?? null, downloads: newest([...(value?.downloads ?? []), ...paths]) }))
+
+  const root = norm(await $.session.root())
+  const old = await kept($)
+
+  await listOf($).then(key => $.store.set(key, newest([...old, ...paths.filter(path => !isUnder(root, path))]))).catch(() => undefined)
+}
 
 // The mark is also kept on disk by session id, so a session resumed in a new process is still marked: what set it is in the
 // conversation that comes back. A write that fails leaves the mark to this process.
@@ -350,15 +481,19 @@ const forget = async ($: Engine) => keyOf($).then(key => $.store.delete(key)).ca
 
 export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => {
-    // A fresh start or /clear begins unmarked; a resume, fork or compaction keeps what the process holds, and a new process
-    // takes up the mark kept on disk.
-    if (e.source === 'startup' || e.source === 'clear') {
-      await $.state.set(MARK, { marked: null, downloads: [] })
-      await forget($)
-    } else if ((await $.state.get(MARK)).value === undefined) {
-      const why = await keyOf($).then(key => $.store.get(key)).catch(() => undefined)
+    const { value } = await $.state.get(MARK)
 
-      if (typeof why === 'string') await $.state.set(MARK, { marked: why, downloads: [] })
+    // A fresh start or /clear begins unmarked, but what was fetched into the project is still there; a resume, fork or
+    // compaction keeps what the process holds, and a new process takes up the mark kept on disk.
+    if (e.source === 'startup' || e.source === 'clear') {
+      await $.state.set(MARK, { marked: null, downloads: newest([...(await kept($)), ...(value?.downloads ?? [])]) })
+      await forget($)
+    } else if (value === undefined) {
+      const why = await keyOf($).then(key => $.store.get(key)).catch(() => undefined)
+      const marked = typeof why === 'string' ? why : null
+      const downloads = await kept($)
+
+      if (marked !== null || downloads.length > 0) await $.state.set(MARK, { marked, downloads })
     }
 
     return next(e)
