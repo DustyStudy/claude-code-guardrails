@@ -2029,10 +2029,10 @@ const commandLines = (input: unknown): { lines: string[]; code: string[]; isDeep
 }
 
 // MCP tools: any server's tool handed a command line (an AWS API server's call_aws cli_command, a shell server's command and args,
-// a script) is read as a shell command and as SDK code; an AWS server's tool named for a denied operation (delete_user,
-// delete_resource) or handed a service and an operation (service iam or IAM, operation DeleteRole) is read as that call.
-// shortcut: an AWS server is known by aws or amazon at a word's start in its name; one under another name (a claude.ai connector's
-// id) is only read for command lines. Input too large to read is denied: more than MOST_LINES different command lines on any
+// a script) is read as a shell command and as SDK code; one handed a guarded service and an operation (service iam or IAM, operation
+// DeleteRole) is read as that call, and so is an AWS server's tool named for a denied operation (delete_user, delete_resource).
+// shortcut: an AWS server is known by aws or amazon at a word's start in its name; the tool names of one under another name (a
+// claude.ai connector's id) are not read, as delete_user is any product's. Input too large to read is denied: more than MOST_LINES different command lines on any
 // server (a text search for aws there would miss a\ws and python -m awscli), or on an AWS server more than 8 levels; elsewhere
 // a command line stands in the first levels, which are read.
 // The SDKs' names of services the CLI spells another way (JavaScript's and .NET's too).
@@ -2081,10 +2081,6 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
     return ['mcp-call', `\`${started}\` ${ASK_USER}`]
   }
 
-  if (!isAws) {
-    return undefined
-  }
-
   const strings: [string, string][] = []
   const walk = (node: unknown, key: string, depth: number): void => {
     if (typeof node === 'string') {
@@ -2111,8 +2107,20 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 
     return [...GUARDED, ...Object.keys(CLI_SERVICES)].find(one => one.replace(/-/g, '') === bare)
   }
-  const service = (written === undefined ? undefined : guarded(written)) ?? written?.toLowerCase()
+  const known = written === undefined ? undefined : guarded(written)
   const judged = (name: string, operation: string) => callWith(name, operation, codeArguments(JSON.stringify(input)))
+  const refused = (call: string | undefined): [rule: string, reason: string] | undefined =>
+    call === undefined ? undefined : ['mcp-call', `\`${call}\` ${ASK_USER}`]
+
+  // On another server a guarded service beside a denied operation is enough. Where every word but a read is denied
+  // (organizations), only a write in AWS's form is: another product's organizations has an update or a get_member too.
+  if (!isAws) {
+    const isCall = known !== undefined && operation !== undefined && (!ANY_WRITE.has(known) || WRITE_VERB.test(asOperation(operation)))
+
+    return refused(isCall ? judged(known, operation) : undefined)
+  }
+
+  const service = known ?? written?.toLowerCase()
   // A tool named for a service and its operation (iam_DeleteRole, iam-delete-role, s3_delete_bucket, aws_iam_delete_role,
   // sso_admin_delete_permission_set) is read as that call, and by the operation alone, as s3api's delete-bucket is not s3's:
   // the service is the name's first part or two, past a leading aws_ or call_.
@@ -2126,7 +2134,7 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
       .find(Boolean) ??
     deniedIdentifier(tool)
 
-  return call === undefined ? undefined : ['mcp-call', `\`${call}\` ${ASK_USER}`]
+  return refused(call)
 }
 
 export const register: Register = on => {
