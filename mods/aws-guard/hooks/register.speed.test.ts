@@ -19,6 +19,7 @@ for (const [name, command] of [
   ['many uv words', `echo boto3 ${'uv '.repeat(20_000)}`],
   ['many open targets', '$a[;'.repeat(15_000)],
   ['many quoted targets', '$a,"$b'.repeat(10_000)],
+  ['many flags before a variable', `aws s3 rm s3://b/ ${'--quiet $R '.repeat(5_000)}`],
   ['a long module flag', `uvx -${'m'.repeat(60_000)}`],
 ] as const) {
   test(`${name} near 64 KB are read quickly`, async ($, on) => {

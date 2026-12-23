@@ -127,6 +127,8 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
     'disassociate-(member|from-administrator-account|from-master-account)',
     'delete-member',
     'update-macie-session',
+    // The same for a member account (PAUSED).
+    'update-member-session',
     '(create|update)-findings-filter',
   ],
   accessanalyzer: ['delete-analyzer', '(create|update|apply)-archive-rule', 'update-findings'],
@@ -158,7 +160,7 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   // An access point's policy opens the bucket's data as a bucket policy does.
   s3control: ['(put|delete)-public-access-block', 'put-(access-point|multi-region-access-point|bucket)-policy(-for-object-lambda)?'],
   // DocumentDB and Neptune take the RDS API under their own names.
-  rds: [DB_DELETE],
+  rds: [DB_DELETE, 'stop-activity-stream'],
   docdb: [DB_DELETE],
   neptune: [DB_DELETE],
   // DocumentDB Elastic clusters and Neptune Analytics graphs are deleted through services of their own.
@@ -168,7 +170,7 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   backup: [r`delete-[\w-]+`],
   efs: ['delete-file-system'],
   fsx: ['delete-(file-system|backup|volume)'],
-  redshift: ['delete-cluster(-snapshot)?'],
+  redshift: ['delete-cluster(-snapshot)?', 'batch-delete-cluster-snapshots', 'disable-logging'],
   'redshift-serverless': ['delete-(namespace|workgroup|snapshot)'],
   dsql: ['delete-cluster'],
   memorydb: ['delete-(multi-region-)?cluster', 'delete-snapshot'],
@@ -179,7 +181,10 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   opensearch: ['delete-domain'],
   es: ['delete-elasticsearch-domain'],
   opensearchserverless: ['delete-collection'],
-  route53: ['delete-hosted-zone'],
+  route53: ['delete-hosted-zone', 'delete-query-logging-config'],
+  route53resolver: ['(delete|disassociate)-resolver-query-log-config'],
+  bedrock: ['delete-model-invocation-logging-configuration'],
+  securitylake: [r`delete-[\w-]+`],
   route53domains: ['delete-domain', 'disable-domain-transfer-lock', 'transfer-domain-to-another-aws-account'],
   // Dec 16 pass 2: more stores of data, and the web firewalls and DDoS protection, removed.
   lightsail: ['delete-(relational-database(-snapshot)?|instance(-snapshot)?|disk(-snapshot)?|bucket)'],
@@ -190,8 +195,9 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   s3vectors: ['delete-(vector-bucket|index)'],
   'cognito-idp': ['delete-user-pool'],
   ssm: ['delete-parameters?'],
-  wafv2: ['delete-web-acl', 'disassociate-web-acl'],
-  'network-firewall': ['delete-firewall', 'disassociate-firewall-policy'],
+  wafv2: ['delete-web-acl', 'disassociate-web-acl', 'delete-logging-configuration'],
+  // Its logging put again can log nothing, as a trail or recorder updated can.
+  'network-firewall': ['delete-firewall', 'disassociate-firewall-policy', 'update-logging-configuration'],
   shield: ['delete-(protection|subscription)'],
 }
 const DENIED = new Map(
@@ -227,31 +233,67 @@ const unreadValue =
       })
     )
   }
-// Any substitution among the arguments can be the option that destroys.
-const orDynamic = (isDenied: (args: readonly string[]) => boolean) => (args: readonly string[]) => args.includes(DYNAMIC) || isDenied(args)
+// Options with no value, by a prefix too, or with it joined: the word after one stands on its own.
+const FLAG = /^--(rec\w*|qui\w*|on[\w-]*|dr[\w-]*|no-[\w-]+|debug|debug-session-enabled|(privileged-mode|insecure-ssl|report-build-status)-override)$|=/
+// A word that begins with what the shell fills in, so it can be an option (s3://$BUCKET/key cannot): $R, "$R", %R%, @splat.
+const LEADS_FILLED = new RegExp(String.raw`^${UNQUOTED}?([$${MARK}]|${CMD_VAR}|@\w)`)
+// The words that are no option and no option's value, the service and operation first.
+const plainWords = (args: readonly string[]): string[] => {
+  let option = ''
+
+  return args.filter((word, i) => {
+    const before = args[i - 1] ?? ''
+
+    if (word.startsWith('-')) {
+      option = word
+
+      return false
+    }
+
+    // shortcut: every word after a list option (--fleet-ids $A $B) is taken for its value, though a variable there can be an option.
+    // PowerShell's *> $null stays among the words.
+    return !(before.startsWith('-') && !FLAG.test(before)) && !/^[*\d]>{1,2}$/.test(before) && !/^--(groups|[\w-]+-ids)$/.test(option)
+  })
+}
+// Any substitution among the arguments can be the option that destroys, and so can a variable or splat among more plain words than
+// the call takes (`plain`: s3 rm's one path), or one in an option's own name (--$R). In code a variable may stand past the call's end.
+const orDynamic =
+  (isDenied: (args: readonly string[]) => boolean, plain = 0) =>
+  (args: readonly string[], _valued?: ReadonlySet<string>, isShell = false) => {
+    const words = isShell ? plainWords(args) : []
+
+    return (
+      args.includes(DYNAMIC) ||
+      isDenied(args) ||
+      (words.length > 2 + plain && words.some(word => LEADS_FILLED.test(word))) ||
+      (isShell && args.some(word => word.startsWith('-') && isShellFilled(word.split('=')[0] ?? '')))
+    )
+  }
 // An ACL that opens objects to anyone (AllUsers) or any AWS account (AuthenticatedUsers): a canned one (the cmdlets' PublicRead
 // too) or a grant to their group. An ACL policy given as JSON input is not read.
-const PUBLIC_ACL = has(/(^|[:=])(public-?read(-?write)?|authenticated-?read)$|acs\.amazonaws\.com\/groups\/global\/|^--(acc|cli-input)/i)
-const ACL_OPTION = /^--(acl|grant|acc)/
+const PUBLIC_ACL = has(/(^|[:=])(public-?read(-?write)?|authenticated-?read)$|acs\.amazonaws\.com\/groups\/global\/|^--(acc|cli-i)/i)
+// By any prefix: --a and --g start no other option of these calls but --generate-cli-skeleton.
+const ACL_OPTION = /^--(a|g(r|=|$))/
 // A snapshot or image shared with everyone, the group `all`, when added: removing `all` is how a public share is taken back, and
 // sharing with one account (a DR copy) runs. A permission given as JSON input or a file is not read. The CLI takes a JSON list
 // for a list option too: --values-to-add '["all"]'.
 const PUBLIC_SHARE = (args: readonly string[]) =>
-  has(/^--cli-input|^fileb?:\/\//i)(args) ||
+  has(/^--cli-i|^fileb?:\/\//i)(args) ||
   (has(/(^|[:=[,\s])["']?all["']?(?=$|[\],\s])|Group["']?\s*[=:]\s*["']?all\b/i)(args) &&
     has(/(^|[:=])["']?add["']?$|^-(-values-to-a|ValuesToA)|_Add$|Add["']?\s*[=:]/i)(args))
-const SHARE_OPTION = /^--(values-to-add|group-names|launch-permission|create-volume-permission|operation-type|attribute)/
 // Suppressing a finding hides it; marking one NOTIFIED or RESOLVED still runs. The V2 (OCSF) API sets a StatusId: 3 is Suppressed
 // and 5 Archived ("StatusId":3 in JSON, StatusId=3 in shorthand, -StatusId 3 for a cmdlet).
-const SUPPRESSED = /SUPPRESSED|^--cli-input|StatusId["']?\s*[=:\s]\s*["']?[35](?!\d)/i
+const SUPPRESSED = /SUPPRESSED|^--cli-i|StatusId["']?\s*[=:\s]\s*["']?[35](?!\d)/i
 // An option written as any prefix of its name (--b, --back, --backup-retention-period=0), as the CLI takes it, from its third character.
 const prefixOf = (name: string) =>
   new RegExp(`^${name.slice(0, 3)}${[...name.slice(3)].reduceRight((rest, one) => `(?:${one === '-' ? '\\-' : one}${rest})?`, '')}(?==|$)`)
 const BACKUP_DAYS = prefixOf('--backup-retention-period')
+const anyPrefixOf = (...names: readonly string[]) => new RegExp(names.map(name => prefixOf(name).source).join('|'))
+const SHARE_OPTION = anyPrefixOf('--values-to-add', '--group-names', '--launch-permission', '--create-volume-permission', '--operation-type', '--attribute-name')
 const DOCUMENT = prefixOf('--document-name')
 const BUILDSPEC = prefixOf('--buildspec-override')
-const CONTAINER_OVERRIDES = prefixOf('--container-overrides')
-const STEPS = prefixOf('--steps')
+const JOB_OVERRIDES = anyPrefixOf('--container-overrides', '--node-overrides', '--ecs-properties-override', '--eks-properties-override')
+const STEPS = anyPrefixOf('--steps', '--bootstrap-actions')
 const USER_DATA = prefixOf('--user-data')
 // An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
 const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
@@ -269,43 +311,60 @@ const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
 // an option's value denies when the shell fills that value in; a substitution elsewhere (--bucket $(terraform output ...)) runs.
 // An instance (or launch configuration) given a role, by a profile or a launch template, runs its user-data with that role: user-data
 // from a file or the shell, or one cloud-init fetches (#include, a URL), is not read.
-// JSON input can carry both, and is not read.
+// JSON input (--cli-input-json, from its shortest prefix --cli-i) can carry both, and is not read.
 const bootScript = (args: readonly string[], valued: ReadonlySet<string>) =>
-  has(/^--cli-input/)(args) ||
-  (has(new RegExp(`${prefixOf('--iam-instance-profile').source}|${prefixOf('--launch-template').source}`))(args) &&
+  has(/^--cli-i/)(args) ||
+  (has(anyPrefixOf('--iam-instance-profile', '--launch-template'))(args) &&
     (unreadValue(USER_DATA)(args, valued) || valueOf(USER_DATA, /#include|:\/\//)(args)))
 // User-data stored in a template or an attribute is base64, which the guard does not decode.
 const storedBoot = (option: RegExp) => (args: readonly string[], valued: ReadonlySet<string>) =>
-  has(/UserData["']?\s*[:=]|^--cli-input/i)(args) || unreadValue(option)(args, valued)
-const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>) => boolean>([
+  has(/UserData["']?\s*[:=]|^--cli-i/i)(args) || unreadValue(option)(args, valued)
+// A config key that holds a static key, a command the next call runs (credential_process), or the role and the profile calls run as.
+const CONFIG_KEY = /(^|\.)(aws_(access_key_id|secret_access_key|session_token)|credential_process|role_arn|source_profile)$/i
+// `isShell` says the words are a shell's, not code's.
+const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>, isShell?: boolean) => boolean>([
   // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
   // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
   // YAML if a plain override is often needed.
-  ...['codebuild start-build', 'codebuild start-build-batch'].map(call => [call, orDynamic(has(new RegExp(`${BUILDSPEC.source}|^--cli-input`)))] as const),
+  ...['codebuild start-build', 'codebuild start-build-batch'].map(call => [call, orDynamic(has(new RegExp(`${BUILDSPEC.source}|^--cli-i`)))] as const),
   // A job's overrides or steps from a file or the shell are not read.
-  ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(CONTAINER_OVERRIDES)(args, valued)],
+  ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-i/)(args) || unreadValue(JOB_OVERRIDES)(args, valued)],
   // A boot script from a file or the shell runs unread with the instance's role.
   ['ec2 run-instances', bootScript],
   ['autoscaling create-launch-configuration', bootScript],
   ['ec2 create-launch-template', storedBoot(prefixOf('--launch-template-data'))],
   ['ec2 create-launch-template-version', storedBoot(prefixOf('--launch-template-data'))],
   ['ec2 request-spot-instances', storedBoot(prefixOf('--launch-specification'))],
-  ['ec2 modify-instance-attribute', orDynamic(has(/^--u|^userData$|^--cli-input/i))],
+  // Up to a fleet's launch specifications, as a spot instance's.
+  ['ec2 request-spot-fleet', storedBoot(prefixOf('--spot-fleet-request-config'))],
+  [
+    'ec2 modify-instance-attribute',
+    (args, valued, isShell) => orDynamic(has(/^--u|(^|=)userData$|^--cli-i/i))(args, valued, isShell) || unreadValue(prefixOf('--attribute'))(args, valued),
+  ],
   // An AMI deregistered with its snapshots deleted, and a fleet cancelled with its instances terminated; --no-terminate-instances runs.
-  ['ec2 deregister-image', orDynamic(has(/^--(del|cli-input)/))],
-  ...['ec2 cancel-spot-fleet-requests', 'ec2 delete-fleets'].map(call => [call, orDynamic(has(/^--(t|cli-input)/))] as const),
+  ['ec2 deregister-image', orDynamic(has(/^--(del|cli-i)/))],
+  ...['ec2 cancel-spot-fleet-requests', 'ec2 delete-fleets'].map(call => [call, orDynamic(has(/^--(t|cli-i)/))] as const),
   // A group deleted with its instances terminated; without --force-delete a group that still has instances is not deleted.
-  ['autoscaling delete-auto-scaling-group', orDynamic(has(/^--(f|cli-input)/))],
+  ['autoscaling delete-auto-scaling-group', orDynamic(has(/^--(f|cli-i)/))],
   // A schedule's or a rule's targets from a file or the shell are not read.
-  ...['scheduler create-schedule', 'scheduler update-schedule'].map(call => [call, (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(prefixOf('--target'))(args, valued)] as const),
-  ['events put-targets', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(prefixOf('--targets'))(args, valued)],
-  ['emr add-steps', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-input/)(args) || unreadValue(STEPS)(args, valued)],
-  ['s3 rm', orDynamic(has(/^--rec/))],
+  ...['scheduler create-schedule', 'scheduler update-schedule'].map(call => [call, (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-i/)(args) || unreadValue(prefixOf('--target'))(args, valued)] as const),
+  ['events put-targets', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-i/)(args) || unreadValue(prefixOf('--targets'))(args, valued)],
+  ...['emr add-steps', 'emr create-cluster'].map(
+    call => [call, (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-i/)(args) || unreadValue(STEPS)(args, valued)] as const,
+  ),
+  ['s3 rm', orDynamic(has(/^--rec/), 1)],
   // Its JSON input can carry ForceDeleteWithoutRecovery, and is not read.
-  ['secretsmanager delete-secret', orDynamic(has(/^--(f|cli-input)/))],
-  // A static key written to disk; `profile.dev.aws_secret_access_key` names one profile's. Setting the region still runs.
+  ['secretsmanager delete-secret', orDynamic(has(/^--(f|cli-i)/))],
+  // `profile.dev.aws_secret_access_key` names one profile's. Setting the region still runs, also of a profile the shell names;
+  // a key the shell fills in ($KEY, profile.dev.$KEY) is not read.
   // The CLI reads a config file's key names in any case, so AWS_SECRET_ACCESS_KEY is the same key.
-  ['configure set', orDynamic(has(/(^|\.)aws_(access_key_id|secret_access_key|session_token)$/i))],
+  [
+    'configure set',
+    (args, valued, isShell) => orDynamic(has(CONFIG_KEY), Infinity)(args, valued, isShell) || isShellFilled((plainWords(args)[2] ?? '').replace(/^.*\./, '')),
+  ],
+  // A bucket's access logging turned off: a status with no LoggingEnabled. shortcut: a status from a file runs unread, as turning
+  // logging on is often written so.
+  ['s3api put-bucket-logging', args => !has(/LoggingEnabled["']?\s*[:=]|^(--[\w-]+=)?fileb?:\/\//i)(args)],
   // shortcut: a copy's paths are often substitutions (s3 cp $(ls *.zip) s3://b/), so there only an ACL option's own value counts.
   ...['s3 cp', 's3 sync', 's3 mv'].map(call => [call, (args: readonly string[], valued: ReadonlySet<string>) => PUBLIC_ACL(args) || unreadValue(ACL_OPTION)(args, valued)] as const),
   ...['put-object', 'put-object-acl', 'copy-object', 'create-bucket', 'create-multipart-upload'].map(
@@ -317,20 +376,21 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   // ObjectWriter and BucketOwnerPreferred turn ACLs back on, the step before a public ACL; BucketOwnerEnforced runs.
   [
     's3api put-bucket-ownership-controls',
-    (args, valued) => has(/ObjectWriter|BucketOwnerPreferred|^--cli-input|^fileb?:\/\//i)(args) || unreadValue(/^--ow/, true)(args, valued),
+    (args, valued) => has(/ObjectWriter|BucketOwnerPreferred|^--cli-i|^fileb?:\/\//i)(args) || unreadValue(/^--ow/, true)(args, valued),
   ],
   ['securityhub batch-update-findings', (args, valued) => has(SUPPRESSED)(args) || unreadValue(/^--w/, true)(args, valued)],
   [
     'securityhub batch-update-findings-v2',
-    (args, valued) => has(/^--cli-input/)(args) || valueOf(/^--sta/, /^["']?[35]["']?$/)(args) || unreadValue(/^--sta/, true)(args, valued),
+    (args, valued) => has(/^--cli-i/)(args) || valueOf(/^--sta/, /^["']?[35]["']?$/)(args) || unreadValue(/^--sta/, true)(args, valued),
   ],
   // Archiving a finding (the older UpdateFindings API) hides it as suppressing does.
-  ['securityhub update-findings', (args, valued) => has(/ARCHIVED|^--cli-input/i)(args) || unreadValue(/^--r/, true)(args, valued)],
+  ['securityhub update-findings', (args, valued) => has(/ARCHIVED|^--cli-i/i)(args) || unreadValue(/^--r/, true)(args, valued)],
   // An automation rule that suppresses every finding it matches, as a GuardDuty archive filter does.
   ...['create-automation-rule', 'batch-update-automation-rules', 'create-automation-rule-v2', 'update-automation-rule-v2'].map(
     operation =>
       [`securityhub ${operation}`, (args: readonly string[], valued: ReadonlySet<string>) => has(SUPPRESSED)(args) || unreadValue(/^--(ac|up)/, true)(args, valued)] as const,
   ),
+  // The CLI reads the days with Python's int(), so 0_0, ' 0' and another script's zero are 0 too: a value with no 1-9 in it.
   // A backup retention of 0 deletes a database's automated backups at once; turning point-in-time recovery off deletes a table's.
   ...['rds', 'docdb', 'neptune']
     .flatMap(service => [`${service} modify-db-instance`, `${service} modify-db-cluster`])
@@ -339,12 +399,12 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
         [
           call,
           (args: readonly string[], valued: ReadonlySet<string>) =>
-            valueOf(BACKUP_DAYS, /^["']?[-+]?0+["']?$/)(args) || has(/^--cli-input/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
+            valueOf(BACKUP_DAYS, /^[^1-9a-z]+$/i)(args) || has(/^--cli-i/)(args) || unreadValue(BACKUP_DAYS)(args, valued),
         ] as const,
     ),
   [
     'dynamodb update-continuous-backups',
-    (args, valued) => has(/PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?false|^--cli-input|^fileb?:\/\//i)(args) || unreadValue(/^--p/, true)(args, valued),
+    (args, valued) => has(/PointInTimeRecoveryEnabled["']?\s*[=:]\s*["']?false|^--cli-i|^fileb?:\/\//i)(args) || unreadValue(/^--p/, true)(args, valued),
   ],
   // An Automation runbook that deletes, terminates or turns something off (AWS-TerminateEC2Instance, AWS-DeleteCloudFormationStack),
   // or one named by the shell or a file. Only the runbook's name is read (--document-name, a change request's DocumentName), not
@@ -356,7 +416,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
         (args: readonly string[], valued: ReadonlySet<string>) =>
           valueOf(DOCUMENT, RUNBOOK)(args) ||
           has(new RegExp(String.raw`DocumentName["']?\s*[=:]\s*["']?[^"',}\]]*(${RUNBOOK.source})`, 'i'))(args) ||
-          has(/^--cli-input/)(args) ||
+          has(/^--cli-i/)(args) ||
           unreadValue(/^--(doc|runb)/, true)(args, valued),
       ] as const,
   ),
@@ -364,7 +424,10 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ...['create-association', 'update-association'].map(
     operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--name'), RUNBOOK)(args)] as const,
   ),
-  ['ssm create-association-batch', has(BATCH_RUNBOOK)],
+  [
+    'ssm create-association-batch',
+    (args, valued) => has(BATCH_RUNBOOK)(args) || has(/^--cli-i/)(args) || unreadValue(prefixOf('--entries'))(args, valued),
+  ],
   ...['register-task-with-maintenance-window', 'update-maintenance-window-task'].map(
     operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--task-arn'), RUNBOOK)(args)] as const,
   ),
@@ -377,7 +440,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
         (args: readonly string[], valued: ReadonlySet<string>) =>
           deniedIdentifier(args.join(' ')) !== undefined ||
           has(/DesiredState["']?\s*[=:]\s*["']?terminated/i)(args) ||
-          has(/^--cli-input/)(args) ||
+          has(/^--cli-i/)(args) ||
           unreadValue(/^--con/, true)(args, valued),
       ] as const,
   ),
@@ -419,13 +482,16 @@ const CMDLET_NAME = [
   r`Remove-DOCECluster(Snapshot)?|Remove-NEPTGGraph(Snapshot)?`,
   r`Remove-DDB(Table|Backup)|Remove-BAK\w+|Remove-EFSFileSystem|Remove-R53HostedZone`,
   // shortcut: the DSQL noun prefix is assumed from the module's name; correct it if the module uses another.
-  r`Remove-FSX(FileSystem|Backup|Volume)|Remove-RSS?(Cluster|ClusterSnapshot|Namespace|Workgroup|Snapshot)|Remove-DSQLCluster`,
+  r`Remove-FSX(FileSystem|Backup|Volume)|Remove-RSS?(Cluster|ClusterSnapshot(Batch)?|Namespace|Workgroup|Snapshot)|Remove-DSQLCluster`,
   // MemoryDB, Keyspaces, Timestream, Lightsail, ElastiCache and OpenSearch. shortcut: the noun prefixes are the modules' as known
   // (MDB, KS, TSW, TIDB, LS, EC, OS, ES, OSS); correct one if a module uses another.
   r`Remove-MDB(MultiRegion)?(Cluster|Snapshot)|Remove-KS(Keyspace|Table)|Remove-TSW(Database|Table)|Remove-TIDBDb(Instance|Cluster)`,
   r`Remove-LS(RelationalDatabase(Snapshot)?|Instance(Snapshot)?|Disk(Snapshot)?|Bucket)|Remove-EC(ReplicationGroup|GlobalReplicationGroup|CacheCluster|ServerlessCache|Snapshot|ServerlessCacheSnapshot)`,
   r`Remove-(OS|ES)Domain|Remove-OSSCollection`,
   r`(Remove|Move)-R53DDomain\w*|Disable-R53DDomainTransferLock`,
+  // Dec 22: logging and detection turned off. shortcut: the noun prefixes are the modules' as known (R53R, BDR, SLK).
+  r`Remove-WAF2LoggingConfiguration|Update-NWFWLoggingConfiguration|Disable-RSLogging|Stop-RDSActivityStream|Update-MAC2MemberSession`,
+  r`Remove-R53QueryLoggingConfig|(Remove|Unregister)-R53RResolverQueryLogConfig\w*|Remove-BDRModelInvocationLoggingConfiguration|Remove-SLK\w+`,
   // Cloud Control, Config's recorder, and the other detection services. shortcut: the noun prefixes are the modules' as known
   // (CCA, INS2, MAC2, IAMAA, DTCT); correct one if a module uses another. Remove-IAMAAAnalyzer is a Remove-IAM cmdlet already.
   r`(New|Update|Remove)-CCAResource|Write-CFGConfigurationRecorder`,
@@ -464,6 +530,7 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
   ['Stop-EC2SpotFleetRequest|Remove-EC2Fleet', 'a fleet cancelled with its instances terminated', isOn(/^-T/i)],
   ['Remove-ASAutoScalingGroup', 'Remove-ASAutoScalingGroup -ForceDelete', isOn(/^-ForceD/i)],
   ['Remove-SECSecret', 'Remove-SECSecret -ForceDeleteWithoutRecovery', has(/^-(ForceD|Del)/i)],
+  ['Write-S3BucketLogging', "a bucket's access logging turned off", args => !has(/^-(LoggingConfig_)?TargetB/i)(args)],
   ['Remove-S3Object', 'Remove-S3Object', args => !has(/^-Key(:|$)/i)(args)],
   ['Set-AWSCredentials?', 'Set-AWSCredential -StoreAs', args => has(/^-StoreA/i)(args) && hasKey(args)],
   ['Initialize-AWSDefault(Configuration|s)', 'Initialize-AWSDefaultConfiguration', hasKey],
@@ -489,7 +556,7 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
     'Edit-(RDS|DOC|NPT)DB(Instance|Cluster)',
     'a database backup retention of 0',
     // Any prefix of -BackupRetentionPeriod (-Backup, -B), its value 0 or filled in.
-    args => args.some((word, i) => /^-B(a(c(k(u(p(R\w*)?)?)?)?)?)?(:|$)/i.test(word) && /^["']?([-+]?0|\$|\()/.test(word.includes(':') ? word.slice(word.indexOf(':') + 1) : (args[i + 1] ?? ''))),
+    args => args.some((word, i) => /^-B(a(c(k(u(p(R\w*)?)?)?)?)?)?(:|$)/i.test(word) && /^["'\s]*([-+]?0|\$|\()/.test(word.includes(':') ? word.slice(word.indexOf(':') + 1) : (args[i + 1] ?? ''))),
   ],
   // Any prefix of the parameter, given $false, 0, or a value the shell fills in.
   [
@@ -677,7 +744,7 @@ const mutation = (written: readonly string[], valued: ReadonlySet<string>, readi
       const operation = args[operationAt] ?? ''
       const call = `${service} ${operation}`
       const option = DENIED_WITH.get(call)
-      const isDenied = option === undefined ? DENIED.get(service)?.test(operation) : option(args, valued)
+      const isDenied = option === undefined ? DENIED.get(service)?.test(operation) : option(args, valued, !inCode)
 
       // `help` right after the operation, a skeleton and a dry run only print: nothing is called. `--role-name help` is a value.
       if (isDenied && (inCode || args[operationAt + 1] !== 'help') && !isSkeleton && !isDryRun) {
@@ -1079,7 +1146,7 @@ const isDotnet = (command: string) =>
 // universal target (Arn=arn:aws:scheduler:::aws-sdk:...), an EventBridge target's input, and EC2 user-data (Dec 16 pass 4).
 // shortcut: --parameters file://x is not read.
 const RUN_COMMAND =
-  /\b(scheduler\b[^;|&\n]{0,200}?\b(create|update)-schedule|events\b[^;|&\n]{0,200}?\bput-targets|ec2\b[^;|&\n]{0,200}?\brun-instances|autoscaling\b[^;|&\n]{0,200}?\bcreate-launch-configuration|New-ASLaunchConfiguration|New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance|(New|Update)-SCHDSchedule|Write-EVBTarget|New-EC2Instance|codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\badd-steps|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
+  /\b(scheduler\b[^;|&\n]{0,200}?\b(create|update)-schedule|events\b[^;|&\n]{0,200}?\bput-targets|ec2\b[^;|&\n]{0,200}?\brun-instances|autoscaling\b[^;|&\n]{0,200}?\bcreate-launch-configuration|New-ASLaunchConfiguration|New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2Spot(Instance|Fleet)|(New|Update)-SCHDSchedule|Write-EVBTarget|New-EC2Instance|codebuild\b[^;|&\n]{0,200}?\b(start-build(-batch)?|(create|update)-project)|batch\b[^;|&\n]{0,200}?\b(submit-job|register-job-definition)|emr\b[^;|&\n]{0,200}?\b(add-steps|create-cluster)|ecs\b[^;|&\n]{0,200}?\bregister-task-definition|stepfunctions\b[^;|&\n]{0,200}?\b(create|update)-state-machine|Container(Entrypoint|Arguments)|Start-CBBuild(Batch)?|(New|Update)-CBProject|Submit-BATJob|Register-BATJobDefinition|Add-EMRJobFlowStep|Start-EMRJobFlow|New-SM\w*Job|Register-ECSTaskDefinition|(New|Update)-SFNStateMachine|send-command|start-session|execute-command|(create|update)-association|(register-task-with|update)-maintenance-window(-task)?|(run|start)-task|Send-SSMCommand|Start-SSMSession|Invoke-ECSCommand|(New|Update)-SSMAssociation|Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask|(New|Start)-ECSTask|(create|update)-document|start-automation-execution|(New|Update)-SSMDocument|Start-SSMAutomationExecution)\b/i
 // Programs that run code: the code they are handed (an inline-code flag's value, a script's arguments, and the stdin the shell
 // parser hands over as their last words) is read for aws calls. Also the Tcl and AppleScript runners, make and just (a recipe from
 // --eval or stdin), vim's -c and + commands (!cmd), npm/pnpm/yarn (exec -c), and the other languages' and databases' command-line
@@ -1434,7 +1501,7 @@ const cliInCode = (command: string): string | undefined => {
     // The cmdlets take user-data as base64 (or a value computed in the shell), which is not read: denied with a role, or when stored;
     // a splat (@p) hides both, so it is denied too.
     const cmdletBoot = command.match(
-      /\b(New-EC2Instance|New-ASLaunchConfiguration)\b(?:(?=[^;|&\n]{0,2000}?\s@\w)|(?=[^;|&\n]{0,2000}?-(IamInstanceProfile|LaunchTemplate))(?=[^;|&\n]{0,2000}?-UserData\b))|\b(New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2SpotInstance)\b[^;|&\n]{0,2000}?UserData/i,
+      /\b(New-EC2Instance|New-ASLaunchConfiguration)\b(?:(?=[^;|&\n]{0,2000}?\s@\w)|(?=[^;|&\n]{0,2000}?-(IamInstanceProfile|LaunchTemplate))(?=[^;|&\n]{0,2000}?-UserData\b))|\b(New-EC2LaunchTemplate(Version)?|Edit-EC2InstanceAttribute|Request-EC2Spot(?:Instance|Fleet))\b[^;|&\n]{0,2000}?UserData/i,
     )
 
     if (cmdletBoot) {
