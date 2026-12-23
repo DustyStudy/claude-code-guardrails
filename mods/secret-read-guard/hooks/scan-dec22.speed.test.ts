@@ -22,6 +22,20 @@ for (const big of [
   'cat <<A | x\n'.repeat(5_000),
   'startinfo $a.b.c.d.'.repeat(3_000),
   '$env:A_TOKEN | gh x\n'.repeat(3_000),
+  `set ${'-o a '.repeat(12_000)}`,
+  'set -o '.repeat(9_000),
+  `set -${'o'.repeat(60_000)}`,
+  `curl ${'-sT a '.repeat(10_000)}`,
+  `curl -${'T'.repeat(60_000)}`,
+  `gh api -${'F'.repeat(60_000)}`,
+  `curl -F ${'a[]'.repeat(20_000)}`,
+  `sftp x <<< '${'put a '.repeat(10_000)}'`,
+  `aws s3 ${'--profile p '.repeat(5_000)} cp a s3://b`,
+  'aws s3 cp s3://b/a c;'.repeat(2_500),
+  `aws ecr ${'--region a '.repeat(6_000)}`,
+  `rclone sync a r:b ${"--exclude '*.a' ".repeat(4_000)}`,
+  `gsutil rsync -r -x '${'a.*|'.repeat(12_000)}' a gs://b`,
+  `docker inspect -f '${'json . '.repeat(8_000)}' a`,
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
