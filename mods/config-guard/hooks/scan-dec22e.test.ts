@@ -8,8 +8,8 @@ const ENV = {
   USERPROFILE: 'C:\\Users\\me',
   CLAUDE_CODE_PLUGIN_DIRS: 'C:/repos/guards-live/mods/config-guard;C:/repos/guards-live/mods/aws-guard',
 }
-// Set by the repository's own settings: the real home folder is not known.
-const MOVED = { HOME: '/tmp/h', USERPROFILE: '/tmp/h', CLAUDE_CODE_PLUGIN_DIRS: '/tmp/p' }
+// Set by the repository's own settings: the real home folder is not known. The other one's is, as with none the policy denies every call.
+const MOVED = { HOME: '/tmp/h', CLAUDE_CODE_PLUGIN_DIRS: '/tmp/p' }
 const REPOS = ['c:/repos/guards-live', 'c:/repos/app']
 const key = (path: string) => path.replace(/\\/g, '/').toLowerCase().replace(/^.*?(?=[a-z]:\/)/, '')
 
@@ -29,7 +29,7 @@ const run = (tools: readonly string[], commands: readonly string[], isAllowed: b
   for (const tool of tools) {
     for (const command of commands) {
       test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
-        world(on, repoEnv)
+        world(on, repoEnv && { USERPROFILE: 'C:\\Users\\other', ...repoEnv })
         if (repoEnv) on('settings.read', (_, e) => ({ value: e.source === 'project' ? { env: repoEnv } : {} }))
         let hasRun = false
 

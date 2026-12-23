@@ -94,9 +94,12 @@ const hasFilledUrl = (text: string) =>
 
 // HTTP clients: a call that sends data (or has a word the shell fills in) is a sink; any call is a source (it downloads).
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
+// Programs that print or save what a URL holds: a text browser, a headless one, a page or video reader, a query over a remote file.
+const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|httrack|yt-dlp|youtube-dl|duckdb|svn|svnlite')
+const HEADLESS = bin('firefox|chrome|google-chrome|chromium|chromium-browser|msedge|brave')
 // Raw sockets and mail: any call sends.
 const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
-const RAW_TOO = bin('lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+const RAW_TOO = bin('pastebinit|croc|wormhole|lt|localtunnel|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
 // A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
 // A name right after an option is that option's value (env -u npm -u install claude), and hides nothing.
 const NOT_RUN =
@@ -107,7 +110,7 @@ const PS_LOOKUP =
 const lookupsDropped = (command: string) => (/&|\$\(|(?:^|[\s;({])\.[ \t]*[$({]/.test(command) ? command : command.replace(PS_LOOKUP, '$1:'))
 // Database and RPC clients send to the host they name; one that names none, or a near one, is local work.
 const PSQL = bin('psql')
-const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|redis-cli|valkey-cli|grpcurl|wscat')
+const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|redis-cli|valkey-cli|grpcurl|wscat|mosquitto_pub')
 // A word of short options, read letter by letter as curl and getopt do (-4sT, -qe, -vo): the first that takes a value, and the
 // rest of the word, which is its value when not empty. ['', ''] when none takes one.
 const shortOf = (arg: string, valued: RegExp): [string, string] => {
@@ -172,8 +175,14 @@ const agent = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\
 const PUBLISH: [RegExp, RegExp][] = [
   [agent('npm|pnpm|yarn|bun|uv|poetry|flit|vsce|ovsx|cargo|hatch|pdm|maturin|lerna|changeset'), /^publish$/],
   [bin('twine|maturin'), /^upload$/],
-  [bin('gem|docker|podman|nerdctl|buildah|helm'), /^push$/],
+  [bin('gem|docker|podman|nerdctl|buildah|helm|oras|crane'), /^push$/],
   [bin('nuget'), /^push$/],
+]
+// A repository or an image copied to an address on the line: skopeo's first is where it comes from.
+const COPIES_TO: [RegExp, RegExp, number][] = [
+  [bin('skopeo'), /^copy$/, 1],
+  [bin('hg'), /^push$/, 0],
+  [bin('svn'), /^(import|copy|cp|mkdir)$/, 0],
 ]
 // Those that have a rehearsal: --dry-run or --help sends nothing.
 const DEPLOYS: [RegExp, RegExp][] = [
@@ -265,6 +274,12 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   // A tunnel that opens this machine to outside readers.
   [bin('tailscale'), verbs('funnel|serve')],
 ]
+// A bucket's file printed: whoever writes there wrote the text.
+const READS_CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
+  [bin('gsutil'), verbs('cat')],
+  [bin('gcloud'), verbs('storage cat|(alpha|beta) storage cat')],
+  [bin('rclone'), verbs('cat')],
+]
 const NAMED_SENDS = verbs(`publish|${AWS_SENDS}|${GCLOUD_SENDS}|${AZ_SENDS}`)
 const AWS_SENT = verbs(AWS_SENDS)
 /** Every value an aws option is given, by any prefix of its name the CLI may take. */
@@ -306,6 +321,7 @@ const STARTS: [RegExp, (args: string[]) => boolean, string][] = [
     quietOn('help|dev|build|ls|list|logs?|inspect|whoami|login|logout|link|pull|env|switch|teams?|projects?|domains|init|(?:alias|dns|certs) (?:ls|list)', '-t|--token|-S|--scope|-T|--team|--cwd|-A|--local-config|-Q|--global-config'),
     'a deploy of this folder',
   ],
+  [agent('gh-pages|gist-cli'), quietOn('-V', '-d|--dist'), 'a publish of files'],
   [agent('surge'), quietOn('-V|help|list|login|logout|whoami|token|teardown', '--domain'), 'a deploy of this folder'],
 ]
 // The same CLIs run through their own package's script: node .../@anthropic-ai/claude-code/cli.js.
@@ -457,6 +473,7 @@ const KNOWN = [
   bin(HTTP_PROGRAMS.join('|')),
   RAW,
   RAW_TOO,
+  PAGE_READER,
   LOOKUP,
   OPENER,
   INTERPRETER,
@@ -465,7 +482,7 @@ const KNOWN = [
   SHELLS,
   DB_CLIENT,
   PSQL,
-  ...[...PUBLISH, ...DEPLOYS, ...CLOUD, ...FLAG_SENDS, ...STARTS].map(([program]) => program),
+  ...[...PUBLISH, ...COPIES_TO, ...DEPLOYS, ...CLOUD, ...FLAG_SENDS, ...STARTS].map(([program]) => program),
   bin('git|hub|gh|glab|ssh|sftp|scp|rsync|openssl|dotnet|env|sudo|doas|xargs|find|tee|sponge|cp|mv|ln|install|sed|sort|dd|cat|base64'),
 ]
 // $(which curl), $(command -v nc 2>/dev/null), $(which -a gh | head -1); $(echo .claude), $(printf %s curl): one line, plain words.
@@ -896,10 +913,11 @@ const targetsOf = (args: string[], short: RegExp, long: RegExp) => {
 }
 // Headers that carry no data of the caller's own: any other typed into a download (-H 'X-D: value') sends its value.
 const PLAIN_HEADER = /^\s*((accept|if|sec-fetch)(-[\w-]+)?|content-type|user-agent|range|cache-control|pragma|connection|host|origin|referer|x-github-api-version|x-requested-with|x-aws-ec2-metadata-[\w-]+|[\w-]+(?=[:;]\s*$)|(dnt|upgrade-insecure-requests)(?=:\s*[01]\s*$)|metadata(?=:\s*true\s*$))\s*[:;]/i
-const headersOf = (args: string[]) =>
+const headersOf = (args: string[], isCurl: boolean) =>
   args.flatMap((arg, i) => {
     const long = /^--(?:hea|heade|header)(?:=([^]*))?$/.exec(arg)
-    const [flag, value] = shortOf(arg, CURL_SHORT)
+    // wget's -H spans hosts and takes no value (-nH, -rH).
+    const [flag, value] = isCurl ? shortOf(arg, CURL_SHORT) : ['', '']
 
     return long ? [long[1] ?? args[i + 1] ?? ''] : flag === 'H' ? [value || (args[i + 1] ?? '')] : []
   })
@@ -956,7 +974,7 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
   const isHere = asked.length > 0 && asked.every(target => LOOPBACK.test(target))
   // Data typed out in a download: a header of the caller's own, or a URL, cookie or header too long to be a plain one.
   const carries =
-    args.some(arg => arg.length > MOST_TYPED) || ((isCurl || isWget) && headersOf(args).some(header => !PLAIN_HEADER.test(header)) && !isHere)
+    args.some(arg => arg.length > MOST_TYPED) || ((isCurl || isWget) && headersOf(args, isCurl).some(header => !PLAIN_HEADER.test(header)) && !isHere)
 
   if (sends && isCurl && args.some(arg => /^-[a-zA-Z]*x/.test(arg) || shortOf(arg, CURL_SHORT)[0] === 'x' || curlLong(arg, CURL_REROUTE_OPTS))) {
     return { sink: { what: `${name} sending data through a proxy or a rerouted host`, reads: true }, isSend: true, isPlain: false, isHere }
@@ -1431,6 +1449,8 @@ const hubScan = (args: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds'>
 const TEXT_ONLY = String.raw`echo|printf|cat|tee|grep|egrep|fgrep|rg|ag|sed|gsed|awk|gawk|jq|yq|git|gh|write-output|write-host|set-content|add-content|out-file|select-string|sls|${HTTP_PROGRAMS.join('|')}`
 const ASKERS = new RegExp(String.raw`^(?!(?:.*[\\/])?(?:${TEXT_ONLY})(?:\.exe)?$)`, 'i')
 const ASKED_URL = /^(?:--?[\w-]+[=:])?((?:https?|wss?|ftps?|git|ssh|s3|gs)(?:\+\w+)?:\/\/[^]*)$/i
+// A file opened in a browser, not a host.
+const LOCAL_PAGE = /^[^/]*\.(x?html?|pdf|svg|md|txt|json|png|jpe?g)$/i
 const BROWSER = bin('lynx|w3m|links|elinks|firefox|chrome|google-chrome|chromium|msedge|brave|safari')
 const asksOutside = (command: string) => {
   const isAway = (word: string) => !LOOPBACK.test(word)
@@ -1438,7 +1458,7 @@ const asksOutside = (command: string) => {
   return (
     invocations(command, ASKERS, true).some(args => args.some(arg => isAway(ASKED_URL.exec(arg)?.[1] ?? 'localhost'))) ||
     invocations(command, LOOKUP, true).some(args => nonFlags(args).some(word => /[.:]/.test(word) && isAway(word))) ||
-    invocations(command, BROWSER, true).some(args => args.some(arg => hostOf(arg) !== undefined && isAway(arg) && !/^[^/]*\.(x?html?|pdf|svg|md|txt|json|png|jpe?g)$/i.test(arg))) ||
+    invocations(command, BROWSER, true).some(args => args.some(arg => hostOf(arg) !== undefined && isAway(arg) && !LOCAL_PAGE.test(arg))) ||
     invocations(command, bin('docker|podman|nerdctl|buildah|helm|skopeo'), true).some(args => /^(pull|run|create)$/.test(nonFlags(args)[0] ?? '') && args.some(arg => arg.includes('/') && hostOf(arg) !== undefined && isAway(arg))) ||
     invocations(command, bin('git'), true).some(args => {
       const { sub, rest } = gitWords(args)
@@ -1534,6 +1554,18 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sinks.push({ what: 'a /dev/tcp connection', reads: true })
   }
 
+  // What a page or a remote file holds is untrusted text, as a download's is.
+  const pages = [
+    ...invocations(command, PAGE_READER, true).filter(args => args.some(arg => [...arg.matchAll(/\b(?:https?|ftps?|s3|gs|svn(?:\+\w+)?):\/\/[^\s"']*/gi)].some(([url]) => !LOOPBACK.test(url)))),
+    ...invocations(command, bin('lynx|w3m|links|links2|elinks|browsh'), true).filter(args => args.some(arg => hostOf(arg) !== undefined && !LOOPBACK.test(arg) && !LOCAL_PAGE.test(arg))),
+    ...invocations(command, HEADLESS, true).filter(args => args.some(arg => /^--?(headless|dump-dom|screenshot|print-to-pdf)/.test(arg)) && args.some(arg => /^https?:/i.test(arg) && !LOOPBACK.test(arg))),
+    ...READS_CLOUD.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)))),
+  ]
+
+  pages.length > 0 && result.sources.push('a page or remote file read')
+  // One whose address the shell fills in is itself the send, which its own page does not taint.
+  pages.some(args => !args.some(isFilled)) && result.feeds.push('a page or remote file read')
+
   asksOutside(command) && result.typed.push({ what: 'a request or lookup whose address can carry data', isPlain: true })
 
   for (const args of invocations(command, bin('openssl'), true)) {
@@ -1587,6 +1619,21 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
       nonFlags(args).some(word => verb.test(word)) && !(DEPLOYS.some(([deploys]) => deploys === program) && asksOnly(args, /^--(help|dry-run)$/)) && result.sinks.push({ what: `publishing (${nonFlags(args).find(word => verb.test(word))})` })
     }
   }
+
+  for (const [program, verb, first] of COPIES_TO) {
+    for (const args of invocations(command, program, true)) {
+      const words = nonFlags(args)
+      const to = words.filter(word => /^[\w+-]{2,}:/.test(word) || isFilled(word)).slice(first).filter(word => word.includes('://') || isFilled(word))
+      const dests = to.map(word => (isFilled(word) ? undefined : destOf(word)))
+
+      if (words.some(word => verb.test(word)) && to.length > 0) {
+        result.sinks.push({ what: `publishing (${words.find(word => verb.test(word))})`, dests: dests.includes(undefined) ? undefined : (dests as string[]) })
+      }
+    }
+  }
+
+  // skopeo sync names its registry without a scheme.
+  invocations(command, bin('skopeo'), true).some(args => nonFlags(args).includes('sync') && flagValues(args, '-d', /^--dest$/).some(to => to !== 'dir')) && result.sinks.push({ what: 'publishing (skopeo sync)' })
 
   // npm runs publish by any prefix no other command has.
   invocations(command, agent('npm'), true).some(args => npmVerbs(args).some(at => /^pu(b(l(i(s)?)?)?)?$/.test(args[at] ?? ''))) && result.sinks.push({ what: 'publishing (npm publish)' })
@@ -1655,8 +1702,10 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sinks.push({ what: 'a push or gh write on a line that sets a variable the shell names,' })
   }
 
+  // sqlcmd's server: tcp:host\instance,port.
+  const servers = bothWays(command, bin('sqlcmd|bcp')).flatMap(args => flagValues(args, '-S', /^--server$/)).map(server => server.replace(/^(tcp|np|lpc|admin):/i, '').replace(/(\\|,)[^]*$/, '')).filter(server => !/^(\.|\((local|localdb)\))?$/i.test(server))
   // One sink for a line: its clients read both ways are the same calls.
-  const databases = [...new Set([...bothWays(command, DB_CLIENT), ...bothWays(command, PSQL).map(withoutQueries)].flatMap(dbHosts))].filter(host => isFar(command, host))
+  const databases = [...new Set([...[...bothWays(command, DB_CLIENT), ...bothWays(command, PSQL).map(withoutQueries)].flatMap(dbHosts), ...servers])].filter(host => isFar(command, host))
 
   if (databases.length > 0) {
     result.sinks.push({ what: 'a database or RPC client on another host', dests: databases.some(isFilled) ? undefined : databases.map(host => destOf(host) ?? host.toLowerCase()), reads: true })
