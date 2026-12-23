@@ -2177,7 +2177,10 @@ const withNamesSet = (source: string, state: State, target?: string): string => 
     // Each pass reads the whole line: paid for, so a long chain of names stops at the work limit.
     spend(state, out.length)
 
-    const next = out.replace(WORD, word => used(commands, word, word))
+    // Among a placed call's own words a name is no call (npm run build), and putting bodies there only nests echoes.
+    const next = out.replace(WORD, (word: string, at: number) =>
+      target !== undefined && !(commands.has(word.toLowerCase()) && BEFORE_CALL.test(out.slice(Math.max(0, at - 64), at))) ? word : used(commands, word, word),
+    )
 
     if (next === out) {
       break
