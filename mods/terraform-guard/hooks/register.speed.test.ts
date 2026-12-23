@@ -42,6 +42,13 @@ for (const big of [
   `terragrunt run --all destroy ${'--a --no-auto-approve '.repeat(2_500)}`,
   `terraform apply p; terraform plan -out=q; ${'( '.repeat(20_000)}`,
   `mcp ${'subprocess system '.repeat(3_500)}`,
+  // The hostile review of that list: each of an init's words read the whole call again, and a pipeline looked for from each apply.
+  `terraform init ${Array.from({ length: 6_000 }, (_, i) => `-x${i} y `).join('')}`,
+  `terraform plan -out=p ${'| terraform apply q '.repeat(3_000)}`,
+  `terraform apply p; terraform plan -out=q; ${'(a) | '.repeat(9_000)}`,
+  `tf ${'$X[-] '.repeat(9_000)}-auto-approve`,
+  `pssh ${'terraform apply p '.repeat(1_700)}`,
+  `bundle exec ${'bundle exec '.repeat(4_000)}terraform destroy`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('env.get', () => ({ value: undefined }))
@@ -60,3 +67,16 @@ test('a line of many sed words is read in linear time', () => {
   expect(unreadable('echo ' + 'sed -e p '.repeat(7000))).toBeUndefined()
   expect(performance.now() - start).toBeLessThan(1500)
 })
+
+// Read before any length check: the search for an import started again at every blank line.
+for (const code of ['\n'.repeat(200_000), ' \n'.repeat(100_000), 'exec '.repeat(40_000), `terraform','apply','${'x'.repeat(200_000)}`]) {
+  test(`a long code value is judged quickly: ${JSON.stringify(code.slice(0, 20))}`, async ($, on) => {
+    on('env.get', () => ({ value: undefined }))
+    on('tool.call', { tool: ['mcp__shell__run'] }, () => ({ result: {} as never }))
+    const began = Date.now()
+    const ran = await $.tool.call({ tool: 'mcp__shell__run', code: `${code}terraform destroy` } as never)
+
+    expect(Date.now() - began).toBeLessThan(5_000)
+    expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
+  })
+}
