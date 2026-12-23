@@ -667,21 +667,25 @@ export async function approvalId($: EngineInterface, d: Pick<Call, 'mod' | 'rule
   return (await sha256(JSON.stringify([d.mod, d.rule, d.tool, d.input, d.reason, await $.session.cwd(), await $.session.id()]))).slice(0, 16)
 }
 
-// Ids this process has used. Checked and set with no await between, so two calls at once cannot both spend one approval.
-const spent = new Set<string>()
+// Ids this process has used, and when. Checked and set with no await between, so two calls at once cannot both spend one approval.
+const spent = new Map<string, number>()
 
 // Whether the user approved this id within ttl seconds and it is unspent; spends it. The store keeps it spent across a reload.
+// The same command denied again has the same id: only an approval typed after the last one was spent counts.
 async function spend($: EngineInterface, id: string, ttlSeconds: number) {
   const now = await $.clock.now()
   const { value = [] } = await $.state.get({ plugin: 'approve', key: 'approvals' })
 
-  if (!value.some(one => one.id === id && one.at <= now && now - one.at <= ttlSeconds * 1000)) return false
-  if (spent.has(id)) return false
-  spent.add(id)
+  const at = value.filter(one => one.id === id && one.at <= now && now - one.at <= ttlSeconds * 1000).at(-1)?.at
+
+  if (at === undefined || (spent.get(id) ?? -Infinity) >= at) return false
+  spent.set(id, now)
 
   const key = `approval-spent:${id}`
 
-  if ((await $.store.get(key)) !== undefined) return false
+  const last = await $.store.get(key)
+
+  if (last !== undefined && !(Number(last) < at)) return false
   await $.store.set(key, now)
 
   // Spent ids older than a day can never match again (the approval itself expired): drop them so the store stays small.

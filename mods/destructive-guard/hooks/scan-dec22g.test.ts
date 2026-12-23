@@ -224,18 +224,18 @@ for (const [tool, input, isAllowed] of [
   })
 }
 
-// The approval id a deny names is for the call it was shown with: one for the command in the sandbox does not fit it outside.
-test('an approval for a command in the sandbox does not run it outside the sandbox', async ($, on) => {
+const NOW = 5_000_000
+const withApprovals = (on: any, session: string) => {
   const isManaged = (path: string) => /guardrails-policy\.json$/i.test(path) && !/\.claude/i.test(path)
   const policy = JSON.stringify({ version: 1, approval: { enabled: true, ttlSeconds: 300 } })
-  let approvals: { id: string; at: number }[] = []
+  const world = { approvals: [] as { id: string; at: number }[], now: NOW }
 
   mock.store(on)
-  on('state.get', (_: unknown, e: { plugin: string }) => ({ value: { value: e.plugin === 'approve' ? approvals : undefined, version: 1 } }))
-  on('clock.now', () => ({ value: 5_000_000 }))
+  on('state.get', (_: unknown, e: { plugin: string }) => ({ value: { value: e.plugin === 'approve' ? world.approvals : undefined, version: 1 } }))
+  on('clock.now', () => ({ value: world.now }))
   on('env.get', () => ({ value: undefined }))
   on('session.cwd', () => ({ value: 'C:/work' }))
-  on('session.id', () => ({ value: 'sandbox-approval' }))
+  on('session.id', () => ({ value: session }))
   on('fs.stat', (_: unknown, e: { path: string }) => {
     if (!isManaged(e.path)) throw new Error('ENOENT')
     return { value: { kind: 'file', size: policy.length, mtimeMs: 0, isLink: false, realPath: e.path } }
@@ -247,16 +247,42 @@ test('an approval for a command in the sandbox does not run it outside the sandb
   on('fs.list', () => ({ value: [] }))
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  const call = async (input: object) => ((await $.tool.call({ tool: 'Bash', command: 'git reset --hard', ...input } as never)) as { deny?: string }).deny
-  const idIn = (deny?: string) => /Approval id ([0-9a-f]{16})/.exec(deny ?? '')?.[1] ?? ''
-  const id = idIn(await call({}))
+  return world
+}
+const reset = async ($: any, input: object = {}) => ((await $.tool.call({ tool: 'Bash', command: 'git reset --hard', ...input } as never)) as { deny?: string }).deny
+const idIn = (deny?: string) => /Approval id ([0-9a-f]{16})/.exec(deny ?? '')?.[1] ?? ''
+
+// The approval id a deny names is for the call it was shown with: one for the command in the sandbox does not fit it outside.
+test('an approval for a command in the sandbox does not run it outside the sandbox', async ($, on) => {
+  const world = withApprovals(on, 'sandbox-approval')
+  const id = idIn(await reset($))
 
   expect(id).not.toBe('')
-  approvals = [{ id, at: 5_000_000 }]
+  world.approvals = [{ id, at: NOW }]
 
-  const outside = await call({ dangerouslyDisableSandbox: true })
+  const outside = await reset($, { dangerouslyDisableSandbox: true })
 
   expect(outside).toContain('outside the sandbox')
   expect(idIn(outside)).not.toBe(id)
-  expect(await call({ dangerouslyDisableSandbox: false })).toBeUndefined()
+  expect(await reset($, { dangerouslyDisableSandbox: false })).toBeUndefined()
+})
+
+test('a command approved and run once can be approved again, and each approval runs it once', async ($, on) => {
+  const world = withApprovals(on, 'second-approval')
+  const id = idIn(await reset($))
+
+  world.approvals = [{ id, at: NOW }]
+  world.now = NOW + 1_000
+  expect(await reset($)).toBeUndefined()
+  world.now = NOW + 2_000
+  expect(await reset($)).toContain(id)
+
+  // One stamped before the first was spent is no new approval.
+  world.approvals = [{ id, at: NOW + 500 }]
+  expect(await reset($)).toContain(id)
+
+  world.approvals = [{ id, at: NOW + 3_000 }]
+  world.now = NOW + 4_000
+  expect(await reset($)).toBeUndefined()
+  expect(await reset($)).toContain(id)
 })
