@@ -31,10 +31,14 @@ for (const big of [
   'cd .claude; '.repeat(5_300),
   `awk '${'system(c) c=c "a"; '.repeat(3_200)}'`,
   `awk '${'a | getline '.repeat(5_200)}'`,
+  'cd a;git -C a push;mv b a;'.repeat(2_400),
+  'cp x .git/modules/a '.repeat(3_200),
+  `mv ${'./././'.repeat(10_000)} && git push`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
     on('env.get', () => ({ value: undefined }))
+    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
     on('fs.exists', () => ({ value: false }))
     on('fs.list', () => ({ value: [] }))
     on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))

@@ -64,8 +64,8 @@ const isMetadataV4 = (address: number) =>
   inV4(address, '169.254.0.0', 16) || ['100.100.100.200', '192.0.0.192', '168.63.129.16'].some(one => ipv4(one) === address)
 
 // Names that resolve to a metadata service, and wildcard-DNS names that carry its address (169.254.169.254.nip.io,
-// 169-254-169-254.sslip.io, a9fea9fe.nip.io).
-const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\./
+// 169-254-169-254.sslip.io, a9fea9fe.nip.io, fd00-ec2--254.sslip.io).
+const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\.|(^|[.-])(fd00-0?ec2|fd20-(00)?ce)-[0-9a-f-]*\./
 
 const clean = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
 

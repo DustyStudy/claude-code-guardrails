@@ -141,6 +141,8 @@ const BUILT_CODE = /(\b(eval|iex|invoke-expression)\b\s*[("'\s]*[$`]|\b(iex|invo
 // Publishing a package or image sends the working tree out.
 const PUBLISH: [RegExp, RegExp][] = [
   [bin('npm|pnpm|yarn|bun|uv|poetry|flit|vsce|ovsx|cargo|hatch|pdm|maturin'), /^publish$/],
+  // npm runs publish by any prefix no other command has.
+  [bin('npm'), /^pu(b(l(i(s)?)?)?)?$/],
   [bin('twine|maturin'), /^upload$/],
   [bin('mvnw?'), /^([\w.-]+:)*(deploy|deploy-file|site-deploy)(@\S*)?$/],
   [bin('gradle|gradlew(?:\\.bat)?'), /^(:?[\w-]+:)*(publish(?!\w*ToMavenLocal$)\w*|uploadArchives)$/],
@@ -148,6 +150,10 @@ const PUBLISH: [RegExp, RegExp][] = [
   [bin('gem|docker|podman|nerdctl|buildah|helm'), /^push$/],
   [bin('nuget'), /^push$/],
 ]
+// An image build that pushes what it built, or its cache: --push, -o type=registry, --output type=image,push=true.
+const isPushedBuild = (args: string[]) =>
+  nonFlags(args).some(word => /^(build|b|bake)$/.test(word)) &&
+  args.some((arg, i) => /^--push(=(?!false$|0$)|$)/.test(arg) || (/^(-o|--output|--cache-to)/.test(arg.startsWith('-') ? arg : (args[i - 1] ?? '')) && /(^-o=?|\b)(type=registry|push=(true|1))\b/.test(arg)))
 // Cloud copies and uploads: the bucket or share they name is not one an allowlist can check.
 // Options may stand before and inside the verb (aws --region x s3 --debug cp), and the word after one may be its value or the verb's
 // next word: verbText marks that word with \x01, and verbs() reads it either way.
@@ -487,7 +493,7 @@ const setsRedirect = (command: string) =>
 // Writes that make an allowed git push, curl, wget, ssh or gh call run code or send elsewhere: git's hooks and config, ~/.curlrc,
 // ~/.wgetrc, ssh's config (ProxyCommand), gh's config (a ! alias).
 const GIT_RUNS =
-  /((^|[\s\\/'"=:])\.git[\\/](hooks|config)\b|hooksPath|\.husky[\\/]|\.gitconfig\b|\.config[\\/](git|gh)[\\/]|[._]curlrc\b|\.wgetrc\b|[\\/]\.ssh[\\/]config\b|ssh_config\b|github cli[\\/])/i
+  /((^|[\s\\/'"=:])\.git[\\/]((modules|worktrees)[\\/][^\s'"]{1,200}[\\/])?(hooks|config)\b|hooksPath|\.husky[\\/]|\.gitconfig\b|\.config[\\/](git|gh)[\\/]|[._]curlrc\b|\.wgetrc\b|[\\/]\.ssh[\\/]config\b|ssh_config\b|github cli[\\/])/i
 
 // Files every later session reads as instructions: CLAUDE.md, AGENTS.md and the like, Claude's memory, and a project's agents,
 // commands, skills, rules, output styles and launch.json. Written from a tainted session, an injected instruction outlives it.
@@ -1185,6 +1191,30 @@ export const scan = (written: string, tool: string): Scan => {
   return { sinks: [...found.sinks, ...raw.sinks], sources: [...new Set([...found.sources, ...raw.sources])], feeds: [...found.feeds, ...raw.feeds], typed: [...found.typed, ...raw.typed] }
 }
 
+/** Whether a line that pushes may first change which repository, or which remote of a branch, the push reads. */
+const makesRepository = (command: string, sinks: Sink[]) => {
+  const plain = (word: string) => word.replace(/^(\.[\\/]+)+|[\\/]+$/g, '')
+  const folders = new Set([...sinks.flatMap(sink => sink.resolve?.dirs ?? []), ...invocations(command, bin(CD_NAMES), true).flatMap(args => cdTarget(args) ?? [])].map(plain))
+
+  return (
+    invocations(command, bin('git|hub'), true).some(args => {
+      const { sub, rest } = gitWords(args)
+      const [verb = ''] = nonFlags(rest)
+
+      return /^(clone|init)$/.test(sub) || (folders.size > 0 && ((sub === 'worktree' && verb === 'add') || (sub === 'submodule' && /^(add|update)$/.test(verb))))
+    }) ||
+    // A pull request's checkout sets the branch's remote to its author's fork, where a bare push goes.
+    invocations(command, bin('gh'), true).some(args => {
+      const [group = '', verb = ''] = cobraWords(args)
+
+      return (group === 'repo' && verb === 'clone') || ((group === 'co' || (group === 'pr' && verb === 'checkout')) && sinks.some(sink => sink.what === 'git push' && sink.resolve && sink.resolve.remote === undefined))
+    }) ||
+    // cp -r x/.git ev/, and mv x ev or ln -s x ev in the place of the folder pushed from.
+    invocations(command, COPIERS, true).some(args => args.some((arg, i) => /(^|[\\/])\.git[\\/]*$/.test(arg) && !/^(--exclude|--include|--filter|-f)$/.test(args[i - 1] ?? '') && !arg.startsWith('-'))) ||
+    invocations(command, bin('mv|ln|move|move-item|mi|rename-item|rni|ren'), true).some(args => nonFlags(args).some(word => folders.has(plain(word))))
+  )
+}
+
 const scanLine = (command: string, tool: string): Scan => {
   const result: Scan = { sinks: [], sources: [], feeds: [], typed: [] }
   // Command lines another program runs from its own arguments (git rebase -x '...'), read like this one at the end.
@@ -1224,8 +1254,12 @@ const scanLine = (command: string, tool: string): Scan => {
       // user@host, host:path or rsync://host; rsync between two local folders sends nothing. ssh and sftp name the host first.
       const first = isHostFirst ? args.find((arg, i) => !arg.startsWith('-') && !SSH_VALUE.test(args[i - 1] ?? '')) : undefined
       const { host, isMoved } = sshOf(program, args)
+      // rsync and scp take a word with a colon before its first slash for a host's (h:x, [2001:db8::1]:x). A drive path is local to
+      // Windows' scp; rsync has none.
+      const isRemote = (arg: string) =>
+        /^[^@/\s]+@/.test(arg) || arg.includes('://') || (isHostFirst ? /^[\w.-]{2,}:/ : program === 'rsync' ? /^[^/\s]+:/ : /^(?![a-z]:([\\/]|$))[^/\s]+:/i).test(arg)
       const remote = [
-        ...args.filter(arg => !arg.startsWith('-') && (/^[^@/\s]+@/.test(arg) || /^[\w.-]{2,}:/.test(arg) || arg.includes('://'))),
+        ...args.filter(arg => !arg.startsWith('-') && isRemote(arg)),
         ...(first === undefined ? [] : [first]),
         ...(host === undefined || !isHostFirst ? [] : [host]),
       ]
@@ -1235,7 +1269,7 @@ const scanLine = (command: string, tool: string): Scan => {
       ]
 
       // ssh's ProxyCommand, ProxyJump or -J runs or connects through something else; so do another config file and most -o settings.
-      if (args.some(isFilled) || args.some(arg => /proxy|^-J/i.test(arg)) || ((isAlways || remote.length > 0) && (isMoved || (program === 'rsync' && isRshMoved(args))))) {
+      if (args.some(isFilled) || args.some(arg => /proxy|^-J/i.test(arg)) || ((isAlways || remote.length > 0) && isMoved) || (program === 'rsync' && isRshMoved(args))) {
         result.sinks.push({ what: 'a remote shell or copy the shell fills in or sends through a proxy', reads: true })
       } else if (isAlways || remote.length > 0) {
         result.sinks.push({ what: 'a remote shell or copy', dests: dests.length === 0 || dests.includes('?') ? undefined : dests, reads: true })
@@ -1252,6 +1286,8 @@ const scanLine = (command: string, tool: string): Scan => {
       nonFlags(args).some(word => verb.test(word)) && result.sinks.push({ what: `publishing (${nonFlags(args).find(word => verb.test(word))})` })
     }
   }
+
+  invocations(command, bin('docker|podman|nerdctl|buildah|docker-buildx|docker-compose'), true).some(isPushedBuild) && result.sinks.push({ what: 'publishing (an image build that pushes)' })
 
   for (const args of invocations(command, bin('dotnet'), true)) {
     nonFlags(args).join(' ').includes('nuget push') && result.sinks.push({ what: 'publishing (dotnet nuget push)' })
@@ -1283,6 +1319,11 @@ const scanLine = (command: string, tool: string): Scan => {
   // The remote's URL is read before the line runs, so one renamed on it may be another by the push.
   if (result.sinks.some(sink => sink.resolve) && invocations(command, bin('git|hub'), true).some(args => gitWords(args).sub === 'remote' && nonFlags(gitWords(args).rest)[0] === 'rename')) {
     result.sinks.push({ what: 'a push or gh write on a line that renames a remote' })
+  }
+
+  // So is a repository made, fetched whole or moved into place on it.
+  if (result.sinks.some(sink => sink.resolve) && makesRepository(command, result.sinks)) {
+    result.sinks.push({ what: 'a push or gh write on a line that also makes or moves a repository (push in a call of its own),' })
   }
 
   // One sink for a line: its clients read both ways are the same calls.
@@ -1739,7 +1780,8 @@ const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
 
 // Whether a line writes a file later sessions read as instructions: as written, with its quotes, backslashes and own variables read
 // (CLAU""DE.md, $f.md), and with each word taken from the folder the session or a cd is in (cd .claude && echo x > rules/a.md).
-const writesInstructions = (command: string, cwd: string, tool: string, depth = 0): boolean => {
+// Handed another test (names), it says whether a file the line writes is one of those.
+const writesInstructions = (command: string, cwd: string, tool: string, names = namesInstructions, depth = 0): boolean => {
   // More of them than anyone types are not followed.
   if ((command.match(/\bxargs\b/g)?.length ?? 0) > MOST_NESTED) return true
 
@@ -1751,11 +1793,11 @@ const writesInstructions = (command: string, cwd: string, tool: string, depth = 
   if (named.length > 0 || CLAUDE_COPY.test(plain)) {
     const folders = foldersOf(filled, cwd).slice(0, MOST_FOLDERS)
 
-    if (named.some(word => (bracesOf(word) ?? [word]).some(one => namesInstructions(one, folders))) || copiesClaude(filled, folders)) return true
+    if (named.some(word => (bracesOf(word) ?? [word]).some(one => names(one, folders))) || copiesClaude(filled, folders)) return true
   }
 
   if (views.some(view => SHELL_WRITES.test(view))) {
-    if (views.some(view => INSTRUCTIONS.test(view))) return true
+    if (names === namesInstructions && views.some(view => INSTRUCTIONS.test(view))) return true
 
     const folders = foldersOf(filled, cwd)
     // What a copy or move takes from is not written: cp docs/C*.md out/. Its last word is where it goes, under each source's own name.
@@ -1786,12 +1828,12 @@ const writesInstructions = (command: string, cwd: string, tool: string, depth = 
       const spellings = bracesOf(word)
 
       // More spellings than are read: a path counts, a line of JSON in a heredoc does not.
-      if (spellings === undefined ? /^[\w.,/\\~*?{}[\]\uE000-\uE002-]+$/.test(word) : spellings.some(one => namesInstructions(one, folders))) return true
+      if (spellings === undefined ? /^[\w.,/\\~*?{}[\]\uE000-\uE002-]+$/.test(word) : spellings.some(one => names(one, folders))) return true
     }
   }
 
   // A script in quotes, whose own globs the shell it is handed to expands. shortcut: three shells deep, then scan's own limits hold.
-  return depth < 3 && callsTo(command, SHELLS).some(args => args.some((arg, i) => /^-(\w*c|command)$/i.test(args[i - 1] ?? '') && writesInstructions(arg.replace(/\0/g, ''), cwd, tool, depth + 1)))
+  return depth < 3 && callsTo(command, SHELLS).some(args => args.some((arg, i) => /^-(\w*c|command)$/i.test(args[i - 1] ?? '') && writesInstructions(arg.replace(/\0/g, ''), cwd, tool, names, depth + 1)))
 }
 // The files a call names as its output where SHELL_WRITES cannot tell them from what it reads: any program's -o, --output or -out (a
 // search's -o takes no file), uniq's and xxd's second word, sed's w, and an editor's :w or the file it is told to save.
@@ -2078,6 +2120,21 @@ const outsideRead = (written: string, folders: string[], roots: string[], env: R
   })
 }
 
+const hooksPath = async ($: Engine) => (await $.process.run(['git', 'config', '--get', '--type=path', 'core.hooksPath'], { cwd: await $.session.cwd() })).stdout.trim()
+/** A test of whether a path, from a folder, is one git runs or reads its settings from: its hooks and config, or what core.hooksPath names. */
+const gitFiles = async ($: Engine, hooks: string) => {
+  const { cwd, home } = await placesOf($)
+  // A relative one starts at the top of the work tree.
+  const folders = hooks === '' ? [] : [cwd, norm(await $.session.root().catch(() => ''), cwd)].map(from => norm(hooks, from))
+
+  return (path: string, folder: string) => {
+    const whole = norm(path.replace(/^(\$\{?HOME\}?|\$env:USERPROFILE)(?=[\\/]|$)/i, '~'), folder)
+    const full = home === '' ? whole : whole.replace(/^~(?=\/|$)/, home)
+
+    return GIT_RUNS.test(`/${full}`) || folders.some(one => isUnder(full, one))
+  }
+}
+
 // Every host an MCP call's input names: a value that is one word, one under a key that takes an address, or code that opens one. An
 // address in longer text (an issue's body, a query) is only text.
 const ADDRESS_KEY = /ur[il]|href|endpoint|host|address|link|domain/i
@@ -2200,9 +2257,10 @@ const pushUrls = async ($: Engine, dirs: string[], remote: string | undefined) =
   return urls
 }
 
-// A destination that is a folder on this disk (a bare repository, file://) sends nothing out; a UNC path does.
+// A destination that is a folder on this disk (a bare repository, file://) sends nothing out; a UNC path does. As git reads one: a word
+// with a colon before its first slash is a host's (git@[2001:db8::1]:x, a@b@host:x), but for a drive path.
 const isLocal = (url: string) =>
-  /^file:\/\/\/(?!\/)/i.test(url) || (destOf(url) === undefined && !/^(\/\/|\\\\)/.test(url) && !/^[a-z][\w+.-]*:/i.test(url.replace(/^[a-z]:[\\/]/i, '')))
+  /^file:\/\/\/(?!\/)/i.test(url) || (destOf(url) === undefined && !/^(\/\/|\\\\)/.test(url) && !/^[^/]*:/.test(url.replace(/^[a-z]:[\\/]/i, '')))
 
 const CD_NAMES = 'cd|pushd|popd|chdir|set-location|sl|push-location|pop-location'
 const CD_WORD = new RegExp(String.raw`(?<![\w./\\-])(?:${CD_NAMES})(?![\w./\\-])`, 'gi')
@@ -2406,7 +2464,12 @@ export const register: Register = on => {
     const refuse = async (rule: string, reason: string, logged: string) => {
       const out = await settle($, { tool, rule, decision: 'deny', reason, input: logged })
 
-      return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
+      if (out.decision === 'deny') return { deny: `${$.plugin.name}: ${out.reason}` }
+
+      // One the policy lets run in a clean session is denied for what it brings in, so it taints.
+      await taint($, `a call the organization policy let run (${rule})`)
+
+      return next(e)
     }
     const deny = (rule: string, what: string, logged: string) => refuse(rule, denial(why ?? '', what), logged)
     const sinksOf = (found: Scan) => [...found.sinks, ...(why ? found.typed.filter(sink => marked || !sink.isPlain) : [])]
@@ -2453,6 +2516,27 @@ export const register: Register = on => {
       }
     }
 
+    // Monitor may open a WebSocket in place of a command: a send to its host, and what it streams back is untrusted.
+    if (tool === 'Monitor' && input.ws !== undefined && input.ws !== null) {
+      const url = unicodeAsHost(String((input.ws as { url?: unknown }).url ?? input.ws))
+      const logged = `${typeof input.command === 'string' ? input.command : ''} ${JSON.stringify(input.ws)}`.trim()
+      const ssrf = ssrfOf(reachOf(url, [url]), Boolean(why))
+
+      if (ssrf?.text !== undefined) {
+        return refuse(ssrf.rule, ssrf.text, logged)
+      }
+
+      if (ssrf?.what !== undefined) {
+        return deny(ssrf.rule, ssrf.what, logged)
+      }
+
+      if (why && !LOOPBACK.test(url.replace(/^ws/i, 'http')) && !isAllowed(allow, destOf(url) ?? '')) {
+        return deny('web-sink', 'a WebSocket to another host', logged)
+      }
+
+      await taint($, 'a WebSocket')
+    }
+
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
       const command = commandOf({ ...input, command: input.command ?? '' })
@@ -2471,6 +2555,16 @@ export const register: Register = on => {
 
       if (why && writesInstructions(line, await $.session.cwd(), tool)) {
         return deny('instruction-write', 'a command that writes a file later sessions read as instructions (CLAUDE.md, AGENTS.md, memory, agents, skills)', command)
+      }
+
+      // Git is asked for its hooks folder only for a line that writes a file.
+      if (why && writesInstructions(line, await $.session.cwd(), tool, () => true)) {
+        // With no git to ask there is none to run a hook.
+        const isGits = await gitFiles($, await hooksPath($).catch(() => ''))
+
+        if (writesInstructions(line, await $.session.cwd(), tool, (word, folders) => folders.some(folder => isGits(word, folder)))) {
+          return deny('git-hook-write', "a command that writes git's hooks or config", command)
+        }
       }
 
       let found: Scan
@@ -2610,10 +2704,7 @@ export const register: Register = on => {
 
     // An edit of git's hooks or config makes an allowed git push run code or go elsewhere.
     if (why && WRITE_TOOLS.includes(tool) && typeof path === 'string') {
-      const cwd = await $.session.cwd()
-      const hooks = (await $.process.run(['git', 'config', '--get', 'core.hooksPath'], { cwd })).stdout.trim()
-
-      if (spellings.some(one => GIT_RUNS.test(`/${one}`)) || toShare(` ${path}`) || (hooks !== '' && isUnder(norm(path, cwd), norm(hooks, cwd)))) {
+      if (spellings.some(one => GIT_RUNS.test(`/${one}`)) || toShare(` ${path}`) || (await gitFiles($, await hooksPath($)))(path, await $.session.cwd())) {
         return deny('git-hook-write', `an edit of ${path}`, path)
       }
     }
@@ -2624,9 +2715,11 @@ export const register: Register = on => {
 
       // Another session's transcript under ~/.claude/projects holds what that session read.
       const projects = `${home}/.claude/projects`
+      // So does a saved result there, but for what this session's own commands printed; its memory folder is the person's own notes.
+      const [, , id, kind, file = ''] = full.slice(projects.length).split('/')
+      const isOwn = tool === 'Read' && kind === 'tool-results' && !/^(mcp|web)/.test(file) && id !== undefined && id === (await $.session.id().catch(() => '')).toLowerCase()
       const transcripts =
-        (isUnder(full, projects) && /\.jsonl$/i.test(full)) ||
-        (tool === 'Grep' && ((isUnder(full, projects) && !/\/memory(\/|$)/i.test(full.slice(projects.length))) || isUnder(projects, full)))
+        (isUnder(full, projects) && (/\.jsonl$/i.test(full) || (tool !== 'Glob' && !isOwn && id !== 'memory'))) || (tool === 'Grep' && isUnder(projects, full))
 
       if (!roots.some(root => isUnder(full, root)) || transcripts) {
         await taint($, `a file outside the project (${path})`)
