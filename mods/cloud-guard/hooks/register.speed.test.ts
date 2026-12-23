@@ -23,6 +23,8 @@ for (const command of [
   `Add-AzNetworkSecurityRuleConfig ${'-DestinationPortRange 443, 80, 81 '.repeat(1_800)}`,
   `Add-AzNetworkSecurityRuleConfig -DestinationPortRange ${'443, '.repeat(12_000)}80`,
   `python ${'-mazure.cli '.repeat(5_000)}`,
+  `minikube ${'kubectl -- '.repeat(5_000)}`,
+  'k0s kubectl get ns; '.repeat(3_000),
   `Remove-AzResourceGroup ${"-Tag '-WhatIf' ".repeat(4_000)}`,
   `az deployment group create ${'--parameters a=$B '.repeat(3_500)}`,
   `az network nsg rule update --set ${'sourceAddressPrefix=10.0.0.0/8 '.repeat(2_000)}`,

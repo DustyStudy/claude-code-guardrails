@@ -79,10 +79,12 @@ const valuesOf = (args: readonly string[], names: RegExp, list = false): string[
 const valueIs = (args: readonly string[], names: RegExp, value: RegExp, list = false) =>
   valuesOf(args, names, list).some(one => isFilled(one) || value.test(one))
 
-const ON = /^(true|yes|y|1|on|enabled?)$/i
 const OFF = /^(false|no|n|0|off|disabled?)$/i
+// The next word that turns a switch of the CDK's off: its parser (yargs) takes no other as the value, so any other is a stack's name.
+const CDK_OFF = /^false$/
 // A switch set on: bare (--yes), given a value that is not false (--yes=true, --allow-blob-public-access true), or one filled in.
-const isOn = (args: readonly string[], names: RegExp) =>
+// `offWord`: the next word that turns it off, where switches take one; those of the Go CLIs (pulumi, kubectl, azd) take only --yes=false.
+const isOn = (args: readonly string[], names: RegExp, offWord?: RegExp) =>
   args.some((word, i) => {
     if (!isNamed(word)) {
       return false
@@ -94,14 +96,7 @@ const isOn = (args: readonly string[], names: RegExp) =>
       return false
     }
 
-    const value = eq > 0 ? afterEquals(args, i) : args[i + 1]
-
-    // A next word that is no boolean is the call's own (pulumi up --yes stack), so the switch stands bare.
-    if (value === undefined || (eq < 0 && !ON.test(value) && !OFF.test(value) && !isFilled(value))) {
-      return true
-    }
-
-    return isFilled(value) || !OFF.test(value)
+    return eq > 0 ? !OFF.test(afterEquals(args, i)) : offWord?.test(args[i + 1] ?? '') !== true
   })
 
 // Grouped one-letter options, each on its own: -yf is -y -f, and -itn NS or -itnNS is -i -t -n NS (`valued` names those that take a value).
@@ -434,7 +429,7 @@ const AZ: Tool = {
       path: words('storage', 'account', 'create|update'),
       what: 'storage public blob access or shared key access turned on',
       when: args =>
-        [azOption('--allow-blob-public-access', 9), azOption('--allow-shared-key-access', 9)].some(one => isOn(args, one)) || writesRisky(args),
+        [azOption('--allow-blob-public-access', 9), azOption('--allow-shared-key-access', 9)].some(one => isOn(args, one, OFF)) || writesRisky(args),
       loose: true,
     },
     {
@@ -460,7 +455,7 @@ const AZ: Tool = {
       what: 'a deployment stack that deletes the resources it no longer manages',
       when: (args, command) =>
         [azOption('--action-on-unmanage', 4), azOption('--aou', 4)].some(one => valueIs(args, one, /^delete/i)) ||
-        isOn(args, /^--delete-(all|resources|resource-groups)$/) ||
+        isOn(args, /^--delete-(all|resources|resource-groups)$/, OFF) ||
         mayCarryOption(args, command, AZ.switches),
     },
     { id: 'az-delete', path: words('account', 'management-group', 'delete'), what: 'az account management-group delete' },
@@ -901,7 +896,7 @@ const CDK: Tool = {
       what: 'cdk deploy without its approval prompt (--yes, --watch, or a CDK_ variable that sets one)',
       when: (args, command, { env }) =>
         NAMES_CDK(command) &&
-        (isOn(args, /^(--yes|-y|--watch)$/) ||
+        (isOn(args, /^(--yes|-y|--watch)$/, CDK_OFF) ||
           /^\s*never\s*$/i.test(env.cdkApproval ?? '') ||
           isSet(env.cdkYes) ||
           isSet(env.cdkWatch) ||
@@ -909,12 +904,12 @@ const CDK: Tool = {
           CDK_SETS_DEPLOY(command)),
     },
     { id: 'cdk-no-approval', path: words('watch'), what: 'cdk watch, which deploys at each change without approval,', when: (_, command) => NAMES_CDK(command) },
-    { id: 'cdk-destroy', path: words('destroy'), what: 'cdk destroy --force', when: args => isOn(args, /^(--force|-f)$/) },
+    { id: 'cdk-destroy', path: words('destroy'), what: 'cdk destroy --force', when: args => isOn(args, /^(--force|-f)$/, CDK_OFF) },
     {
       id: 'cdk-destroy',
       path: words('destroy'),
       what: 'cdk destroy without a prompt',
-      when: (args, command, { env }) => NAMES_CDK(command) && (isOn(args, /^(--yes|-y)$/) || isSet(env.cdkYes) || isSet(env.cdkForce) || CDK_SETS_DESTROY(command)),
+      when: (args, command, { env }) => NAMES_CDK(command) && (isOn(args, /^(--yes|-y)$/, CDK_OFF) || isSet(env.cdkYes) || isSet(env.cdkForce) || CDK_SETS_DESTROY(command)),
     },
   ],
 }
@@ -1205,6 +1200,8 @@ const moduleCall = (args: readonly string[]): readonly string[] | undefined => {
 }
 const PYTHON = bin('python[\\d.]*|py|pypy[\\d.]*')
 const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun')
+// Cluster tools that carry a kubectl beside verbs of their own (minikube delete --all), so only what follows that word is read as one.
+const KUBECTL_CARRIER = bin('minikube|k0s')
 
 // --- Inline code -------------------------------------------------------------------------------------------------------------
 
@@ -1220,7 +1217,7 @@ const STARTS =
 // An escaped character outside a string, so each quote is met once; then a string's text: Python's triple quotes, ', ", `, qx() and %x().
 const STRING =
   /\\[^]|'''([^]*?)'''|"""([^]*?)"""|'((?:[^'\\\n]|\\[^])*)'|"((?:[^"\\\n]|\\[^])*)"|`((?:[^`\\]|\\[^])*)`|(?:\bq[xw]|%[xw])[({[]([^(){}[\]\n]*)[)}\]]/g
-const CLOUD_WORD = /(?<![\w-])(azd?|gcloud|gsutil|kubectl|oc|k3s|microk8s|helm3?|pulumi|cdk)(?!\w)|azure\.cli|\w-(Az|Mg)[A-Z]/i
+const CLOUD_WORD = /(?<![\w-])(azd?|gcloud|gsutil|kubectl|oc|k3s|k0s|microk8s|helm3?|pulumi|cdk)(?!\w)|azure\.cli|\w-(Az|Mg)[A-Z]/i
 const quoted = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
 
 // What one command's inline code, or one tool's input, may hold: more is denied, not read on, so the work stays bounded.
@@ -1321,6 +1318,18 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
   for (const args of invocations(command, PYTHON, true)) {
     const call = moduleCall(args)
     const found = call === undefined ? undefined : toolRefusal(AZ, call, command, true, env)
+
+    if (found !== undefined) {
+      return found
+    }
+  }
+
+  // minikube kubectl -- delete ns x, k0s kc delete ns x: the first -- is taken as the carrier's own.
+  for (const args of invocations(command, KUBECTL_CARRIER, true)) {
+    const at = args.findIndex(one => /^(kubectl|kc)$/.test(one))
+    const rest = args.slice(at + 1)
+    const end = rest.indexOf('--')
+    const found = at < 0 ? undefined : toolRefusal(KUBECTL, end < 0 ? rest : rest.toSpliced(end, 1), command, true, env)
 
     if (found !== undefined) {
       return found
