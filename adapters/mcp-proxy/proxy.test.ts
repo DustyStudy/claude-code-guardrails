@@ -142,3 +142,18 @@ test('the proxies one client starts are one session', async () => {
   await reader.stop()
   assert.doesNotMatch(await sender.stop(), /got tools\/call/)
 })
+
+test('only a newline ends a message, and no other line break reaches the server or the client as one', async () => {
+  const proxy = start()
+  const inner = JSON.stringify(call(99, 'run_in_terminal', { command: DENY_COMMAND }))
+  // The fake server reads lines as Node does, which also ends one at these characters.
+  proxy.send(call(1, 'create_note', { content: `a\u2028${inner}\u2029b` }))
+  assert.equal((await proxy.next()).id, 1)
+  proxy.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"a":[\r${inner}\r]}}\r`)
+  assert.equal((await proxy.next()).id, 2)
+  proxy.send(call(3, 'get_separator', {}))
+  assert.deepEqual((await proxy.next()).result, { content: [{ type: 'text', text: 'a\u2028b' }] })
+  const log = await proxy.stop()
+  assert.doesNotMatch(log, /run_in_terminal|malformed/)
+  assert.equal(log.match(/got /g)?.length, 3)
+})

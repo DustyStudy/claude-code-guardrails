@@ -25,7 +25,7 @@ test('adds a PreToolUse hook to claude -p through --settings', () => {
 })
 
 test('refuses a claude flag that would drop the hook or load the repository settings', () => {
-  for (const flag of ['--bare', '--safe-mode', '--settings', '--settings={}', '--setting-sources', '--setting-sources=project', '--cloud']) {
+  for (const flag of ['--bare', '--safe-mode', '--settings', '--settings={}', '--setting-sources', '--setting-sources=project', '--cloud', '--environment', '--environment=ccpool_x', '--desktop']) {
     assert.throws(() => withHook(['claude', flag, '-p', 'x']), /would turn the guardrails hook off/, flag)
     assert.throws(() => withHook(['claude', '-p', 'x', flag]), /would turn the guardrails hook off/, flag)
   }

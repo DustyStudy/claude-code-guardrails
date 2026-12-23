@@ -296,6 +296,10 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   if (!event || typeof event.tool !== 'string' || typeof event.cwd !== 'string' || typeof event.input !== 'object' || event.input === null) {
     return { decision: 'deny', reason: 'engine: the event needs tool, input and cwd.' }
   }
+  // The mods read a missing command as an empty one, so an agent that names or shapes it another way would run unchecked.
+  if (['Bash', 'PowerShell'].includes(event.tool) && typeof event.input.command !== 'string') {
+    return { decision: 'deny', reason: 'engine: a shell call without its command as text.' }
+  }
   const dir = opts?.modsDir ?? MODS_DIR
   const known = allMods(dir)
   const mods = opts?.mods ?? known

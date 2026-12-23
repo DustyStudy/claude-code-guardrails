@@ -143,3 +143,10 @@ test("Cursor's own local tools and file edits run after a web read", async () =>
   assert.equal(await exitOf('EditNotebook', { target_notebook: '.claude/settings.json', new_string: '{}' }), 2)
   assert.equal(await exitOf('EditNotebook', { new_string: 'x' }), 2)
 })
+
+test('a shell event without its command as text is denied', async () => {
+  for (const command of [undefined, null, [DENY_COMMAND], { a: DENY_COMMAND }]) {
+    const { stdout } = await handle(JSON.stringify({ hook_event_name: 'beforeShellExecution', conversation_id: 'no-command', workspace_roots: [PROJECT], cwd: PROJECT, command }))
+    assert.equal(JSON.parse(stdout!).permission, 'deny', JSON.stringify(command))
+  }
+})

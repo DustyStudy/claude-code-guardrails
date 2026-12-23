@@ -16,8 +16,8 @@ const hook = fileURLToPath(new URL('../codex/hook.ts', import.meta.url))
 const hookCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)}`
 
 // Flags that would drop the hook or load the repository's settings again. Which of two --settings wins is not documented.
-// --cloud, --bg and --teleport run the agent somewhere the hook is not.
-const UNHOOKS = /^--(bare|safe-mode|settings|setting-sources|cloud|bg|background|teleport)(=|$)/
+// --cloud, --environment, --desktop, --bg and --teleport run the agent somewhere the hook is not.
+const UNHOOKS = /^--(bare|safe-mode|settings|setting-sources|cloud|environment|desktop|bg|background|teleport)(=|$)/
 // Flags that start programs the hook does not see. The prompt may be an outsider's text, which claude reads as a flag when it starts
 // with a dash, and a flag there takes the words after it for file names: they pass only before -p or behind the prompt that follows
 // it, as a word of their own with a value of its own.

@@ -279,9 +279,10 @@ test('a tool not known here is judged as an MCP tool; the known harmless ones ar
   }
 })
 
-test('a hyphenated MCP name is cut at a configured server, or else at its last hyphen', async () => {
+test('a hyphenated MCP name is cut at a configured server, or else before a read verb or at its last hyphen', async () => {
   assert.equal(toEvent(pre('github-mcp-server-get_file_contents', {})).tool, 'mcp__github-mcp-server__get_file_contents')
-  assert.equal(toEvent(pre('context7-resolve-library-id', {})).tool, 'mcp__context7-resolve-library__id')
+  assert.equal(toEvent(pre('context7-resolve-library-id', {})).tool, 'mcp__context7__resolve-library-id')
+  assert.equal(toEvent(pre('my-server-do_it', {})).tool, 'mcp__my-server__do_it')
   mkdirSync(join(HOME, '.copilot'), { recursive: true })
   writeFileSync(join(HOME, '.copilot', 'mcp-config.json'), JSON.stringify({ mcpServers: { context7: {}, 'mail-get': {}, mail: {} } }))
   try {
@@ -315,4 +316,40 @@ test("Copilot's own local tools run after a web read, and mark nothing", async (
     assert.equal(await inSession(`own-${name}`, 'web_search', { query: 'x' }), 'allow', name)
     assert.equal(await inSession(`own-${name}`, name, { x: 'y' }), 'allow', name)
   }
+})
+
+test("the coding agent's own checks run after an issue was read, and mark nothing", async () => {
+  for (const name of ['code_review', 'codeql_checker']) {
+    assert.equal(await inSession(`check-${name}`, name, { x: 'y' }), 'allow', name)
+    assert.equal(await inSession(`check-${name}`, 'github-mcp-server-issue_read', { method: 'get' }), 'allow', name)
+    assert.equal(await inSession(`check-${name}`, name, { x: 'y' }), 'allow', name)
+    assert.equal(await inSession(`clean-${name}`, name, { x: 'y' }), 'allow', name)
+    assert.equal(await inSession(`clean-${name}`, 'bash', SEND), 'allow', name)
+  }
+  // The advisory database is text from outside: it runs again, and a send after it does not.
+  for (let i = 0; i < 2; i++) assert.equal(await inSession('advisory', 'gh-advisory-database', { dependencies: [] }), 'allow')
+  assert.equal(await inSession('advisory', 'codeql_checker', {}), 'allow')
+  assert.equal(await inSession('advisory', 'bash', SEND), 'deny')
+})
+
+test('a read of a server not in the configuration runs again under a hyphenated name; a send does not', async () => {
+  for (const name of ['context7-resolve-library-id', 'context7-get-library-docs', 'context7-query-docs', 'awsdocs-search-documentation', 'awsdocs-read-documentation', 'aws-docs-read-documentation']) {
+    assert.equal(await inSession('kebab', name, { query: 'x' }), 'allow', name)
+  }
+  // A read verb may be part of the server's name.
+  for (const name of ['mail-list-send', 'mail-list-send_message', 'mail-list-send-message', 'price-check-post', 'mail-get-or-create', 'read-mail', 'notes-add-item', 'fetch-server-put', 'mail-search-thread_reply', 'some_new_tool']) {
+    assert.equal(await inSession('kebab', name, { text: 'x' }), 'deny', name)
+  }
+})
+
+test('a shell call without its command as text is denied', async () => {
+  for (const name of ['bash', 'powershell']) for (const input of [{}, { cmd: DENY_COMMAND }, { command: [DENY_COMMAND] }]) assert.equal(await decision(pre(name, input)), 'deny', JSON.stringify(input))
+  assert.equal(await decision({ ...pre('bash', {}), toolArgs: null }), 'deny')
+})
+
+test('a search of a folder that is not there says so', async () => {
+  file('here.md', 'x')
+  const reason = await reasonOf(pre('rg', { pattern: 'x', paths: ['here.md', 'no-such-folder'] }))
+  assert.match(reason, /no-such-folder does not exist/)
+  assert.doesNotMatch(await reasonOf(pre('rg', { pattern: '.', path: SECRET_FILE })), /does not exist/)
 })

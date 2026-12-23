@@ -1,5 +1,7 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { evaluate, liveEnv, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
 import { readRegular } from '../engine/host.ts'
 
@@ -11,6 +13,19 @@ const MAX_FILE = 4 * 1024 * 1024
 // Set when the check itself was stopped: every answer after that is this deny, in the agent's own format.
 let stopped: string | undefined
 
+// secret-read-guard denies a search, or a read by a pattern, of a folder it cannot list. For one that is not there the deny stands (a call beside this one may
+// make it), but the agent is told what is wrong.
+const missingFolder = ({ tool, input, cwd }: ToolEvent, reason = ''): string => {
+  if (!reason.includes('could not be listed')) return ''
+  // A pattern's folder is what stands before its first wildcard.
+  const globs = (str(tool === 'Read' ? input.file_path : input.glob) ?? '').split(/\s+/).map(glob => {
+    const head = glob.split(/[*?[{]/, 1)[0]
+    return head.slice(0, Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\')) + 1)
+  })
+  const missing = globs.map(folder => resolve(cwd, str(input.path) ?? '.', folder)).find(folder => !existsSync(folder))
+  return missing === undefined ? '' : ` (${missing} does not exist: search a folder that does.)`
+}
+
 // An engine that throws, or an event that cannot be built, is a deny, the same as a mod guard that throws.
 export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdict> {
   if (stopped !== undefined) return { decision: 'deny', reason: stopped }
@@ -20,7 +35,7 @@ export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdi
     if (verdict?.decision === 'allow') return verdict
     // The slash commands egress-guard's deny names exist only in Claude Code.
     const release = /\/(egress|injection)-release/.test(verdict?.reason ?? '') ? ' (That command exists only in Claude Code: here, the user starts a new session.)' : ''
-    return { ...verdict, decision: 'deny', reason: `${verdict?.reason ?? 'guardrails denied this call.'}${release}` }
+    return { ...verdict, decision: 'deny', reason: `${verdict?.reason ?? 'guardrails denied this call.'}${release}${missingFolder(built, verdict?.reason)}` }
   } catch (error) {
     return { decision: 'deny', reason: `guardrails: the check failed (${error instanceof Error ? error.message : String(error)}), so the call is denied.` }
   }

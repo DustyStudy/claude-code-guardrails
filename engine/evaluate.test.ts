@@ -283,3 +283,10 @@ test('the release archive holds the package.json that keeps the hooks ES modules
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a shell call whose command is missing or no text is denied', async () => {
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const input of [{}, { command: ['git', 'status'] }, { command: null }, { cmd: 'git status' }]) assert.equal((await evaluate({ tool, input, cwd: ROOT }, { mods: [] })).decision, 'deny', JSON.stringify(input))
+    assert.equal((await evaluate({ tool, input: { command: 'git status' }, cwd: ROOT }, { mods: [] })).decision, 'allow')
+  }
+})

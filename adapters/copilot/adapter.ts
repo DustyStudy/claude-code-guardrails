@@ -12,6 +12,8 @@
 //   create: path, file_text. edit: path, old_str, new_str. Arguments outside the schema are ignored.
 //   str_replace_editor: command (view, create, str_replace, edit, insert) and that command's arguments; insert takes path,
 //   insert_line and new_str, and puts new_str after that line. The package has no tool that takes several edits.
+// The coding agent also has code_review, codeql_checker and gh-advisory-database. GitHub's docs do not name them, and no payload of
+// theirs was recorded.
 // The same package decodes the model's argument string until it is an object, however often it was encoded, and asks the hook
 // about every call of one response before it runs any of them.
 // Deny: stdout {"permissionDecision":"deny","permissionDecisionReason"} on one line; exit 2 also denies. Copilot denies when a
@@ -22,12 +24,12 @@ import { join, resolve } from 'node:path'
 import { patchCallEvents } from '../codex/patch.ts'
 import { checkAll, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', rg: 'Grep', web_fetch: 'WebFetch', web_search: 'WebSearch' }
+const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', rg: 'Grep', web_fetch: 'WebFetch', web_search: 'WebSearch', 'gh-advisory-database': 'mcp__copilot__query_advisories' }
 // Tools that type into a shell started before, and the shell.
 const TYPES: Record<string, string> = { write_bash: 'Bash', write_powershell: 'PowerShell' }
 // Copilot's own tools that bring in no text from outside the project and send none out: passed on by name. report_progress pushes to the
 // session's own branch and pull request, where a session that read untrusted text may push too.
-const HARMLESS = new Set(['report_intent', 'ask_user', 'task', 'read_agent', 'list_agents', 'read_bash', 'stop_bash', 'list_bash', 'read_powershell', 'stop_powershell', 'list_powershell', 'update_todo', 'sql', 'skill', 'store_memory', 'fetch_copilot_cli_documentation', 'exit_plan_mode', 'task_complete', 'lsp', 'write_agent', 'session_store_sql', 'think', 'report_progress', 'tool_search'])
+const HARMLESS = new Set(['report_intent', 'ask_user', 'task', 'read_agent', 'list_agents', 'read_bash', 'stop_bash', 'list_bash', 'read_powershell', 'stop_powershell', 'list_powershell', 'update_todo', 'sql', 'skill', 'store_memory', 'fetch_copilot_cli_documentation', 'exit_plan_mode', 'task_complete', 'lsp', 'write_agent', 'session_store_sql', 'think', 'report_progress', 'tool_search', 'code_review', 'codeql_checker'])
 const COMMANDS: Record<string, string> = { view: 'Read', create: 'Write', str_replace: 'Edit', edit: 'Edit', insert: 'insert' }
 // Copilot's names for the text a call writes, and the ones the mods read.
 const TEXTS = [['file_text', 'content'], ['old_str', 'old_string'], ['new_str', 'new_string']]
@@ -88,19 +90,32 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
 // The built-in GitHub server's tools that only read, with the verb in front, where the mods look for it.
 const toolOf = (server: string, tool: string) => (server === 'github-mcp-server' ? tool.replace(/^(issue|pull_request|actions)_(read|get|list)$/, '$2_$1') : tool)
 
+const READS = /^(?:get|list|read|search|fetch|query|describe|show|find|lookup|view|check|resolve)$/i
+const ACTS = /^(?:send|post|create|add|update|write|edit|insert|append|delete|remove|set|put|patch|push|publish|upload|submit|reply|respond|forward|share|invite|assign|exec|execute|run|call|invoke|trigger|start|merge|comment|notify|message|email|mail|dispatch|deliver|emit|broadcast|export|import|copy|move|rename|replace|save|sync|transfer|navigate|click|deploy|apply|approve|change|modify|upsert|install)$/i
+
+// Where the tool's name starts in the hyphenated name of a server not configured: at its last hyphen, or at a read verb with
+// only plain words behind it (context7-get-library-docs). The verb may be the end of the server's name (mail-list-send), so a word
+// that acts, or a tool named with underscores (mail-list-send_message), leaves the cut at the last hyphen.
+// shortcut: a server whose name holds a read verb and whose tool is a verb not in ACTS passes as a read; add the verb if one bites.
+function cutOf(tool: string): number {
+  const words = tool.split('-')
+  const verb = words.findIndex((word, i) => i > 0 && READS.test(word))
+  const isRead = verb > 0 && words.slice(verb).every(word => /^[a-z\d]+$/i.test(word) && !ACTS.test(word))
+  return isRead ? words.slice(0, verb).join('-').length : tool.lastIndexOf('-')
+}
+
 // The MCP name of a tool that is none of Copilot's known ones. A server's tool is <server>-<tool>, and either half may hold a hyphen:
-// a server of the user's own configuration decides where to cut, and without one the last hyphen does, since a read verb
-// (get, list) taken from the server's half would let a send pass as a read. Any other name is a tool not known here, which may
-// bring in or send anything.
+// a server of the user's own configuration decides where to cut, and without one cutOf does. Any other name is a tool not known here,
+// which may bring in or send anything.
 function mcpName(tool: string): string {
   let servers = ['github-mcp-server']
   try {
     servers = servers.concat(Object.keys(obj(parseObject(textOf(join(process.env.COPILOT_HOME ?? join(homedir(), '.copilot'), 'mcp-config.json')) ?? '{}').mcpServers)))
   } catch {
-    // Not readable: cut at the last hyphen.
+    // Not readable: as with none configured.
   }
   const server = servers.filter(name => name !== '' && tool.startsWith(`${name}-`)).sort((a, b) => b.length - a.length)[0]
-  const at = server?.length ?? tool.lastIndexOf('-')
+  const at = server?.length ?? cutOf(tool)
   return at > 0 ? `mcp__${tool.slice(0, at).replace(/_{2,}/g, '_')}__${toolOf(tool.slice(0, at), tool.slice(at + 1))}` : `mcp__copilot__${tool}`
 }
 
