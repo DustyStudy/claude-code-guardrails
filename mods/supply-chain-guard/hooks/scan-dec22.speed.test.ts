@@ -69,6 +69,9 @@ for (const big of [
   `nuget restore ${'-sou a '.repeat(9_000)}`,
   `pwsh ${'-wd -c '.repeat(9_000)}`,
   `rundll32 ${'a.dll,'.repeat(10_000)}`,
+  `python3 -c "requests.get(u);${'a'.repeat(60_000)}"`,
+  `python3 -c "requests.get(u);${'a '.repeat(100)}${' '.repeat(60_000)}"`,
+  `base64 -${'d'.repeat(60_000)}-`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 50)}`, async ($, on) => {
     on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))

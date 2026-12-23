@@ -1613,7 +1613,7 @@ const runsTextFrom = (written: string, source: RegExp) => {
 
   for (let pass = 0; pass < 3; pass++) {
     for (const statement of statements.filter(holds)) {
-      for (const found of statement.matchAll(/^\s*(?:(?:const|let|var|my)\s+)?\$?(\w+)\s*=(?![=>])|(\w+)\s*\+=|\bas\s+(\w+)|(\w+)\s*\)?\s*=>|\bfor\s+(\w+)\s+in\b|\bfunction\s*\w*\s*\(\s*(\w+)/g)) {
+      for (const found of statement.matchAll(/^\s*(?:(?:const|let|var|my)\s+)?\$?(\w+)\s*=(?![=>])|\b(\w+)\s*\+=|\bas\s+(\w+)|\b(\w+)\s*\)?\s*=>|\bfor\s+(\w+)\s+in\b|\bfunction\s*\w*\s*\(\s*(\w+)/g)) {
         names.add(found.slice(1).find(name => name !== undefined) ?? '')
       }
     }
@@ -1622,10 +1622,10 @@ const runsTextFrom = (written: string, source: RegExp) => {
   const calls = /\b(subprocess|child_process)\b/.test(code) ? [PROCESS_CALL, MODULE_CALL] : [PROCESS_CALL]
 
   return statements.some(statement => {
-    // Past 50 calls in one statement the rest is read once, so a long line stays linear.
+    // Past 50 calls in one statement they count as handed the text if the statement holds it, so a long line stays linear.
     const found = calls.flatMap(call => [...statement.matchAll(call)]).sort((a, b) => a.index - b.index)
 
-    return found.slice(0, 50).some(call => {
+    return (found.length > 50 && holds(statement)) || found.slice(0, 50).some(call => {
       const args = statement.slice(call.index + call[0].length)
       const [whole, ...literals] = FIRST_LITERAL.exec(args) ?? []
       const program = literals.find(literal => literal !== undefined)
@@ -1794,7 +1794,7 @@ const WRAPPER_WORD = new RegExp(
 )
 const isWrapper = (word: string) => WRAPPER_WORD.test(word) || (/^(\/usr(\/local)?)?\/s?bin\/[^/]+$/.test(word) && WRAPPER_WORD.test(baseName(word)))
 // Options of these wrappers whose value is the next word (sudo -u bob), and the wrappers that take a word of their own first.
-const WRAPPER_VALUE = new RegExp(String.raw`^(-[ugpCDRTUrthkoe]|--(user|group|prompt|chdir|signal|kill-after)|flock|${WRAPPER_ONE_NAMES})$`)
+const WRAPPER_VALUE = new RegExp(String.raw`^(-[ugpCDRTUrthkoe]|--(user|group|prompt|chdir|signal|kill-after)|flock|su|${WRAPPER_ONE_NAMES})$`)
 // Each word of a stage that can be its program, with whether it surely is: after an option that is not known, the word may be that
 // option's value (strace -o log sh x) or the program (sudo -E cat x), so the word after it counts only as a shell or interpreter.
 const programsIn = (words: Args) => {
@@ -1958,6 +1958,8 @@ const runsSavedDownload = (text: string) => {
         const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
 
         return (
+          // A download may carry a wrapper's own name (curl -o strace URL; strace).
+          words.slice(0, at).some(word => !/^-|=/.test(word) && is(word)) ||
           programs.some(([n, isProgram]) => {
             const name = runnerName(words[n] ?? '')
 
@@ -2157,8 +2159,9 @@ const DECODER = /^(.*[\\/])?(g?base64|base32|basenc|xxd|openssl|certutil|rev|tac
 // eval decode_base64(...), iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(...))).
 const DECODES_IN_CODE = /b64decode|b32decode|a85decode|decode_base64|decodebytes|Buffer\.from\([^)]{0,200}["'](base64|hex)["']|FromBase64String|\batob\s*\(|unhexlify|bytes\.fromhex|\.fromhex\(|codecs\.decode|zlib\.decompress|gzip\.decompress|\bunpack1?\s*\(\s*["']m|\bpack\s*\(?\s*["']H\*?["']|base64_decode|decode64|hex2bin|str_rot13|gzinflate|gzuncompress|@base(?:64|32)d|\w\.decompress|(?:gunzip|inflate|inflateRaw|unzip|brotliDecompress)Sync|rot_?13|\[::-1\]|\.reverse\(\)\s*\.join|\bchr\s*\([^()\n]{0,40}\)\s*for\b|\bmap\s*\(\s*chr\b|(?:exec|eval)\s*\(\s*[bru]{0,2}["'](?:[^"'\n]{0,400}?\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[0-7]{3})){2}|fromCharCode|\[char\]\s*\d|-join\s*\(?\s*\[char/i
 const EVALS_IN_CODE = /(?<![\w.])(exec|eval|execfile|compile|Function|iex|Invoke-Expression|instance_eval|runInThisContext)\s*\(|\b(iex|Invoke-Expression)\b|\[scriptblock\]::create|NewScriptBlock|\beval\s+["'$]|(?<![\w.-])(eval|exec|system)\s+[\w.:]+\s*\(|new\s+Function|vm\.run|runIn(New|This)?Context|\.InvokeScript|\bsubprocess\.|\bchild_process\b|(?<!\w)(system|popen|shell_exec|passthru|proc_open|execSync|spawnSync|exec[lv]p?e?|spawn[lv]?p?e?|posix_spawnp?)\s*\(|Assembly\]::Load|(?<![\w.-])((r?ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd)(\.exe)?\s+(-\S+\s+){0,8}?(-\w*c\s*["']?\s*(\$\(|\x60)|<<<|<\()/i
+// A group of short options that holds the flag is read in one pass: a lookahead for its letter, then the group.
 const DECODER_STAGE =
-  /(?<![\w.-])(?:(?:g?base64|base32|basenc)(?:\.exe)?(?=\s)[^|;&\n>]{0,400}?\s(?:-[a-zA-Z0-9]*[dD][a-zA-Z0-9]*|--d(?:e(?:c(?:o(?:de?)?)?)?)?)(?![\w-])[^|;&\n<>]{0,400}|xxd\s+[^|;&\n<>]{0,400}?-r[^|;&\n<>]{0,400}|openssl\s+[\w-]+[^|;&\n<>]{0,400}?\s-d\b[^|;&\n<>]{0,400}|certutil(?:\.exe)?\s+[^|;&\n<>]{0,400}?-decode\w*[^|;&\n<>]{0,400}|(?:rev|tac|uudecode|gunzip|zcat|gzcat|bunzip2|bzcat|xzcat|unxz|lzcat|unlzma|lz4cat|unlz4|zstdcat|unzstd|unpigz|uncompress|funzip)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]{0,400}|(?:gzip|pigz|bzip2|xz|lzma|lz4|zstd|brotli|lzop|compress)(?=\s)[^|;&\n>]{0,400}?\s(?:-[a-zA-Z0-9]*d[a-zA-Z0-9]*|--d[a-z]*|--un?c[a-z]*)(?![\w-])[^|;&\n<>]{0,400}|tr\s+["']?\[?[a-z]-[a-z][^|;&\n<>]{0,400}|(?:printf|echo(?:\s+-[neE]+){0,4}?\s+-[neE]*e[neE]*|echo(?=\s[^|;&\n<>]{0,400}?\$'))\s+[^|;&\n<>]{0,400}?\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[0-7]{3})[^|;&\n<>]{0,400}|(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400})/i
+  /(?<![\w.-])(?:(?:g?base64|base32|basenc)(?:\.exe)?(?=\s)[^|;&\n>]{0,400}?\s(?:-(?=[a-zA-Z0-9]*?[dD])[a-zA-Z0-9]+|--d(?:e(?:c(?:o(?:de?)?)?)?)?)(?![\w-])[^|;&\n<>]{0,400}|xxd\s+[^|;&\n<>]{0,400}?-r[^|;&\n<>]{0,400}|openssl\s+[\w-]+[^|;&\n<>]{0,400}?\s-d\b[^|;&\n<>]{0,400}|certutil(?:\.exe)?\s+[^|;&\n<>]{0,400}?-decode\w*[^|;&\n<>]{0,400}|(?:rev|tac|uudecode|gunzip|zcat|gzcat|bunzip2|bzcat|xzcat|unxz|lzcat|unlzma|lz4cat|unlz4|zstdcat|unzstd|unpigz|uncompress|funzip)(?:\.exe)?(?=[\s|;&)]|$)[^|;&\n<>]{0,400}|(?:gzip|pigz|bzip2|xz|lzma|lz4|zstd|brotli|lzop|compress)(?=\s)[^|;&\n>]{0,400}?\s(?:-(?=[a-zA-Z0-9]*?d)[a-zA-Z0-9]+|--d[a-z]*|--un?c[a-z]*)(?![\w-])[^|;&\n<>]{0,400}|tr\s+["']?\[?[a-z]-[a-z][^|;&\n<>]{0,400}|(?:printf|echo(?:\s+-[neE]+){0,4}?\s+-[neE]*e[neE]*|echo(?=\s[^|;&\n<>]{0,400}?\$'))\s+[^|;&\n<>]{0,400}?\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[0-7]{3})[^|;&\n<>]{0,400}|(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64\s+[^|;&\n<>]{0,400}?-d\b[^|;&\n<>]{0,400})/i
 // A shell, eval or interpreter that takes code from a substitution, a here-string or a pipe on the same line. Each part is bounded and
 // the two are tested per line, not as one pattern, so a 64 KB line stays linear.
 const OPENS_CODE =
@@ -2183,8 +2186,8 @@ const BEFORE_COMMAND = new RegExp(`${AT_COMMAND}$`)
 // A decoder and its flag, or a shell and the substitution it is given, with any text between them: DECODER_STAGE and OPENS_CODE read 400
 // characters and mostly no here-string (base64 <<< '...' -d). The text between goes, from the first name in a statement to its flag.
 const GAPS: readonly (readonly [RegExp, RegExp])[] = [
-  [/(?<![\w.-])(?:g?base64|base32|basenc|gzip|pigz|bzip2|xz|lzma|lz4|zstd|brotli|lzop|compress)(?:\.exe)?(?=\s)/i, /\s(?:-[a-zA-Z0-9]*[dD][a-zA-Z0-9]*|--d[a-z]*|--un?c[a-z]*)(?![\w-])/],
-  [/(?<![\w.-])xxd(?=\s)/i, /\s-[a-z]*r[a-z]*(?![\w-])/],
+  [/(?<![\w.-])(?:g?base64|base32|basenc|gzip|pigz|bzip2|xz|lzma|lz4|zstd|brotli|lzop|compress)(?:\.exe)?(?=\s)/i, /\s(?:-(?=[a-zA-Z0-9]*?[dD])[a-zA-Z0-9]+|--d[a-z]*|--un?c[a-z]*)(?![\w-])/],
+  [/(?<![\w.-])xxd(?=\s)/i, /\s-(?=[a-z]*?r)[a-z]+(?![\w-])/],
   [/(?<![\w.-])openssl\s+[\w-]+/i, /\s-d\b/],
   [/(?<![\w.-])certutil(?:\.exe)?(?=\s)/i, /\s-decode/i],
   [/(?<![\w.-])(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64/i, /\s-d\b/],
