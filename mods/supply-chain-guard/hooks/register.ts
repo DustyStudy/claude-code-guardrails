@@ -1483,17 +1483,17 @@ const views = (command: string) => [...new Set([command, joined(command), ...(co
 const spaceless = (command: string) =>
   command
     .replace(/\$\([^()\n]*\)(?=[\\/])|\x60[^\x60\n]*\x60(?=[\\/])/g, '$_')
-    .replace(/"([^"\n]*)"|'([^'\n]*)'/g, (all, double: string | undefined, single = '') => {
+    .replace(/(?:"([^"\n]*)"|'([^'\n]*)')(?=([\\/])?)/g, (all, double: string | undefined, single = '', slash = '') => {
       const path = double ?? single
 
-      return /\s/.test(path) && /[\\/]/.test(path) && /^[\w .\\/:~$%{}@+,()&'-]+$/.test(path) && !/\s(?:[\\/~$-]|\.{1,2}[\\/]|[a-z]:)/i.test(path) ? all.replace(/[\s()&]/g, '_') : all
+      return /\s/.test(path) && /[\\/]/.test(path + slash) && /^[\w .\\/:~$%{}@+,()&'-]+$/.test(path) && !/\s(?:[\\/~$-]|\.{1,2}[\\/]|[a-z]:)/i.test(path) ? all.replace(/[\s()&]/g, '_') : all
     })
     .replace(/\\ (?=\S)/g, '_')
 // The same, with a program that stands inside a case, a function or a tool's own argument list where a statement starts:
 // case x in x) sh i.sh;; esac, f() { sh i.sh; }, find . -exec sh i.sh, watch and xargs as the plain wrapper nohup.
 const plainly = (command: string) =>
   spaceless(command)
-    .replace(/\$\{(\w+)\}/g, '$$$1')
+    .replace(/\$\{(\w+)(?::?-[\w./]*)?\}/g, '$$$1')
     .replace(/(?<![\w-])case\s[^()\n;]{0,200}?\sin\s+\(?[^()\n;]{1,200}\)/g, ' ; ')
     .replace(/;;&?\s*\(?[^()\n;]{1,200}\)/g, ' ; ')
     .replace(/(?<![\w-])(?:function\s+[\w-]+\s*(?:\([ \t]*\)\s*)?|[\w-]+[ \t]*\([ \t]*\)\s*)\{/g, ' ; ')
@@ -1622,7 +1622,7 @@ const readerIn = (stage: string) => {
 
   if (TEXT_READER.test(runnerName(words.find(word => !isWrapper(word)) ?? ''))) return undefined
 
-  const [, runner, rest = ''] = /(?<![^\s\\/])(uv|deno|bun)\s+run((?:\s+-\S*)*\s+-)\s*$/.exec(stage) ?? []
+  const [, runner, rest = ''] = /(?<![^\s\\/])(uv|deno|bun)\s+run((?:\s+-\S*(?:\s+[^\s-]\S*)?)*\s+-)\s*$/.exec(stage) ?? []
 
   if (runner !== undefined) return rest === '' ? undefined : runner === 'uv' ? 'py' : 'js'
 
@@ -2555,11 +2555,11 @@ const runsDecodedVariable = (text: string) => {
 // A variable by any scope it is written with ($global:x), the names a cmdlet keeps its output in, and one variable copied whole to another.
 const KEEPS_OUTPUT = /(?:\s-(?:outvariable|ov|variable)|(?<![\w-])(?:set-variable|sv|new-variable|nv)(?:\s+-(?:name|scope\s+\w+))*)[\s:]+["']?\+?(\w+)/gi
 const COPIED = /(?<![\w$-])(\w+)=["']?(?:\$\{?(\w+)\}?["']?(?=\s|$|\))|(?:\$\(|\x60)\s*(?:echo|printf)\s([^)\x60]*))/g
-// A command line in quotes, given to eval, trap, or the -c of a shell, su, flock or script; and code given to an interpreter's -c or -e.
-const COMMAND_TEXT = new RegExp(String.raw`(?<![\w.-])(?:(?:eval|trap)(?:\s+--)?|(?:${SHELL}|su|runuser|flock|script)(?:\.exe)?\s[^"'\n;&|]{0,200}?-[a-z]*c)\s*(?:"(?<double>[^"]*)"|'(?<single>[^']*)')`, 'gi')
+// A command line in quotes, given to eval, trap, watch, or the -c of a shell, su, flock or script; and code given to an interpreter's -c or -e.
+const COMMAND_TEXT = new RegExp(String.raw`(?<![\w.-])(?:(?:eval|trap|watch)(?:\s+--)?|(?:${SHELL}|su|runuser|flock|script)(?:\.exe)?\s[^"'\n;&|]{0,200}?-[a-z]*c)\s*(?:"(?<double>[^"]*)"|'(?<single>[^']*)')`, 'gi')
 const CODE_TEXT = /(?<![\w.-])(?:(?:python|pypy)w?[\d.]*|py|node|deno|bun|perl|ruby|php)(?:\.exe)?\s[^"'\n;&|]{0,200}?-[a-z]*[cer]\s*["']?\s*\$\{?(\w+)/gi
-// bash <(printf %s "$x"), source <(echo "$x").
-const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:${SHELL}|source|\.)(?:\s+-\S+)*\s+<\(\s*(?:echo|printf)\s(?<printed>[^)\n]*)`, 'gi')
+// bash <(printf %s "$x"), source <(echo "$x"), eval "$(echo "$x")".
+const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:(?:${SHELL}|source|\.)(?:\s+-\S+)*\s+<\(|eval\s+["']?\$\()\s*(?:echo|printf)\s(?<printed>[^)\n]*)`, 'gi')
 const SCRIPT_BLOCK = /(?:\[(?:[\w.]*\.)?scriptblock\]::create|\.invokescript|\.newscriptblock)\s*\(/i
 const runsFetchedVariable = (command: string) => {
   // PowerShell reads a name in any case.
