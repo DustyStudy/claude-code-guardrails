@@ -21,9 +21,9 @@ const CHDIR = /^(.*[\\/])?(env|sudo|wsl)(\.exe)?$/i
 // Their options that take the next word as a value, alone or ending a cluster (-iC dir): the word after is not the program.
 const CHDIR_VALUED = /^-[A-Za-z0]*[CDSaughpRTUrtd]$|^--(cd|distribution|chdir|unset|argv0|split-string|user|group|host|prompt|chroot|role|type|other-user|close-from|command-timeout)$/
 // Programs that start the command in the folder their own option names: -WorkingDirectory dir, -wd dir, cmd's start /D dir.
-const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|pwsh|powershell)(\.exe)?$/i
+const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|start-job|sajb|pwsh|powershell)(\.exe)?$/i
 // Package managers that run a program (pnpm exec git, bundle exec git, bun x git), and their options that name its folder.
-const PACKAGE_RUNNER = /^(.*[\\/])?(npm|pnpm|yarn|bun|bundler?)(\.exe|\.cmd)?$/i
+const PACKAGE_RUNNER = /^(.*[\\/])?(npm|pnpm|yarn|bun|bundler?|corepack)(\.exe|\.cmd)?$/i
 const PACKAGE_DIR = /^(?:-C|--(?:dir|cwd|prefix))(?:=([\s\S]*))?$/
 // Programs whose command runs on another machine or in a container; wsl shares the drives of this one.
 const REMOTE = /^(.*[\\/])?(ssh|sshpass|autossh|mosh|plink|vagrant|distrobox(-enter)?|toolbox|multipass|limactl|lima|docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose|apptainer|singularity)(\.exe)?$/i
@@ -906,9 +906,9 @@ async function mcpGitCommit($: Engine, tool: string, input: Record<string, unkno
 const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|\/repository\/(?:files|commits)\b|\/2\.0\/repositories\/\S*\/src\b|createCommitOnBranch/i
 // GraphQL commits too, on gh, hub or glab api graphql, or GitHub's or GitLab's own GraphQL URL: another site's /graphql is not one.
 // The URL may stand glued to its parameter (-Uri:https://..., --url=...), name a port, or leave its scheme out.
-const GRAPHQL_URL = /^(?:-\w+:|--url=)?(?:https?:\/\/)?([^/]+)\/+(api\/+)?graphql\b/i
+const GRAPHQL_URL = /^(?:-\w+:|--url=)?(?:https?:\/\/)?([^/]+)\/+(?:\.\/+)*(api\/+)?graphql\b/i
 const isHostGraphql = (word: string) => {
-  const [, host = '', api] = GRAPHQL_URL.exec(word) ?? []
+  const [, host = '', api] = GRAPHQL_URL.exec(unpercent(word)) ?? []
 
   return api === undefined ? /(?:^|@)api\.github\.com\.?(?::\d*)?$/i.test(host) : /github|gitlab/i.test(host) && (host.includes('.') || word.includes('://'))
 }
@@ -1155,25 +1155,45 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
 // A commit in a container, on another machine, or in WSL's own folders is made from files this guard's git does not see: the
 // folder it would read here is another one.
 async function refuseRemote($: Engine, command: string, bases: string[][], placed: Place) {
-  const commits = async (words: string[]) => (await plan($, lineOf(words), bases, false, placed))?.isCommit === true
+  const commits = async (line: string) => /git|hub|\$/i.test(line) && (await plan($, line, bases, false, placed))?.isCommit === true
 
-  for (const words of invocations(command, REMOTE, true)) {
-    if (await commits(words)) {
+  for (const line of [...invocations(command, REMOTE, true).map(lineOf), ...heredocsOf(command, REMOTE)]) {
+    if (await commits(line)) {
       throw new Refusal('it commits on another machine or in a container, whose files this guard does not read. Commit in a folder of this machine')
     }
   }
 
-  for (const words of invocations(command, WSL, true)) {
-    // Its /mnt/c is this machine's C:\, and a folder without a / at its start is one from there.
-    const line = lineOf(words)
-    const moves = invocations(line, CD, true).map(args => args.find(word => !word.startsWith('-')) ?? '~')
-    const named = words.flatMap((word, i) => (word === '~' || words[i - 1] === '--cd' ? [word] : /^--cd=/.test(word) ? [word.slice(5)] : []))
-    const isOwn = [...moves, ...named, ...gitCallsIn(line).flatMap(args => readGit(args).globals)].some(dir => /^~|^\/(?!mnt\/[a-z](?:\/|$))/i.test(dir))
+  const wsl = invocations(command, WSL, true)
+  // wsl ~, and its --cd.
+  const starts = wsl.flatMap(words => words.filter((word, i) => word === '~' || words[i - 1] === '--cd' || word.startsWith('--cd=')).map(word => word.replace(/^--cd=/, '')))
 
-    if (isOwn && (await commits(words))) {
+  for (const line of [...wsl.map(lineOf), ...heredocsOf(command, WSL)]) {
+    const moves = invocations(line, CD, true).map(args => args.find(word => !word.startsWith('-')) ?? '~')
+
+    // Its /mnt/c is this machine's C:\, and a folder without a / at its start is one from there.
+    if ([...starts, ...moves, ...gitCallsIn(line).flatMap(args => readGit(args).globals)].some(dir => /^~|^\/(?!mnt\/[a-z](?:\/|$))/i.test(dir)) && (await commits(line))) {
       throw new Refusal("it commits in a folder of WSL's own, which this guard does not read. Commit in a folder under /mnt, or from a WSL session")
     }
   }
+}
+
+// The here-documents handed to a program (ssh box <<'EOF'), which it reads as commands.
+const heredocsOf = (command: string, binary: RegExp) => {
+  const opened = [...command.matchAll(/^(.*)<<-?[ \t]*(['"]?)(\w+)\2.*\n/gm)].filter(([, before = '']) =>
+    (before.split(/[;&|(]+/).at(-1) ?? '').split(/\s+/).some(word => binary.test(word)),
+  )
+
+  // Each may hold the rest of the command: a bound on them bounds the reading.
+  if (opened.length > MOST_REPOS) {
+    throw new Refusal('it hands too many here-documents to another machine. Run the commit in a command of its own')
+  }
+
+  return opened.map(({ 0: line, 3: tag = '', index }) => {
+    const body = command.slice(index + line.length)
+    const close = body.search(new RegExp(`^[ \\t]*${tag}[ \\t]*$`, 'm'))
+
+    return close < 0 ? body : body.slice(0, close)
+  })
 }
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
@@ -1181,7 +1201,8 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
   const placed = await placesOf($, tool, given)
   // The lines package managers and git run stand after the command, so their folders, calls and messages are read as its own.
   const run = [given, ...packageLines(given)].join('\n\n')
-  const atTop = gitLines(run)
+  const own = gitLines(run)
+  const atTop = own.length === 0 ? [] : [...own, ...packageLines(own.join('\n\n'))]
   const command = [run, ...atTop].join('\n\n')
   // The folders the commit may run in: the session's, each cd on its own and each after the ones before it (a cd that fails
   // leaves the shell where it was), and in each the call's -C chain, which git resolves itself.
