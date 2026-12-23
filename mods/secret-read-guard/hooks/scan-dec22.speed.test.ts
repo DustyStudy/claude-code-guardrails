@@ -55,6 +55,21 @@ for (const big of [
   `fd ${'-H '.repeat(15_000)} -x`,
   `EDITOR=a sops ${'EDITOR '.repeat(8_000)}`,
   `printf ${'a\\\\n'.repeat(15_000)} | xargs cat`,
+  // Third batch.
+  `find ${'a '.repeat(20_000)} | xargs cat`,
+  `find . ${'! -name a -o '.repeat(4_000)} | xargs cat`,
+  `find . ${'\\( '.repeat(15_000)} | xargs cat`,
+  `find . ${'( -a '.repeat(12_000)} | xargs cat`,
+  `rg --files ${'-g !a '.repeat(9_000)} | xargs cat`,
+  `fd ${'-E a '.repeat(12_000)} -x cat`,
+  `env ${'>"a'.repeat(20_000)} | wc`,
+  `env ${'> '.repeat(30_000)} | wc`,
+  `docker run ${'-v ~/a:/b '.repeat(6_000)} cat /b/c`,
+  `docker run -${'v'.repeat(60_000)} cat`,
+  'subst k: /a;'.repeat(5_000),
+  `git ${"-c alias.x='!a b' ".repeat(3_500)}`,
+  'import-clixml networkcredential) '.repeat(1_800),
+  'convertto-securestring '.repeat(2_800),
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
