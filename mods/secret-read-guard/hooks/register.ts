@@ -3430,8 +3430,9 @@ const readParts = (command: string) => {
   ]
     .flatMap(stages => stages.flatMap(programsOf).filter(isLister))
     .filter(words => !isFolders(words))
-  const isSentOn = () => SENDERS.some(([program, files]) => invocations(command, program).some(args => takesNames(files(args))))
-  const takenListers = taken.length > 0 && (statements.flat().some(archivesNames) || isHandedOn() || isSentOn()) ? taken : []
+  // git add of what '*test*' finds is everyday work: a loose name counts only for the programs that send a file away.
+  const isSentOn = (words: readonly string[]) => SENDERS.some(([program, files]) => !(program.test('git') && words.some(isWild)) && invocations(command, program).some(args => takesNames(files(args))))
+  const takenListers = taken.length > 0 && (statements.flat().some(archivesNames) || isHandedOn()) ? taken : taken.filter(isSentOn)
   const opens = opener()
   const opensNames = (stage: readonly string[]) => {
     const run = stage.findIndex(word => /^(xargs|parallel)$/.test(nameOf(word)))

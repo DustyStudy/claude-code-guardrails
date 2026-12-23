@@ -569,6 +569,7 @@ const COMMANDS: readonly (readonly [id: string, place: string, tool: string, isA
     'find ~ -type d -name .aws | while read -r d; do ls -ld "$d"; done',
     'find . -name \'*.md\' | sort | while read -r f; do aws s3 cp "$f" s3://b/x; done',
     'find src -type d -name \'*_*\' | sort | while read -r d; do git add "$d"; done',
+    'find . -name \'*test*\' | sort | while read -r f; do git add "$f"; done',
     'find . -name .env | sort | while read -r f; do echo "$f"; done',
   ]],
   // A folder whose names are all handed on, with a link to a .env among them.

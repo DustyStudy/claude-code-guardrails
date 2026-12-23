@@ -144,6 +144,7 @@ for (const big of [
   `node -e "process.env[k];${'\n'.repeat(60_000)}k"`,
   `echo $A_TOKEN | ${'ssh h '.repeat(10_000)}cat`,
   'x="$(jq "a" "b")";'.repeat(3_000),
+  'find . -name a|while read f;do gh gist create "$f";done;'.repeat(1_000),
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
