@@ -55,6 +55,12 @@ for (const command of [
   `kubectl apply -f - <<'EOF'\n${'  # a\n'.repeat(10_000)}EOF`,
   many(700, one => `kubectl create rolebinding ${one} --clusterrole=view --dry-run=client | kubectl apply -f -;`),
   `oc rsh ${'web -- '.repeat(8_000)}`,
+  `${'A=1; '.repeat(9_000)}kubectl exec -n $A web-0 -- ls`,
+  `NS=web; ${'kubectl exec -n $NS web-0 -- ls; '.repeat(1_600)}`,
+  `NS=web; kubectl exec -n $NS web-0 -- ${"''".repeat(28_000)}`,
+  `yes | ${'azd '.repeat(14_000)}`,
+  `${'yes | azd down; '.repeat(3_500)}`,
+  `New-AzVm ${'-OpenPorts @(80'.repeat(4_000)}`,
   `node ${'cdk '.repeat(15_000)}`,
 ]) {
   test(`a long command is read quickly: ${command.slice(0, 70)}`, async ($, on) => {
@@ -67,6 +73,19 @@ for (const command of [
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 }
+
+// A tool that takes the call in fields, with many of them.
+test('an MCP input of many fields is read quickly', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} as never }))
+
+  const items = Array.from({ length: 5_000 }, (_, i) => ({ kind: `Kind${i}`, name: `x${i}`, manifest: 'kind: Deployment' }))
+  const started = Date.now()
+  await $.tool.call({ tool: 'mcp__kubernetes__kubectl_delete_and_apply', items } as never)
+
+  expect(Date.now() - started).toBeLessThan(5_000)
+})
 
 // One long argument text beside many command-like keys makes a long line of each.
 test('an MCP input of many long command lines is denied quickly', async ($, on) => {

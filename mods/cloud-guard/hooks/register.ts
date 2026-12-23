@@ -497,6 +497,23 @@ const AZ: Tool = {
   ],
 }
 
+// azd down whose prompt is answered: a pipe before it, or its input redirected (not from /dev/null).
+// shortcut: a pipe that ends before it at && (azd show | head && azd down) counts too, since the prompt has no one to answer it anyway.
+const AZD_DOWN = /(?<![\w.-])azd(?:\.\w{1,8})?["']?\s[^;|\n]{0,300}?\b(?:down|infra)\b/i
+const isAzdFed = perCommand(
+  command =>
+    /<(?!\s*\/dev\/null\b)/.test(command) ||
+    command
+      .split(/(?<![|>])\|(?!\|)/)
+      .slice(1)
+      .some(part => {
+        const before = part.slice(0, Math.max(0, part.search(AZD_DOWN))).trim()
+
+        // A ; or a line's end closes the pipeline, but not inside a group or a quoted script.
+        return AZD_DOWN.test(part) && (!/[;\n]/.test(before) || /[({"']/.test(before))
+      }),
+)
+
 // The Azure Developer CLI, whose down deletes every resource group of an environment.
 const AZD: Tool = {
   name: 'azd',
@@ -507,7 +524,7 @@ const AZD: Tool = {
     id: 'az-delete',
     path,
     what: 'azd down without a prompt, or with a purge',
-    when: (args: readonly string[]) => isOn(args, /^--(force|purge|no-prompt)$/),
+    when: (args: readonly string[], command: string) => isOn(args, /^--(force|purge|no-prompt)$/) || isAzdFed(command),
     loose: 'apart' as const,
   })),
 }
@@ -680,9 +697,31 @@ const kubeKinds = ({ rest, firsts }: More) =>
 const kubeDeleteDenied = (args: readonly string[], _: string, more: More) =>
   more.firsts.some(isFilled) || kubeKinds(more).some(one => KUBE_KIND.test(one)) || isOn(args, /^(--all|--all-namespaces|-A)$/)
 const isClusterAdmin = (args: readonly string[]) => valueIs(args, /^--clusterrole$/, /^cluster-admin$/i)
+// The variables a command sets to a written value before anything else (NS=web; kubectl cp f web-0:/f -n $NS), as long as nothing after
+// that can change one: only programs that set no variable, and no group, substitution, escape or $ in single quotes.
+const SET_FIRST = /^\s*(?:(?:export[ \t]+)?[a-z]\w*=(?:[\w.-]+|"[\w.-]+"|'[\w.-]+')[ \t]*(?:;|\r?\n|&&)\s*)+/i
+const SETS_NOTHING = /^\s*(?:(?:kubectl|oc|helm|sleep|grep|head|tail|wc|jq)(?:\s|$)|$)/
+const setFirst = perCommand((command): ReadonlyMap<string, string> => {
+  const first = SET_FIRST.exec(command)?.[0] ?? ''
+  const rest = command.slice(first.length)
+
+  if (/[(`\\]|'[^']*\$/.test(rest) || !rest.split(/;|\r?\n|\|\|?|(?<!>)&&?(?!>)/).every(one => SETS_NOTHING.test(one))) {
+    return new Map()
+  }
+
+  // The last value wins, as in the shell.
+  return new Map([...first.matchAll(/(\w+)=["']?([\w.-]+)/g)].map(([, name = '', value = '']) => [name, value]))
+})
+// Whether a namespace is kube-system, or may be. IFS can split a value, so one that only holds the name counts.
+const isKubeSystem = (namespace: string, command: string) => {
+  const name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(namespace)
+  const value = setFirst(command).get(name?.[1] ?? name?.[2] ?? '')
+
+  return value === undefined ? isFilled(namespace) || /^kube-system$/i.test(namespace) : /kube-system/i.test(value)
+}
 // Into kube-system: by the namespace option, or a copy's namespace/pod:path. `own`: the words where a filled-in namespace counts.
-const isInKubeSystem = (args: readonly string[], own: readonly string[], rest: readonly string[]) =>
-  valueIs(own, /^(-n|--namespace)$/, /^kube-system$/i) ||
+const isInKubeSystem = (args: readonly string[], own: readonly string[], rest: readonly string[], command: string) =>
+  valuesOf(own, /^(-n|--namespace)$/).some(one => isKubeSystem(one, command)) ||
   valuesOf(args, /^(-n|--namespace)$/).some(one => /^kube-system$/i.test(one)) ||
   rest.some(one => /^kube-system\/[^:]+:/i.test(one))
 // The words before the command run in the pod, whose own -n is no namespace: up to --, and for rsh also up to the pod's name.
@@ -701,6 +740,7 @@ const surelyBefore = (args: readonly string[], pod?: string) => {
 
   return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
 }
+const OR_UNKNOWN = '(or a namespace the shell fills in: write its name, or start the command with NS=name;)'
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 // A binding to cluster-admin written in the command as YAML or JSON: a heredoc, a here-string, a piped echo, a file made just before.
@@ -767,19 +807,19 @@ const KUBECTL: Tool = {
       when: (_: readonly string[], __: string, more: More) => kubeKinds(more).some(one => /^clusterrolebindings?$/i.test(one)),
     })),
     // shortcut: a filled-in pod name (exec $POD) runs, though it could carry -n kube-system; read it if that bites.
-    { id: 'k8s-exec', path: words('exec'), what: 'kubectl exec into kube-system', when: (args, _, { rest }) => isInKubeSystem(args, args, rest), noDryRun: true },
+    { id: 'k8s-exec', path: words('exec'), what: `kubectl exec into kube-system ${OR_UNKNOWN}`, when: (args, command, { rest }) => isInKubeSystem(args, args, rest, command), noDryRun: true },
     {
       id: 'k8s-exec',
       path: words('rsh'),
-      what: 'oc rsh into kube-system',
-      when: (args, _, { rest, firsts }) => isInKubeSystem(surelyBefore(args, firsts.at(-1)), beforePodCommand(args, firsts.at(-1)), rest),
+      what: `oc rsh into kube-system ${OR_UNKNOWN}`,
+      when: (args, command, { rest, firsts }) => isInKubeSystem(surelyBefore(args, firsts.at(-1)), beforePodCommand(args, firsts.at(-1)), rest, command),
       noDryRun: true,
     },
     {
       id: 'k8s-exec',
       path: words('debug|attach|cp|rsync'),
-      what: 'a debug, attach or copy into kube-system',
-      when: (args, _, { rest }) => isInKubeSystem(surelyBefore(args), beforePodCommand(args), rest),
+      what: `a debug, attach or copy into kube-system ${OR_UNKNOWN}`,
+      when: (args, command, { rest }) => isInKubeSystem(surelyBefore(args), beforePodCommand(args), rest, command),
       noDryRun: true,
     },
   ],
@@ -1217,6 +1257,13 @@ const CMDLETS: readonly (readonly [string, string, (args: readonly string[], com
     args => psIs(args, /^-En/i, /^donotenforce$/i) || psIs(args, /^-NotS/i, /./),
   ],
   ['New-AzNetworkSecurityRuleConfig|Add-AzNetworkSecurityRuleConfig|Set-AzNetworkSecurityRuleConfig', 'an NSG rule opening 22 or 3389 to the internet', psNsgOpen],
+  [
+    'New-AzVm',
+    'a VM with SSH or RDP open to the internet',
+    // The parser hands on @(22,3389) apart, so that form is read from the text.
+    (args, command) =>
+      psValues(args, /^-Op/i).some(one => isFilled(one) || coversManagement(one)) || /\s-Op\w{0,8}[\s:]\s{0,20}@\([^)]{0,200}(?:\b(?:22|3389)\b|\$)/i.test(command),
+  ],
 ]
 const CMDLET_CALLS = CMDLETS.map(([names, what, isDenied]) => [bin(names), what, isDenied] as const)
 
@@ -1459,14 +1506,18 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
 // shortcut: a list of key names, so a command under another (text, data, run) passes; add the key when a server is seen to use it.
 const COMMAND_KEY = /^(((\w+_|cli|shell|bash)?(command|cmd|script|code)|input|keys|program|executable|(cell_?)?source)s?(_?(line|string))?)$/i
 const ARGS_KEY = /^(args|arguments|argv)$/i
+// Command keys that hold prose as often: without arguments beside it, a line there is read only as it stands.
+const PROSE_KEY = /^(input|(cell_?)?source)s?$/i
 const MOST_LINES = 64
 const asText = (value: unknown): string =>
   Array.isArray(value) ? value.map(asText).join(' ') : typeof value === 'string' ? value : value === null || typeof value === 'object' ? '' : String(value)
 // A list as a server that starts the program without a shell hands it over: each item one word, whatever it holds.
 const asWords = (value: unknown): string => (Array.isArray(value) ? value.map(one => quoted(asText(one))).join(' ') : asText(value))
-// `lines`: the values joined with blanks, as a shell would read them. `listed`: the lists among them read as words.
-const commandLines = (input: unknown): { lines: string[]; listed: string[] } => {
+// `lines`: the values joined with blanks, as a shell would read them. `listed`: the lists among them read as words. `prose`: more lines,
+// from the keys above.
+const commandLines = (input: unknown): { lines: string[]; listed: string[]; prose: string[] } => {
   const lines: string[] = []
+  const prose: string[] = []
   const listed: string[] = []
   const walk = (node: unknown, depth: number): void => {
     if (node === null || typeof node !== 'object' || depth > 8) {
@@ -1488,7 +1539,9 @@ const commandLines = (input: unknown): { lines: string[]; listed: string[] } => 
     }
 
     for (const [key, value] of entries) {
-      if (isCommand(key)) {
+      if (isCommand(key) && args === undefined && PROSE_KEY.test(key)) {
+        prose.push(asText(value), asWords(value), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
+      } else if (isCommand(key)) {
         lines.push(`${asText(value)} ${asText(args ?? '')}`.trim(), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
         listed.push(`${asWords(value)} ${asWords(args ?? '')}`.trim())
       }
@@ -1499,7 +1552,7 @@ const commandLines = (input: unknown): { lines: string[]; listed: string[] } => 
 
   walk(input, 0)
 
-  return { lines: [...new Set(lines)], listed: listed.filter(one => !lines.includes(one)) }
+  return { lines: [...new Set(lines)], listed: listed.filter(one => !lines.includes(one)), prose: [...new Set(prose)].filter(one => !lines.includes(one)) }
 }
 
 // The CLIs an MCP server's or its tool's name stands for (mcp__azure__extension_az, mcp__gcloud__run_gcloud_command): such a tool may
@@ -1534,6 +1587,71 @@ const servedLines = (tool: string, given: readonly string[]) => {
   })
 
   return [...given, ...programs.flatMap(program => bare.map(line => `${program} ${line}`))]
+}
+
+// The command lines a Kubernetes, Helm or Pulumi tool stands for when it takes the call in fields: the verb is a word of its name
+// (kubectl_delete, namespaces_delete, pulumi-cli-destroy) or its command field (command: 'delete'), the rest fields of its input. A dry-run
+// field is not taken for one: a server that does not know it ignores it.
+// shortcut: field names of common servers, and no Azure or Google Cloud tool; add them when a server is seen to use others.
+const VERB_KEY = /^(command|cmd|sub_?command|operation|action|verb|method)$/i
+const KIND_KEY = /^(resource_?(types?|kind)|kinds?|resources?|type)$/i
+const NAME_KEY = /^((resource_?)?names?)$/i
+const NAMESPACE_KEY = /^((pod_?|target_?)?namespace|ns)$/i
+const EVERY_KEY = /^((delete_?)?all|all_?namespaces)$/i
+const PLAIN_NAME = /^[\w.,/:-]+$/
+const structuredLines = (tool: string, input: unknown): string[] => {
+  const programs = servedBy(tool)
+  const snake = (name: string) => name.replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/-/g, '_').toLowerCase()
+  const named = snake(tool.replace(/^mcp__.+?__/, '')).split('_').filter(one => !/^(|kubectl|kubernetes|k8s|oc|helm|pulumi|cli|tool)$/.test(one))
+  const fields: [key: string, value: string][] = []
+  const walk = (node: unknown, key: string, depth: number): void => {
+    if (node !== null && typeof node === 'object') {
+      if (depth < 8) {
+        Object.entries(node).forEach(([name, value]) => walk(value, Array.isArray(node) ? key : snake(name), depth + 1))
+      }
+    } else {
+      fields.push([key, String(node)])
+    }
+  }
+
+  walk(input, '', 0)
+
+  const under = (key: RegExp) => [...new Set(fields.flatMap(([name, value]) => (key.test(name) && PLAIN_NAME.test(value.trim()) ? [value.trim()] : [])))]
+  const verbs = new Set([...(READ_VERB.test(named[0] ?? '') ? [] : named), ...under(VERB_KEY).map(one => one.toLowerCase())])
+  const has = (...each: string[]) => each.some(one => verbs.has(one))
+  const lines: string[] = []
+
+  if (programs.includes('kubectl')) {
+    // What the name holds beside the verb: namespaces, persistent_volume.
+    const noun = named.filter(one => !/^(delete|remove|create|or|update|patch|edit|force)$/.test(one)).join('')
+    const kinds = [...under(KIND_KEY), ...(PLAIN_NAME.test(noun) ? [noun] : [])].join(',')
+    const what = `${kinds} ${under(NAME_KEY).join(' ')}${fields.some(([key, value]) => EVERY_KEY.test(key) && value === 'true') ? ' --all' : ''}`
+    const text = JSON.stringify(input)
+
+    lines.push(...(has('delete', 'remove') ? [`kubectl delete ${what}`] : []), ...(has('patch', 'edit') ? [`kubectl patch ${what}`] : []))
+
+    if (
+      has('apply', 'create', 'replace', 'update', 'patch', 'edit', 'set', 'add', 'upsert', 'bind') &&
+      (BINDS_ADMIN(text) || (/rolebinding/i.test(kinds) && /\bcluster-admin\b/i.test(text)))
+    ) {
+      lines.push('kubectl create clusterrolebinding x --clusterrole=cluster-admin')
+    }
+
+    if (has('exec', 'attach', 'debug', 'cp', 'copy')) {
+      lines.push(...under(NAMESPACE_KEY).map(one => `kubectl exec -n ${one} pod`))
+    }
+  }
+
+  if (programs.includes('helm') && has('uninstall', 'delete', 'remove') && !has('repo', 'plugin', 'registry')) {
+    lines.push(`helm uninstall release ${under(NAMESPACE_KEY).map(one => `-n ${one}`).join(' ')}`)
+  }
+
+  // Such a tool runs with no prompt.
+  if (programs.includes('pulumi')) {
+    lines.push(...['destroy', 'up'].filter(one => named.includes(one)).map(one => `pulumi ${one} --yes`))
+  }
+
+  return lines
 }
 
 // `count`: how many of the lines the input itself gave.
@@ -1610,8 +1728,8 @@ export const register: Register = on => {
     }
 
     const read = commandLines(input)
-    const lines = servedLines(tool, [...read.lines, ...read.listed])
-    const [rule, reason] = (lines.length > 0 ? mcpRefusal(lines, read.lines.length, await environment($)) : undefined) ?? ['allow', '']
+    const lines = [...servedLines(tool, [...read.lines, ...read.listed]), ...read.prose, ...structuredLines(tool, input)]
+    const [rule, reason] = (lines.length > 0 ? mcpRefusal(lines, read.lines.length + read.prose.length, await environment($)) : undefined) ?? ['allow', '']
 
     if (!reason) {
       // The policy's deny rules are tried on each command line, as on a shell tool's.
