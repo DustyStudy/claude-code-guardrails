@@ -2240,7 +2240,9 @@ const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|
 const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
 // It is the project's own only where the command cannot have written it: before it stand only these, and nothing is redirected but
 // into a data file, a descriptor or /dev/null.
-const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|gh|cd|mkdir|set|echo|printf|ls|cat|head|tail|wc|grep|jq|test|true|sleep)(\.exe)?$/i
+const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|cd|mkdir|set|echo|printf|ls|cat|head|tail|wc|grep|jq|test|true|sleep)(\.exe)?$/i
+// A download of many files, or of one whose name the server or a config file gives.
+const SAVES_ANY_NAME = /\s-[a-zA-Z]*[KJrRim](?=[\s=]|$)|\s--(?:config|remote-(?:header-name|name-all)|content-disposition|recursive|mirror|input-file|execute)|\s-[Ki]\S|\s(?:sync|rsync)\s/
 const HARMLESS_REDIRECT = /[\d&]?>>?\s*(?:&\d|\/dev\/null|[\w./-]+\.(?:txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md))(?=[\s;&|)]|$)/gi
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
@@ -2341,7 +2343,7 @@ const runsSavedDownload = (text: string) => {
   let isUnpacked = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
-  let mayHaveWritten = /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
+  let mayHaveWritten = SAVES_ANY_NAME.test(text) || /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
   for (let i = 0; i < parts.length; i += 2) {
