@@ -43,6 +43,13 @@ const LINES: string[] = [
   `Get-Item ${'a,'.repeat(28_000)}b | Remove-Item`,
   `Get-Item ${'a, '.repeat(18_000)}b | Remove-Item`,
   `Get-ChildItem x ${'-Filter * '.repeat(6_000)}| Remove-Item`,
+  // The fifth batch: short names, an expiry for one call, and bundled flags.
+  'GIT~1 '.repeat(10_000),
+  `rm GIT~${'1'.repeat(60_000)}x`,
+  Array.from({ length: 1_500 }, (_, i) => `git -c gc.x${i}=1 repack -a`).join(';'),
+  `gh api -${'i'.repeat(60_000)}`,
+  `fd . -${'HI'.repeat(30_000)}`,
+  `lvresize ${'-yL +1G '.repeat(7_000)}`,
 ]
 const inputs: Record<string, unknown>[] = [
   ...LINES.map(line => ({ tool: 'Bash', command: line.slice(0, 64_000) })),

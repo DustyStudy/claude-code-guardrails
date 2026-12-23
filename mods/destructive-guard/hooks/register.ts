@@ -49,7 +49,7 @@ const GIT = /^(.*[\\/])?(git|hub)(\.exe)?$/i
 const DASHED_GIT = /^(.*[\\/])?git-[a-z-]+(\.exe)?$/i
 const DASHED = [
   'push', 'send-pack', 'reset', 'checkout', 'switch', 'restore', 'clean', 'branch', 'read-tree', 'checkout-index', 'filter-branch', 'reflog', 'gc', 'prune', 'stash', 'worktree',
-  'rm', 'submodule', 'update-ref', 'config', 'remote', 'rebase', 'bisect', 'fetch', 'fetch-pack', 'pull', 'clone', 'ls-remote', 'archive', 'difftool', 'grep',
+  'rm', 'submodule', 'update-ref', 'config', 'remote', 'rebase', 'bisect', 'fetch', 'fetch-pack', 'pull', 'clone', 'ls-remote', 'archive', 'difftool', 'grep', 'repack', 'maintenance',
 ].map(name => [name, new RegExp(String.raw`^(.*[\\/])?git-${name}(\.exe)?$`, 'i')] as const)
 const FILTER_REPO = /^(.*[\\/])?git-filter-repo(\.py|\.exe)?$/i
 // git's own options that take the next word as their value.
@@ -227,6 +227,11 @@ const settingRefusal = (key: string, value: string | undefined): string | undefi
     const why = value === undefined ? 'its value is read from a variable the guard cannot see' : refusal(value.replace(/^\s*!/, ''))?.[1]
 
     return why === undefined ? undefined : `\`-c ${key}\` makes git run a guarded command: ${why}`
+  }
+
+  // Any command can start a gc (maintenance run, fetch, commit), which reads the expiry; any but never is now too.
+  if (/^gc\.(.+\.)?\w*expire\w*$/i.test(key) && !/^never$/i.test(value ?? '')) {
+    return `\`${key}\` set for this one command makes the gc it starts delete unreachable commits or reflog entries with no grace period. Run it without that setting, ${USER}`
   }
 
   // ext:: runs its URL as a shell command once protocol.ext.allow (or protocol.allow) lets it; a hooks folder set for this one call
@@ -609,8 +614,14 @@ const gitRefusal = (args: Args, command: string, context = NO_CONTEXT, depth = 0
         : undefined
     case 'gc':
       // Any expiry but never: --prune=1.second.ago is now too.
-      return rest.some(word => /^--p[^=]*=(?!never$)/i.test(word)) || global.some(word => /^gc\.(.+\.)?\w*expire\w*=(?!never$)/i.test(word)) || /GIT_CONFIG_(KEY_\d+|PARAMETERS)=\S*gc\.\S*expire/i.test(command)
+      return rest.some(word => /^--p[^=]*=(?!never$)/i.test(word)) || /GIT_CONFIG_(KEY_\d+|PARAMETERS)=\S*gc\.\S*expire/i.test(command)
         ? `\`git gc --prune=now\` deletes unreachable commits at once, with no grace period to recover them. Run \`git gc\` without it, ${USER}`
+        : undefined
+    case 'repack':
+      // -a -d drops the packed objects nothing refers to; -A, -k and --cruft keep them, unless told when they expire.
+      return (letters.includes('a') && letters.includes('d') && !letters.includes('k') && !rest.some(word => isPlainLong(word, 'keep-unreachable', 'cruft'))) ||
+        rest.some(word => /^--(u|cruft-)[^=]*(=(?!never$)|$)/i.test(word))
+        ? `\`git repack -a -d\`, or one with an expiry, deletes unreachable commits at once. Run \`git gc\` or \`git repack -A -d\`, which keep them, ${USER}`
         : undefined
     case 'prune':
       return isDryRun(rest)
@@ -1229,8 +1240,11 @@ const isNarrowed = (expression: Args, starts: Args, isDeleting: (i: number) => b
 // follows -x, -X, --exec or --exec-batch is the command run on each match.
 const FD = /^(.*[\\/])?(fd|fdfind)(\.exe)?$/i
 const FD_VALUE = /^(-[tedEScojd]|--(type|extension|max-depth|min-depth|exact-depth|exclude|size|changed-within|changed-before|change-newer-than|change-older-than|newer|older|owner|threads|base-directory|path-separator|color|max-results|search-path|ignore-file|and|format|batch-size|max-buffer-time|hyperlink))$/
+// Also at the end of a cluster of switches (-HIx), and with the program attached (-xrm, --exec=rm); in -tx and -ex the x is a value.
+const FD_EXEC = /^(?:-[HIusgFiaplLq01]*[xX]=?|--exec(?:-batch)?(?:=|$))([\s\S]*)$/
 const fdAsFind = (args: Args): Args => {
-  const exec = args.findIndex(word => /^(-x|-X|--exec|--exec-batch)$/.test(word))
+  const exec = args.findIndex(word => FD_EXEC.test(word))
+  const program = FD_EXEC.exec(args[exec] ?? '')?.[1] ?? ''
   const options = exec < 0 ? args : args.slice(0, exec)
   const positional: string[] = []
   const tests: string[] = []
@@ -1262,7 +1276,7 @@ const fdAsFind = (args: Args): Args => {
     tests.push(...test)
   }
 
-  return [...(starts.length > 0 ? starts : ['.']), ...tests, ...(exec < 0 ? [] : ['-exec', ...args.slice(exec + 1), ';'])]
+  return [...(starts.length > 0 ? starts : ['.']), ...tests, ...(exec < 0 ? [] : ['-exec', ...(program === '' ? [] : [program]), ...args.slice(exec + 1), ';'])]
 }
 // A find's expression as steps to work out for one path: a test (undefined when it cannot be told: -mtime, -size), what joins two, or a
 // delete, which takes a folder only when it is recursive.
@@ -2094,6 +2108,8 @@ const standIns = (command: string) => {
             : whole
   })
     .replace(PARENT_SUB, '..')
+    // GIT~1 is .git by its 8.3 short name on Windows.
+    .replace(/(?<![\w.~-])git\\?~[\d*?]+(?![\w~^-]|\.\w)/gi, '.git')
     .replace(WORD_SUB, (_, plain?: string, ticked?: string) => plain ?? ticked ?? '')
     // r{m..z} -rf ~ runs its first word, rm.
     .replace(/\{([a-z])\.\.[a-z]\}/gi, '$1')
@@ -2233,8 +2249,9 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
   if (/^alias$/i.test(noun) && /^set$/i.test(verb)) {
     const expansion = words[3] ?? ''
 
-    return /^\s*!/.test(expansion) || args.some(word => /^(--shell|-s)$/.test(word)) || isFilled(expansion)
-      ? `a gh shell alias, or one the shell fills in, can run anything. Write the command out, ${USER}`
+    // An expansion of - is read from stdin.
+    return /^\s*!/.test(expansion) || args.some(word => /^(--shell|-s|-)$/.test(word)) || isFilled(expansion)
+      ? `a gh shell alias, or one the shell or stdin fills in, can run anything. Write the command out, ${USER}`
       : ghRefusal(aliasWords(expansion))
   }
 
@@ -2242,13 +2259,23 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
     return undefined
   }
 
+  // -i (--include) takes no value, so -iX is -i -X.
   const method = args
-    .map((word, i) => /^(?:-X|--method)=?(.+)$/i.exec(word)?.[1] ?? (/^(-X|--method)$/.test(word) ? args[i + 1] : undefined))
+    .map((word, i) => /^(?:-i*X|--method)=?(.+)$/i.exec(word)?.[1] ?? (/^(-i*X|--method)$/.test(word) ? args[i + 1] : undefined))
     .filter(value => value !== undefined)
     .at(-1)
     ?.toUpperCase()
-  // A full URL, a query string or a fragment names the same endpoint.
-  const endpoints = words.slice(1).map(word => word.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '').replace(/^\/+/, ''))
+  // A full URL, a query string or a fragment names the same endpoint; so does an Enterprise server's api/v3 path, and a repository or
+  // an organization by its id.
+  const endpoints = words.slice(1).map(word =>
+    word
+      .replace(/^https?:\/\/[^/]+/i, '')
+      .replace(/[?#].*$/, '')
+      .replace(/^\/+/, '')
+      .replace(/^api\/(v3\/+|(?=graphql))/i, '')
+      .replace(/^repositories\/(?=\d)/, 'repos/id/')
+      .replace(/^organizations\/(?=\d)/, 'orgs/'),
+  )
 
   if (endpoints.some(word => /^graphql\/?$/i.test(word))) {
     return isRefMoved || movesRef(args.join(' '))
@@ -2264,7 +2291,7 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
     return ref !== undefined && isGuarded(ref)
   })
   // A body read with --input (a file, a heredoc, stdin) can hold "force": true where the guard cannot read it.
-  const isForced = args.some(word => /(^|=|^-[fF])force=(true|1)$/i.test(word) || /^--input(=|$)/.test(word))
+  const isForced = args.some(word => /(^|=|^-i*[fF])force=(true|1)$/i.test(word) || /^--input(=|$)/.test(word))
 
   return (method === 'DELETE' && (isRepo || isGuardedRef)) || (method === 'PATCH' && isGuardedRef && isForced)
     ? `\`gh api\` deleting a repository, or deleting or force-moving main, master or a release branch, cannot be undone. ${ASK}`
@@ -3184,16 +3211,10 @@ const refusalOf = (command: string): Refusal => {
     calls(CRYPTSETUP).some(args => args.some(word => /^(luksFormat|erase|luksErase|luksKillSlot|luksRemoveKey|reencrypt|luksHeaderRestore)$/i.test(word))) ||
     calls(/^(.*[\\/])?(integritysetup|veritysetup)$/i).some(args => /^format$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     // lvresize shrinks unless its size is +N (lvreduce always does).
-    calls(/^(.*[\\/])?lvresize$/i).some(args =>
-      args.some((word, i) => {
-        const size = /^(-L|-l|--size|--extents)$/.test(args[i - 1] ?? '') ? word : (/^(?:-[Ll]|--(?:size|extents)=)(.+)$/.exec(word)?.[1] ?? '+')
-
-        return !size.startsWith('+')
-      }),
-    ) ||
+    calls(/^(.*[\\/])?lvresize$/i).some(args => [...optionValues(args, ['size', 'extents'], 'L'), ...optionValues(args, [], 'l')].some(size => !size.startsWith('+'))) ||
     calls(FORMAT).some(args => args.some(word => /^[a-z]:\\?$/i.test(word))) ||
-    // sgdisk --zap-all, nvme format or sanitize, zpool or zfs destroy, and a copy onto a disk device (cp /dev/zero /dev/sda).
-    calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-Z|--zap-all|-z|--zap|-o|--clear)$/.test(word))) ||
+    // sgdisk's zap, clear, delete, load-backup and replicate (onto another disk), also bundled (-og, -Zo, -d1); nvme format or sanitize, zpool or zfs destroy, and a copy onto a disk device (cp /dev/zero /dev/sda).
+    calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-[DeEfFgGLOpPsvV]*[ZzodlR]|--(zap|zap-all|clear|delete|load-backup|replicate)(=|$))/.test(word))) ||
     calls(/^(.*[\\/])?nvme$/i).some(args => /^(format|sanitize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?(zpool|zfs)$/i).some(args => /^destroy$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?(cp|pv|install)$/i).some(args => DISK_DEVICE.test(args.at(-1) ?? '')) ||
