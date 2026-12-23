@@ -778,7 +778,8 @@ const setsRunKey = (args: readonly string[], isInHome: (file: string) => boolean
       /[$`\0]|^\s*$/.test(name) ||
       (RUN_KEY.test(key) && !(key === 'core.sshcommand' && SSH_KEY.test(value))) ||
       (key === 'core.fsmonitor' && !/^(true|false)$/i.test(value)) ||
-      (/^alias\./.test(key) && !isOrdinaryAlias(value) && /^\s*!|(^|\s)(-c|--config-env|--exec-path)|[$`\0]/.test(value)) ||
+      // The parser also gives a function under a name of its own, with no ! before it: the alias as written is judged beside it.
+      (/^alias\./.test(key) && !/^ccgname\d+\(\)/.test(value) && !isOrdinaryAlias(value) &&/^\s*!|(^|\s)(-c|--config-env|--exec-path)|[$`\0]/.test(value)) ||
       (RUN_VALUE_KEY.test(key) && !HELPER.test(byName(value)) && (/[;&|`$()\\/<>!\0\n]/.test(byName(value).replace(TO_LESS, '').replace(/(?<=\S\s+["']?)\$(?:MERGED|LOCAL|REMOTE|BASE)\b/g, '')) || RUNNER.test(value))))
   )
 }

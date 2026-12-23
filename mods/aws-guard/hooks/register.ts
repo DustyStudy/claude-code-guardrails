@@ -2060,9 +2060,12 @@ const awscurlAfter = (args: readonly string[]): readonly string[] | undefined =>
     afterProgram(args, 0, AWSCURL_SCRIPT)
   )
 }
+// uvx and pipx run with their options, which the parser takes for wrappers: with these gone, what they start is read as a command, and
+// awscurl among another program's words (uvx ruff check awscurl) is no call.
+const PACKAGE_RUN = /(?<![\w./\\-])(?:uvx|pipx(?:[ \t]+run)?)(?:[ \t]+(?:-w|-p|--with|--from|--spec|--python)[ \t]+[^\s-]\S*|[ \t]+-\S+)*(?=[ \t]+\S)/g
 const signedRequest = (command: string): string | undefined => {
   const signed = [
-    ...invocations(command, AWSCURL).map(args => ['awscurl', ...args]),
+    ...invocations(command.replace(PACKAGE_RUN, ''), AWSCURL).map(args => ['awscurl', ...args]),
     ...[...invocations(command, UVX).map(args => afterProgram(args, 0, AWSCURL_PACKAGE)), ...invocations(command, RUNNER).map(awscurlAfter)].flatMap(args =>
       args === undefined ? [] : [['awscurl', ...args]],
     ),

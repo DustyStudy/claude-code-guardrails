@@ -140,6 +140,12 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['pipx install awscurl --force', true],
   ['uvx ruff check awscurl --force-exclude', true],
   ['uvx --with awscurl ruff check . --force-exclude', true],
+  ['uvx env awscurl -X DELETE https://iam.amazonaws.com/', false],
+  ["uvx --from x bash -c 'awscurl -X DELETE https://iam.amazonaws.com/'", false],
+  ['uvx --python 3.12 awscurl -X DELETE https://iam.amazonaws.com/', false],
+  ["pipx run --spec x bash -c 'awscurl -X DELETE https://iam.amazonaws.com/'", false],
+  ['pipx run awscurl -X DELETE https://iam.amazonaws.com/', false],
+  ['uvx ruff check . && awscurl -X DELETE https://iam.amazonaws.com/', false],
   // devcontainer exec runs what follows it.
   ['devcontainer exec --workspace-folder . aws iam delete-role --role-name prod', false],
   ['devcontainer exec --workspace-folder . bash -c "aws iam delete-role --role-name prod"', false],
