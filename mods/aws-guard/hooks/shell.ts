@@ -1849,7 +1849,7 @@ const HASH_KEY = /(@\{|[;\n])[ \t]*(?:[\w.-]+|'[^'\n]*'|"[^"\n]*"|\([^()\n]*\))[
 // The other ways a text may split into commands and words, each read beside it.
 const variants = (text: string, shell: Shell, state: State): string[] => {
   if (shell === 'powershell') {
-    return text.includes('@{') ? [text.replace(HASH_KEY, '$1 ')] : []
+    return text.includes('@{') ? [text.replace(HASH_KEY, '$1 ')].filter(one => one !== text) : []
   }
 
   if (shell === 'cmd') {
@@ -1956,8 +1956,8 @@ const lex = (source: string, shell: Shell, state: State, splitsParens = shell !=
           endCommand(false)
           command.isClosing = part === CLOSE && cooked.startsWith(CLOSE)
         } else if (part !== '') {
-          // A quoted < or > in the word is none that redirects (cat {a,'>'} b).
-          command.raw.push(/[<>]/.test(part) && /['"\\`]/.test(written) ? `'${part}'` : part)
+          // A < or > that redirects starts its word, so one further on was quoted and is none (cat {a,'>'} b).
+          command.raw.push(/[<>]/.test(part) && !/^[\d*]*[<>]/.test(written) ? `'${part}'` : part)
           command.words.push(part)
         }
       }

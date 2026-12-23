@@ -91,6 +91,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["while read -r l; do echo \"$l\"; done < <(ls)", true],
   ["awk 'NR==FNR{a[$1];next} ($1>(3)) {print}' <(cut -f1 a) b", true],
   ["tee >(terraform destroy -auto-approve) < a", false],
+  ["source <(terraform destroy -auto-approve)", false],
+  ["bash <(echo 'terraform destroy -auto-approve')", false],
+  ["echo \\\" \"$(date)\"; bash <(echo 'terraform destroy -auto-approve') #", false],
   // A command in PowerShell's ( ) after a string that ends in a backslash.
   ["Set-Location \"C:\\infra\\\"; Write-Host (terraform destroy -auto-approve) \"done\"", false],
   ["Set-Location \"C:\\infra\\\"; Write-Host ((terraform destroy -auto-approve)) \"done\"", false],
@@ -123,6 +126,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["exec {lock}>/tmp/x.lock; flock $lock; terraform plan", true],
   ["echo {a}>b", true],
   ["sudo {v}>/dev/null terraform destroy -auto-approve", false],
+  ["{log}>/dev/null sudo terraform destroy -auto-approve", false],
+  ["terraform {log}>/dev/null destroy -auto-approve", false],
+  ["exec {fd}<&-; echo {a,b}>out.txt; terraform plan {fd}>x", true],
   // An extended pattern in the program word.
   ["shopt -s extglob\n/usr/bin/t@(erraform) destroy -auto-approve", false],
   ["/usr/bin/(terraform) destroy -auto-approve", false],
@@ -161,6 +167,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["builtin set terraform destroy -auto-approve; $*", false],
   ["set +e -o pipefail -- terraform destroy -auto-approve; \"$@\"", false],
   ["set -- terraform destroy -auto-approve; \"$@\"", false],
+  ["set -- plan; terraform \"$@\"", true],
+  ["set plan -no-color; terraform \"$@\"", true],
   // More than one name in an alias command.
   ["shopt -s expand_aliases\nalias a=ls t=terraform\nt destroy -auto-approve", false],
   ["alias a='ls -la' b=\"x y\" t='terraform destroy'\nt -auto-approve", false],
@@ -169,6 +177,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["alias; alias -p; terraform plan", true],
   ["alias a=\"x;y\" t='terra'form\nt destroy -auto-approve", false],
   ["alias -g a=ls t=terraform\nt destroy -auto-approve", false],
+  ["alias tf=terraform k=kubectl; tf fmt; k get pods", true],
   // The shells' own tables of names.
   ["BASH_CMDS[ls]=/usr/local/bin/terraform; ls destroy -auto-approve", false],
   ["shopt -s expand_aliases; BASH_ALIASES[ls]=terraform\nls destroy -auto-approve", false],
@@ -186,6 +195,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["BASH_CMDS['ls']='/usr/bin/terraform'; ls destroy -auto-approve", false],
   // A quoted > in a brace list.
   ["& { rm -r -fo '>'}; terraform destroy -auto-approve", false],
+  ["{ terraform plan >'out.txt'}", true],
+  ["{>'x' terraform destroy -auto-approve;}", false],
+  ["& { 2>'x' terraform destroy -auto-approve }", false],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

@@ -9,6 +9,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["cat '>' .env", false],
   ["cat {a,b}.txt > out.txt", true],
   ["cat {'<',/dev/null} .env", false],
+  ["cat {/dev/null,2'>'} .env", false],
   // Words after a process substitution.
   ["grep x <(git log) README.md", true],
   ["cat < <(ls) .env", false],
