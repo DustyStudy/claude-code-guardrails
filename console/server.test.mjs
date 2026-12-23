@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 
-import { checkLine, start } from './server.mjs'
+import { checkLine, createHandler, start } from './server.mjs'
 
 const GENESIS = '0'.repeat(64)
 // Lines made as the writer makes them: the hash over the text up to ,"hash", chained by prev_hash.
@@ -130,26 +130,111 @@ test('hostile: a request whose Host is another name (DNS rebinding) is refused, 
   assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }), 200)
 })
 
-test('hostile: on loopback a set token is still required, and with none a browser page (Origin) cannot ingest', async () => {
+test('hostile: on loopback a token is required, and with none set the collector makes one and keeps it', async () => {
   const [line] = chain({ session_id: 'loopback' }, 1)
   assert.equal((await post(line, '')).status, 401)
 
   const openDir = mkdtempSync(join(tmpdir(), 'ccg-console-open-'))
-  const open = await start({ dataDir: openDir, host: '127.0.0.1', port: 0 })
-  const port = open.address().port
+  const starts = [await start({ dataDir: openDir, host: '127.0.0.1', port: 0, token: '' }), await start({ dataDir: openDir, host: '127.0.0.1', port: 0, token: '' })]
+  const made = readFileSync(join(openDir, 'token'), 'utf8').trim()
 
   try {
-    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, origin: 'https://evil.example' }, line), 403)
-    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, line), 200)
+    assert.match(made, /^[0-9a-f]{64}$/)
+    for (const open of starts) {
+      const port = open.address().port
+      assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, line), 401)
+      assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}` }), 401)
+      assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': made }, line), 200)
+      assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}`, 'x-guardrails-token': made }), 200)
+    }
+    // An emptied file is no token.
+    writeFileSync(join(openDir, 'token'), '\n')
+    await assert.rejects(() => start({ dataDir: openDir, port: 0, token: '' }), /holds no token/)
   } finally {
-    open.close()
+    for (const open of starts) open.close()
     rmSync(openDir, { recursive: true, force: true })
   }
 })
 
+test('hostile: a network address without TLS, or with half of it, is refused at start unless a TLS proxy is declared', async () => {
+  const half = join(dataDir, 'cert.pem')
+  for (const host of ['0.0.0.0', '127.0.0.1']) {
+    await assert.rejects(() => start({ dataDir, host, port: 0, token: TOKEN, cert: half, key: '' }), /both/)
+    await assert.rejects(() => start({ dataDir, host, port: 0, token: TOKEN, cert: '', key: half, behindTlsProxy: true }), /both/)
+  }
+  await assert.rejects(() => start({ dataDir, host: '0.0.0.0', port: 0, token: TOKEN }), /clear text/)
+})
+
+test('a file whose first lines never arrived, or that starts with lines that carry no hash, shows as incomplete', async () => {
+  const lines = chain({ host: 'late-1', session_id: 'late' }, 3)
+  await post(lines[1])
+  await post(lines[2])
+  mkdirSync(join(dataDir, 'late-1'), { recursive: true })
+  writeFileSync(join(dataDir, 'late-1', 'old.aws-guard.jsonl'), `{"decision":"allow"}\n${chain({ host: 'late-1', session_id: 'old' }, 1)[0]}\n`)
+
+  const { chains } = await summary()
+  for (const name of ['late', 'old']) {
+    const file = chains.find(c => c.file === `late-1/${name}.aws-guard.jsonl`)
+    assert.deepEqual([name, file.ok, file.complete], [name, true, false])
+  }
+  assert.equal(chains.find(c => c.file === 'build-7/s1.aws-guard.jsonl').complete, true)
+})
+
+test('the stored log and its folders are for the owner only', { skip: process.platform === 'win32' }, async () => {
+  const mode = path => statSync(path).mode & 0o777
+  const dir = join(dataDir, 'fresh')
+  const own = await start({ dataDir: dir, host: '127.0.0.1', port: 0, token: '' })
+  const port = own.address().port
+
+  try {
+    await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': readFileSync(join(dir, 'token'), 'utf8').trim() }, chain({}, 1)[0])
+    assert.deepEqual([dir, join(dir, 'build-7')].map(mode), [0o700, 0o700])
+    assert.deepEqual([join(dir, 'token'), join(dir, 'build-7', 's1.aws-guard.jsonl')].map(mode), [0o600, 0o600])
+  } finally {
+    own.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hostile: past the limit of the store a line is refused with 507, many small files count too, and what is stored stays', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-console-full-'))
+  const open = () => start({ dataDir: dir, host: '127.0.0.1', port: 0, token: TOKEN, maxBytes: 20_000 })
+  let full = await open()
+  const send = (line, port = full.address().port) => raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }, line)
+
+  try {
+    const statuses = []
+    // Each file takes a disk block, so four of these fill 20,000 bytes though they hold a few hundred each.
+    for (let i = 0; i < 6; i++) statuses.push(await send(chain({ session_id: `f${i}` }, 1)[0]))
+    assert.deepEqual(statuses, [200, 200, 200, 200, 507, 507])
+    // Counted again from the disk after a restart.
+    full.close()
+    full = await open()
+    assert.equal(await send(chain({ session_id: 'f9' }, 1)[0]), 507)
+    assert.equal(await send(chain({ session_id: 'f0' }, 2)[1]), 200)
+    assert.equal(existsSync(join(dir, 'build-7', 'f3.aws-guard.jsonl')), true)
+  } finally {
+    full.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('summary requests at once share one reading of the store', async () => {
+  let reads = 0
+  const handler = createHandler({ dataDir, token: TOKEN, summary: () => (reads++, new Promise(done => setTimeout(done, 50, { reads }))) })
+  const ask = () =>
+    new Promise(done => {
+      const response = { headersSent: false, writeHead: status => (response.status = status), end: body => done([response.status, body]) }
+      handler({ url: '/api/summary', method: 'GET', headers: { host: '127.0.0.1', 'x-guardrails-token': TOKEN } }, response)
+    })
+
+  assert.deepEqual(await Promise.all([ask(), ask(), ask()]), Array(3).fill([200, '{"reads":1}']))
+  assert.deepEqual(await ask(), [200, '{"reads":2}'])
+})
+
 test('a remote bind, which always has a token, serves the DNS name its clients use', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ccg-console-remote-'))
-  const remote = await start({ dataDir: dir, host: '0.0.0.0', port: 0, token: TOKEN })
+  const remote = await start({ dataDir: dir, host: '0.0.0.0', port: 0, token: TOKEN, behindTlsProxy: true })
   const port = remote.address().port
 
   try {
@@ -164,15 +249,15 @@ test('a remote bind, which always has a token, serves the DNS name its clients u
 // A collector in a process of its own, so an exception no one catches shows as an exit.
 const collector = async body => {
   const dir = mkdtempSync(join(tmpdir(), 'ccg-console-child-'))
-  const child = spawn(process.execPath, [join(import.meta.dirname, 'server.mjs')], { env: { ...process.env, GUARDRAILS_CONSOLE_DATA: dir, GUARDRAILS_CONSOLE_PORT: '0' }, stdio: ['ignore', 'pipe', 'ignore'] })
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'server.mjs')], { env: { ...process.env, GUARDRAILS_CONSOLE_DATA: dir, GUARDRAILS_CONSOLE_PORT: '0', GUARDRAILS_CONSOLE_TOKEN: TOKEN }, stdio: ['ignore', 'pipe', 'ignore'] })
 
   try {
     const port = await new Promise((done, fail) => {
-      child.stdout.on('data', text => done(Number(/:(\d+)\/\s*$/.exec(String(text))?.[1])))
+      child.stdout.on('data', text => done(Number(/:(\d+)\/\s*$/m.exec(String(text))?.[1])))
       child.on('exit', () => fail(new Error('the collector did not start')))
     })
     await body(port, dir)
-    assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}` }), 200)
+    assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }), 200)
     assert.equal(child.exitCode, null)
   } finally {
     child.kill()
@@ -201,7 +286,7 @@ test('hostile: a request target that is no URL is answered, and the collector st
 test('hostile: a chunked body over the limit is refused once, and the collector stays up', async () => {
   await collector(async port => {
     const chunk = `2000\r\n${'x'.repeat(0x2000)}\r\n`
-    await bytes(port, `POST /ingest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nTransfer-Encoding: chunked\r\n\r\n${chunk.repeat(6)}0\r\n\r\n`)
+    await bytes(port, `POST /ingest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nx-guardrails-token: ${TOKEN}\r\nTransfer-Encoding: chunked\r\n\r\n${chunk.repeat(6)}0\r\n\r\n`)
   })
 })
 
@@ -211,12 +296,12 @@ test('hostile: a line whose fields are not text is refused, and one already stor
   lines.push(chain({ session_id: 'odd' }, 1, odd)[0])
 
   await collector(async (port, dir) => {
-    for (const line of lines) assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, line), 400, line)
-    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, chain({ rule: 'constructor' }, 1)[0]), 200)
+    for (const line of lines) assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }, line), 400, line)
+    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': TOKEN }, chain({ rule: 'constructor' }, 1)[0]), 200)
 
     // Stored by a collector from before the check, each as the first line of a file.
     for (const [at, line] of [...lines, 'null', 'not json'].entries()) writeFileSync(join(dir, 'build-7', `old${at}.aws-guard.jsonl`), `${line}\n`)
-    const s = await (await fetch(`http://127.0.0.1:${port}/api/summary`)).json()
+    const s = await (await fetch(`http://127.0.0.1:${port}/api/summary`, { headers: { 'x-guardrails-token': TOKEN } })).json()
     assert.equal(s.skipped, 8)
     assert.ok(s.topRules.some(([name, n]) => name === 'aws-guard: constructor' && n === 1))
     assert.equal(s.chains.length, 11)
