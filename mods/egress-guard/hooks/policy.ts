@@ -520,6 +520,9 @@ const keysOf = (body: string): Map<string, string> | undefined => {
   return keys
 }
 
+// The network share a path is on (//host/share), or '' for one on this machine.
+const shareOf = (path: string) => /^\/\/[^/]*(?:\/[^/]*)?/.exec(path)?.[0].toLowerCase() ?? ''
+
 // The .git folder for a work tree at or above cwd, and the common folder that holds config (a worktree's differs).
 async function gitDirs($: EngineInterface, cwd: string): Promise<{ git: string; common: string } | undefined> {
   let dir = slash(cwd)
@@ -535,9 +538,16 @@ async function gitDirs($: EngineInterface, cwd: string): Promise<{ git: string; 
       if (pointer === undefined) return undefined
 
       const git = slash(/^([A-Za-z]:)?\//.test(pointer) ? pointer : `${dir}/${pointer}`)
+      // An unpacked archive writes its own .git file: reading a share it names would sign the user in to that host.
+      const isFar = (path: string) => shareOf(path) !== '' && shareOf(path) !== shareOf(dir)
+
+      if (isFar(git)) return undefined
+
       const common = (await $.fs.read(`${git}/commondir`).then(String, () => undefined))?.trim()
 
-      return { git, common: common === undefined ? git : dotted(slash(/^([A-Za-z]:)?\//.test(common) ? common : `${git}/${common}`)) }
+      const shared = common === undefined ? git : dotted(slash(/^([A-Za-z]:)?\//.test(common) ? common : `${git}/${common}`))
+
+      return isFar(shared) ? undefined : { git, common: shared }
     }
 
     const up = dir.replace(/\/[^/]*$/, '')
@@ -635,9 +645,12 @@ export type Final = { decision: 'deny' | 'allow'; reason: string; rule: string; 
 const sha256 = async (text: string) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
 
-/** The approval id of one deny: 16 hex characters of a hash of the mod, rule, tool, exact input, folder and session. */
-export async function approvalId($: EngineInterface, d: Pick<Call, 'mod' | 'rule' | 'tool' | 'input'>) {
-  return (await sha256(JSON.stringify([d.mod, d.rule, d.tool, d.input, await $.session.cwd(), await $.session.id()]))).slice(0, 16)
+/**
+ * The approval id of one deny: 16 hex characters of a hash of the mod, rule, tool, exact input, reason, folder and session. The
+ * reason is what the user approved: a guard that judges more than the command (a commit's staged files) names there what it found.
+ */
+export async function approvalId($: EngineInterface, d: Pick<Call, 'mod' | 'rule' | 'tool' | 'input' | 'reason'>) {
+  return (await sha256(JSON.stringify([d.mod, d.rule, d.tool, d.input, d.reason, await $.session.cwd(), await $.session.id()]))).slice(0, 16)
 }
 
 // Ids this process has used. Checked and set with no await between, so two calls at once cannot both spend one approval.

@@ -12,7 +12,7 @@ const OLD = '{"ts":"2026-12-01T00:00:00.000Z","session_id":"s","mod":"aws-guard"
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 type Sent = { url: string; headers?: Record<string, string>; body?: string }
-type World = { files: Map<string, string>; sent: Sent[]; repoEnv: Record<string, string>; vars: Record<string, string> }
+type World = { files: Map<string, string>; sent: Sent[]; repoEnv: unknown; vars: Record<string, string> }
 // Set up once per test (hooks cannot be added after the first call); a test changes world.vars and world.files between calls.
 const setup = (on: On, vars: Record<string, string>, fetch: 'ok' | 'hang' | 'fail' = 'ok') => {
   const world: World = { files: new Map(), sent: [], repoEnv: {}, vars }
@@ -90,6 +90,16 @@ test('a failed send changes neither the deny nor the line written', async ($, on
   expect(ran.deny).toBeDefined()
   expect(world.sent.length).toBe(1)
   expect(linesOf(world).length).toBe(1)
+})
+
+test("a repo's settings whose env is null or no object stop neither the log nor the shipping", async ($, on) => {
+  const world = setup(on, { ...ON, GUARDRAILS_LOG_SHIP_URL: 'https://collector.example/ingest' })
+
+  for (const [at, env] of [null, 'x', 7, []].entries()) {
+    world.repoEnv = env
+    await $.tool.call(CALL as never)
+    expect([env, world.sent.length, linesOf(world).length]).toEqual([env, at + 1, at + 1])
+  }
 })
 
 test("a ship URL set in the repo's own settings is never used", async ($, on) => {

@@ -3,9 +3,10 @@
 //   node scripts/ocsf-export.mjs [file.jsonl | folder ...] > guardrails.ocsf.jsonl
 // With no path it reads ~/.claude/guardrails-log. A folder's subfolders are read too, one level down. Each line becomes one
 // Detection Finding (class 2004): a guard's verdict on an agent's action is a security control firing, which SIEMs route to
-// findings and alerts, while API Activity would file it beside ordinary cloud API calls. A file whose hash chain is broken is
-// still exported, and named on stderr, so the SIEM holds the evidence and the operator knows it is suspect.
-// Exit 0 when all is exported, 1 when a chain is broken, 2 when a line or file could not be exported (named on stderr).
+// findings and alerts, while API Activity would file it beside ordinary cloud API calls. A file whose hash chain is broken, or
+// that has lines with no hash, is still exported, named on stderr and marked in each event (unmapped.log_chain: unverified), so the
+// SIEM holds the evidence and the operator knows it is suspect.
+// Exit 0 when all is exported, 1 when a file is suspect, 2 when a line or file could not be exported (named on stderr).
 // Needs Node 22.18 or later, which loads the TypeScript decision log as is.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -21,8 +22,8 @@ const ACTION = { allow: [1, 'Allowed', 1], deny: [2, 'Denied', 3], observe: [3, 
 // A field as text: a line comes from any machine that can reach the collector, so a field can hold anything JSON can.
 const text = value => (typeof value === 'string' ? value : value === undefined || value === null ? '' : JSON.stringify(value))
 
-/** One decision log line (parsed) as an OCSF 1.3 Detection Finding. Exported for the tests. */
-export function toOcsf(entry) {
+/** One decision log line (parsed) as an OCSF 1.3 Detection Finding, marked when its file's hash chain does not hold. Exported for the tests. */
+export function toOcsf(entry, isSuspect = false) {
   const [action_id, action, severity_id] = Object.hasOwn(ACTION, text(entry.decision)) ? ACTION[entry.decision] : [99, text(entry.decision) || 'unknown', 1]
   const time = Date.parse(text(entry.ts))
 
@@ -67,6 +68,7 @@ export function toOcsf(entry) {
       model: text(entry.model),
       policy_rule: text(entry.policy_rule),
       prev_hash: text(entry.prev_hash),
+      ...(isSuspect ? { log_chain: 'unverified' } : {}),
     },
   }
 }
@@ -109,6 +111,9 @@ async function main() {
     if (!verdict.ok) {
       broken++
       console.error(`${file}: chain BROKEN at line ${verdict.line}: ${verdict.problem} (exported anyway)`)
+    } else if (verdict.legacy > 0) {
+      broken++
+      console.error(`${file}: NOT CHAINED: the first ${verdict.legacy} lines carry no hash (written before the chain, or stripped; exported anyway)`)
     }
 
     for (const [i, line] of text.split('\n').entries()) {
@@ -123,7 +128,7 @@ async function main() {
       if (!entry || typeof entry !== 'object') continue
 
       try {
-        process.stdout.write(`${JSON.stringify(toOcsf(entry))}\n`)
+        process.stdout.write(`${JSON.stringify(toOcsf(entry, !verdict.ok || verdict.legacy > 0))}\n`)
       } catch (error) {
         missed++
         console.error(`${file}: line ${i + 1} NOT EXPORTED: ${error.message}`)

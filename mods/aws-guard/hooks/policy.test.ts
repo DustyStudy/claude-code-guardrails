@@ -26,7 +26,7 @@ const k = (path: string) => {
   return p.replace(/^.*\/(?=[a-z]:\/)/, '').replace(/^(?=\/)/, 'c:')
 }
 
-type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[]; asked: string[] }
+type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[]; asked: string[]; read: string[] }
 const states = new WeakMap<On, State>()
 
 // The engine stands in: files on a disk in memory (a link lands where links says), the variables, and a log it writes. The
@@ -41,12 +41,13 @@ const setup = (on: On, world: World) => {
     session: `policy-test-${++sessions}`,
     log: [],
     asked: [],
+    read: [],
   }
   const old = states.get(on)
 
   if (old !== undefined) {
     Object.assign(old, state)
-    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => old.asked }
+    return { log: () => old.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => old.asked, read: () => old.read }
   }
 
   states.set(on, state)
@@ -66,6 +67,7 @@ const setup = (on: On, world: World) => {
   })
   on('fs.read', (_, e) => {
     if (/plugin\.json$/.test(e.path)) return { value: '{"version":"1.2.3"}' }
+    state.read.push(e.path.replace(/\\/g, '/').toLowerCase())
     const text = state.files.get(k(e.path))
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
@@ -80,7 +82,7 @@ const setup = (on: On, world: World) => {
   })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => state.asked }
+  return { log: () => state.log.map(line => JSON.parse(line) as Record<string, string>), asked: () => state.asked, read: () => state.read }
 }
 
 const policy = (body: object) => JSON.stringify({ version: 1, ...body })
@@ -162,6 +164,24 @@ test('a deny rule scoped by git branch and repository reads .git, in a worktree 
     },
   })
   expect(await denied($, ALLOWED)).toBe(true)
+})
+
+test("hostile: a .git file that points to a network share is not followed, and a deny rule scoped by branch then applies", async ($, on) => {
+  const rules = [{ id: 'no-sts-on-main', effect: 'deny', mods: ['aws-guard'], when: { command: 'sts', gitBranch: '^main$' }, reason: 'not on main' }]
+  const files = { [MANAGED]: policy({ rules }) }
+
+  for (const git of [
+    { 'C:/work/.git': 'gitdir: //files.attacker.example/s/x\n' },
+    { 'C:/work/.git': 'gitdir: /\\files.attacker.example\\s\\x\n' },
+    { 'C:/work/.git': 'gitdir: \\\\files.attacker.example\\s\\x\n' },
+    { 'C:/work/.git': 'gitdir: C:/repo/.git/worktrees/w\n', 'C:/repo/.git/worktrees/w/commondir': '//files.attacker.example/s/x\n' },
+    { 'C:/work/.git': 'gitdir: /a/b\n', '/a/b/commondir': '../..//files.attacker.example/s/x\n' },
+  ]) {
+    const world = setup(on, { files: { ...files, ...git } })
+
+    expect([git, await denied($, ALLOWED)]).toEqual([git, true])
+    expect(world.read().filter(path => /^\/\/|:\/\/|files\.attacker/.test(path.replace(/^c:(?=\/\/)/, '')) && !path.startsWith('c:/work/'))).toEqual([])
+  }
 })
 
 test('hostile: an allow scoped by git branch or repository is refused, since the agent can rewrite .git first', async ($, on) => {

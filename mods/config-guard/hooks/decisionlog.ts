@@ -69,8 +69,68 @@ export function redact(text: string): string {
   return text.slice(0, MAX_READ).replace(TOKENS, R).replace(PAIR, `$1${R}`).replace(RANDOM, R)
 }
 
-// The words of a command: a quoted string whole, a run of operators, blanks, or a plain word.
-const WORD = /"(?:[^"\\]|\\.)*"?|'[^']*'?|[;|&()<>]+|\s+|[^\s;|&()<>'"]+/g
+// Marks each character that stands in quotes or a comment, or is an escaped blank or quote, for a shell whose escape
+// character is `escape` (bash's \, PowerShell's `). Quotes in a $( ), ${ } or bash's ` ` inside quotes are of their own.
+function markQuoted(text: string, escape: string, marks: Uint8Array) {
+  // What closes each quote and bracket open now; the outermost is always a ".
+  const open: string[] = []
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i] ?? ''
+    const next = text[i + 1] ?? ''
+    const inside = open.at(-1)
+
+    if (open.length > 0) marks[i] = 1
+
+    if (char === escape) {
+      if (open.length > 0 || /[^\S\r\n]|["']/.test(next)) marks[i] = marks[i + 1] = 1
+      i++
+    } else if (char === inside) {
+      open.pop()
+    } else if (inside === '"') {
+      if (char === '$' && (next === '(' || next === '{')) {
+        open.push(next === '(' ? ')' : '}')
+        marks[++i] = 1
+      } else if (char === '`') open.push(char)
+    } else if (char === '"') {
+      open.push(char)
+      marks[i] = 1
+    } else if (char === "'") {
+      // bash's $'...' takes escapes, a plain '...' none.
+      const isAnsi = escape === '\\' && text[i - 1] === '$'
+      marks[i] = 1
+      while (++i < text.length) {
+        marks[i] = 1
+        if (text[i] === char) break
+        if (isAnsi && text[i] === escape) marks[++i] = 1
+      }
+    } else if (char === '#' && /^$|[\s;|&()<>]/.test(text[i - 1] ?? '')) {
+      while (i < text.length && text[i] !== '\n') marks[i++] = 1
+    } else if ((char === '(' && inside === ')') || (char === '{' && inside === '}')) {
+      open.push(inside)
+    }
+  }
+}
+
+// The words of a command, runs of operators and runs of blanks. What shell reads the command is not known here, and bash and
+// PowerShell end a quoted string in different places, so a word is quoted when any of it is to either; one left open runs to the end.
+function wordsOf(text: string): { word: string; isQuoted: boolean }[] {
+  const marks = new Uint8Array(text.length)
+  markQuoted(text, '\\', marks)
+  // PowerShell takes typographic quotes for plain ones.
+  markQuoted(text.replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201e]/g, '"'), '`', marks)
+
+  const kinds = Array.from(marks, (mark, i) => (mark ? 'word' : /\s/.test(text.charAt(i)) ? 'blank' : /[;|&()<>]/.test(text.charAt(i)) ? 'operator' : 'word'))
+  const found: { word: string; isQuoted: boolean }[] = []
+
+  for (let from = 0, to = 0; from < text.length; from = to) {
+    while (to < text.length && kinds[to] === kinds[from]) to++
+    found.push({ word: text.slice(from, to), isQuoted: marks.subarray(from, to).includes(1) })
+  }
+
+  return found
+}
+
 // A positional word kept as written: plain characters, no escape (\x41, %41, a backtick), no long upper-case or key-like run once
 // escapes are dropped, and digits only in a path, file name, version or address (main.tf, pkg@1.2.3, ./bin/x2; see NUMBERED).
 const PLAIN = /^[\w.~:/\\@,+$%{}-]{1,64}$/
@@ -96,8 +156,8 @@ const isPlain = (word: string) => {
 }
 
 /**
- * What the log keeps of a command: its program and subcommand words, flag names, operators and plain paths. Every quoted string,
- * every value after a flag, = or assignment, a /switch: value, a glued -p/-P/-u/-k/-K/-a/-w value, and any word that is not plainly a word or path becomes *.
+ * What the log keeps of a command: its program and subcommand words, flag names, operators and plain paths. Every word with a
+ * quoted part, every value after a flag, = or assignment, a /switch: value, a glued -p/-P/-u/-k/-K/-a/-w value, and any word that is not plainly a word or path becomes *.
  * A heredoc's or here-string's body is dropped. Exported for the tests.
  */
 export function shape(command: string): string {
@@ -105,14 +165,28 @@ export function shape(command: string): string {
 
   const text = command.slice(0, MAX_READ).replace(BODY, '$1 [body dropped]').replace(/-----BEGIN[^\n]*?-----[\s\S]*?(?:-----END[^\n]*?-----|$)/g, '*')
 
-  return (text.match(WORD) ?? [])
-    .map(word => {
+  return wordsOf(text)
+    .map(({ word, isQuoted }) => {
       const wasValue = isValue
       isValue = false
+
+      if (isQuoted) {
+        isValue = /=["']?$|^["']--?[\w-]+["']$/.test(word)
+        // The name a value is set to stays: --flag="x", /switch:"x", NAME="x".
+        const named = wasValue ? undefined : /^(?:--?[A-Za-z][\w-]*=|\/[A-Za-z][\w-]*:|[$\w.:{}-]+=)/.exec(word)?.[0]
+
+        return `${named ?? ''}*`
+      }
 
       if (/^\s/.test(word)) {
         isValue = wasValue
         return ' '
+      }
+
+      // The mark that continues a command on the next line stands between a flag and its value.
+      if (/^[\\`^]$/.test(word)) {
+        isValue = wasValue
+        return word
       }
 
       if (/^[;|&()<>]/.test(word)) {
@@ -121,7 +195,7 @@ export function shape(command: string): string {
         return word
       }
 
-      if (wasValue || /^['"]/.test(word)) {
+      if (wasValue) {
         isValue = word.endsWith('=')
         return '*'
       }
@@ -241,8 +315,13 @@ export async function verifyLog(text: string, prev?: string): Promise<Verdict> {
     }
 
     if (!chained && prev === undefined) {
+      // Only here is it not held against a hash computed before; the verifier prints it.
+      if (typeof claimed !== 'string' || !/^[0-9a-f]{64}$/.test(claimed)) {
+        return fail(i + 1, 'prev_hash is not a hash')
+      }
+
       // Lines from before the chain are followed by a chain that starts afresh.
-      verdict.start = verdict.legacy > 0 ? GENESIS : typeof claimed === 'string' ? claimed : ''
+      verdict.start = verdict.legacy > 0 ? GENESIS : claimed
       verdict.head = verdict.start
     }
 

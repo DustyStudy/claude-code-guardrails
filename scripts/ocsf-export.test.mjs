@@ -68,6 +68,46 @@ test('the CLI reads a folder and its host subfolders, and names a broken chain o
   }
 })
 
+test('hostile: a log whose hashes were stripped is named on stderr and its events are marked, as a broken one is', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
+  try {
+    const bare = line({ decision: 'allow' }).text.replace(/,"hash":"[0-9a-f]{64}"\}$/, '}')
+    writeFileSync(join(dir, 's1.aws-guard.jsonl'), `${bare}\n`)
+    writeFileSync(join(dir, 's2.aws-guard.jsonl'), `${line({}).text.replace('"reason":"no"', '"reason":"ok"')}\n`)
+    writeFileSync(join(dir, 's3.aws-guard.jsonl'), `${line({ session_id: 's3' }).text}\n`)
+
+    const run = spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8' })
+    assert.match(run.stderr, /s1\.aws-guard\.jsonl: NOT CHAINED: the first 1 lines carry no hash/)
+    assert.doesNotMatch(run.stderr, /s3/)
+    assert.equal(run.status, 1)
+    assert.deepEqual(run.stdout.trim().split('\n').map(one => JSON.parse(one).unmapped.log_chain), ['unverified', 'unverified', undefined])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hostile: a first prev_hash that is no hash fails the check and never reaches the terminal', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
+  try {
+    const file = join(dir, 's1.aws-guard.jsonl')
+    const verify = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./verify-guardrails-log.mjs', import.meta.url)), file, ...args], { encoding: 'utf8' })
+
+    for (const prev of ['\u001b[8m', `${'0'.repeat(64)}\u001b[2K`, 'x', '', 7]) {
+      writeFileSync(file, `${line({}, prev).text}\n`)
+      const run = verify('--anchor', 'a'.repeat(64))
+      assert.equal(run.status, 1)
+      assert.match(run.stdout, /BROKEN at line 1: prev_hash is not a hash/)
+      assert.ok(!run.stdout.includes('\u001b'))
+    }
+
+    // A file whose first lines were rotated away starts at another hash, and still passes.
+    writeFileSync(file, `${line({}, 'b'.repeat(64)).text}\n`)
+    assert.equal(verify().status, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a line of another shape, or a host folder named like a log file, never ends the export or the check of the logs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
   try {

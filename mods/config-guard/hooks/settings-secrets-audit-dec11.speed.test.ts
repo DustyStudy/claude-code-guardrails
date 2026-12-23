@@ -40,6 +40,13 @@ for (const fragment of ['setx a_token ', "SetEnvironmentVariable('a_token', '", 
   })
 }
 
+test('reads 100 KB of blank lines after a private key header without holding session start', async ($, on) => {
+  const big = `Private-Lines: 1${'\n'.repeat(100_000)}`
+  const began = Date.now()
+  await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big } } }), [LOCAL]: big })
+  expect(Date.now() - began < 3_000).toBe(true)
+})
+
 for (const fragment of [
   'SSHPASS=', 'keytool -storepass ', 'ldapsearch -w ', '7z -p', 'smbclient -U a', 'xfreerdp /p:', 'mosquitto_pub -P ', 'openssl -k ',
   'htpasswd -b a ', 'Set-Item Env:a_token ', 'user-secrets set a_token ', 'set -gx a_token ', 'az keyvault secret set --value ',
