@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { finalize, settle } from './policy'
 import { agentFindings } from './workflowagent'
 
 // Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
@@ -1298,6 +1298,10 @@ export const register: Register = on => {
       return denied($, e.tool, 'secret-write', `this would write ${secret} into ${file}. Reference a secret store or the environment.`, file, () => next(e))
     }
 
+    const refusal = await refused($, e.tool, file)
+
+    if (refusal !== undefined) return refusal
+
     const ran = await next(e)
     // An Edit's text may hold only part of a rule (a trust's :sub, a KMS key's window), so the file it lands in is read
     // whole too; a file that cannot be read leaves the text alone, as before.
@@ -1365,6 +1369,10 @@ export const register: Register = on => {
         return denied($, tool, 'shell-sent-secret', `this would send ${sent} to ${tool}. Reference a secret store or the environment.`, command, () => next(e))
       }
 
+      const refusal = await refused($, tool, command)
+
+      if (refusal !== undefined) return refusal
+
       // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a
       // .tf file (a heredoc, Set-Content main.tf), and on each .tf file it names, read before and after it runs, for what the
       // run added (sed -i on providers.tf). A file that did not change, as in grep ... iam.tf > hits.txt, adds nothing.
@@ -1423,9 +1431,9 @@ export const register: Register = on => {
 
     const secret = sentSecret(args)
 
-    // No input: the tool's arguments are what carries the secret.
+    // No input: the tool's arguments are what carries the secret. A deny rule reads an MCP tool's name.
     return secret === undefined
-      ? next(e)
+      ? ((/^mcp__(?!ccd_)/.test(tool) ? await refused($, tool, tool) : undefined) ?? next(e))
       : denied($, tool, 'sent-secret', `this would send ${secret} to ${tool}. Reference a secret store or the environment.`, undefined, () => next(e))
   }).catch(async ($, e, next) => {
     if (next.called) {
@@ -1436,6 +1444,18 @@ export const register: Register = on => {
 
     return denied($, tool, 'guard-failed', 'its guard failed.', SHELL_TOOLS.includes(tool) ? String(command ?? '') : undefined)
   })
+}
+
+// The deny an organization policy rule makes of a call this mod allows, or undefined when it runs. Only a rule's own outcome is
+// logged here: the allow is, where the call ran.
+async function refused($: EngineInterface, tool: string, input: string) {
+  const out = await finalize($, { mod: $.plugin.name, tool, rule: 'allow', decision: 'allow', reason: '', input })
+
+  if (out.logged === 'allow') return undefined
+
+  await logDecision($, { tool, rule: out.rule, decision: out.logged, reason: out.reason, input, ...(out.policyRule ? { policyRule: out.policyRule } : {}) })
+
+  return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : undefined
 }
 
 // A deny, with its line in the decision log. With run, the organization policy may exempt or observe it (run then runs the call);
