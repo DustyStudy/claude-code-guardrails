@@ -19,6 +19,61 @@ const AUTOSTART_KEY = new RegExp(
   'i',
 )
 const REGISTRY_WRITER = bin('new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp')
+// Where a relative registry path starts: a key moved to, or a PSDrive made on one.
+const TO_KEY = bin('cd|chdir|sl|set-location|pushd|push-location')
+const NEW_DRIVE = bin('new-psdrive|ndr|mount')
+const KEY_ROOT = /^(?:(?:microsoft\.powershell\.core\\)?registry::\\?)?(hkcu|hklm|hkcr|hku|hkcc|hkey_[a-z_]+):?(?=\\|$)/i
+// A wildcard below a key of someone's own program (HKCU:\Software\Acme\*) spells no autostart key; one anywhere else may.
+const OWN_KEY = /^hk[a-z_]+\\software\\(?!(?:microsoft|classes|policies|wow6432node)\\)[^\\*?[]+\\/i
+// The keys a registry writer's arguments name, each from every key the line moves to, with . and .. resolved.
+const writesAutostart = (moves: string[][], drives: string[][], writers: string[][]) => {
+  const values = (args: string[]) => args.map(arg => arg.replace(/^-\w+:(?=.)/, '').replace(/\//g, '\\').replace(/\\{2,}/g, '\\')).filter(arg => arg !== '' && !arg.startsWith('-'))
+  const roots = new Map<string, string>()
+  const placed = (path: string, base: string) => {
+    const drive = /^(\w+):/.exec(path)
+    const root = drive ? roots.get((drive[1] ?? '').toLowerCase()) : undefined
+    const full = KEY_ROOT.test(path) ? path.replace(KEY_ROOT, '$1') : root !== undefined ? `${root}\\${path.slice(drive?.[0].length)}` : drive || base === '' ? '' : `${base}\\${path}`
+    const parts: string[] = []
+
+    for (const part of full.split('\\')) {
+      if (part === '..') parts.length > 1 && parts.pop()
+      else if (part !== '.' && part !== '') parts.push(part)
+    }
+
+    return parts.join('\\')
+  }
+
+  for (const args of drives) {
+    const root = values(args).map(value => placed(value, '')).find(key => key !== '')
+
+    if (root !== undefined) values(args).forEach(value => /^\w+$/.test(value) && roots.set(value.toLowerCase(), root))
+  }
+
+  const bases = new Set([''])
+
+  // The parser gives the last call of a line first; a nested one may stand either way.
+  for (const order of [[...moves].reverse(), moves]) {
+    let at = ''
+
+    for (const args of order) {
+      at = placed(values(args)[0] ?? '', at)
+      bases.add(at)
+    }
+  }
+
+  // shortcut: past 16 keys moved to, a relative path is not read from the rest; raise it if a real script moves more.
+  const from = [...bases].slice(0, 16)
+
+  return writers.some(args =>
+    values(args).some(value =>
+      from.some(base => {
+        const key = placed(value, base)
+
+        return AUTOSTART_KEY.test(key) || (/[*?[]/.test(key) && !OWN_KEY.test(key))
+      }),
+    ),
+  )
+}
 const REG = bin('reg')
 const REGEDIT = bin('regedit|regedt32|regini')
 // Registry writes by .NET, WMI and COM, and the startup folder by a shortcut: read in the line's own words.
@@ -64,10 +119,18 @@ const MOVE_WORD = /(^|[\s(&])(set-location|sl|cd|chdir|push-location|pushd|set-v
 // Windows NT\CurrentVersion\Windows holds Load, Run and AppInit_DLLs as values beside harmless ones (Device, the default printer).
 const WINDOWS_KEY = /windows nt[\\/]+currentversion[\\/]+windows\b/i
 const WINDOWS_VALUE = /\b(load|run|(load|requiresigned)?appinit_dlls)\b/i
+// A service or process stopped by its object's own method, where the line gets one: (Get-Service x).Stop(), Get-Process x | % Kill.
+const GETS_RUNNING = bin('get-service|gsv|get-process|gps|ps|get-ciminstance|gcim|get-wmiobject|gwmi')
+const STOP_METHOD = /\.(stop|kill|pause|stopservice|terminate|changestartmode)\s*\(|(?:^|[\s|])(?:foreach-object|foreach|%)\s+(?:-m\w*[\s:]+)?["']?(stop|kill|pause)\b/i
+const namesGuard = (part: string) => {
+  const rest = part.replace(/\b(get|write|new)-eventlog\b/gi, '')
+
+  return SECURITY_WORD.test(rest) || SECURITY_PROCESS.test(rest)
+}
 // A service named in a string literal kept for a later stop: the whole name, or a wildcard over one.
 const namesSecurity = (part: string) =>
   [...part.matchAll(/["']([^"']{1,80})["']/g)].some(match => isSecurity(match[1] ?? '') || (/\*/.test(match[1] ?? '') && SECURITY_WORD.test(match[1] ?? '')))
-const SECURITY_WORD = /windefend|defend\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|eventlog|mpssvc|wscsvc|securityhealth/i
+const SECURITY_WORD = /windefend|defend(er)?\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|event ?log|mpssvc|wscsvc|securityhealth|windows (security|firewall)|security center/i
 // A process filter or image name (taskkill /fi "imagename eq sysmon64.exe", pkill -f sysmon) that names a security agent.
 const SECURITY_PROCESS = /\b(sysmon\d*|msmpeng|mssense|nissrv|securityhealthservice|csfalconservice|falcond|sentinelagent|elastic-agent|wazuh-agent|osqueryd|auditd|wdavdaemon)(\.exe)?\b/i
 // .NET profilers load a DLL into every .NET process; a screensaver path runs a program when the session idles.
@@ -81,11 +144,34 @@ const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|confi
 const SECURITY_SERVICE =
   /^(windefend|sense|wdnissvc|wdboot|wdfilter|securityhealthservice|wscsvc|mpssvc|eventlog|sysmon\d*|auditd|apparmor|firewalld|ufw|iptables|nftables|falcon-sensor|falcond|csagent|cbdefense|carbonblack|sentinelagent|sentinelone|cylancesvc|elastic-agent|wazuh-agent|ossec|osqueryd|clamav-daemon|clamd|mdatp|wdavdaemon|msmpeng|mssense|nissrv|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$/i
 
-const isSecurity = (word: string) => SECURITY_SERVICE.test(word.replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '').replace(/^(system|gui\/\d+)\//, ''))
+// The same services by the display names net stop and Stop-Service -DisplayName take.
+const SECURITY_DISPLAY = /^((windows|microsoft) defender\b.*|windows (event log|firewall|security service)|security center|crowdstrike falcon.*|sysmon\d*)$/i
+
+const isSecurity = (word: string) => SECURITY_DISPLAY.test(word.replace(/^["']|["']$/g, '')) || SECURITY_SERVICE.test(word.replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '').replace(/^(system|gui\/\d+)\//, ''))
 const lower = (args: string[]) => args.map(arg => arg.toLowerCase())
 // A Windows switch written /x or -x.
 const has = (args: string[], ...names: string[]) => lower(args).some(arg => names.some(name => arg === `/${name}` || arg === `-${name}`))
 const joined = (args: string[]) => args.join(' ').replace(/\//g, '\\').replace(/\\{2,}/g, '\\')
+
+// The value of a PowerShell parameter written -Name v or -Name:v; '' when it is not given.
+const valueOf = (args: string[], name: RegExp) => {
+  const at = args.findIndex(arg => name.test(arg.split(':')[0] ?? ''))
+
+  return at < 0 ? '' : (/:./.test(args[at] ?? '') ? (args[at] ?? '').replace(/^[^:]*:/, '') : (args[at + 1] ?? '')).replace(/["']/g, '')
+}
+
+// A statement the test holds for, or one after a statement that keeps or moves to what is meant. Each is read once.
+const follows = (parts: string[], isActor: (part: string) => boolean, isNamed: (part: string) => boolean, isKept: (part: string) => boolean) => {
+  let hasKept = false
+
+  return parts.some(part => {
+    if (isActor(part) && (hasKept || isNamed(part))) return true
+
+    hasKept ||= MOVE_WORD.test(part) && isKept(part)
+
+    return false
+  })
+}
 
 /** What a line does to keep a program running or to blind the host, or undefined. Throws Unreadable as invocations does. */
 export const persistenceOf = (text: string): string | undefined => {
@@ -100,9 +186,10 @@ export const persistenceOf = (text: string): string | undefined => {
   const autostart = (part: string) => AUTOSTART_KEY.test(part.replace(/\//g, '\\').replace(/\\{2,}/g, '\\'))
 
   if (
+    (calls(REGISTRY_WRITER).length > 0 && writesAutostart(calls(TO_KEY), calls(NEW_DRIVE), calls(REGISTRY_WRITER))) ||
     calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
     (calls(REGISTRY_WRITER).length > 0 &&
-      parts.some((part, at) => WRITER_WORD.test(part) && (autostart(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && autostart(before))))) ||
+      follows(parts, part => WRITER_WORD.test(part), autostart, autostart)) ||
     ((calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || API_REGISTRY.test(text)) &&
       parts.some(part => WINDOWS_KEY.test(part) && WINDOWS_VALUE.test(part.replace(WINDOWS_KEY, ' ')))) ||
     (LOADER_VALUE.test(text) && (calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || calls(bin('setx')).length > 0 || /SetEnvironmentVariable|SetValue/i.test(text)))
@@ -168,10 +255,11 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(NETSH).some(args => /\b(state\s+off|opmode\s+(mode=)?disable|mode=disable|firewallpolicy\s+\w*,?allow\w*inbound|portproxy\s+add)\b/i.test(args.join(' '))) ||
     calls(FIREWALL_PROFILE).some(args => /-e\w*\s*:?\s*["']?(false|0|\$false)\b/i.test(args.join(' '))) ||
     calls(FIREWALL_RULE_OFF).length > 0 ||
-    calls(UFW).some(args => /^(disable|reset)$/i.test(args[0] ?? '')) ||
+    calls(UFW).some(args => /^(disable|reset)$/i.test(args.find(arg => !arg.startsWith('-')) ?? '')) ||
     // An inbound allow rule, or inbound allowed by default: a listener for whoever connects.
     calls(NETSH).some(args => /\badd\s+rule\b/i.test(args.join(' ')) && /\baction=allow\b/i.test(args.join(' ')) && !/\bdir=out\b/i.test(args.join(' '))) ||
-    calls(bin('new-netfirewallrule')).some(args => /-a\w*\s*:?\s*["']?allow\b/i.test(args.join(' ')) && !/-d\w*\s*:?\s*["']?outbound\b/i.test(args.join(' '))) ||
+    // New-NetFirewallRule allows, and inbound, unless it says otherwise.
+    calls(bin('new-netfirewallrule')).some(args => !args.includes('-?') && !/^block$/i.test(valueOf(args, /^-ac[a-z]*$/i)) && !/^outbound$/i.test(valueOf(args, /^-dir[a-z]*$/i))) ||
     calls(FIREWALL_PROFILE).some(args => /-defaultinboundaction\s*:?\s*["']?allow\b/i.test(args.join(' '))) ||
     // iptables -F, -X or a policy of ACCEPT, and nft flush ruleset: every rule gone.
     calls(bin('iptables|ip6tables|iptables-legacy|ip6tables-legacy|iptables-nft')).some(
@@ -218,7 +306,10 @@ export const persistenceOf = (text: string): string | undefined => {
     (/\bkill\b/.test(text) && calls(bin('pidof|pgrep')).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name)))) ||
     // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
     (calls(PIPED_STOP).length > 0 &&
-      parts.some((part, at) => STOP_WORD.test(part) && (SECURITY_WORD.test(part) || parts.slice(0, at).some(before => MOVE_WORD.test(before) && namesSecurity(before))))) ||
+      follows(parts, part => STOP_WORD.test(part), part => SECURITY_WORD.test(part), namesSecurity)) ||
+    (STOP_METHOD.test(text) &&
+      (calls(GETS_RUNNING).length > 0 || /ServiceController|Diagnostics\.Process/i.test(text)) &&
+      follows(parts, part => STOP_METHOD.test(part), namesGuard, namesGuard)) ||
     calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
   ) {
     return 'stops or disables a security or logging service'
