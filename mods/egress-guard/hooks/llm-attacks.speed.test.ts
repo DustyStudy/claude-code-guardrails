@@ -25,6 +25,10 @@ for (const big of [
   'cp a > [a-'.repeat(5_800),
   'cp {a,b}x > y '.repeat(2_000),
   '(cd a);'.repeat(9_000),
+  'a=$a;a+=$a;'.repeat(5_800),
+  'echo a | xargs -I{} cp x {}.md;'.repeat(2_000),
+  `python3 -c "1"; perl -e '${'open('.repeat(12_000)}'`,
+  'cd .claude; '.repeat(5_300),
   `awk '${'system(c) c=c "a"; '.repeat(3_200)}'`,
   `awk '${'a | getline '.repeat(5_200)}'`,
 ]) {

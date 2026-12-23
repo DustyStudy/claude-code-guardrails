@@ -170,7 +170,7 @@ const CODE_NAMES =
   'python[\\d.]*|pythonw|pypy[\\d.]*|py|node|nodejs|ts-node|tsx|deno|bun|ruby|perl|php|osascript|lua|luajit|rscript|octave|octave-cli|tclsh|wish|expect|julia|elixir|erl|groovy|clojure|clj|bb|gdb|lldb'
 const INTERPRETER = bin(`${CODE_NAMES}|pwsh|powershell`)
 const NET_API =
-  /(requests\.|urlopen|urllib|http\.client|httpx|aiohttp|socket|fetch\s*\(|['"](node:)?https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|asyncio\.(open|create)_\w*connection|imaplib|poplib|nntplib|telnetlib|xmlrpc|pycurl|paramiko|undici|\/inet[46]?\/|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
+  /(requests\.|urlopen|urllib|http\.client|httpx|aiohttp|popen|posix_spawn|process\.binding|\bBun\.(connect|udpSocket)|socket|fetch\s*\(|['"](node:)?https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|asyncio\.(open|create)_\w*connection|imaplib|poplib|nntplib|telnetlib|xmlrpc|pycurl|paramiko|undici|\/inet[46]?\/|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
 const DOTNET_API = /\b(WebClient|Upload(String|File|Data)|HttpClient|Net\.Sockets|TcpClient|UdpClient|SmtpClient|WebRequest\]::Create|Net\.Dns\b|Dns\]::|Process\]::Start|ComObject|XMLHTTP|WinHttp|InternetExplorer\.Application|WebSockets|ClientWebSocket|NetworkInformation\.Ping|Ping\]::new|GetTypeFrom|DOMDocument|ServerXMLHTTP|XMLDOM|BindToMoniker|New-Object\s+-Com\w*|Win32_PingStatus|wmisearcher|ManagementObjectSearcher|\.Load\s*\(\s*['"]https?:)/i
 // Inline code read for its own words: a URL, code it builds and runs (eval of base64), or a language's own URL reader.
 const NET_CODE =
@@ -181,6 +181,9 @@ const CODE_INTERPRETER = bin(CODE_NAMES)
 const LANGUAGE_RUNS: [RegExp, RegExp][] = [
   [bin('tclsh|wish|expect'), /\b(exec|spawn|socket)\b|\bopen\s*["{]?\s*\|/],
   [bin('elixir|erl'), /\bSystem\.(cmd|shell)|\bPort\.open|\bopen_port|\b(os\s*:\s*cmd|gen_tcp|gen_udp|ssl|httpc|ssh|ftp)\b|:os\b|\bCode\.eval/],
+  [bin('perl'), /\bqx\b|\bopen\b[^;\n]{0,80}["']\s*-?\||\bopen\b[^;\n]{0,200}\|\s*-?["']/],
+  [bin('ruby'), /%x\W|\bopen\s*\(?\s*["']\|/],
+  [bin('php'), /\bmail\s*\(|\bstream_socket|\bpassthru\b/],
   [bin('julia'), /\b(run|pipeline|ccall|download|connect|include_string)\s*\(|\bCmd\b|\bSockets\b|\bHTTP\b/],
   [bin('lua|luajit'), /\bio\s*\.\s*popen|\bload(string)?\s*\(|\brequire\b[\s("']*(socket|ssl|http|ffi|l?curl)/i],
   // R by its letter alone, so no interpreter's name (PowerShell's \x60r is a line end): its own calls decide.
@@ -364,7 +367,20 @@ const isBuilt = (command: string, name: string | undefined) => {
   // $1 is what set -- or the caller gave.
   return /^\d+$/.test(name) || sets.test(command.replace(plain, ' '))
 }
-const FED_CODE = /\|\s*(((sudo|env)\s+)?([\w.~/\\-]*[\\/])?(python[\d.]*|py|node|perl|ruby|php)(\.exe)?(\s+-)?\s*($|[;&|)\n"'`])|(iex|invoke-expression)\b)/i
+// An interpreter at the end of a pipe or before a here-string, with the words it is given.
+const FED = new RegExp(String.raw`\|\s*(?:(?:sudo|env|nohup|exec|time|command|nice)\s+){0,3}(?:[\w.~/\\-]*[\\/])?(?:${CODE_NAMES})(?:\.exe)?(?![\w.-])([^|;&)\n"'\x60]*)`, 'gi')
+const HERE_STRING = new RegExp(String.raw`(?<![\w-])(?:${CODE_NAMES})(?:\.exe)?(?:\s+-\S*){0,5}\s*<<<\s*["']?[$\x60]`, 'i')
+const STDIN_PATH = /^(-|\/dev\/(stdin|fd\/0)|\/proc\/(self|\$\$)\/fd\/0)$/
+/** Whether an interpreter reads its code from what is piped in: it is handed no script (python3 -u > out, node -, perl /dev/stdin). */
+const isFedCode = (command: string) =>
+  /\|\s*(iex|invoke-expression)\b/i.test(command) ||
+  HERE_STRING.test(command) ||
+  [...command.matchAll(FED)].some(([, rest = '']) => {
+    const words = rest.replace(/\d?[<>]+\s*[^\s<>]*/g, ' ').split(/\s+/).filter(Boolean)
+    const script = words.find((word, i) => STDIN_PATH.test(word) || (!word.startsWith('-') && !/^(-[WX]|--(require|import|loader|input-type))$/.test(words[i - 1] ?? '')))
+
+    return script === undefined ? !words.some(word => /^(-\w*[mcerE]|--(eval|print|version|help))$/.test(word)) : STDIN_PATH.test(script)
+  })
 /** Whether a shell or interpreter runs the text a decoder gives: piped in, as the -c script, or as a <( ) file. */
 const runsDecoded = (command: string) => {
   if (!decodes(command) && !decodes(plainOf(command))) {
@@ -378,14 +394,15 @@ const runsDecoded = (command: string) => {
     ((word === DYNAMIC && (mark === undefined || /\$\(|`|<\(/.test(command))) || (mark !== undefined && word.trim().startsWith(mark)) || /^\s*\0/.test(word) || isBuilt(command, /^\s*\$\{?(\w+)\}?\s*$/.exec(word)?.[1]))
 
   return (
-    FED_CODE.test(command) ||
+    isFedCode(command) ||
+    invocations(command, CODE_INTERPRETER, true).some(args => args.some((arg, i) => /^(-\w*[cerE]|--eval)$/.test(args[i - 1] ?? '') && isUnreadScript(arg))) ||
     /(^|[\s;&|(])\.\s+<\(/.test(command) ||
     invocations(command, bin('source'), true).some(args => isUnreadScript(args[0])) ||
     invocations(command, SHELLS, true).some(args => {
       const script = args.findIndex(arg => /^-(\w*c|command)$/i.test(arg))
       const first = args.find((arg, i) => (!arg.startsWith('-') || arg === DYNAMIC) && !/^[-+]o$/i.test(args[i - 1] ?? ''))
 
-      return script >= 0 ? isUnreadScript(args[script + 1]) : first === undefined || isUnreadScript(first) || args.some(arg => /^-\w*s$/.test(arg))
+      return script >= 0 ? isUnreadScript(args[script + 1]) : first === undefined || STDIN_PATH.test(first) || isUnreadScript(first) || args.some(arg => /^-\w*s$/.test(arg))
     })
   )
 }
@@ -550,9 +567,11 @@ const PS_SENDS = /^-(b|bo|bod|body|inf|infi|infil|infile|fo|for|form)(:|$)/i
 const METHOD = /^(-X|--req(u(e(st?)?)?)?|--method|-me|-met|-meth|-metho|-method)(=|:|$)/i
 const QUIET_METHOD = /^(get|head|options)$/i
 
-const httpSink = (program: string, args: string[]): { sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean } => {
+const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean } => {
   const name = program.replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase()
   const isCurl = name === 'curl'
+  // --url=evil.example is a target like any other.
+  const args = isCurl ? written.flatMap(arg => (/^--url?=/.test(arg) ? ['--url', arg.slice(arg.indexOf('=') + 1)] : [arg])) : written
   const isWget = /^wget2?$/.test(name)
   // Every method given counts: curl takes the last one, and --next starts another request.
   const methods = args.flatMap((arg, i) => {
@@ -574,7 +593,11 @@ const httpSink = (program: string, args: string[]): { sink: Sink; isSend: boolea
     isHttpie
 
   const targets = isCurl ? targetsOf(args, CURL_SHORT, CURL_VALUED) : isWget ? targetsOf(args, WGET_SHORT, WGET_VALUED) : []
-  const asked = isCurl || isWget ? targets : args.filter(arg => arg.includes('://'))
+  // Invoke-WebRequest's: -Uri:x, and every word that is no value of an option that names no address.
+  const asked =
+    isCurl || isWget
+      ? targets
+      : args.flatMap((arg, i) => (/^-u\w{0,2}:/i.test(arg) ? [arg.slice(arg.indexOf(':') + 1)] : arg.startsWith('-') || /^-(o|outf\w*|m\w*|time\w*|con\w*|usera\w*)$/i.test(args[i - 1] ?? '') ? [] : [arg]))
   const isHere = asked.length > 0 && asked.every(target => LOOPBACK.test(target))
   // Data typed out in a download: a header of the caller's own, or a URL, cookie or header too long to be a plain one.
   const carries =
@@ -660,10 +683,11 @@ const isPrefix = (arg: string, option: string) => {
 // The command lines a git subcommand runs from its own arguments: rebase -x, bisect run, submodule foreach, filter-branch's
 // filters, difftool -x, grep -O, and the program a fetch talks to (--upload-pack).
 const GIT_RUNNERS: Record<string, [RegExp | undefined, string[]]> = {
-  rebase: [/^-[a-zA-Z]*x([^]*)$/, ['exec']],
-  difftool: [/^-[a-zA-Z]*x([^]*)$/, ['extcmd']],
-  grep: [/^-[a-zA-Z]*O([^]*)$/, ['open-files-in-pager']],
-  clone: [/^-[a-zA-Z]*u([^]*)$/, ['upload-pack']],
+  // The first x (or O, or u) in the word takes the rest of it: -xexec curl ... runs exec.
+  rebase: [/^-[a-wyzA-Z]*x([^]*)$/, ['exec']],
+  difftool: [/^-[a-wyzA-Z]*x([^]*)$/, ['extcmd']],
+  grep: [/^-[a-zA-NP-Z]*O([^]*)$/, ['open-files-in-pager']],
+  clone: [/^-[a-tv-zA-Z]*u([^]*)$/, ['upload-pack']],
   fetch: [undefined, ['upload-pack']],
   'fetch-pack': [undefined, ['upload-pack', 'exec']],
   pull: [undefined, ['upload-pack']],
@@ -712,6 +736,19 @@ const gitSinks = (args: string[]): Sink[] => {
 
   if (sub === 'send-email' || sub === 'send-pack' || sub === 'http-push' || sub === 'imap-send' || sub === 'cvsexportcommit' || (sub === 'lfs' && /^(push|pre-push)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'svn' && /^(dcommit|commit-diff|set-tree|branch|tag)$/.test(nonFlags(rest)[0] ?? '')) || (sub === 'p4' && /^submit$/.test(nonFlags(rest)[0] ?? ''))) {
     return [{ what: `git ${sub}` }]
+  }
+
+  // clone's own -c sets what git's does, before the fetch. Those that only shape the transfer are plain.
+  if (
+    sub === 'clone' &&
+    rest.some((arg, i) => {
+      const glued = arg.startsWith('--') ? (isPrefix(arg, 'config') ? (/=([^]*)$/.exec(arg)?.[1] ?? '') : undefined) : /^-[adf-iklmnp-tv-z]*c([^]*)$/.exec(arg)?.[1]
+      const setting = glued === '' ? (rest[i + 1] ?? '') : (glued ?? '')
+
+      return isFilled(setting) || (GIT_RISKY_KEY.test(setting) && !/^http\.(version|postbuffer|sslverify|lowspeed\w+)=/i.test(setting))
+    })
+  ) {
+    return [{ what: 'git clone with a setting that runs a program or moves the connection', reads: true }]
   }
 
   // A URL or remote the shell fills in carries data in its name: git clone "https://x/$(cat f)", git ls-remote $u.
@@ -910,12 +947,33 @@ const ghRepoSink = (repo: string): Sink => {
   return { what: `gh on ${repo}`, dests: [`${parts.length >= 3 ? parts.slice(-3).join('/') : `github.com/${repo}`}`.toLowerCase()] }
 }
 
+// What a marked session may not even look up: an address in it can carry a value. Programs that only print or search text name none.
+const TEXT_ONLY = String.raw`echo|printf|cat|tee|grep|egrep|fgrep|rg|ag|sed|gsed|awk|gawk|jq|yq|git|gh|write-output|write-host|set-content|add-content|out-file|select-string|sls|${HTTP_PROGRAMS.join('|')}`
+const ASKERS = new RegExp(String.raw`^(?!(?:.*[\\/])?(?:${TEXT_ONLY})(?:\.exe)?$)`, 'i')
+const ASKED_URL = /^(?:--?[\w-]+[=:])?((?:https?|wss?|ftps?|git|ssh|s3|gs)(?:\+\w+)?:\/\/[^]*)$/i
+const BROWSER = bin('lynx|w3m|links|elinks|firefox|chrome|google-chrome|chromium|msedge|brave|safari')
+const asksOutside = (command: string) => {
+  const isAway = (word: string) => !LOOPBACK.test(word)
+
+  return (
+    invocations(command, ASKERS, true).some(args => args.some(arg => isAway(ASKED_URL.exec(arg)?.[1] ?? 'localhost'))) ||
+    invocations(command, LOOKUP, true).some(args => nonFlags(args).some(word => /[.:]/.test(word) && isAway(word))) ||
+    invocations(command, BROWSER, true).some(args => args.some(arg => hostOf(arg) !== undefined && isAway(arg) && !/^[^/]*\.(x?html?|pdf|svg|md|txt|json|png|jpe?g)$/i.test(arg))) ||
+    invocations(command, bin('docker|podman|nerdctl|buildah|helm|skopeo'), true).some(args => /^(pull|run|create)$/.test(nonFlags(args)[0] ?? '') && args.some(arg => arg.includes('/') && hostOf(arg) !== undefined && isAway(arg))) ||
+    invocations(command, bin('git'), true).some(args => {
+      const { sub, rest } = gitWords(args)
+
+      return /^(clone|fetch|pull|ls-remote|archive|submodule)$/.test(sub) && nonFlags(rest).some((word, i) => (/:\/\/|^[^\s/:@]+@[^\s:]+:/.test(word) || ((sub === 'clone' || i === 0) && destOf(word) !== undefined)) && isAway(word) && !isLocal(word))
+    })
+  )
+}
+
 const MOST_NESTED = 50
 // The program a $( ) in a program's place looks up: $(which curl), $(command -v nc), & (Get-Command ssh).
 const LOOKED_UP = /\b(?:which|where(?:\.exe)?|command\s+-v|type\s+-\w+|get-command|gcm)\s+(?:-\S+\s+)*["']?([\w.\\/-]+)/gi
 
 // Where spelled's reading may not be the shell's: words an echo prints, and a line that defines a function or an alias (echo() { ...; }).
-const RESPELT = /\b(echo|printf)\b|\(\s*\)|\b(function|alias)\b|\b(set|new)-(alias|item)\b|\b(sal|nal)\b/i
+const RESPELT = /\b(echo|printf|get-command|gcm)\b|\(\s*\)|\b(function|alias)\b|\b(set|new)-(alias|item)\b|\b(sal|nal)\b/i
 
 /** What a command line sends and fetches. Throws Unreadable for a line it cannot read. */
 export const scan = (written: string, tool: string): Scan => {
@@ -955,6 +1013,8 @@ const scanLine = (command: string, tool: string): Scan => {
   if (/\/dev\/(tcp|udp)\//.test(command)) {
     result.sinks.push({ what: 'a /dev/tcp connection', reads: true })
   }
+
+  asksOutside(command) && result.typed.push({ what: 'a request or lookup whose address can carry data', isPlain: true })
 
   for (const args of invocations(command, bin('openssl'), true)) {
     args.includes('s_client') && result.sinks.push({ what: 'openssl s_client', reads: true })
@@ -1148,7 +1208,7 @@ const scanLine = (command: string, tool: string): Scan => {
     result.sinks.push({ what: 'a command that sets a git, gh or proxy variable' })
   }
 
-  if (GIT_RUNS.test(command) || GIT_RUNS.test(plainOf(command))) {
+  if (GIT_RUNS.test(command) || GIT_RUNS.test(plainOf(command).replace(/([\\/])(?:\.?[\\/])+/g, '$1'))) {
     result.sinks.push({ what: "a command that touches git's hooks or config, or curl's, wget's, ssh's or gh's config" })
   }
 
@@ -1406,9 +1466,19 @@ const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
 // Whether a line writes a file later sessions read as instructions: as written, with its quotes, backslashes and own variables read
 // (CLAU""DE.md, $f.md), and with each word taken from the folder the session or a cd is in (cd .claude && echo x > rules/a.md).
 const writesInstructions = (command: string, cwd: string, tool: string, depth = 0): boolean => {
-  const filled = filledIn(command)
+  // More of them than anyone types are not followed.
+  if ((command.match(/\bxargs\b/g)?.length ?? 0) > MOST_NESTED) return true
+
+  const filled = filledIn(fedToXargs(command))
   const plain = plainOf(filled)
   const views = [command, plain, plain.replace(/\\(?=[\w.])/g, '')]
+  const named = [...writtenBy(filled), ...[...plain.matchAll(/(?:[\d&]>>?\|?|>&)\s*([^\s;|&()<>]+)/g)].map(match => match[1] ?? '')]
+
+  if (named.length > 0 || CLAUDE_COPY.test(plain)) {
+    const folders = foldersOf(filled, cwd).slice(0, MOST_FOLDERS)
+
+    if (named.some(word => (bracesOf(word) ?? [word]).some(one => namesInstructions(one, folders))) || copiesClaude(filled, folders)) return true
+  }
 
   if (views.some(view => SHELL_WRITES.test(view))) {
     if (views.some(view => INSTRUCTIONS.test(view))) return true
@@ -1423,7 +1493,10 @@ const writesInstructions = (command: string, cwd: string, tool: string, depth = 
     // Bash expands no glob inside quotes; PowerShell's cmdlets do.
     const open = tool === 'PowerShell' ? filled : filled.replace(/'[^']*'|"[^"]*"/g, quoted => quoted.replace(/[*?[{]/g, '_'))
     // Each source counts once: the same word elsewhere on the line may be written.
-    const written = plainOf(open).split(/[\s;|&()<>=]+/).filter(word => {
+    // With a redirection the only writer, what stands before it is read, not written: ls rules > /tmp/x.
+    const target = plainOf(open)
+    const places = views.some(view => SHELL_WRITES.test(view.replace(/>/g, ' '))) ? target : [...target.replace(/>\|/g, '>').matchAll(/>([^;|&\n<>]*)/g)].map(match => match[1]).join(' ')
+    const written = places.split(/[\s;|&()<>=]+/).filter(word => {
       const at = sources.indexOf(word)
 
       at >= 0 && sources.splice(at, 1)
@@ -1446,6 +1519,49 @@ const writesInstructions = (command: string, cwd: string, tool: string, depth = 
   // A script in quotes, whose own globs the shell it is handed to expands. shortcut: three shells deep, then scan's own limits hold.
   return depth < 3 && callsTo(command, SHELLS).some(args => args.some((arg, i) => /^-(\w*c|command)$/i.test(args[i - 1] ?? '') && writesInstructions(arg.replace(/\0/g, ''), cwd, tool, depth + 1)))
 }
+// The files a call names as its output where SHELL_WRITES cannot tell them from what it reads: any program's -o, --output or -out (a
+// search's -o takes no file), uniq's and xxd's second word, sed's w, and an editor's :w or the file it is told to save.
+const NO_OUTPUT = /^(?!(?:.*[\\/])?(?:grep|egrep|fgrep|zgrep|rg|ag|ack|ls|ps|set|find|git|sudo|env)(?:\.exe)?$)/i
+const secondWord = (args: string[], valued: RegExp) => args.filter((arg, i) => !arg.startsWith('-') && !valued.test(args[i - 1] ?? '')).slice(1, 2)
+const writtenBy = (command: string): string[] => [
+  ...(/\s-{1,2}o/.test(command)
+    ? callsTo(command, NO_OUTPUT).flatMap(args => args.flatMap((arg, i) => (/^(-o|-out|--output(-file|-document)?)$/.test(args[i - 1] ?? '') ? [arg] : [/^(?:-o(?!ut$)|--output(?:-file|-document)?=)([^]+)$/.exec(arg)?.[1] ?? ''].filter(Boolean))))
+    : []),
+  ...callsTo(command, bin('uniq')).flatMap(args => secondWord(args, /^-[fsw]$/)),
+  ...callsTo(command, bin('xxd')).flatMap(args => secondWord(args, /^-[lscgno]$/)),
+  // The name runs to the line's end; one with a / after its ending is a pattern's text (/w CLAUDE.md/p).
+  ...callsTo(command, bin('sed|gsed')).flatMap(args =>
+    args.flatMap(arg => [...arg.matchAll(/(?:^|[;{}\n]|[/|#,][gpiIme\d]*|[$\d])[ \t]*[wW][ \t]*([^\n]+)/g)].map(match => (match[1] ?? '').trim()).filter(file => !/\.md[\\/]/i.test(file))),
+  ),
+  ...callsTo(command, EDITOR).flatMap(args => {
+    const scripts = args.filter((arg, i) => /^(-c|--cmd)$/.test(args[i - 1] ?? '') || /^(\+|-c.)/.test(arg)).map(arg => arg.replace(/^(\+|-c)/, ''))
+    const saves = scripts.flatMap(script => [...script.matchAll(/(?:^|[|%,$\d:])\s{0,9}(?:w(?:rite)?|sav(?:eas)?|up(?:date)?|wq|x(?:it)?)!?(?![\w!])[ \t]*(?:>>[ \t]*)?([^\s|]*)/g)].map(match => match[1] ?? ''))
+
+    // A save with no name writes the file that is open: any word may name it (+'e CLAUDE.md' +w).
+    return (saves.includes('') ? args.flatMap(arg => arg.split(/\s+/)) : saves).filter(Boolean)
+  }),
+]
+// A .claude folder copied, moved or linked whole to where a session reads it: beside or above the session's folder, or home. So is
+// anything linked as .claude, or another folder's contents copied into it.
+// shortcut: cp -r tpl .claude makes a new .claude when there is none, but is also how a file is put in it: not denied.
+const CLAUDE_COPY = /(\.claude|claude~\d)/i
+const copiesClaude = (command: string, folders: string[]) =>
+  [bin('rsync'), bin('ln'), bin('cp|mv|install|copy|move|copy-item|move-item|cpi|mi|xcopy|robocopy')].some((program, kind) =>
+    callsTo(command, program).some(args => {
+      // rsync's -t keeps times.
+      const named = (arg: string) => (kind === 0 ? null : /^(?:-[a-zA-Z]*t|--t[a-z-]*|-dest\w*)(?:[=:]([^]*))?$/i.exec(arg))
+      const words = args.filter((arg, i) => !arg.startsWith('-') && (named(args[i - 1] ?? '') === null || /[=:]/.test(args[i - 1] ?? '')))
+      const at = args.findIndex(arg => named(arg) !== null)
+      const dest = (at < 0 ? words.pop() : (named(args[at] ?? '')?.[1] ?? args[at + 1])) ?? ''
+      const isClaude = (path: string) => /(^|[\\/])(\.claude|claude~\d)[\\/]*$/i.test(path)
+
+      if (isClaude(dest)) return kind === 1 || words.some(word => /(^|[\\/])\.[\\/]*$/.test(word) || (kind === 0 && /[\\/]$/.test(word)))
+
+      const isLive = /^(~|\$\{?HOME\}?|\$env:USERPROFILE)[\\/]*$/i.test(dest) || folders.some(folder => isUnder(folders[0] ?? '', norm(dest, folder)))
+
+      return isLive && words.some(isClaude)
+    }),
+  )
 const MOST_FOLDERS = 30
 const COPIERS = bin('cp|mv|ln|install|rsync|copy|move|copy-item|move-item|cpi|mi')
 // The calls to a program, none on a line that cannot be read: scan denies that one.
@@ -1458,13 +1574,43 @@ const callsTo = (command: string, program: RegExp) => {
     return []
   }
 }
+const wordsOf = (list: string) => list.replace(/["']/g, '').split(/\s+/).filter(Boolean)
+// echo CLAUDE | xargs -I{} cp x {}.md: the mark is each printed word.
+const fedToXargs = (command: string) =>
+  command.replace(/\b(?:echo|printf)\s([^|;&\n]{1,500})\|\s*xargs\b([^|;&\n]{0,2000})/g, (all, list: string, rest: string) => {
+    const mark = /\s(?:-I\s*|--replace=)["']?([^\s"']{1,20})/.exec(rest)
+    const words = nonFlags(wordsOf(list)).join('\uE002')
+
+    return mark === null ? all : all.slice(0, all.length - rest.length + mark.index + mark[0].length) + rest.slice(mark.index + mark[0].length).replaceAll(mark[1] ?? '', () => `\uE000${words}\uE001`)
+  })
 // The line with its own variables read: NAME=value, and one given several values (for NAME in a b) as a brace list, its marks (\uE000 a \uE002 b \uE001) not a brace's
 // own, since the shell reads the variable inside double quotes too.
 const filledIn = (command: string) => {
   const given = new Map<string, Set<string>>([['PWD', new Set(['.'])]])
   const give = (name: string, value: string) => given.set(name, (given.get(name) ?? new Set()).add(value))
+  const last = new Map<string, string>()
 
-  for (const [, name = '', value = ''] of command.matchAll(/(?:^|[\s;&|(])(?:\$env:|\$)?(\w+)\s*=\s*["']?([\w./\\~${}:*?[\]-]{1,200})/g)) give(name, value)
+  // f=CLAUDE; f+=.md
+  for (const [, name = '', isAdded, value = ''] of command.matchAll(/(?:^|[\s;&|(])(?:\$env:|\$)?(\w+)\s*(\+?)=\s*["']?([\w./\\~${}:*?[\]-]{1,200})/g)) {
+    const whole = `${isAdded ? (last.get(name) ?? '') : ''}${value}`.slice(0, 400)
+
+    last.set(name, whole)
+    give(name, whole)
+  }
+
+  // a=(x y), set -- x y, read f <<< x, printf -v f x.
+  for (const [, name = '', list = ''] of command.matchAll(/(?<!\w)(\w+)\+?=\(([^()\n]{1,2000})\)/g)) wordsOf(list).forEach(word => give(name, word))
+  for (const [, list = ''] of command.matchAll(/\bset\s+--\s([^;&|\n]{1,2000})/g)) wordsOf(list).forEach((word, i) => [String(i + 1), '@', '*'].forEach(name => give(name, word)))
+  for (const [, names = '', list = ''] of command.matchAll(/\bread\s([^<;&|\n]{1,200})<<<\s*("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)/g)) {
+    const words = wordsOf(list)
+
+    nonFlags(wordsOf(names)).forEach((name, i) => words[i] !== undefined && give(name, words[i]))
+  }
+  for (const [, name = '', list = ''] of command.matchAll(/\bprintf\s+-v\s*(\w+)\s+([^;&|\n]{1,2000})/g)) {
+    const [format = '', ...words] = wordsOf(list)
+
+    give(name, format.replace(/%s/g, () => words.shift() ?? ''))
+  }
 
   for (const [, name = '', list = ''] of command.matchAll(/\bfor(?:each)?\s*\(?\s*\$?(\w+)\s+in\s+([^;\n)]{1,2000})/gi)) {
     list.replace(/["']/g, '').split(/[\s,]+/).filter(Boolean).forEach(word => give(name, word))
@@ -1477,7 +1623,10 @@ const filledIn = (command: string) => {
 
   // A value may hold another variable. shortcut: five deep, and none past 200,000 characters.
   for (let round = 0; round < 5 && text.length < 200_000; round += 1) {
-    const next = text.replace(/\$(?:env:)?(?:\{(\w+)\}|(\w+))/gi, (word, braced?: string, bare?: string) => values.get(braced ?? bare ?? '') ?? word)
+    const next = text
+      // ${X:-CLAUDE} is X or CLAUDE.
+      .replace(/\$\{(\w+):?[-=+]([^{}\n]{1,200})\}/g, (_, name: string, other: string) => (values.has(name) ? `\uE000${values.get(name)}\uE002${other}\uE001` : other))
+      .replace(/\$(?:env:)?(?:\{(\w+)(?:\[[^\]\n]{1,40}\])?\}|(\w+|[@*]))/gi, (word, braced?: string, bare?: string) => values.get(braced ?? bare ?? '') ?? word)
 
     if (next === text) break
 
@@ -1564,12 +1713,22 @@ const namesInstructions = (word: string, folders: string[]) =>
 // judges that one.
 const foldersOf = (command: string, cwd: string) => {
   const folders = [norm(cwd)]
+  const from = new Map<string, number>()
+  // The parser lists a later call first: put in the order they are written, when each is found in the text.
+  const moves = callsTo(command, bin(CD_NAMES))
+    .flatMap(args => cdTarget(args) ?? [])
+    .reverse()
+    .map(target => {
+      const at = command.indexOf(` ${target}`, (from.get(target) ?? -1) + 1)
 
-  for (const args of callsTo(command, bin(CD_NAMES))) {
-    const target = cdTarget(args)
+      from.set(target, at)
 
-    if (target !== undefined) folders.push(norm(target, folders.at(-1)))
-  }
+      return { target, at }
+    })
+
+  if (moves.every(({ at }) => at >= 0)) moves.sort((a, b) => a.at - b.at)
+
+  for (const { target } of moves) folders.push(norm(target, folders.at(-1)))
 
   for (const [, target = ''] of command.matchAll(/\bchdir\s*\(?\s*["']([^"'\n]+)["']/g)) {
     if (folders.length > MOST_FOLDERS) break
@@ -1581,8 +1740,9 @@ const foldersOf = (command: string, cwd: string) => {
 }
 
 // Programs that print a file they are handed, and those whose first word is a pattern or a script.
-const PRINTERS = bin('cat|type|gc|get-content|less|more|head|tail|bat|batcat|base64|base32|basenc|pdftotext|expand|rev|pr|join|comm|cmp|strings|nl|tac|cut|sort|uniq|fold|fmt|paste|column|iconv|xxd|od|hexdump|zcat|zless|bzcat|xzcat|diff|import-csv')
+const PRINTERS = bin('cat|type|gc|get-content|less|more|head|tail|bat|batcat|base64|base32|basenc|pdftotext|expand|rev|pr|join|comm|cmp|strings|nl|tac|cut|sort|uniq|fold|fmt|paste|column|iconv|xxd|od|hexdump|zcat|zless|bzcat|xzcat|diff|import-csv|glow|mdcat|xmllint|tidy')
 const SEARCHERS = bin('grep|egrep|fgrep|zgrep|rg|ag|ack|findstr|select-string|sls|sed|gsed|awk|gawk|mawk|jq|yq')
+const isToOutput = (arg: string) => /^(-[a-zA-Z]*c|--(to-)?stdout$)/.test(arg)
 /** The first file outside every root that a shell line prints or reads from, as Read's own check judges one. Undefined when none. */
 // shortcut: a file copied into the project first (cp ../x . && cat x), or opened by a script or inline code, is not followed.
 const outsideRead = (written: string, folders: string[], roots: string[], env: Record<string, string>) => {
@@ -1606,12 +1766,24 @@ const outsideRead = (written: string, folders: string[], roots: string[], env: R
     ...invocations(command, bin('unzip'), true).flatMap(args => (args.some(arg => /^-\w*[pc]/.test(arg)) ? nonFlags(args).slice(0, 1) : [])),
     // perl -ne print file: the words after the -e script.
     ...invocations(command, bin('perl|ruby'), true).flatMap(args => (args.some(arg => /^-\w*[np]/.test(arg)) ? nonFlags(args).slice(1) : [])),
+    // Unpacked to the output, not to a file.
+    ...invocations(command, bin('gzip|zstd|xz|bzip2|lz4|brotli'), true).flatMap(args => (args.some(arg => /^(-\w*d|--(de|un)compress)/.test(arg)) && args.some(isToOutput) ? nonFlags(args) : [])),
+    ...invocations(command, bin('gunzip|unzstd|unxz|bunzip2|uncompress'), true).flatMap(args => (args.some(isToOutput) ? nonFlags(args) : [])),
+    ...invocations(command, bin('tar|gtar|bsdtar'), true).flatMap(args => (args.some((arg, i) => /^(-\w*O|--to-stdout$)/.test(arg) || (i === 0 && /^\w*O\w*$/.test(arg))) ? nonFlags(args) : [])),
+    ...invocations(command, bin('python[\\d.]*|py'), true).flatMap(args => (args[args.indexOf('-m') + 1] === 'json.tool' ? nonFlags(args) : [])),
+    ...invocations(command, bin('openssl'), true).flatMap(args => (args.includes('-in') && !args.includes('-out') ? [args[args.indexOf('-in') + 1] ?? ''] : [])),
+    ...invocations(command, bin('cp|install'), true).flatMap(args => (/^\/dev\/(stdout|stderr|tty|fd\/\d+)$/.test(args.at(-1) ?? '') ? nonFlags(args).slice(0, -1) : [])),
+    ...invocations(command, bin('pandoc'), true).flatMap(args => (args.some(arg => /^(-o|--output)/.test(arg)) ? [] : nonFlags(args))),
+    // $(<file)
+    ...[...command.matchAll(/\$\(\s*<\s*["']?([^\s()"'<]+)/g)].map(match => match[1] ?? ''),
     // git shows another repository's text: its folder (-C, or the one the line moved to), and the files diff --no-index names.
     ...invocations(command, bin('git'), true).flatMap(args => {
       const { dirs, sub, rest } = gitWords(args)
-      const shows = /^(show|diff|blame|grep|cat-file)$/.test(sub) || (sub === 'log' && rest.some(arg => /^(-p|-u|--patch)$/.test(arg)))
+      const shows = /^(show|diff|blame|grep|cat-file)$/.test(sub) || (/^(log|stash)$/.test(sub) && rest.some(arg => /^(-p|-u|-U|--patch|--unified)/.test(arg)))
+      // --git-dir ends what gitWords reads.
+      const named = args.some(arg => /^(show|diff|blame|grep|cat-file|log|stash)$/.test(arg)) ? args.flatMap((arg, i) => (/^--(git-dir|work-tree)=/.test(arg) ? [arg.slice(arg.indexOf('=') + 1)] : /^--(git-dir|work-tree)$/.test(args[i - 1] ?? '') ? [arg] : [])) : []
 
-      return [...(shows ? [`./${dirs.at(-1) ?? ''}`.replace(/^\.\/(?=[\\/~]|[a-z]:)/i, '')] : []), ...(sub === 'diff' && rest.includes('--no-index') ? nonFlags(rest) : [])]
+      return [...named, ...(shows ? [`./${dirs.at(-1) ?? ''}`.replace(/^\.\/(?=[\\/~]|[a-z]:)/i, '')] : []), ...(sub === 'diff' && rest.includes('--no-index') ? nonFlags(rest) : [])]
     }),
     // while read x; do ...; done < ../file (a closing tag in a page being written is none)
     ...[...command.replace(/"[^"\n]*"|'[^'\n]*'/g, '').matchAll(/(?<![<\d&])<(?!\/[\w.:-]+>)\s*(?![<(&])([^\s<>&|;()`]+)/g)].map(match => match[1] ?? ''),
@@ -1635,25 +1807,35 @@ const outsideRead = (written: string, folders: string[], roots: string[], env: R
 // Every host an MCP call's input names: a value that is one word, one under a key that takes an address, or code that opens one. An
 // address in longer text (an issue's body, a query) is only text.
 const ADDRESS_KEY = /ur[il]|href|endpoint|host|address|link|domain/i
-const OPENS = /\b(fetch|goto|open|get|post|request|navigate|import|EventSource|WebSocket|WebTransport|sendBeacon|Worker|importScripts|connect|load)\s*\(|XMLHttpRequest|\.(src|href|action)\s*=|\blocation\b/i
+const OPENS =
+  /\b(fetch|goto|open|get|post|request|navigate|import|EventSource|WebSocket|WebTransport|sendBeacon|Worker|importScripts|connect|load|urlopen|urlretrieve|axios|got|ky|needle|superagent|ajax|curl_\w+|file_get_contents|url)\s*\(|XMLHttpRequest|\.(src|href|action)\s*=|\blocation\b|<(iframe|frame|img|script|embed|object|link|video|audio|source|form|meta|base|input|track|image|use)\b[^>]{0,500}\b(src|srcset|srcdoc|href|data|action|formaction|poster|content)\s*=/i
 // Keys that hold prose, where a piece of an address between other words is only text.
 const PROSE_KEY = /^(body|title|description|message|comment|summary|content|markdown|query|prompt)$/i
+// Keys that hold a command line or code the server runs, and those that name a place with no scheme (evil.example/x).
+const RUN_KEY = /^(commands?|cmd|args?|argv|arguments|code|script|function|expression|js|javascript)$/i
+const PLACE_KEY = /^(target|page|site|server|ip|location)$/i
+const BARE_HOST = /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/
 const reachesIn = (value: unknown, key = ''): Reach[] => {
   if (typeof value === 'string') {
-    const isAddress = ADDRESS_KEY.test(key)
     // //host/x takes the page's scheme.
     const text = unicodeAsHost(value.trim()).replace(/^[\\/]{2}(?=[^\\/])/, 'http://')
-    const isCode = OPENS.test(text)
+    const isBare = BARE_HOST.test(text)
+    // A metadata address alone in any other value is one a server may open.
+    const isAddress = ADDRESS_KEY.test(key) || (isBare && (PLACE_KEY.test(key) || (!PROSE_KEY.test(key) && isMetadataHost(text.replace(/(:\d+)?([/?#][^]*)?$/, '')))))
+    const isCode = RUN_KEY.test(key) || OPENS.test(text)
     // A request written as JSON in a string is read as that object.
     const inner = /^[{[]/.test(text) ? parsed(text) : undefined
     // An address code joins from pieces ('169.254.' + '169.254').
     const pieces = isCode && !PROSE_KEY.test(key) ? [...plainOf(text).matchAll(METADATA_PIECE)].map(match => ({ host: 'metadata', path: '', via: `a piece of its address (${match[0]})` })) : []
 
-    return [...(inner === undefined ? [] : reachesIn(inner, key)), ...(isAddress || !/\s/.test(text) || isCode ? reachOf(text, isAddress ? [text] : []) : []), ...pieces]
+    return [...(inner === undefined ? [] : reachesIn(inner, key)), ...(RUN_KEY.test(key) ? reachesOf(text) : []), ...(isAddress || !/\s/.test(text) || isCode ? reachOf(text, isAddress ? [text] : []) : []), ...pieces]
   }
 
   return Array.isArray(value) ? value.flatMap(one => reachesIn(one, key)) : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([name, one]) => reachesIn(one, name)) : []
 }
+
+// Whether a host an MCP call names is reached over the network: not this machine, and no object's id (gid://shop/1).
+const isAway = ({ host, scheme }: Reach) => host !== '' && !LOOPBACK.test(host) && (scheme === undefined || /^(https?|wss?|ftps?|sftp|ssh|git|gopher|dict|ldaps?|smb|s3|gs)(\+\w+)?$/.test(scheme))
 
 const parsed = (json: string): unknown => {
   try {
@@ -1764,6 +1946,9 @@ const withoutSubshells = (command: string) => {
   let plain = command.replace(/\\[^]|'[^']*'|"(?:[^"\\]|\\[^])*"/g, quoted => '_'.repeat(quoted.length))
   let text = command
 
+  // A bracket after a word or an = opens an array or a function's (), whose words run later: a=(cd x); "${a[@]}".
+  if (/[^\s;&|($<>]\(/.test(plain)) return command
+
   if (/#|<<|\bcase\b/.test(plain)) return command
 
   for (let round = 0; round < 50; round += 1) {
@@ -1791,7 +1976,7 @@ const cdTarget = (args: string[]) => {
  */
 const folderOf = (written: string, tool: string): string[] | undefined => {
   // zoxide's z goes where its database says, and with autocd a folder's name alone is a move.
-  if (/\bautocd\b|(?:^|[;&|(\n])\s*zi?[ \t]+[^\s=]/i.test(written)) {
+  if (/\bautocd\b|(?:^|[;&|(\n])\s*(?:zi?|__zoxide_zi?)[ \t]+[^\s=]/i.test(written)) {
     return undefined
   }
 
@@ -1830,7 +2015,8 @@ const folderOf = (written: string, tool: string): string[] | undefined => {
     for (const char of plain.slice(0, last)) {
       depth += char === '(' ? 1 : char === ')' ? -1 : 0
 
-      if (depth === 0 && char === ')') return undefined
+      // PowerShell's brackets keep the move.
+      if (depth === 0 && char === ')') return tool === 'PowerShell' ? [target] : undefined
     }
 
     return [target]
@@ -1849,9 +2035,12 @@ const folderOf = (written: string, tool: string): string[] | undefined => {
 }
 // A wrapper that runs the push in another folder: env --chdir, sudo -D, find -execdir, Start-Process or pwsh -WorkingDirectory, and
 // direnv exec, whose first word is the folder (. is this one).
-const MOVERS = bin('env|genv|sudo|doas|find|gfind|systemd-run|nsenter|unshare|start-process|saps|start|uv|wsl|pwsh|powershell')
+const MOVERS = bin('env|genv|sudo|doas|find|gfind|systemd-run|nsenter|unshare|start-process|saps|start|uv|poetry|mise|rtx|wsl|pwsh|powershell')
 const movesInWrapper = (command: string) =>
   invocations(command, bin('direnv'), true).some(args => args[0] === 'exec' && args[1] !== '.' && args.some(arg => /^(git|gh)(\.exe)?$/i.test(arg))) ||
+  // chroot always moves; tmux with -c.
+  invocations(command, bin('chroot'), true).some(args => args.some(arg => /(^|[\s\\/'"])(git|gh)(\.exe)?(\s|$)/i.test(arg))) ||
+  invocations(command, bin('tmux'), true).some(args => args.some(arg => /^-[a-zA-Z]*c/.test(arg)) && args.some(arg => /(^|[\s\\/'"])(git|gh)(\.exe)?(\s|$)/i.test(arg))) ||
   invocations(command, MOVERS, true).some(args => {
     const at = args.findIndex(arg => /(^|[\s\\/'"])(git|gh)(\.exe)?(\s|$)/i.test(arg))
 
@@ -2100,7 +2289,11 @@ export const register: Register = on => {
       }
 
       // An MCP read of a URL is held to what WebFetch is: none but this machine's once marked, none longer than a page's once tainted.
-      if (why && !isExempt && !LOCAL_MCP.test(tool) && reaches.some(({ host, path }) => host !== '' && !LOOPBACK.test(host) && (marked || host.length + path.length > MOST_TYPED))) {
+      // Its other fields (params, a query, headers) go with the URL, so the whole input is measured; once marked, a URL in any text counts.
+      const text = JSON.stringify(given)
+      const isSent = reaches.some(isAway) && text.length > MOST_TYPED
+
+      if (why && !isExempt && !LOCAL_MCP.test(tool) && (isSent || (marked && [...reaches, ...reachOf(unicodeAsHost(text), [])].some(isAway)))) {
         return deny('web-sink', `${tool} of a URL, which can carry data,`, tool)
       }
 
@@ -2134,7 +2327,10 @@ export const register: Register = on => {
     const key = PATH_TOOLS[tool]
     const path = key === undefined ? undefined : input[key]
 
-    if (why && WRITE_TOOLS.includes(tool) && typeof path === 'string' && INSTRUCTIONS.test(` ${path}`)) {
+    // The path as written, and with its . .. and doubled slashes read.
+    const spellings = why && WRITE_TOOLS.includes(tool) && typeof path === 'string' ? [path, norm(path, await $.session.cwd())] : []
+
+    if (typeof path === 'string' && spellings.some(one => INSTRUCTIONS.test(` ${one}`))) {
       return deny('instruction-write', `an edit of ${path}, a file later sessions read as instructions,`, path)
     }
 
@@ -2143,7 +2339,7 @@ export const register: Register = on => {
       const cwd = await $.session.cwd()
       const hooks = (await $.process.run(['git', 'config', '--get', 'core.hooksPath'], { cwd })).stdout.trim()
 
-      if (GIT_RUNS.test(`/${path}`) || toShare(` ${path}`) || (hooks !== '' && isUnder(norm(path, cwd), norm(hooks, cwd)))) {
+      if (spellings.some(one => GIT_RUNS.test(`/${one}`)) || toShare(` ${path}`) || (hooks !== '' && isUnder(norm(path, cwd), norm(hooks, cwd)))) {
         return deny('git-hook-write', `an edit of ${path}`, path)
       }
     }
