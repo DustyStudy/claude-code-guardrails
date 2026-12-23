@@ -2083,7 +2083,8 @@ const callArguments = (text: string, from: number): string[] => {
       continue
     }
 
-    if (depth === 0 && /[)\]};|\n]/.test(char)) {
+    // A list goes on after a comma at a line's end.
+    if (depth === 0 && (/[)\]};|]/.test(char) || (char === '\n' && parts.at(-1)?.trim() !== ''))) {
       break
     }
 
@@ -2699,7 +2700,14 @@ const read = (source: string, depth: number, state: State): string[][] => {
   // and so does a ProcessStartInfo made from them or given FileName and Arguments.
   const quotedProgram = (program: string) => (/[\s'"]/.test(program) ? `"${program.replace(/"/g, '')}"` : program)
 
-  // A program's or an argument's variable is one the shell fills in. One alone is a file, an address or a ProcessStartInfo.
+  for (const [, a, b, c, d] of source.matchAll(
+    /(?:Process\]::Start|ProcessStartInfo(?:\]::new)?)\s*(?:\(\s*)?(?:-ArgumentList\s+)?(?:'([^']*)'|"([^"]*)")(?:\s*,\s*(?:'([^']*)'|"([^"]*)"))?/gi,
+  )) {
+    nested(`${quotedProgram(a ?? b ?? '')} ${c ?? d ?? ''}`)
+  }
+
+  // The same with a program or arguments that are no plain string. A variable among them is a word the shell fills in; one alone is
+  // a file, an address or a ProcessStartInfo.
   const programOf = (part: string) => (/^\$\w+$/.test(part) ? part : quotedProgram(argumentWords(part)))
   // PowerShell 7's $i.ArgumentList.Add('x') adds one argument to a StartInfo.
   const added = [...source.matchAll(/\bArgumentList\.(?:Add|Insert)\s*\(/gi)].map(match => argumentWords(callArguments(source, match.index + match[0].length).at(-1) ?? ''))
