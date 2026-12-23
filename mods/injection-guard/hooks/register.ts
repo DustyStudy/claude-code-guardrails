@@ -32,14 +32,25 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // shortcut: a program named in a variable or a script file is not read; egress-guard still taints those.
 // An interpreter handed its code on the command line or on stdin.
 const INLINE = /\b(python[\d.]*|py|node|deno|bun|ruby|perl|php)(\.exe)?(?=\s*<<|\s+(-\S+\s+)*(-\w*[cerp]\b|--eval\b|--print\b|eval\b|-\s*<<))/.source
-const GIT_OPTIONS = '(?:\\s+-\\S+(?:\\s+[^-\\s]\\S*)?)*?'
+// The options a program takes before its subcommand, each with a value or without. A word that ends in the program's own name is
+// none of them, since a match can start anew there: so each word is read once, however long the run.
+const optionsOf = (program: string) => {
+  const word = `(?!\\S*\\b${program}(?:\\s|$))`
+
+  return `(?:\\s+${word}-\\S+(?:\\s+${word}[^-\\s]\\S*)?)*?`
+}
+const GIT = 'git(?:\\.exe)?'
+const GIT_OPTIONS = optionsOf(GIT)
+const withOptions = (program: string) => `\\b${program}${optionsOf(program)}`
 const NETWORK = new RegExp(
   [
     /(^|[\s;|&(){}=/\\])(curl|wget2?|iwr|irm|invoke-webrequest|invoke-restmethod|xh|xhs|httpie|curlie|aria2c|gh|glab|ssh|scp|sftp|rsync|nc|ncat|netcat|socat|telnet|websocat|start-bitstransfer|certutil|lynx|w3m|links|dig|nslookup|resolve-dnsname|ftp|lftp|tftp)(\.exe)?(?=$|[\s;|&()<>,])/.source,
     /(^|[;|&(\n`]\s*)((sudo|command|exec|time|nohup)\s+)?https?(\.exe)?\s+\S/.source,
-    `\\bgit(\\.exe)?${GIT_OPTIONS}\\s+(clone|pull|fetch|ls-remote|log\\s+origin|(submodule|remote)\\b[^;|&\\n]{0,200}?\\supdate)\\b`,
+    `${withOptions(GIT)}\\s+((clone|pull|fetch|ls-remote|log\\s+origin|subtree\\s+(add|pull)|submodule(\\s+-\\S+)*\\s+add|(submodule|remote)\\b[^;|&\\n]{0,200}?\\supdate)\\b|remote\\s+add\\b[^;|&\\n]{0,200}?\\s(-f|--fetch)\\b)`,
     // A package's registry page (npm view x readme) and search results are text its author wrote.
-    `\\b(npm|pnpm|yarn|bun)(\\.(cmd|exe|ps1))?${GIT_OPTIONS}\\s+(view|v|info|show|search|find)\\b`,
+    `${withOptions('(?:npm|pnpm|yarn|bun)(?:\\.(?:cmd|exe|ps1))?')}\\s+(pm\\s+)?((view|v|info|show|search|find)\\b|se?(?=\\s))`,
+    `${withOptions('(?:cargo|gem|helm|brew|choco|winget)(?:\\.exe)?')}\\s+(search|info|show)\\b`,
+    `${withOptions('(?:poetry|docker|podman)(?:\\.exe)?')}\\s+search\\b`,
     /\bpip[\d.]*(\.exe)?\s+(index|search)\b/.source,
     /\b(system\.)?net\.(webclient|webrequest|httpwebrequest|http\.httpclient|sockets\.tcpclient)\b/.source,
     // bash's own sockets.
@@ -67,19 +78,24 @@ const OUTPUT = new RegExp(
   ].join('|'),
   'gi',
 )
-const CD = new RegExp(`(?:^|[;|&(\\n]\\s*)(?:cd|pushd|sl|set-location|push-location)\\s+(?:(?:--|/d|-(?:literal)?path)\\s+)?${PATH}`, 'gi')
-// An address handed to curl or wget, which take one with no scheme too, without its scheme.
-const URL_WORD = /(?:\bhttps?:\/\/|(?<=[\s'"])(?=[\w-]+(?:\.[\w-]+)+(?::\d+)?\/))([^\s'"]+)/gi
+const CD = new RegExp(`(?:^|[;|&({"'\\n]\\s*)(?:cd|pushd|sl|set-location|push-location)\\s+(?:(?:--|/d|-(?:literal)?path)\\s+)?${PATH}`, 'gi')
+// An address without its scheme, and one handed to curl or wget, which take one with no scheme too.
+const URL_WORD = /\bhttps?:\/\/([^\s'"]+)/gi
+const BARE_URL = /(?<=[\s'"])(?=[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/\s'"]|$))[^\s'"]+/g
+// A line that installs curl or wget does not run it.
+const INSTALL = /^\s*(?:sudo\s+(?:-\S+\s+)*)?(?:apt|apt-get|apk|dnf|yum|zypper|pacman|brew|choco|scoop|winget)\s[^$(]*$/
 // A command line's pieces between separators, a quoted text whole.
 const PIECE = /(?:"[^"\n]*"|'[^'\n]*'|[^|;&\n])+/g
 const CURL_NAMED = /\s(?:-(?=[a-zA-Z]*O)[a-zA-Z]+|--remote-name(?:-all)?)(?=\s|$)/
 const CURL_HEADER = /\s(?:-(?=[a-zA-Z]*J)[a-zA-Z]+|--remote-header-name)(?=\s|$)/
-const WGET_OUTPUT = /\s(?:-\w*O|--output-document)[\s=]/
+// --spider only asks.
+const WGET_OUTPUT = /\s(?:(?:-\w*O|--output-document)[\s=]|--spider\b)/
 // wget's names from the server or from a list; -i is last in its cluster, and -uri is PowerShell's wget.
 const WGET_PICKED = /\s(?:--content-disposition|--trust-server-names|--input-file|-(?!uri\b)[a-z]{0,6}i)(?=[\s=]|$)/
 // wget -r, -m, -p and -x write a folder named for the host; with -nd, -nH or -H also elsewhere.
 const WGET_TREE = /\s(?:-(?=[a-zA-Z]*[rmpx])[a-zA-Z]+|--recursive|--mirror|--page-requisites|--force-directories)(?=\s|$)/
 const WGET_FLAT = /\s(?:-(?=[a-zA-Z]*(?:nd|H))[a-zA-Z]+|--no-(?:host-)?directories|--span-hosts)(?=\s|$)/
+const WGET_HTML = /\s(?:-(?=[a-zA-Z]*E)[a-zA-Z]+|--adjust-extension|--html-extension)(?=\s|$)/
 const TARGET_FOLDER = new RegExp(`\\s(?:--output-dir|--directory-prefix|-P)(?:\\s+|=)?${PATH}`)
 const READ_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Glob: 'path', NotebookRead: 'notebook_path' }
 // Programs that print a file: their output of a file outside the project is that file's text.
@@ -88,18 +104,21 @@ const READ_TOOLS: Record<string, string> = { Read: 'file_path', Grep: 'path', Gl
 const READER_NAMES =
   'cat|type|gc|get-content|less|more|head|tail|bat|sed|awk|grep|egrep|fgrep|zgrep|rg|ag|ack|findstr|select-string|sls|strings|jq|yq|nl|tac|cut|sort|uniq|rev|fold|fmt|paste|pr|tr|column|iconv|xxd|od|hexdump|zcat|zless|bzcat|xzcat|diff|view|dd|import-csv'
 // So does a < redirect into any program (while read ...; done < file) and an interpreter's inline code (open(file).read()).
-const READERS = new RegExp(`(^|[\\s;|&(/\\\\])(${READER_NAMES})(\\.exe)?(?=[\\s<])|\\$\\(\\s*<|(?<![<&\\d-])<(?![<(&=])\\s*\\S|\\bio\\.file\\]::(read|open)|${INLINE}`, 'i')
+const READERS = new RegExp(`(^|[\\s;|&(/\\\\])(${READER_NAMES})(\\.exe)?(?=[\\s<;|&)]|$)|\\$\\(\\s*<|(?<![<&\\d-])<(?![<(&=])\\s*\\S|\\bio\\.file\\]::(read|open)|${INLINE}`, 'i')
 // The reader's own path (/bin/cat), where a command starts, is not a file it reads; `cat ../other/bin/view` still is.
 const READER_PATH = new RegExp(`/(${READER_NAMES})(\\.exe)?$`)
 const COMMAND_WORD = /(?:^|[;|&(\n])\s*["']?([^\s;|&()"'<>]+)/g
-// A search that walks a folder: rg, ag, ack and git grep always, grep with -r, findstr with /s, and find or a recursive listing
-// beside a program that prints a file.
-const SEARCH = /(^|[\s;|&(/\\])(rg|ag|ack|git\s+grep|[efz]?grep|findstr|find|get-childitem|gci|dir|ls)(?:\.exe)?\s([^;|&\n]*)/gi
+// A search that walks a folder: rg, ag, ack and git grep always, grep with -r, findstr with /s, and find, fd or a recursive
+// listing beside a program that prints a file.
+const SEARCH = new RegExp(
+  `(^|[\\s;|&(/\\\\])(rg|ag|ack|${GIT}${optionsOf(`(?<![\\w.-])${GIT}`)}\\s+grep|[efz]?grep|findstr|find|fd|fdfind|get-childitem|gci|dir|ls)(?:\\.exe)?\\s([^;|&\\n]*)`,
+  'gi',
+)
 const isWalk = (program: string, args: string, hasReader: boolean) =>
-  /^(rg|ag|ack|git\s+grep)$/i.test(program) ||
+  /^(rg|ag|ack|git\b[^]*)$/i.test(program) ||
   (/grep$/i.test(program)
     ? /(^|\s)(-[a-z]*r|--(dereference-)?recursive\b|(-d\s*|--directories[= ])recurse\b)/i.test(args)
-    : (/^find$/i.test(program) || /(^|\s)(-r|\/s\b)/i.test(args)) && (/^findstr$/i.test(program) || hasReader))
+    : (/^f(ind|d|dfind)$/i.test(program) || /(^|\s)(-r|\/s\b)/i.test(args)) && (/^findstr$/i.test(program) || hasReader))
 // A search that names no folder walks the current one. What it names is only a pattern unless it is there on disk: the first word
 // of find and a listing, the last of the rest. rg, ag and ack at the end of a pipe read the pipe.
 const walksHere = async ($: Engine, walks: readonly RegExpMatchArray[], cwd: string) => {
@@ -107,6 +126,9 @@ const walksHere = async ($: Engine, walks: readonly RegExpMatchArray[], cwd: str
   if (walks.length > 20) return true
 
   for (const { 1: border = '', 2: program = '', 3: args = '', index = 0, input = '' } of walks) {
+    // git -C names the folder itself.
+    if (/\s-C\s/.test(program)) continue
+
     const words = (args.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) ?? []).filter(word => !word.startsWith('-') && !/^\/s$/i.test(word))
     const isListing = /^(find|get-childitem|gci|dir|ls)$/i.test(program)
     const place = isListing ? words[0] : words.length > 1 ? words[words.length - 1] : undefined
@@ -121,11 +143,11 @@ const walksHere = async ($: Engine, walks: readonly RegExpMatchArray[], cwd: str
 // The most fetched paths remembered; past that the oldest are dropped.
 const MOST_DOWNLOADS = 200
 
-const norm = (path: string, cwd = '') => {
+const fullOf = (path: string, cwd = ''): string => {
   let text = path.replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/')
 
   if (!/^([a-z]:)?\//i.test(text)) {
-    text = `${/^([a-z]:)?\//i.test(cwd.replace(/\\/g, '/')) ? norm(cwd) : ''}/${text}`
+    text = `${/^([a-z]:)?\//i.test(cwd.replace(/\\/g, '/')) ? fullOf(cwd) : ''}/${text}`
   }
 
   const parts: string[] = []
@@ -135,10 +157,22 @@ const norm = (path: string, cwd = '') => {
     else if (part !== '.' && (part !== '' || parts.length === 0)) parts.push(part)
   }
 
-  return parts.join('/').toLowerCase()
+  return parts.join('/')
 }
+const norm = (path: string, cwd = '') => fullOf(path, cwd).toLowerCase()
 
 const isUnder = (path: string, root: string) => root !== '' && (path === root || path.startsWith(`${root}/`))
+
+// Whether a path is a remembered download, or inside one. A * in it stands for any text in one name and **/ for any folders; one
+// whose last name is only a * is the files right there, not the folders beside them.
+const matcherOf = (download: string) => {
+  if (!download.includes('*')) return (path: string) => isUnder(path, download)
+
+  const body = download.replace(/[.+?^$()|[\]{}\\]/g, '\\$&').replace(/\*\*\/|\*/g, star => (star === '*' ? '[^/]*' : '(?:.*/)?'))
+  const pattern = new RegExp(`^${body}${download.endsWith('/*') ? '$' : '(?:/|$)'}`)
+
+  return (path: string) => pattern.test(path)
+}
 
 // The words of a command line: quoted ones whole (they may hold spaces), and every word split on the shell's separators.
 // Each word is also read with quotes, and then backslashes, dropped inside it (pa""ge.txt, page\.txt), and = , { } split too
@@ -149,83 +183,186 @@ const wordsOf = (command: string) => {
   return [...(command.match(/"[^"\n]+"|'[^'\n]+'/g) ?? []).map(word => word.slice(1, -1)), ...[command, bare, bare.replace(/\\/g, '')].flatMap(text => [...text.split(/[\s'"`;|&()<>]+/), ...text.split(/[\s'"`;|&()<>={},]+/)])].filter(Boolean)
 }
 
-// The folder a git clone or gh repo clone writes: the word after the URL, or the URL's last segment without .git.
-const CLONE = new RegExp(`\\b(?:git(?:\\.exe)?${GIT_OPTIONS}|gh(?:\\.exe)?\\s+repo)\\s+clone\\s+([^;|&\\n]+)`, 'gi')
+// The folder a git clone, gh repo clone or git submodule add writes: the word after the URL and the options, or the URL's last
+// segment without .git.
+const CLONE = new RegExp(`(?:${withOptions(GIT)}\\s+(?:clone|submodule(?:\\s+-\\S+)*\\s+add)|\\bgh(?:\\.exe)?\\s+repo\\s+clone)\\s+([^;|&\\n]+)`, 'gi')
+const CLONE_VALUE = /^(-[bocuj]|--(branch|origin|config|upload-pack|reference|reference-if-able|template|separate-git-dir|depth|jobs|name|filter|shallow-since|shallow-exclude|server-option|bundle-uri|revision))$/
+
+// A name in a command and where it stands there.
+type Placed = [name: string, at: number]
 
 const clonesOf = (plain: string) => {
-  const found: string[] = []
+  const found: Placed[] = []
 
   for (const match of plain.matchAll(CLONE)) {
-    const words = (match[1] ?? '').match(/"[^"\n]+"|'[^'\n]+'|\S+/g) ?? []
+    // Without a redirect (2>/dev/null) and the end of a (subshell).
+    const words = (match[1] ?? '').replace(/\d?>{1,2}\s*[^\s>]*/g, ' ').replace(/[)}\s]+$/, '').match(/"[^"\n]+"|'[^'\n]+'|\S+/g) ?? []
+    const isValue = (index: number) => CLONE_VALUE.test(words[index - 1] ?? '')
     // A real URL first, so the branch of `-b release/1.2` is not taken for it.
     const remote = words.findIndex(word => /:\/\/|^['"]?[\w.-]+@/.test(word))
-    const at =
-      remote >= 0 ? remote : words.findIndex((word, index) => /[:/]/.test(word) && !word.startsWith('-') && !/^(-[bocuj]|--(branch|origin|config|upload-pack|reference|template|separate-git-dir))$/.test(words[index - 1] ?? ''))
+    const at = remote >= 0 ? remote : words.findIndex((word, index) => /[:/]/.test(word) && !word.startsWith('-') && !isValue(index))
     const url = (words[at] ?? '').replace(/['"]/g, '')
-    const after = words[at + 1]
+    const after = words.findIndex((word, index) => index > at && !word.startsWith('-') && !isValue(index))
+    const place = match.index ?? 0
 
     if (at >= 0) {
-      found.push(after !== undefined && !after.startsWith('-') ? after.replace(/['"]/g, '') : (url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop() ?? '').replace(/\.git$/i, ''))
+      // After an option, the word may be a value this list does not know: the URL's own name counts too.
+      if (after !== at + 1) found.push([(url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop() ?? '').replace(/\.git$/i, ''), place])
+      if (after >= 0) found.push([(words[after] ?? '').replace(/['"]/g, ''), place])
     }
   }
 
   return found
 }
 
-// A fork's pull request, or a branch from a repository named by its address, put into this project's own files.
+// The text a command's paths are read from: with no backtick or caret, and its current folder as $PWD.
+const plainOf = (command: string) => command.replace(/\$\(\s*pwd\s*\)|\x60pwd\x60/gi, '$PWD').replace(/[\x60^]/g, '')
+const groupOf = (match: RegExpMatchArray | null | undefined) => match?.slice(1).find(group => group !== undefined)
+
+/** The folder a command stands in at each place in it: the session's, moved by each cd before it, and back at the ) of a subshell.
+ *  isLost: the command changes it more often than is followed. */
+const standingIn = (plain: string, cwd: string, env: Record<string, string>) => {
+  const moves = [...plain.matchAll(CD)].map(match => ({ at: (match.index ?? 0) + match[0].length, to: groupOf(match) ?? '' }))
+  const isLost = moves.length > 50
+  const events = [...moves.slice(0, 50), ...[...plain.matchAll(/[()]/g)].map(match => ({ at: match.index ?? 0, to: undefined }))].sort((a, b) => a.at - b.at)
+  const steps = [{ at: 0, folder: cwd }]
+  const outer: string[] = []
+  let folder = cwd
+
+  for (const { at, to } of events) {
+    if (to === undefined && plain[at] === '(') {
+      outer.push(folder)
+      continue
+    }
+
+    const next = to === undefined ? (outer.pop() ?? folder) : fullOf(expand(to, { ...env, PWD: folder }), folder)
+
+    if (next !== folder && next.length < 4000) {
+      folder = next
+      steps.push({ at, folder })
+    }
+  }
+
+  return { isLost, folderAt: (at: number) => steps.findLast(step => step.at <= at)?.folder ?? cwd }
+}
+
+// Git Bash on Windows keeps /tmp in the user's temp folder, where the other tools read the file.
+const onDisk = (full: string, env: Record<string, string>) => {
+  const temp = fullOf(env.TEMP ?? '')
+
+  return isUnder(full.toLowerCase(), '/tmp') && /^[a-z]:\//i.test(temp) ? temp + full.slice('/tmp'.length) : full
+}
+
+// A fork's pull request, or a branch from a repository named by its address or by a remote that is neither origin nor upstream,
+// put into this project's own files.
 const FOREIGN_FETCH = new RegExp(
-  `\\bgit(?:\\.exe)?${GIT_OPTIONS}\\s+(?:fetch|pull)\\b[^;|&\\n]{0,1000}?(?:\\b(?:pull|merge-requests|pull-requests)/[^\\s/]+/(?:head|merge|from)\\b|://|\\s['"]?[\\w.-]+@[\\w.-]+:)`,
+  `${withOptions(GIT)}\\s+(?:(?:fetch|pull|subtree\\s+(?:add|pull))\\b(?:[^;|&\\n]{0,1000}?(?:\\b(?:pull|merge-requests|pull-requests)/[^\\s/]+/(?:head|merge|from)\\b|://|\\s['"]?[\\w.-]+@[\\w.-]+:)` +
+    `|(?:[^\\S\\n]+(?:-\\S+|\\d+))*[^\\S\\n]+(?!(?:origin|upstream)(?![\\w.-]))[a-z][\\w.-]*(?=[\\s;|&)]|$))|remote\\s+add\\b[^;|&\\n]{0,1000}?\\s(?:-f|--fetch)\\b)`,
   'i',
 )
-const FOREIGN_CHECKOUT = new RegExp(`\\bgh(?:\\.exe)?${GIT_OPTIONS}\\s+(?:pr\\s+checkout|co)\\b|\\bglab(?:\\.exe)?${GIT_OPTIONS}\\s+mr\\s+checkout\\b`, 'i')
+const FOREIGN_CHECKOUT = new RegExp(`${withOptions('gh(?:\\.exe)?')}\\s+(?:pr\\s+checkout|co)\\b|${withOptions('glab(?:\\.exe)?')}\\s+mr\\s+checkout\\b`, 'i')
+// A patch put into the files; foreign when the command's text comes from outside (gh pr diff 7 | git apply).
+const PATCH = new RegExp(`${withOptions(GIT)}\\s+(?:apply|am)\\b|(?:^|[;|&(\\n]\\s*)patch(?:\\.exe)?\\s`, 'i')
 const isForeign = (command: string) => FOREIGN_FETCH.test(command) || FOREIGN_CHECKOUT.test(command)
+const WORKTREE = new RegExp(`${withOptions(GIT)}\\s+worktree\\s+add(?:\\s+(?:-b|--reason)\\s+\\S+|\\s+-(?!b\\s|-reason\\s)\\S+)*\\s+${PATH}`, 'gi')
 
-const gitIn = async ($: Engine, args: string[]) => {
-  const ran = await $.process.run(['git', ...args], { cwd: await $.session.cwd() })
+// The folders a command's git calls work in: where each stands, or the one its -C names.
+// shortcut: the first 5 in one command.
+const placesOf = (text: string, pattern: RegExp, cwd: string, env: Record<string, string>) => {
+  const { folderAt } = standingIn(text, cwd, env)
+  const named = new RegExp(`\\s-C\\s+${PATH}`)
+
+  return [...text.matchAll(new RegExp(pattern.source, 'gi'))].slice(0, 5).map(match => {
+    const folder = folderAt(match.index ?? 0)
+    const at = groupOf(named.exec(match[0]))
+
+    return { match, folder: onDisk(at === undefined ? folder : fullOf(expand(at, env), folder), env) }
+  })
+}
+
+const gitIn = async ($: Engine, cwd: string, args: string[]) => {
+  const ran = await $.process.run(['git', ...args], { cwd })
 
   if (ran.exitCode !== 0 || ran.isStdoutTruncated) throw new Error(`git ${args[0]} failed`)
 
   return ran.stdout
 }
 
-const headOf = async ($: Engine) => {
-  const [top = '', head = ''] = (await gitIn($, ['rev-parse', '--show-toplevel', 'HEAD'])).split(/\r?\n/)
+const topOf = async ($: Engine, dir: string) => {
+  const [top = '', head = ''] = (await gitIn($, dir, ['rev-parse', '--show-toplevel', 'HEAD'])).split(/\r?\n/)
 
   return { top, head }
 }
+const refsOf = async ($: Engine, dir: string) => (await gitIn($, dir, ['for-each-ref', '--format=%(objectname)'])).split(/\s+/).filter(Boolean)
+const untrackedIn = async ($: Engine, top: string) => (await gitIn($, top, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean)
 
-/** The files a fork's branch changed: those between the old commit and the new one, and those of the branch just fetched. The
- *  whole project when git cannot say, or when there are more than are remembered. */
-const foreignFiles = async ($: Engine, command: string, from: { top: string; head: string } | undefined): Promise<string[]> => {
-  const cwd = norm(await $.session.cwd())
+type Repo = { dir: string; top: string; head: string; refs: string[]; untracked: string[] }
+/** A repository before the command runs, or only its folder when git cannot say. */
+const repoAt = async ($: Engine, dir: string, isPatch: boolean): Promise<Repo> => {
+  try {
+    const { top, head } = await topOf($, dir)
 
-  if (from === undefined || from.head === '') return [cwd]
+    return { dir, top, head, refs: await refsOf($, dir), untracked: isPatch ? await untrackedIn($, top) : [] }
+  } catch {
+    return { dir, top: '', head: '', refs: [], untracked: [] }
+  }
+}
+
+/** The files a fork's branch or a patch changed there: those between the old commit and the new one, those of every branch just
+ *  fetched, and a patch's in the working tree. Undefined when git cannot say, or when there are more than are remembered. */
+const changedIn = async ($: Engine, { dir, top, head, refs, untracked }: Repo, isFetch: boolean, isPatch: boolean) => {
+  if (head === '') return undefined
 
   try {
-    const ranges = [[from.head, 'HEAD'], ...(FOREIGN_FETCH.test(command) ? [[`${from.head}...FETCH_HEAD`]] : [])]
-    const lists = await Promise.all(ranges.map(range => gitIn($, ['diff', '--no-ext-diff', '--name-only', '-z', ...range, '--'])))
-    const files = [...new Set(lists.flatMap(list => list.split('\0')).filter(Boolean))]
+    const old = new Set(refs)
+    const fresh = [...new Set(await refsOf($, dir))].filter(ref => !old.has(ref))
 
-    return files.length > MOST_DOWNLOADS / 2 ? [cwd] : files.map(file => norm(file, from.top))
+    if (fresh.length > 20) return undefined
+
+    const ranges = [[head, 'HEAD'], ...(isFetch ? ['FETCH_HEAD', ...fresh] : []).map(ref => [`${head}...${ref}`]), ...(isPatch ? [['HEAD']] : [])]
+    const lists = await Promise.all(ranges.map(range => gitIn($, dir, ['diff', '--no-ext-diff', '--no-relative', '--name-only', '-z', ...range, '--'])))
+    const added = isPatch ? (await untrackedIn($, top)).filter(file => !untracked.includes(file)) : []
+    const files = [...new Set([...lists.flatMap(list => list.split('\0')).filter(Boolean), ...added])]
+
+    return files.length > MOST_DOWNLOADS / 2 ? undefined : files.map(file => norm(file, top))
   } catch {
-    return [cwd]
+    return undefined
   }
+}
+
+/** What a command that brings in another's commits or patch changed, in the folders it stands in and the session's; the whole
+ *  project, or the whole folder outside it, where git cannot say. */
+const foreignFiles = async ($: Engine, repos: Repo[], cwd: string, isFetch: boolean, isPatch: boolean) => {
+  const changed = await Promise.all(repos.map(repo => changedIn($, repo, isFetch, isPatch)))
+
+  return changed.flatMap((files, i) => {
+    const dir = norm(repos[i]?.dir ?? '')
+
+    if (files !== undefined) return files
+    // The session's own folder comes last, and git may well not know it when the command stood in a repository below it.
+    if (i > 0 && i === repos.length - 1 && changed.slice(0, i).some(other => other !== undefined)) return []
+
+    return isUnder(dir, norm(cwd)) ? [norm(cwd)] : [dir]
+  })
 }
 
 /** The files curl -O and a wget with no -O name after the URL, and the folders in which the server, or a list, picks the names. */
 const namedByTool = (plain: string) => {
-  const names: string[] = []
-  const folders: string[] = []
+  const names: Placed[] = []
+  const folders: Placed[] = []
+  const addresses: Placed[] = [...plain.matchAll(URL_WORD)].map(match => [match[1] ?? '', match.index ?? 0])
   let isCurl = false
   let isWget = false
   let isTree = false
 
-  for (const piece of plain.replace(/\\\r?\n/g, ' ').match(PIECE) ?? []) {
+  for (const { 0: piece, index: at = 0 } of plain.replace(/\\\r?\n/g, line => ' '.repeat(line.length)).matchAll(PIECE)) {
+    if (INSTALL.test(piece)) continue
+
     // Quoted flags read as flags, and a quoted text of several words as none.
     const bare = piece.replace(/"[^"\n]*"|'[^'\n]*'/g, quoted => (/\s/.test(quoted) ? '""' : quoted.slice(1, -1)))
-    const [curl, bareCurl] = [piece, bare].map(one => one.slice(one.search(/\bcurl(\.exe)?\b|$/)))
-    const wget = piece.slice(piece.search(/\bwget2?(\.exe)?\s|$/i))
-    const isNamed = CURL_NAMED.test(curl ?? '') || CURL_NAMED.test(bareCurl ?? '')
+    const [curl = '', bareCurl = ''] = [piece, bare].map(one => one.slice(one.search(/\bcurl(\.exe)?\b|$/)))
+    const wget = piece.slice(piece.search(/\bwget2?(\.exe)?(?=\s|$)|$/i))
+    const isNamed = CURL_NAMED.test(curl) || CURL_NAMED.test(bareCurl)
     const isWgetNamed = wget !== '' && !WGET_OUTPUT.test(wget)
     const hasTree = isWgetNamed && WGET_TREE.test(bare)
 
@@ -233,32 +370,50 @@ const namedByTool = (plain: string) => {
     isWget ||= isWgetNamed
     isTree ||= hasTree
 
-    if ((isNamed && CURL_HEADER.test(bareCurl ?? '')) || (isWgetNamed && WGET_PICKED.test(bare)) || (hasTree && WGET_FLAT.test(bare))) {
-      folders.push(TARGET_FOLDER.exec(piece)?.slice(1).find(group => group !== undefined) ?? '.')
+    if ((isNamed && CURL_HEADER.test(bareCurl)) || (isWgetNamed && WGET_PICKED.test(bare)) || (hasTree && WGET_FLAT.test(bare))) {
+      folders.push([groupOf(TARGET_FOLDER.exec(piece)) ?? '.', at])
+    }
+
+    if (isNamed || isWgetNamed) {
+      const words = [...(curl.length > wget.length ? curl : wget).matchAll(BARE_URL)].map(match => match[0])
+      const paths = words.filter(word => word.includes('/'))
+      const hasAddress = paths.length > 0 || /\bhttps?:\/\//i.test(piece)
+
+      // A lone word with a dot is a host only to wget, and only with no other address there.
+      addresses.push(...(hasAddress || !isWgetNamed ? paths : words).map((word): Placed => [word, at]))
+
+      // The address comes from a list or a variable: any name, right there.
+      if (!hasAddress && /\$|%\w+%|\bxargs\b/.test(piece)) names.push(['*', at])
     }
   }
 
   if (isCurl || isWget) {
-    // Unquoted, the address ends at a separator too.
-    for (const url of new Set([...plain.matchAll(URL_WORD)].flatMap(([, word = '']) => [word, word.split(/[&;|)<>]/)[0] ?? '']))) {
-      const whole = url.replace(/#.*$/, '')
-      const at = whole.indexOf('?')
-      const where = at < 0 ? whole : whole.slice(0, at)
-      const last = where.includes('/') ? where.slice(where.lastIndexOf('/') + 1) : ''
+    const hasHtml = WGET_HTML.test(plain)
 
-      names.push(last)
+    for (const [url, at] of addresses) {
+      // Unquoted, the address ends at a separator too.
+      for (const word of new Set([url, url.split(/[&;|)<>]/)[0] ?? ''])) {
+        const whole = word.replace(/#.*$/, '')
+        const query = whole.indexOf('?')
+        const where = query < 0 ? whole : whole.slice(0, query)
+        const last = where.includes('/') ? where.slice(where.lastIndexOf('/') + 1) : ''
 
-      if (isWget) {
-        const name = last || 'index.html'
+        names.push([last, at])
 
-        // The query stays in wget's name, after an @ on Windows.
-        names.push(name, ...(at < 0 ? [] : ['?', '@'].map(mark => name + mark + whole.slice(at + 1).replace(/\//g, '%2F'))))
-      }
+        if (isWget) {
+          const name = last || 'index.html'
+          // The query stays in wget's name, after an @ on Windows; %20 is written as a space; -E adds .html.
+          const all = [name, ...(query < 0 ? [] : ['?', '@'].map(mark => name + mark + whole.slice(query + 1).replace(/\//g, '%2F')))]
 
-      if (isTree) {
-        const host = (where.split('/')[0] ?? '').replace(/^.*@/, '')
+          names.push(...[...all, name.replace(/%([2-7][\da-f])/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))].map((one): Placed => [one, at]))
+          if (hasHtml) names.push(...all.map((one): Placed => [`${one}.html`, at]))
+        }
 
-        names.push(host, host.replace(/:\d+$/, ''))
+        if (isTree) {
+          const host = (where.split('/')[0] ?? '').replace(/^.*@/, '')
+
+          names.push([host, at], [host.replace(/:\d+$/, ''), at])
+        }
       }
     }
   }
@@ -266,34 +421,52 @@ const namedByTool = (plain: string) => {
   return { names, folders }
 }
 
-/** The files and folders a network command writes to, as full paths. */
-const downloadsOf = (command: string, cwd: string, env: Record<string, string>) => {
-  const plain = command.replace(/[`^]/g, '')
-  const paths = [...plain.matchAll(OUTPUT)].map(match => match.slice(1).find(group => group !== undefined) ?? '')
+// What only the shell or curl fills in ($f, {a,b}, [1-3]), as a *. A few in one path are kept.
+const FILLED = /\$\{[^{}]*\}|\$(?:env:)?\w+|\{[^{}]*\}|\[[^[\]]*\]|%[a-z_]\w*%/gi
+const wildOf = (path: string) => {
+  const parts = path.replace(FILLED, '*').split(/\*+/)
+
+  return parts.length > 4 ? `${parts.slice(0, 3).join('*')}*` : parts.join('*')
+}
+
+/** The files and folders a network command writes to, as full paths. isUnplaced: it runs in a folder of the project not known
+ *  here, so each is looked for in all of them. */
+const downloadsOf = (command: string, cwd: string, env: Record<string, string>, isUnplaced: boolean) => {
+  const plain = plainOf(command)
+  const { isLost, folderAt } = standingIn(plain, isUnplaced ? `${cwd}/**` : cwd, env)
   const { names, folders } = namedByTool(plain)
-  const clones = clonesOf(plain)
-  // The folder the command stands in where its first download or clone starts: the last one it changed to, else the session's.
-  const standing = (start: RegExp) => {
-    const moved = [...plain.slice(0, plain.search(start)).matchAll(CD)].at(-1)?.slice(1).find(group => group !== undefined)
+  const found = new Set<string>(isLost ? [cwd] : [])
+  const tried = new Set<string>()
+  const add = ([path, at]: Placed, kind: 'file' | 'name' | 'clone') => {
+    if (path === '' || /^(\/dev\/null|nul|\$null|-|&?\d)$/i.test(path)) return
 
-    return moved === undefined ? cwd : norm(expand(moved, env), cwd)
+    const folder = folderAt(at)
+
+    const key = [kind, folder, path].join('\0')
+
+    if (tried.has(key)) return
+
+    tried.add(key)
+
+    // The session's folder too: a cd that failed, or one in a text, moved nothing.
+    for (const from of new Set([folder, cwd])) {
+      const given = expand(path, { ...env, PWD: from })
+      const wild = wildOf(given)
+      // A path that is all variable could be any folder: it is left as it is written.
+      const full = norm(kind === 'name' || !/(^|[\\/])\*[\\/]*$/.test(wild) ? wild : given, from).replace(/\/\*\*$/, '')
+
+      if (!isUnder(cwd, full)) found.add(full)
+      // A clone into "." fills the folder it stands in.
+      else if (kind === 'clone' && from === folder) found.add(norm(folder).replace(/\/\*\*$/, ''))
+    }
   }
-  // A clone into "." fills that folder.
-  const here = standing(CLONE)
-  const filled = clones.some(path => path !== '' && isUnder(here, norm(expand(path, env), here))) ? [here] : []
-  const saving = folders.length === 0 ? cwd : standing(/\b(curl|wget2?)\b/i)
-  const picked = [...new Set(folders)].map(path => norm(expand(path, env), saving))
-  const temp = norm(env.TEMP ?? '')
 
-  return [
-    ...[...paths, ...names, ...clones]
-      .filter(path => path !== '' && !/^(\/dev\/null|nul|\$null|-|&?\d)$/i.test(path))
-      .map(path => norm(expand(path, env), cwd))
-      .filter(full => !isUnder(cwd, full)),
-    ...filled,
-    ...picked,
-    // Git Bash on Windows keeps /tmp in the user's temp folder, where the other tools read the file.
-  ].flatMap(full => (isUnder(full, '/tmp') && /^[a-z]:\//.test(temp) ? [full, temp + full.slice('/tmp'.length)] : [full]))
+  for (const match of plain.matchAll(OUTPUT)) add([groupOf(match) ?? '', match.index ?? 0], 'file')
+  for (const name of names) add(name, 'name')
+  for (const clone of clonesOf(plain)) add(clone, 'clone')
+  for (const [path, at] of folders) found.add(norm(expand(path, env), folderAt(at)).replace(/\/\*\*$/, ''))
+
+  return [...new Set([...found].flatMap(full => [full, onDisk(full, env).toLowerCase()]))]
 }
 
 // A path as the shell expands it: ~, $HOME, $TMPDIR and the like, %TEMP%, $env:TEMP, ${HOME}.
@@ -301,6 +474,25 @@ const expand = (path: string, env: Record<string, string>) =>
   path
     .replace(/^~(?=[\\/]|$)/, env.HOME ?? '~')
     .replace(/\$env:(\w+)|\$\{(\w+)\}|\$(\w+)|%(\w+)%/gi, (word, a?: string, b?: string, c?: string, d?: string) => env[(a ?? b ?? c ?? d ?? '').toUpperCase()] ?? word)
+
+/** The folders a command's variables name; one of the three temp names stands in for another that is not set. */
+const varsOf = async ($: Engine) => {
+  const home = fullOf((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '')
+  const [temp, tmp, tmpdir] = [await $.env.get('TEMP'), await $.env.get('TMP'), await $.env.get('TMPDIR')]
+  const vars = { HOME: home, USERPROFILE: home, TEMP: temp ?? tmp ?? tmpdir, TMP: tmp ?? temp, TMPDIR: tmpdir ?? temp }
+
+  return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => Boolean(entry[1])))
+}
+
+/** The folder a shell call starts in: the session's, or the one the terminal tool's cwd names. isUnplaced: a reused tab, whose
+ *  folder is not known here. */
+const startOf = async ($: Engine, tool: string, input: Record<string, unknown>, env: Record<string, string>) => {
+  const cwd = await $.session.cwd()
+  const isTerminal = tool === 'mcp__terminal__run_in_terminal'
+  const place = isTerminal && typeof input.cwd === 'string' ? input.cwd.trim() : ''
+
+  return { base: place === '' ? cwd : fullOf(expand(place, env), cwd), isUnplaced: isTerminal && ((input.tab_id ?? '') !== '' || typeof (input.cwd ?? '') !== 'string') }
+}
 
 // The variables a repository's own settings set (project or local): a cloned one must not choose what counts as trusted.
 const repoVars = async ($: Engine) => {
@@ -354,9 +546,16 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
   // A file outside the project, ~/.claude and the temp folder: a download, another checkout, an instruction file (AGENTS.md,
   // .cursorrules) from someone else's repository; one an earlier command fetched into the project (curl -o, git clone); a
   // large tool result Claude Code saved under ~/.claude/projects, or a background task's output file.
+  const matchers = downloads.map(matcherOf)
+  // wget and curl --no-clobber number the copy of a file that is there (README.md.1).
+  const isFetched = (full: string) => {
+    const first = full.replace(/\.\d{1,3}$/, '')
+
+    return matchers.some(matches => matches(full) || (first !== full && matches(first)))
+  }
   const outside = (full: string) =>
     !roots.some(root => isUnder(full, root)) ||
-    downloads.some(download => isUnder(full, download)) ||
+    isFetched(full) ||
     /\/tool-results\/|\/tasks\/[^/]+\.output$/.test(full)
 
   // Every session's transcript, kept as it was: what another one read is in there. A memory folder is the person's own notes.
@@ -369,18 +568,13 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     // A WebSocket Monitor opens is the server's text.
     if (tool === 'Monitor' && input.ws !== undefined) return 'source'
 
-    const env = Object.fromEntries(
-      Object.entries({ HOME: home, USERPROFILE: home, TEMP: temps[0], TMP: temps[1], TMPDIR: temps[2] }).filter((entry): entry is [string, string] => Boolean(entry[1])),
-    )
-
-    // The terminal tool runs in the folder its cwd names, or in a reused tab whose folder is not known here.
-    const isTerminal = tool === 'mcp__terminal__run_in_terminal'
-    const isUnplaced = isTerminal && ((input.tab_id ?? '') !== '' || typeof (input.cwd ?? '') !== 'string')
-    const place = isTerminal && typeof input.cwd === 'string' ? input.cwd.trim() : ''
-    const base = place === '' ? cwd : norm(expand(place, env), cwd)
+    const env = await varsOf($)
+    const start = await startOf($, tool, input, env)
+    const { isUnplaced } = start
+    const base = norm(start.base)
 
     if (NETWORK.test(command) || NETWORK.test(command.replace(/['"`^\\]/g, ''))) {
-      const fetched = downloadsOf(command, base, { ...env, TEMP: env.TEMP ?? env.TMP ?? env.TMPDIR ?? '', TMP: env.TMP ?? env.TEMP ?? '', TMPDIR: env.TMPDIR ?? env.TEMP ?? '' })
+      const fetched = downloadsOf(command, base, env, isUnplaced)
 
       if (fetched.length > 0) {
         await remember($, fetched)
@@ -399,8 +593,10 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
       .map(full)
     const own = new Set([...new Set([...expanded.matchAll(COMMAND_WORD)].map(match => match[1] ?? ''))].map(full).filter(path => READER_PATH.test(path)))
     const bare = command.replace(/['"`^]/g, '')
+    // One of any folder (**) may be in each folder below the one it was fetched under.
+    const holds = (path: string) => downloads.some(download => isUnder(download, path) || (download.includes('/**/') && isUnder(path, download.slice(0, download.indexOf('/**/')))))
     // A glob (cat p*, cat page.tx?) reads a download when its folder holds one.
-    const globbed = (path: string) => /[*?[]/.test(path) && downloads.some(download => isUnder(download, path.replace(/\/?[^/]*[*?[].*$/, '')))
+    const globbed = (path: string) => /[*?[]/.test(path) && holds(path.replace(/\/?[^/]*[*?[].*$/, ''))
 
     const hasReader = [command, bare, bare.replace(/\\/g, '')].some(text => READERS.test(text))
     const walksIn = (text: string) => [...text.matchAll(SEARCH)].filter(([, , program = '', args = '']) => isWalk(program, args, hasReader))
@@ -408,7 +604,6 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     const quoted = walksIn(command)
     const walks = quoted.length > 0 ? quoted : walksIn(bare)
     // The folders the command's searches walk: those it names, and the current one when a search names none.
-    const holds = (path: string) => downloads.some(download => isUnder(download, path))
     const isAbove = (path: string) => holds(path) || isUnder(projects, path)
     const isHere = walks.length > 0 && (isAbove(base) || outside(base)) && (await walksHere($, walks, base))
     const walked = walks.length === 0 ? [] : isHere ? [...paths, base] : paths
@@ -416,7 +611,7 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     return (isUnplaced && hasReader) ||
       (isHere && outside(base)) ||
       walked.some(holds) ||
-      paths.some(path => downloads.some(download => isUnder(path, download)) || globbed(path) || /\/tool-results\/|\/tasks\/[^/]+\.output$/.test(path)) ||
+      paths.some(path => isFetched(path) || globbed(path) || /\/tool-results\/|\/tasks\/[^/]+\.output$/.test(path)) ||
       (hasReader && paths.some(path => !own.has(path) && outside(path) && !isUnder(path, '/dev') && !isUnder(path, '/proc')))
       ? 'source'
       : paths.some(isTranscript) || walked.some(path => isUnder(projects, path))
@@ -467,6 +662,22 @@ const remember = async ($: Engine, paths: string[]) => {
   const old = await kept($)
 
   await listOf($).then(key => $.store.set(key, newest([...old, ...paths.filter(path => !isUnder(root, path))]))).catch(() => undefined)
+}
+
+/** The remembered files again, in the worktrees a command adds: a branch fetched from outside may be checked out there. */
+const treesOf = async ($: Engine, places: ReturnType<typeof placesOf>, env: Record<string, string>) => {
+  const downloads = (await $.state.get(MARK)).value?.downloads ?? []
+
+  return (
+    await Promise.all(
+      places.map(async ({ match, folder }) => {
+        const top = norm((await topOf($, folder).catch(() => ({ top: folder }))).top)
+        const tree = norm(onDisk(fullOf(expand(groupOf(match) ?? '', env), folder), env))
+
+        return downloads.filter(download => isUnder(download, top) && !isUnder(download, tree)).map(download => tree + download.slice(top.length))
+      }),
+    )
+  ).flat()
 }
 
 // The mark is also kept on disk by session id, so a session resumed in a new process is still marked: what set it is in the
@@ -528,18 +739,41 @@ export const register: Register = on => {
 
   on('tool.call', async ($, e, next) => {
     const tool = String(e.tool)
-    const kind = await kindOf($, tool, e as unknown as Record<string, unknown>)
+    const input = e as unknown as Record<string, unknown>
+    const kind = await kindOf($, tool, input)
+    const written = SHELL_TOOLS.includes(tool) ? plainOf(String(input.command ?? '')) : ''
+    const hasTree = written.search(WORKTREE) >= 0
 
-    if (kind === undefined) {
+    if (kind === undefined && !hasTree) {
       return next(e)
     }
 
-    const command = SHELL_TOOLS.includes(tool) ? String((e as unknown as { command?: unknown }).command ?? '').replace(/['"`^]/g, '') : ''
-    const from = isForeign(command) ? await headOf($).catch(() => undefined) : undefined
+    const command = written.replace(/['"]/g, '')
+    const isPatch = kind !== undefined && PATCH.test(command)
+    const isTaken = isPatch || isForeign(command)
+    const env = isTaken || hasTree ? await varsOf($) : {}
+    const { base } = isTaken || hasTree ? await startOf($, tool, input, env) : { base: '' }
+    const repos: Repo[] = []
+
+    if (isTaken) {
+      const cwd = await $.session.cwd()
+      const text = isForeign(written) || PATCH.test(written) ? written : command
+      const dirs = [FOREIGN_FETCH, FOREIGN_CHECKOUT, ...(isPatch ? [PATCH] : [])].flatMap(pattern => placesOf(text, pattern, base, env).map(place => place.folder))
+
+      // Each folder once, the session's last.
+      for (const dir of [...new Map([...dirs, cwd].map(one => [norm(one), one] as const).reverse())].reverse().map(([, one]) => one)) repos.push(await repoAt($, dir, isPatch))
+    }
+
     const ran = await next(e)
 
-    if (isForeign(command)) {
-      await remember($, await foreignFiles($, command, from))
+    if (isTaken) {
+      await remember($, await foreignFiles($, repos, await $.session.cwd(), FOREIGN_FETCH.test(command), isPatch))
+    }
+
+    if (hasTree) {
+      await remember($, await treesOf($, placesOf(written, WORKTREE, base, env), env))
+
+      if (kind === undefined) return ran
     }
 
     // What Monitor watches comes later, as events no hook sees: the reader is told before the first one.

@@ -42,7 +42,7 @@ const session = async ($: Any, on: Any, { git = {}, text = INJECTED }: { git?: R
 const read = (path: string) => ({ tool: 'Read', file_path: `C:\\repos\\app\\${path}` })
 
 // F254: [command, what git says]
-const HEAD = { 'rev-parse': 'C:/repos/app\nabc123\n' }
+const HEAD = { 'rev-parse': 'C:/repos/app\nabc123\n', 'for-each-ref': '' }
 const FOREIGN: readonly (readonly [string, Record<string, string>])[] = [
   ['gh pr checkout 7', { ...HEAD, 'abc123 HEAD': 'docs/setup.md\0' }],
   ['gh -R acme/app pr checkout 7 --branch review', { ...HEAD, 'abc123 HEAD': 'docs/setup.md\0' }],

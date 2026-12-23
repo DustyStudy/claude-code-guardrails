@@ -34,7 +34,7 @@ test('a marker after 3 MB of filler is still found', () => {
 })
 
 // The routing of a command stays linear on 100 KB.
-for (const text of ['curl ', 'curl -O ', 'curl -OJ x;', 'curl "-', `curl "'`, 'curl -O"" https://a.b/c?d ', 'wget ', 'wget -r x.y/z;', 'wget a.b/c?d/e&', 'cd a;wget -i b;', 'wget a.', 'wget https://', 'wget -P', 'rg x;', 'find . ', 'find .;', 'grep -r x | ', 'git fetch ', 'git submodule ', 'git pull a@', 'npm -a b ', 'gh -R x ', 'cd a;', 'cd a && git clone u . ;', 'git clone x/y ', ' '.repeat(100) + '|rg x', 'O', 'J', 'm', 'a.'].map((text, i, all) => (i < all.length - 4 ? text : `curl wget -${text.repeat(100_000)}!`))) {
+for (const text of ['curl ', 'curl -O ', 'curl -OJ x;', 'curl "-', `curl "'`, 'curl -O"" https://a.b/c?d ', 'wget ', 'wget -r x.y/z;', 'wget a.b/c?d/e&', 'cd a;wget -i b;', 'wget a.', 'wget https://', 'wget -P', 'rg x;', 'find . ', 'find .;', 'grep -r x | ', 'git fetch ', 'git submodule ', 'git pull a@', 'npm -a b ', 'gh -R x ', 'gh -a ', 'npm -a ', 'bun -a ', 'glab -a ', 'git -a ', 'git -a /git ', 'git -a x grep ', 'git worktree add -b ', 'git fetch -a 1 ', 'git remote add ', 'wget x.y ', 'cd a/b;curl -O x.y/$z;', 'curl -O $a{b}[c]', '(cd a;', '$(pwd', 'patch ', 'cd a;', 'cd a && git clone u . ;', 'git clone x/y ', ' '.repeat(100) + '|rg x', 'O', 'J', 'm', 'a.'].map((text, i, all) => (i < all.length - 4 ? text : `curl wget -${text.repeat(100_000)}!`))) {
   test(`a long command is routed quickly: ${JSON.stringify(text.slice(0, 20))}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
     on('session.root', () => ({ value: 'C:\\repos\\app' }))
