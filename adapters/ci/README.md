@@ -12,10 +12,13 @@ node adapters/ci/guardrails-check.ts --command "<shell command>"
 - `claude -p`: adds a `PreToolUse` hook for every tool through `--settings` (inline JSON), with `onFailure: "block"`, so a hook
   that crashes or times out blocks the call. The checked-out repository's `.claude/settings*.json` and `.mcp.json` are not
   loaded (`--setting-sources user --strict-mcp-config`), since they can turn hooks off or add their own; its `CLAUDE.md`,
-  skills and commands are left out with them. `--bare`, `--safe-mode`, `--settings` and `--setting-sources` are refused. Needs
+  skills and commands are left out with them. `--bare`, `--safe-mode`, `--settings` and `--setting-sources` are refused.
+  `--mcp-config`, `--plugin-dir`, `--plugin-url` and `--agents` start programs the hook does not see, so they are taken only from
+  the workflow, as two words, before `-p` or after its prompt: `--mcp-config <file> -p "<prompt>"`. Needs
   Claude Code 2.1.295 or later; pin the version, since Claude Code plans to make `--bare`, which runs no hooks, the default
   for `-p`.
-- `codex exec`: adds the same hook through `-c hooks.PreToolUse=...` and passes `--dangerously-bypass-hook-trust`, since exec
+- `codex exec`: write a setting as two words (`-c key=value`); one glued to its flag (`--config=key=value`) is refused. Adds the
+  same hook through `-c hooks.PreToolUse=...` and passes `--dangerously-bypass-hook-trust`, since exec
   mode cannot show the `/hooks` trust review. That flag also lets the checked-out repository's own `.codex/hooks.json` run
   unreviewed, and its `.codex/config.toml` can turn hooks off where the project is trusted: do not use `codex exec` here on a
   job that checks out untrusted code.
