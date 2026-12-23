@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-// Dec 22: cd src && grep x config/*.ts was denied, since config is also looked for in the folder the command starts in, where it
-// is not. A folder is passed over there only when the command is a plain cd && read and the folder above it was listed without it.
+// Dec 22: cd src && grep x config/*.ts is denied, since config is also looked for in the folder the command starts in, where it is
+// not. Letting it run was tried and dropped: reviews kept finding reads that it let through, which the lists below keep denied.
 type On = Parameters<Parameters<typeof test>[1]>[1]
 type Disk = Record<string, string[] | 'EACCES'>
 
@@ -67,7 +67,7 @@ const world = (on: On, disk: Disk, env: Record<string, string> = {}, cwd = 'C:\\
   })
 }
 
-const check = (tool: string, command: string, isAllowed: boolean, disk: Disk = DISK, env: Record<string, string> = {}, more: Record<string, unknown> = {}, note = '', cwd?: string) =>
+const check = (tool: string, command: string, isAllowed: boolean, disk: Disk = DISK, env: Record<string, string> = {}, more: Record<string, unknown> = {}, note = '', cwd?: string, why = '') =>
   test(`${tool} ${isAllowed ? 'runs' : 'is denied'}${note}: ${JSON.stringify(command)}`, async ($, on) => {
     world(on, disk, env, cwd)
     let hasRun = false
@@ -82,8 +82,13 @@ const check = (tool: string, command: string, isAllowed: boolean, disk: Disk = D
 
     expect(hasRun).toBe(isAllowed)
     expect(said).not.toContain('guard failed')
+
+    if (why !== '') {
+      expect(said).toContain(why)
+    }
   })
 
+// Denied for the folder missing where the command starts: the message says what runs instead.
 for (const command of [
   'cd src && grep -rn foo config',
   'cd src && grep -n foo config/*.ts',
@@ -101,13 +106,29 @@ for (const command of [
   'cd src && cat config/a.ts && cat config/*.ts',
 ]) {
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__workspace__bash']) {
-    check(tool, command, true)
+    check(tool, command, false, DISK, {}, {}, '', undefined, 'search from the project root (grep -rn foo src/config)')
   }
 }
 
-check('Bash', 'cd /c/work/guard && cat adapters/*.ts', true)
-check('PowerShell', 'cd C:\\work\\guard && gc adapters\\*.ts | Select-Object -First 5', true)
-check('PowerShell', 'cd src && sls foo config\\*.ts', true)
+check('Bash', 'cd /c/work/guard && cat adapters/*.ts', false)
+check('PowerShell', 'cd C:\\work\\guard && gc adapters\\*.ts | Select-Object -First 5', false)
+check('PowerShell', 'cd src && sls foo config\\*.ts', false)
+
+// What the message says to run, and reads after a cd that look in no folder missing at the start.
+for (const command of [
+  'grep -rn foo src/config',
+  'grep -n foo src/config/*.ts',
+  'cat src/config/*.ts',
+  'cat C:/work/guard/adapters/*.ts',
+  'cd src && cat main.ts',
+  'cd src && cat config/a.ts',
+  'cd src && grep -n foo config/a.ts | head -20',
+  'cd src && cat *.ts',
+]) {
+  for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__workspace__bash']) {
+    check(tool, command, true)
+  }
+}
 
 const DENIED = [
   // A credential in the folder moved to, by its name or by the folder's list.
@@ -209,13 +230,11 @@ const CASED: Disk = {
   'C:/work/MyRepo/Src/Vault': ['.env'],
 }
 
-for (const [command, isAllowed] of [
-  ['cd Src && cat Config/*.ts', true],
-  ['cd C:/work/MyRepo/Src && grep -rn foo Config', true],
-  ['cd Src && cat Vault/*', false],
-  ['cd Src && cat Nosuch/*', false],
-] as const) {
-  check('Bash', command, isAllowed, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
+for (const command of [
+  'cd Src && cat Vault/*',
+  'cd Src && cat Nosuch/*',
+]) {
+  check('Bash', command, false, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
 }
 
 // Folders that differ only in case: the one the cd leads to is listed, and a read that names both is not followed.
@@ -229,18 +248,16 @@ const TWINS: Disk = {
   'c:/work/app/src/vault': ['a.ts'],
 }
 
-for (const [command, isAllowed] of [
-  ['cd Src && cat vault/*', false],
-  ['cd Src && grep -rn foo vault', false],
-  ['cd c:/work/app/Src && grep -rn foo vault', false],
-  ['cd Src && cat Config/* config/*', false],
-  ['cd Src && cat Config/p* config/a*', false],
-  ['cd Src && grep -n -r foo Config config', false],
-  ['cd src && cat vault/*', true],
-  ['cd Src && cat config/*', true],
-] as const) {
+for (const command of [
+  'cd Src && cat vault/*',
+  'cd Src && grep -rn foo vault',
+  'cd c:/work/app/Src && grep -rn foo vault',
+  'cd Src && cat Config/* config/*',
+  'cd Src && cat Config/p* config/a*',
+  'cd Src && grep -n -r foo Config config',
+]) {
   for (const tool of ['Bash', 'PowerShell']) {
-    check(tool, command, isAllowed, TWINS, {}, {}, ' beside a folder that differs in case', 'c:/work/app')
+    check(tool, command, false, TWINS, {}, {}, ' beside a folder that differs in case', 'c:/work/app')
   }
 }
 
@@ -290,7 +307,7 @@ const DEEP: Disk = {
   'c:/repos/app/src/clean/one': ['b.ts'],
 }
 
-for (const [tool, command, isAllowed] of [
+for (const [tool, command] of [
   ...['Bash', 'PowerShell'].flatMap(tool =>
     [
       'cd src && grep -rn foo config',
@@ -307,20 +324,13 @@ for (const [tool, command, isAllowed] of [
       'cd src && cat config/*.ts v*/*',
       'cd src && cat config/*.ts vaul[t]/p*',
       'cd src && cat config/*.ts "v*"/p*',
-    ].map(command => [tool, command, false] as const),
+    ].map(command => [tool, command] as const),
   ),
-  ['PowerShell', 'cd src && gci config -Recurse | gc', false],
-  ['PowerShell', 'cd src && gci config\\* -Recurse | gc', false],
-  ['PowerShell', 'cd src && findstr /s foo config\\*', false],
-  // A read that stays in the folder, and one whose subfolders are clean.
-  ['Bash', 'cd src && cat config/*.ts', true],
-  ['Bash', 'cd src && grep -n foo config/*.ts | head -20', true],
-  ['PowerShell', 'cd src && gc clean/*.ts | Select-Object -First 5', true],
-  ['Bash', 'cd src && grep -rn foo clean', true],
-  ['PowerShell', 'cd src && gci clean -Recurse | sls foo', true],
-  ['Bash', 'cd src && cat clean/one/b.ts clean/*.ts', true],
+  ['PowerShell', 'cd src && gci config -Recurse | gc'],
+  ['PowerShell', 'cd src && gci config\\* -Recurse | gc'],
+  ['PowerShell', 'cd src && findstr /s foo config\\*'],
 ] as const) {
-  check(tool, command, isAllowed, DEEP, {}, {}, ' with a credential further down')
+  check(tool, command, false, DEEP, {}, {}, ' with a credential further down')
 }
 
 // A folder further down that cannot be listed, and more folders than are followed.
@@ -332,7 +342,6 @@ const MANY: Disk = {
 
 check('Bash', 'cd src && grep -rn foo clean', false, { ...DEEP, 'c:/repos/app/src/clean/one': 'EACCES' }, {}, {}, ' with a subfolder unreadable')
 check('Bash', 'cd src && grep -rn foo clean', false, MANY, {}, {}, ' with 300 subfolders')
-check('Bash', 'cd src && grep -n foo clean/*.ts', true, MANY, {}, {}, ' with 300 subfolders')
 // Few folders with many files: 2,000 names in all are judged, over every path of the command.
 const filled = (folders: number, files: number): Disk => ({
   ...DISK,
@@ -347,13 +356,10 @@ const filled = (folders: number, files: number): Disk => ({
 
 for (const tool of ['Bash', 'PowerShell']) {
   check(tool, 'cd src && grep -rn foo left', false, filled(7, 300), {}, {}, ' with 2,100 files in subfolders')
-  check(tool, 'cd src && grep -rn foo left', true, filled(4, 300), {}, {}, ' with 1,200 files in subfolders')
   check(tool, 'cd src && grep -rn foo left right', false, filled(4, 300), {}, {}, ' with 1,200 files in each')
   check(tool, 'cd src && grep -rn foo left right', false, filled(150, 1), {}, {}, ' with 150 subfolders in each')
 }
-for (const [files, isAllowed] of [[2001, false], [1500, true]] as const) {
-  check('Bash', 'cd src && cat config/*.ts', isAllowed, { ...DISK, 'c:/repos/app': ['src', ...Array.from({ length: files - 1 }, (_, i) => `f${i}.ts`)] }, {}, {}, ` with ${files} entries in the start`)
-}
+check('Bash', 'cd src && cat config/*.ts', false, { ...DISK, 'c:/repos/app': ['src', ...Array.from({ length: 2000 }, (_, i) => `f${i}.ts`)] }, {}, {}, ' with 2,001 entries in the start')
 // CDPATH may send cd src elsewhere.
 check('Bash', 'cd src && cat config/*.ts', false, DISK, { CDPATH: '/c/repos/app/other' }, {}, ' with CDPATH set')
 // The start's own credential is still judged by name and by its list, as before.

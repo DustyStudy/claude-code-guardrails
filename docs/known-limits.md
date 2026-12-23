@@ -343,21 +343,11 @@ when it would be worth lifting.
   than 2,000 entries is denied, one that is not there included, and after a
   `cd` the wildcard is also tried in the starting folder, so
   `cd docs && cat *` is denied when the project root holds a credential file.
-  `cd src && cat config/*.ts` with no `config` in the starting folder runs only
-  as a plain read: one `cd` to a folder written out, then only programs that
-  read (`cat`, `grep`, `rg`, `head`, `ls`, `Get-Content`, `Select-String` and
-  the like) joined by `&&` or `|`, with the starting folder listed and of no
-  more than 2,000 entries. With `..`, `~`, a variable, a brace, `;`, any other
-  program or redirect, a wildcard in a folder's name, two spellings of one name (`Config` and `config`), `CDPATH`
-  set, over 4,096 characters, or in the desktop app's terminal tool, it is
-  denied. So it is with a symbolic link among the paths it reads, on the way to
-  one, or in a folder it lists. A read that may go into subfolders (`grep -r`,
-  `rg`, `Get-ChildItem`, `findstr`) is followed into them, and denied when the
-  command's folders are more than 256, or hold more than 2,000 entries in all,
-  a link or a credential file, whatever `--include` says. Name the files, or
-  leave out the `cd`.
   So are `grep TODO *`, `git add *` and `tar czf x.tgz *` in a folder that
-  holds one. `$env:GITHUB_TOKEN.Length` runs; any other member or index on a
+  holds one.
+  `cd src && grep -rn foo config` is denied when the starting folder has no
+  `config`: search from the project root (`grep -rn foo src/config`).
+  `$env:GITHUB_TOKEN.Length` runs; any other member or index on a
   credential variable is denied.
 - **tf-lint**'s secret deny matches key formats with a fixed shape. It
   leaves out JWTs, bearer values, `password=` and `user:pass@host`, which

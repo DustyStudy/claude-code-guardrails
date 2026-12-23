@@ -3936,33 +3936,7 @@ const worldsOf = (command: string, world: World): World[] => {
   return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(cwd => ({ ...world, cwd, moved: true }))]
 }
 
-// The folder a plain read leads to, and the read: cd to one written folder, then only programs that read, joined by && and |.
-// The read runs only when the cd worked, and nothing in it can make or link a folder, write, or run another program: a list of
-// what is allowed, so anything else (a second cd, ; || & a newline, a substitution, a brace, an escape, a redirect other than
-// 2>/dev/null and 2>&1) is no plain read. Quoted text is plain ASCII, since PowerShell ends a string at a curly quote.
-const PLAIN_ARG = String.raw`(?:[\w./=,+*?\[\]-]|\\(?=[\w*])|'[ -&(-~]*'|"(?:[ #%-\[\]-_a-~]|\\[ #%-_a-~])*")+`
-const PLAIN_STAGE = String.raw`(?:cat|head|tail|wc|nl|cut|tr|e?grep|fgrep|rg|ls|dir|type|gc|gci|sls|findstr|get-content|get-childitem|select-string|select-object)(?:[ \t]+(?:${PLAIN_ARG}|2>/dev/null|2>&1))*`
-const PLAIN_READ = new RegExp(
-  String.raw`^[ \t]*cd[ \t]+(?<to>(?!-)(?:[a-z]:(?=[\\/]))?[\w./\\-]+|(?<quote>["'])(?!-)(?:[a-z]:(?=[\\/]))?[\w./\\ -]+\k<quote>)[ \t]*&&[ \t]*(?<read>${PLAIN_STAGE}(?:[ \t]*(?:&&|\|)[ \t]*${PLAIN_STAGE})*)[ \t]*$`,
-  'i',
-)
-const plainReadIn = (tool: string, command: string): { to: string; read: string } | undefined => {
-  const bare = command.replace(/["']/g, '')
-
-  // The terminal's shell may be cmd, which reads no single quotes and stays where it is on a cd to another drive. After a cd
-  // through a link, .. is not the folder the guard thinks of. rg --pre and --hostname-bin run a program. A long line is not judged a third time.
-  if (tool === TERMINAL || command.length > 4096 || /\.\.([\\/\s]|$)/.test(bare) || /--(pre|hostname-bin)/i.test(bare.replace(/\\/g, ''))) {
-    return undefined
-  }
-
-  const { to, read } = PLAIN_READ.exec(command)?.groups ?? {}
-
-  return to === undefined || read === undefined ? undefined : { to: to.replace(/["']/g, ''), read }
-}
-// A plain read that may go into subfolders: a program that can, or a grep with a word like -r, -d or --recursive. Taking in too
-// much only has more folders checked.
-const WALKS = /(^|[\s|&])(rg|ls|dir|gci|get-childitem|findstr)(\s|$)|grep.*\s-(-[rd]|[^-\s]*[rd])/i
-// The most folders one command's reads are followed into, all paths together, with MAX_ENTRIES names in them; past either it stays denied.
+// The most folders one level of a path with a wildcard in its folders may lead to; past it the read stays denied.
 const MAX_WALKED = 256
 
 // zsh's (a|b), <1-9>, x# and ^x, and bash's @(a|b) under extglob, are wildcards the shared parser takes for operators: in the words
@@ -4498,7 +4472,8 @@ export const register: Register = on => {
       found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
     } else if (found === undefined && asked.size > 0) {
       // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
-      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too, but for a plain read after a cd (below).
+      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
+      // so cd src && cat config/*.ts is when the starting folder has no config: each try at letting it run let a credential file through.
       // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
       // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
       // folder and lets a credential file through.
@@ -4530,102 +4505,9 @@ export const register: Register = on => {
       const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
 
       files = names
-      // cd src && cat config/*.ts: config is looked for where the command starts too. When the command is a plain read in src, a
-      // folder the read does not name from src is passed over if it is not there: a folder above it was listed and does not hold
-      // the name. One that is there and cannot be listed, or whose parent cannot, stays a deny. CDPATH can lead the cd elsewhere.
-      const plain = [...names.values()].includes(undefined) && !(await $.env.get('CDPATH')) ? plainReadIn(e.tool, written) : undefined
-      const to = resolve(plain?.to ?? '.', world)
-      // As written, not in lower case, for a case-sensitive disk.
-      const there = { ...world, cwd: world.cased.get(to) ?? to, moved: true, globs: new Map(), asked: new Map<string, string>(), spelled: new Set<string>() }
-      const isAbsent = async (dir: string, written: string) => {
-        const parts = written.split('/')
-        const from = [norm(cwd), to].find(root => dir.startsWith(`${root}/`))
-
-        for (let at = from?.split('/').length ?? parts.length; at < parts.length; at++) {
-          const above = parts.slice(0, at).join('/')
-          const names = await list(norm(above), above)
-
-          if (names === undefined || names.length > MAX_ENTRIES) {
-            return false
-          }
-
-          // norm: Windows opens config by "config." too.
-          if (!names.some(name => norm(`/${name}`) === norm(`/${parts[at]}`))) {
-            return true
-          }
-        }
-
-        return false
-      }
-      // Vault and vault are one folder to the guard and may be two on the disk; a wildcard in a folder's name is not listed.
-      const isFollowed = () => {
-        const above = [...there.spelled].flatMap(path => path.split('/').map((_, at, parts) => parts.slice(0, at).join('/')))
-        const all = new Set([...above, ...there.spelled])
-
-        return !above.some(isWild) && new Set([...all].map(path => path.toLowerCase())).size === all.size
-      }
-      const isDeep = WALKS.test((plain?.read ?? '').replace(/["'\\]/g, ''))
-      // A path the read names is no link, nor led to through one: its files have other names than the guard judges. The same goes for
-      // what a folder it reads holds and, when the read may go into subfolders, for theirs, which may hold no credential either.
-      let walked = 0
-      let seen = 0
-      const isPlain = async (path: string) => {
-        const isListed = [...there.asked.values()].includes(path)
-        const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
-
-        if (stat?.realPath === undefined || norm(stat.realPath) !== norm(path)) {
-          return stat === undefined && !isListed && isAbsent(norm(path), path)
-        }
-
-        let dirs = stat.kind === 'dir' && (isListed || (isDeep && path !== there.cwd)) ? [path] : []
-
-        while (dirs.length > 0) {
-          walked += dirs.length
-
-          if (walked > MAX_WALKED) {
-            return false
-          }
-
-          const lists = await Promise.all(dirs.map(dir => $.fs.list(dir).catch(() => [undefined])))
-
-          seen += lists.reduce((sum, found) => sum + found.length, 0)
-
-          if (seen > MAX_ENTRIES) {
-            return false
-          }
-
-          const entries = lists.flatMap((found, at) => found.map(entry => entry && { ...entry, path: `${dirs[at]}/${entry.name}` }))
-
-          if (entries.some(one => one === undefined || one.isLink || !/^(file|dir)$/.test(one.kind) || (isDeep && one.kind === 'file' && isSecretFile(norm(one.path), world)))) {
-            return false
-          }
-
-          dirs = isDeep ? entries.flatMap(one => (one?.kind === 'dir' ? [one.path] : [])) : []
-        }
-
-        return true
-      }
-
-      if (plain !== undefined && denial(e.tool, plain.read, there) === undefined && isFollowed()) {
-        // A wildcard's folder is one of asked.
-        const reads = new Set([there.cwd, ...there.asked.values(), ...[...there.spelled].filter(path => !isWild(path))])
-
-        if ((await Promise.all([...reads].map(isPlain))).every(Boolean)) {
-          for (const [dir, written] of world.asked) {
-            const named = there.asked.get(dir)
-
-            // The first listing was of the name in lower case, which may be another folder.
-            if (named !== undefined) {
-              names.set(dir, await list(dir, named))
-            } else if (names.get(dir) === undefined && (await isAbsent(dir, written))) {
-              names.set(dir, [])
-            }
-          }
-        }
-      }
 
       found = [...names.values()].some(one => one === undefined)
-        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.']
+        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
         : [...names.values()].some(one => one!.length > MAX_ENTRIES)
           ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
           : denial(e.tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
