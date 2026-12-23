@@ -119,15 +119,16 @@ const applied = (before: string, { file, hunks }: Section): string => {
 }
 
 // apply_patch as a program of the command, or of one quoted in it (bash -lc "apply_patch ..."), and the folder changes before it.
-const PATCH_CALL = /(?:^|[\n;&|("'])\s*(?:[^\s;&|("']*[\\/])?apply_?patch\b/
-const FOLDER = /(?:^|[\n;&|("'])\s*(?:cd|chdir|pushd|sl|set-location)\s+(?:"([^"\n]*)"|'([^'\n]*)'|([^\s;&|"']+))/gi
+const PATCH_CALL = /(?:^|[\n;&|("'])[^\S\n]*(?:[^\s;&|("']*[\\/])?apply_?patch\b/
+const FOLDER = /(?:^|[\n;&|("'])[^\S\n]*(?:cd|chdir|pushd|sl|set-location)\s+(?:"([^"\n]*)"|'([^'\n]*)'|([^\s;&|"']+))/gi
 
 /** The events of a patch typed into the shell, which Codex applies itself, as the apply_patch tool does, in place of running it. */
 export const shellPatchEvents = (command: string, base: Pick<ToolEvent, 'cwd' | 'sessionId'>): ToolEvent[] => {
   const call = PATCH_CALL.exec(command)
   if (!call || patchFiles(command).length === 0) return []
-  const cwd = [...command.slice(0, call.index).matchAll(FOLDER)].reduce((dir, [, a, b, c]) => resolve(dir, (a ?? b ?? c ?? '').replace(/^~(?=[\\/]|$)/, homedir())), base.cwd)
-  return patchEvents(command.slice(Math.max(0, command.indexOf('*** Begin Patch'))), { ...base, cwd })
+  const begin = Math.max(0, command.indexOf('*** Begin Patch'))
+  const cwd = [...command.slice(0, begin === 0 ? call.index : Math.min(call.index, begin)).matchAll(FOLDER)].reduce((dir, [, a, b, c]) => resolve(dir, (a ?? b ?? c ?? '').replace(/^~(?=[\\/]|$)/, homedir())), base.cwd)
+  return patchEvents(command.slice(begin), { ...base, cwd })
 }
 
 /**

@@ -13,6 +13,8 @@ const mcp = (command: string) => ({ ...common, hook_event_name: 'beforeMCPExecut
 
 test('maps each event to the tool the mods know', () => {
   assert.deepEqual(toEvents(shell('ls')).map(event => event.tool), ['Bash'])
+  // The shell is PowerShell on Windows, and the payload does not say so.
+  assert.deepEqual(toEvents(shell('ls'))[0].also, process.platform === 'win32' ? ['PowerShell'] : undefined)
   assert.deepEqual(toEvents(read('a.txt')).map(event => event.input), [{ file_path: 'a.txt' }])
   assert.deepEqual(toEvents(mcp('ls')), [{ tool: 'mcp__terminal__run_in_terminal', input: { command: 'ls' }, cwd: PROJECT, sessionId: 'c-1' }])
 })

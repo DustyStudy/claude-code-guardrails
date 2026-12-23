@@ -6,6 +6,7 @@ import { ROOT } from '../../engine/evaluate.ts'
 import { check, shellEvent } from '../core.ts'
 import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, HOME, PROJECT, runHook } from '../testing.ts'
 import { handle, patchFiles, toEvents } from './adapter.ts'
+import { shellPatchEvents } from './patch.ts'
 
 // Recorded payload shape: PreToolUseCommandInput in codex-rs/hooks/src/schema.rs.
 const base = { session_id: 's-1', turn_id: 't-1', transcript_path: null, cwd: PROJECT, hook_event_name: 'PreToolUse', model: 'gpt-5-codex', permission_mode: 'default', tool_use_id: 'u-1' }
@@ -108,6 +109,7 @@ test('a patch typed into the shell is judged as the patch it is', async () => {
     `apply_patch '${cargo}'`,
     `bash -lc "apply_patch <<'EOF'\n${cargo.replaceAll('"', '\\"')}\nEOF"`,
     `cd sub && apply_patch <<'EOF'\n${lock}\nEOF`,
+    `cd sub; @'\n${lock}\n'@ | apply_patch`,
     `cd "${folder}" && cd 'sub' && apply_patch <<'EOF'\n${lock}\nEOF`,
   ]) assert.equal(await typed(command), 'deny', command)
   for (const command of [
@@ -116,6 +118,14 @@ test('a patch typed into the shell is judged as the patch it is', async () => {
     'git commit -m "apply_patch: read the shell form too"',
     'grep -n "Update File: " sub/notes.txt',
   ]) assert.equal(await typed(command), 'allow', command)
+})
+
+test('a long command is read for a patch in linear time', () => {
+  for (const part of ['\n', ' ', ';', ' cd ', "cd '", '"', 'a/', '/', '*** Add File: a\n']) {
+    const started = performance.now()
+    assert.deepEqual(shellPatchEvents(part.repeat(200_000), { cwd: PROJECT }), [])
+    assert.ok(performance.now() - started < 5_000, JSON.stringify(part))
+  }
 })
 
 test('on Windows the shell is judged as bash and as PowerShell, and a send in a clean session is still allowed', async () => {

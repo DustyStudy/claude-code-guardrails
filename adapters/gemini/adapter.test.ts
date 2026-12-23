@@ -12,6 +12,8 @@ const decision = async (payload: unknown) => JSON.parse((await handle(typeof pay
 
 test('maps Gemini tool names, and MCP names using mcp_context when present', () => {
   assert.equal(toEvents(tool('run_shell_command', { command: 'ls' }))[0].tool, 'Bash')
+  // The shell is PowerShell on Windows, and the payload does not say so.
+  assert.deepEqual(toEvents(tool('run_shell_command', { command: 'ls' }))[0].also, process.platform === 'win32' ? ['PowerShell'] : undefined)
   assert.equal(toEvents(tool('mcp_terminal_run_in_terminal', {}))[0].tool, 'mcp__terminal__run_in_terminal')
   assert.equal(toEvents(tool('mcp_my_srv_do_it', {}, { mcp_context: { server_name: 'my_srv' } }))[0].tool, 'mcp__my_srv__do_it')
 })
