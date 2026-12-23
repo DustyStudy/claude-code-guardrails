@@ -31,6 +31,8 @@ const FOLDER_RUNNERS: readonly (readonly [RegExp, string])[] = [
   [/^(.*[\\/])?tmux$/i, '-c'],
   [/^(.*[\\/])?(uvx?|systemd-run|conda|mamba|micromamba|bwrap|parallel|sem|watchexec|konsole|gnome-terminal|alacritty|wezterm)(\.exe)?$/i, ''],
 ]
+// A git, hub or dashed git program named in a wrapper's words, or in a command line that is one of them.
+const RUNS_GIT = /(?<![\w.-])(?:git|hub)(?:\.exe)?(?![\w.-])|(?<![\w.-])git-(?:commit|am|merge|rebase|cherry-pick|revert)(?![\w-])/i
 const FOLDER_OPTIONS = ['--directory', '--working-directory', '--workdir', '--chdir', '--cwd', '--wd', '--cd', '--startingdirectory']
 // Package managers that run a program (pnpm exec git, bundle exec git, bun x git), and their options that name its folder.
 const PACKAGE_RUNNER = /^(.*[\\/])?(npm|pnpm|yarn|bun|bundler?|corepack)(\.exe|\.cmd)?$/i
@@ -45,7 +47,7 @@ const BUILTIN = new Set(
   `add am annotate apply archive bisect blame branch bundle cat-file check-ignore checkout cherry clean clone config count-objects
   describe diff difftool fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree maintenance
   mergetool mv notes pull push range-diff reflog remote repack replace reset restore rev-list rev-parse rm shortlog show show-ref
-  sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree stage update-index`.split(/\s+/),
+  sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree read-tree stage update-index`.split(/\s+/),
 )
 // Commands that make a commit from the index when they go on after a stop.
 const CONTINUES = /^(merge|cherry-pick|revert|rebase|am)$/
@@ -68,12 +70,15 @@ const MOST_INITS = 4
 const MOST_FILES = 1_000
 const MOST_BYTES = 4 * 1024 * 1024
 const GIT_MS = 15_000
+// No fetch of an object a partial clone lacks: it runs the upload-pack program the repo's config names.
+const GIT_RUN = { timeoutMs: GIT_MS, env: { GIT_NO_LAZY_FETCH: '1' } }
 // Git with the repo's own programs off: fsmonitor, hooks and diff drivers run code, and color or quoting would hide a name.
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotepath=false', '-c', 'color.ui=false']
 // --text: a -diff or binary attribute would show a text file as "Binary files differ" (PR review). --no-relative: with
 // diff.relative and a subfolder the diff shows only that folder, while the commit takes the whole index. --ignore-submodules:
-// a submodule's work tree is not committed, and reading it runs its own config's filters.
-const DIFF = ['--text', '--no-relative', '--ignore-submodules=dirty', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
+// a submodule's work tree is not committed, and reading it runs its own config's filters. --submodule: with diff.submodule=diff
+// a git in the submodule runs the diff programs that its config names.
+const DIFF = ['--text', '--no-relative', '--ignore-submodules=dirty', '--submodule=short', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
 
 const unread = (word: string) => word === DYNAMIC || word.includes('\0')
 // A word the shell (or cmd) fills in or expands: a variable or a glob, which the parser leaves as written.
@@ -163,13 +168,13 @@ const readGit = (args: string[]): GitCall => {
 
     if (isDir) {
       // A folder the shell fills in: the command is still read, and a commit there is denied.
-      const isFilled = filled(value ?? '')
+      const isFilled = filled(value ?? '') || (value ?? '').includes('{}')
       isFilled ? (call.isDirUnread = true) : call.globals.push(option, value ?? '')
       call.isTreeUnread ||= isFilled && option === '--work-tree'
     } else if (value !== undefined && unread(value)) {
       return { ...call, isUnread: true }
     } else if (option === '-c' || option === '--config-env') {
-      call.isUnhidden ||= /^core\.excludesfile/i.test(value ?? '')
+      call.isUnhidden ||= /^(?:core\.excludesfile|include(?:if)?\.)/i.test(value ?? '')
       call.isCorrected ||= /^help\.autocorrect/i.test(value ?? '')
       const [, name, expansion] = /^alias\.([^=]+)=([\s\S]*)$/i.exec(value ?? '') ?? []
       name === undefined || option !== '-c' || call.aliases.set(name.toLowerCase(), expansion ?? '')
@@ -268,6 +273,17 @@ const addScope = (rest: string[]): Scope => {
   }
 }
 
+// What git update-index stages: the tracked files it names (--chmod too), or those that a list or --again does. After an option
+// that only marks a path, it stages none. undefined when it stages nothing.
+const indexScope = (rest: string[]): Scope | undefined => {
+  const mark = rest.findIndex(word => /^--(?:(?:no-)?(?:assume-unchanged|skip-worktree|fsmonitor-valid)|force-remove)$/.test(word))
+  const own = mark < 0 ? rest : rest.slice(0, mark)
+  const paths = own.filter(word => !word.startsWith('-'))
+  const isAll = own.some(word => unread(word) || word === '-g' || abbreviates(word, '--again', 4) || abbreviates(word, '--stdin', 4)) || paths.some(filledPath)
+
+  return isAll ? { tracked: 'all' } : paths.length > 0 ? { tracked: paths } : undefined
+}
+
 // The paths of two calls: one that the first leaves out, the second may take.
 const both = (a: Scope['tracked'], b: Scope['tracked']): Scope['tracked'] =>
   a === undefined || b === undefined ? (a ?? b) : a === 'all' || b === 'all' ? 'all' : [...a, ...b].filter(isKept)
@@ -279,7 +295,7 @@ const merge = (a: Scope, b: Scope): Scope => ({
   read: [...(a.read ?? []), ...(b.read ?? [])],
 })
 
-type Found = { file: string; names: string[] }
+type Found = { file: string; names: string[]; note?: string }
 
 // Secrets and personal data (an SSN, a card number): a commit carries both to everyone who can read the repo, for good.
 const sensitiveIn = (text: string) => [...secretsIn(text), ...piiIn(text)]
@@ -335,8 +351,8 @@ const ON_SHARE = "it names a path on a network share, which this guard does not 
 
 // git run in one folder, reached by `target` (git's -C chain and the call's own --git-dir and --work-tree).
 const gitIn = ($: Engine, target: string[]) => async (...args: string[]) => {
-  const ran = await $.process.run(['git', ...target, ...SAFE, ...args], { timeoutMs: GIT_MS }).catch(() => {
-    throw new Refusal(`git ${args[0]} did not finish in ${target.join(' ')}`)
+  const ran = await $.process.run(['git', ...target, ...SAFE, ...args], GIT_RUN).catch(() => {
+    throw new Refusal(`git ${args[0]} did not finish, or printed over 4 MB, in ${folderOf(target)}`)
   })
 
   if (ran.isStdoutTruncated) {
@@ -352,11 +368,15 @@ const gitIn = ($: Engine, target: string[]) => async (...args: string[]) => {
 // shortcut: git before 2.26 has no --show-scope, and there the filters run; read .git/config if one that old must be covered.
 const KNOWN_FILTER = /^"?git-(?:lfs|crypt)"? (?:clean|filter-process)[\w .%"=-]*$/
 async function filtersOff(git: ReturnType<typeof gitIn>): Promise<string[]> {
-  const listed = (await git('config', '--show-scope', '-z', '--get-regexp', '^filter\\..*\\.(clean|process)$')).stdout.split('\0')
+  const listed = (await git('config', '--show-scope', '-z', '--get-regexp', '^(filter\\..*\\.(clean|process)|lfs\\.extension\\..*)$')).stdout.split('\0')
+  const isUsers = (i: number) => /^(?:system|global)$/.test(listed[i - 1] ?? '')
+  // git-lfs runs the extensions the repo's config names, whoever set git-lfs up: with one, its filter is off too.
+  const isExtended = listed.some((entry, i) => i % 2 === 1 && !isUsers(i) && /^lfs\./i.test(entry))
   const names = listed.flatMap((entry, i) => {
     const [key = '', ...value] = entry.split('\n')
+    const isOff = isExtended && /git-lfs/i.test(entry) ? true : !isUsers(i) && !KNOWN_FILTER.test(value.join('\n'))
 
-    return i % 2 === 0 || /^(?:system|global)$/.test(listed[i - 1] ?? '') || KNOWN_FILTER.test(value.join('\n')) ? [] : [key.replace(/\.\w+$/, '')]
+    return i % 2 === 1 && /^filter\./i.test(key) && isOff ? [key.replace(/\.\w+$/, '')] : []
   })
 
   if (names.some(name => name.includes('='))) {
@@ -365,6 +385,8 @@ async function filtersOff(git: ReturnType<typeof gitIn>): Promise<string[]> {
 
   return [...new Set(names)].flatMap(name => ['-c', `${name}.clean=`, '-c', `${name}.process=`, '-c', `${name}.required=false`])
 }
+
+const FILTER_FIX = "It was read as it is on disk, as this guard does not run a clean filter that the repo's own config names. Run git add in a command of its own, then git commit: only what the filter leaves is read"
 
 // The new files git add would stage, as git lists them (`listed`, a NUL after each name) from `folder`.
 async function readNew($: Engine, git: ReturnType<typeof gitIn>, target: string[], folder: string, listed: string): Promise<Found[]> {
@@ -475,10 +497,15 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
   const paths = (list: string[] | 'all') => (list === 'all' ? [] : ['--', ...list])
 
   if (scope.tracked !== undefined) {
-    const plain = gitIn($, [...(await filtersOff(git)), ...target])
-    found.push(...(await diff([], paths(scope.tracked), plain)))
+    const off = await filtersOff(git)
+    const plain = gitIn($, [...off, ...target])
+    const read = (args: string[]) => diff(args, paths(scope.tracked ?? 'all'), plain).catch(error => {
+      throw off.length > 0 && error instanceof Refusal ? new Refusal(`${error.message}. ${FILTER_FIX}`) : error
+    })
+    const tracked = await read([])
     // For an unmerged path git prints the combined diff, which leaves out what is taken whole from one side.
-    isUnmerged && found.push(...(await diff(['HEAD'], paths(scope.tracked), plain)))
+    isUnmerged && tracked.push(...(await read(['HEAD'])))
+    found.push(...tracked.map(one => (off.length > 0 ? { ...one, note: FILTER_FIX } : one)))
   }
 
   if (scope.untracked !== undefined) {
@@ -596,7 +623,7 @@ const isNearCommit = (word: string) =>
 // Whether git runs the nearest command for a word it does not know (help.autocorrect), in a folder the command reaches.
 async function isCorrecting($: Engine, bases: string[][], globals: string[]) {
   for (const base of bases) {
-    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', 'help.autocorrect'], { timeoutMs: GIT_MS }).catch(() => {
+    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', 'help.autocorrect'], GIT_RUN).catch(() => {
       throw new Refusal('could not read whether git corrects a mistyped command')
     })
 
@@ -634,7 +661,7 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
   const globals = call.globals.includes(NO_FOLDER) ? [] : call.globals
 
   for (const base of inline === undefined ? bases : []) {
-    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', `alias.${name}`], { timeoutMs: GIT_MS }).catch(() => {
+    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', `alias.${name}`], GIT_RUN).catch(() => {
       throw new Refusal(`could not read git's alias ${name}`)
     })
     ran.exitCode === 0 && meanings.add(ran.stdout.trim())
@@ -695,7 +722,7 @@ async function isCommitTree($: Engine, tree: string, command: string, bases: str
   }
 
   for (const base of bases) {
-    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'rev-parse', '--verify', '--quiet', `${of}^{commit}`], { timeoutMs: GIT_MS }).catch(() => {
+    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'rev-parse', '--verify', '--quiet', `${of}^{commit}`], GIT_RUN).catch(() => {
       throw new Refusal('could not read the tree git commit-tree names')
     })
 
@@ -708,7 +735,7 @@ async function isCommitTree($: Engine, tree: string, command: string, bases: str
 }
 
 // A tree git commit-tree commits, by the name before its ^{tree}, and the commit it goes on (-p).
-type Tree = { globals: string[]; tree: string; parent: string }
+type Tree = { globals: string[]; tree: string; parent: string; paths?: string[] }
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const treesOf = (call: GitCall, tree: string, command: string): Tree[] => {
   const parent = call.rest.find((word, i) => call.rest[i - 1] === '-p' && !filled(word)) ?? call.rest.find(word => /^-p./.test(word) && !filled(word))?.slice(2) ?? 'HEAD'
@@ -719,8 +746,53 @@ const treesOf = (call: GitCall, tree: string, command: string): Tree[] => {
   return names.filter(name => !filled(name) && !/^(?:HEAD|@|)$/.test(name)).map(name => ({ globals: call.globals, tree: name, parent }))
 }
 
+// The stored trees a call puts in the index for a later commit (or, for a reset to a stash, under it), and what each is read against:
+// a stash or a picked commit its own parent, any other HEAD.
+// shortcut: a tree the shell names, and merge --squash or revert -n, are not read, as merge and revert are not; add them if those are.
+const loadsOf = (call: GitCall): Tree[] => {
+  const { globals, command, rest } = call
+  const has = (short: RegExp, long: string, least: number) => rest.some(word => short.test(word) || abbreviates(word.split('=')[0] ?? '', long, least))
+  const end = rest.indexOf('--')
+  const valued = command === 'cherry-pick' ? /^(?:-[mX]|--(?:mainline|strategy(?:-option)?))$/ : /^(?:-s|--source)$/
+  const words = rest.filter((word, i) => (end < 0 || i < end) && !word.startsWith('-') && !valued.test(rest[i - 1] ?? ''))
+  const after = end < 0 ? [] : rest.slice(end + 1)
+  const treeOf = (tree: string, parent = 'HEAD', paths: string[] = []): Tree => ({ globals, tree, parent, paths })
+  const stash = (name = '0') => {
+    const ref = /^\d+$/.test(name) ? `stash@{${name}}` : name
+
+    // Its third parent holds the untracked files it took along.
+    return [treeOf(ref, `${ref}^1`), treeOf(`${ref}^3`, EMPTY_TREE)]
+  }
+  const loaded = () => {
+    switch (command) {
+      case 'read-tree':
+        return words.map(word => treeOf(word))
+      case 'restore': {
+        const source = rest.flatMap((word, i) => /^(?:--so\w*=|-[SWqp]*s)(.+)$/.exec(word)?.[1] ?? (/^(?:--so\w*|-[SWqp]*s)$/.test(word) ? [rest[i + 1] ?? ''] : []))
+
+        return source.map(word => treeOf(word, 'HEAD', [...words.filter(path => path !== word), ...after]))
+      }
+      case 'checkout':
+        return !has(/^-[a-z]*[bBt]/, '--orphan', 4) && (words.length > 1 || (words.length === 1 && end > 0)) ? [treeOf(words[0] ?? '', 'HEAD', [...words.slice(1), ...after])] : []
+      case 'stash':
+        return /^(?:pop|apply)$/.test(words[0] ?? '') ? stash(words[1]) : []
+      case 'reset':
+        return words.filter(word => /^(?:refs\/)?stash\b/.test(word)).flatMap(stash)
+      case 'cherry-pick': {
+        const side = rest.map((word, i) => /^(?:-m|--mainline=)(\d)$/.exec(word)?.[1] ?? (/^(?:-m|--mainline)$/.test(rest[i - 1] ?? '') ? word : '')).find(Boolean) ?? '1'
+
+        return has(/^-[a-z]*n/, '--no-commit', 6) ? words.map(word => word.split(/\.{2,3}/)).map(([from = '', to]) => (to === undefined ? treeOf(from, `${from}^${side}`) : treeOf(to || 'HEAD', from || 'HEAD'))) : []
+      }
+      default:
+        return []
+    }
+  }
+
+  return loaded().filter(({ tree }) => !filled(tree) && !/^(?:HEAD|@|)$/.test(tree))
+}
+
 // What that commit adds to its parent, or to HEAD with none named. A tree this folder's repo does not hold is not there yet.
-async function scanTree($: Engine, target: string[], { tree, parent }: Tree): Promise<Found[]> {
+async function scanTree($: Engine, target: string[], { tree, parent, paths = [] }: Tree): Promise<Found[]> {
   const git = gitIn($, target)
   const isThere = async (name: string) => (await git('rev-parse', '--verify', '--quiet', name)).exitCode === 0
 
@@ -728,11 +800,14 @@ async function scanTree($: Engine, target: string[], { tree, parent }: Tree): Pr
     return []
   }
 
-  const from = (await isThere(`${parent}^{commit}`)) ? parent : (await isThere('HEAD^{commit}')) ? 'HEAD' : EMPTY_TREE
-  const ran = await git('diff', ...DIFF, from, `${tree}^{tree}`, '--')
+  const from = parent === EMPTY_TREE || (await isThere(`${parent}^{commit}`)) ? parent : (await isThere('HEAD^{commit}')) ? 'HEAD' : EMPTY_TREE
+  const limits = paths.some(filledPath) ? [] : paths
+  const diff = (...named: string[]) => git('diff', ...DIFF, from, `${tree}^{tree}`, '--', ...named)
+  const limited = await diff(...limits)
+  const ran = limits.length > 0 && isOutside(limited) ? await diff() : limited
 
   if (ran.exitCode !== 0) {
-    throw new Refusal(`git diff of the tree git commit-tree names failed in ${target.at(-1)} (exit ${ran.exitCode})`)
+    throw new Refusal(`git diff of a stored tree the command names failed in ${target.at(-1)} (exit ${ran.exitCode})`)
   }
 
   return addedLines(ran.stdout)
@@ -742,6 +817,56 @@ async function scanTree($: Engine, target: string[], { tree, parent }: Tree): Pr
 // submodule's commit, which holds no content.
 const stagesBlob = (word: string, i: number, rest: string[]) =>
   abbreviates(word, '--index-info', 9) || (abbreviates(word, '--cacheinfo', 4) && !/^160000(?:,|$)/.test(rest[i + 1] ?? ''))
+
+// Whether a git config call changes which excludes file git reads.
+const dropsExcludesFile = (rest: string[]) =>
+  rest.some(word => /^(?:core\.excludesfile|include(?:if)?\..*path)$/i.test(word))
+    ? !rest.some(word => /^(?:--)?get/.test(word))
+    : rest.some(word => /^(?:--)?re(?:move|name)-section$/.test(word)) && rest.some(word => /^(?:core|include)/i.test(word))
+
+// Variables that pick the user's own config, and files that hold it or the excludes file it names.
+const USER_CONFIG = '(?:HOME|XDG_CONFIG_HOME|USERPROFILE|GIT_CONFIG\\w*)'
+const SETS_USER_CONFIG = new RegExp(String.raw`(?:(?<!\w)(Env:\\?)|(?<![\w$]))${USER_CONFIG}\}?\s*\+?=[^\s"')}]*|SetEnvironmentVariable\b.{0,80}?\b${USER_CONFIG}`, 'i')
+const IS_USER_CONFIG = new RegExp(`^${USER_CONFIG}$`, 'i')
+const NAMES_USER_CONFIG = new RegExp(String.raw`\bEnv:\\?${USER_CONFIG}\b`, 'i')
+const USER_CONFIG_FILE = /\.gitconfig\b|gitignore[_-]global|global[_-]?gitignore|~[\\/]\.gitignore|gitexclude|(?<!\.)\bgit[\\/](?:ignore|config)\b/i
+// Words that stand before an assignment that takes effect; echo and a commit's message are none.
+const BEFORE_SET = /^(?:.*[\\/])?(?:export|declare|typeset|readonly|local|set|setx|env|sudo|doas|command|builtin|exec|nohup|nice|time|timeout|xargs|eval|wsl|cmd|pwsh|powershell|(?:ba|z|da|k)?sh|if|then|do|else|while|until|!|\$)(?:\.exe)?$|^\w+\+?=/i
+const ENV = /^(.*[\\/])?env(\.exe)?$/i
+
+// Whether an add of this line may run without the user's own config, whose excludes file hides files: a variable that picks it is
+// set or unset for the rest of the line or for a git, or a step writes or removes its file.
+const dropsUserConfig = (command: string) =>
+  // A quoted value may hold any separator, and a line may go on in the next one.
+  command.replace(/[\\`]\r?\n/g, ' ').replace(/=\s*(?:"[^"]*"|'[^']*')/g, '=Q').split(/[;&|\n]/).some(step => {
+    const set = SETS_USER_CONFIG.exec(step)
+    const wordsOf = (text: string) => text.split(/[\s"'(){}`]+/).filter(Boolean)
+    const head = step.slice(0, set?.index ?? 0).replace(/"[^"]*"|'[^']*'/g, '')
+    const words = wordsOf(head)
+    // The words since the last block opened (f() { HOME=x; }).
+    const [first] = wordsOf(head.split(/[(){}`]/).at(-1) ?? '')
+    // PowerShell's own setting lasts for the line.
+    const isLasting = set !== null && (set[1] !== undefined || /^set/i.test(set[0]) || words.some(word => /^(?:export|declare|typeset|readonly|set|setx)$/i.test(word)))
+    const isSet = set !== null && (set[1] !== undefined || /^set/i.test(set[0]) || (!words.includes('commit') && (first === undefined || BEFORE_SET.test(first) || BEFORE_SET.test(words[0] ?? '') || words.some(word => ENV.test(word)))))
+    const rest = set === null ? '' : step.slice(set.index + set[0].length)
+
+    return (
+      // VAR=x program sets it for that program alone.
+      (isSet && (isLasting || /^[\s"'(){}`]*$/.test(rest) || /^\s*["']?\$|\$\S{1,64}\s+(?:add|stage|commit)|git|\bhub\b|sh\b.{0,80}?\s-\w*c|\b(?:xargs|env|eval)\b/i.test(rest))) ||
+      ((REMOVES.test(step) || /\b(?:set|new)-item\b/i.test(step)) && NAMES_USER_CONFIG.test(step)) ||
+      (USER_CONFIG_FILE.test(step) && !/\bcommit\b/.test(step) && (/>/.test(step) || REMOVES.test(step) || WRITER.test(step) || COPIER.test(step) || EDITOR.test(step)))
+    )
+  }) ||
+  invocations(command, /^unset$/, true).some(args => args.some(word => IS_USER_CONFIG.test(word))) ||
+  invocations(command, ENV, true).some(args => {
+    const program = args.findIndex(word => unread(word) || (/\bgit\b/.test(word) && !/^\w+=/.test(word)))
+
+    return args.slice(0, Math.max(0, program)).some((word, i) => {
+      const [, name = /^(?:-[0iv]*u|--unset)$/.test(args[i - 1] ?? '') ? word : ''] = /^(?:-[0iv]*u|--unset=)(\w+)$/.exec(word) ?? []
+
+      return /^-(?:[0v]*i\w*)?$|^--ig/.test(word) || IS_USER_CONFIG.test(name)
+    })
+  })
 
 // The commits a command makes, and where: undefined when it makes none. `atTop` holds the lines git runs from the repo's top.
 // `says` is where a commit is made that adds a message only (a merge's -m, commit-tree of HEAD's tree).
@@ -754,9 +879,10 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
   let isDirUnread = false
   let isAddUnread = false
   let isBlobStaged = false
-  let isUnhidden = mayAlias || /core\.excludesfile/i.test(command)
+  let isUnhidden = dropsUserConfig(command)
   const says: string[][] = []
   const trees: Tree[] = []
+  const loads: Tree[] = []
   const globals: string[][] = []
   const adds: string[][] = []
   const inits: string[][] = []
@@ -773,12 +899,17 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
   const calls = [...gitCallsIn(command).map(readGit), ...atTop.flatMap(gitCallsIn).map(args => ({ ...readGit(args), isAtTop: true }))]
 
   for (const own of calls) {
-    for (const meant of await expand($, { ...own, globals: own.globals.map(placed) }, bases, mayAlias, budget)) {
+    for (const meant of await expand($, { ...own, globals: own.globals.map(placed), isCorrected: own.isCorrected || /autocorrect/i.test(command) }, bases, mayAlias, budget)) {
       const call = { ...meant, globals: meant.globals.map(placed) }
       const tree = call.command === 'commit-tree' ? (call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '') : undefined
 
-      isUnhidden ||= call.isUnhidden === true
-      isBlobStaged ||= call.command === 'update-index' && call.rest.some(stagesBlob)
+      // git update-index --add stages a new file as git add -f does, ignored or not.
+      const isIndex = call.command === 'update-index'
+      const staged = call.command === 'add' || call.command === 'stage' || (isIndex && call.rest.some(word => abbreviates(word, '--add', 4))) ? { ...addScope(call.rest), ...(isIndex && { ignored: true }) } : isIndex ? indexScope(call.rest) : undefined
+
+      isUnhidden ||= (call.isUnhidden === true && staged !== undefined) || (call.command === 'config' && dropsExcludesFile(call.rest))
+      loads.push(...loadsOf(call))
+      isBlobStaged ||= (isIndex && call.rest.some(stagesBlob)) || (call.command === 'read-tree' && call.rest.some(filled))
 
       if (tree !== undefined) {
         // Its message is committed whatever its tree is.
@@ -828,9 +959,8 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
       } else if (call.command === 'init') {
         const dir = call.rest.find((word, i) => !word.startsWith('-') && !INIT_VALUED.test(call.rest[i - 1] ?? ''))
         inits.push([...call.globals, ...(dir === undefined ? [] : ['-C', placed(dir)])])
-      } else if (call.command === 'add' || call.command === 'stage' || (call.command === 'update-index' && call.rest.some(word => abbreviates(word, '--add', 4)))) {
-        // git update-index --add stages a new file as git add -f does, ignored or not.
-        const added = placedIn({ ...addScope(call.rest), ...(call.command === 'update-index' && { ignored: true }) })
+      } else if (staged !== undefined) {
+        const added = placedIn(staged)
 
         isAddUnread ||= call.isTreeUnread === true
 
@@ -847,7 +977,7 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
     }
   }
 
-  return isCommit || says.length > 0 ? { scope: { ...scope, isUnhidden }, isBlobStaged, globals, adds, isDirUnread: isDirUnread || (isCommit && isAddUnread), inits, says, trees, isCommit: isCommit || trees.length > 0 } : undefined
+  return isCommit || says.length > 0 ? { scope: { ...scope, isUnhidden }, isBlobStaged, globals, adds, isDirUnread: isDirUnread || (isCommit && isAddUnread), inits, says, trees: isCommit ? [...trees, ...loads] : trees, isCommit: isCommit || trees.length > 0 } : undefined
 }
 
 export const register: Register = on => {
@@ -1141,22 +1271,47 @@ const decoded = (text: string): string =>
 
 // Whether a step of the command before the last one that names the file writes it: what is on disk now is then not what is sent.
 // shortcut: a program that writes it on its own (python gen.py) is not known; run the write in a call of its own.
-const WRITER = /(?:^|[\s\\/])(?:tee|tee-object|out-file|set-content|add-content|sc|ac|sponge|truncate)(?:\.exe)?\s|\b(?:sed|perl)\s.{0,200}?\s-i|writeall/
-const COPIER = /(?:^|[\s\\/])(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|ln|install|rsync|ren|rename-item)(?:\.exe)?\s/
+const WRITER = /(?:^|[\s\\/({])(?:tee|tee-object|out-file|set-content|add-content|sc|ac|sponge|truncate|new-item|ni|patch|unzip)(?:\.exe)?\s|\btar\s+-?[a-z]{0,8}x|::\s*(?:write|append|copy|move|replace|create|openwrite)|writeall|\bgit\s(?:.{0,200}?\s)?(?:checkout|restore)\s(?!.{0,200}?--staged)/i
+const COPIER = /(?:^|[\s\\/({])(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|ln|install|rsync|ren|rename-item)(?:\.exe)?\s/i
+// Programs that write the file they read with -i (sed -i.bak, perl -pi, yq -i), and that name their output file in a cluster (curl -sLo f).
+const EDITOR = /(?:^|[\s\\/({])(?:g?sed|perl|ruby|yq|[gm]?awk)(?:\.exe)?\s/i
+const IN_PLACE = /^(?:-[pnlawsrEuzbT0-9]*i|--in-?p)/
+const FETCHER = /(?:^|[\s\\/({])(?:curl|wget2?)(?:\.exe)?\s/i
+const OUTPUT = /^(?:-o|-out\w*|--out[\w-]*|of)(?:[=:]|$)/i
+const FETCHED = /^-[sSfLkvigIGNnORJjqcxdrKpH#0-9]*[oO]/
 const isWrittenBy = (command: string, file: string) => {
-  const base = (file.split(/[\\/]/).at(-1) ?? file).toLowerCase()
-  const bare = command.replace(/["']/g, '').replace(/>[|&]/g, '>').toLowerCase()
+  const parts = file.split(/[\\/]/)
+  const base = parts.at(-1) || file
+  const folder = parts.slice(0, -1).filter(part => part !== '' && part !== '.').join('/').toLowerCase()
+  // The file is one mark, so a blank in its name parts no word; response-body.json is another file. A variable the line sets is
+  // put in its place (F=body.json; cp x $F).
+  const mark = new RegExp(`(?:(?<![\\w.-])|(?<=\\s-\\w{0,9}[oO]))${base.replace(/[^\w\s]/g, '\\$&')}(?![\\w-]|\\.\\w)`, 'gi')
+  const set = new Map([...command.matchAll(/(?<![\w-])(\w{1,64})\s?=\s?["']?([^\s;&|"'$`()<>]{1,200})/g)].map(([, name = '', value = '']) => [name, value]))
+  const told = command.replace(/\$(?:\{(\w{1,64})\}|(\w{1,64}))/g, (all, braced?: string, plain?: string) => set.get(braced ?? plain ?? '') ?? all)
+  // A separator in quotes is the program's own text (sed 's|a|b|') or a nested line's (bash -c "x > f"): both are read.
+  const isWrite = (text: string) => {
+    const bare = text.replace(/["']/g, '').replace(/>[|&]/g, '>').replace(mark, '\x01')
 
-  return bare.slice(0, Math.max(0, bare.lastIndexOf(base))).split(/[;&|\n]/).some(step => {
-    const words = step.trim().split(/\s+/)
+    return bare.slice(0, Math.max(0, bare.lastIndexOf('\x01'))).split(/[;&|\n]/).some(step => {
+      const words = step.replace(/(?:\b\d)?[<>]+\s*\S*/g, ' ').split(/\s+/).map(word => word.replace(/[)}]+$/, '')).filter(Boolean)
+      const isIt = (word = '') => word.includes('\x01')
+      const into = words.find((_, i) => /^(?:-t|--target-directory)$/.test(words[i - 1] ?? '')) ?? words.find(word => /^--target-directory=/.test(word))?.replace(/^.*?=/, '')
+      const last = words.filter(word => !word.startsWith('-')).at(-1) ?? ''
+      // cp z/body.json msgs/ writes msgs/body.json.
+      const dest = (into ?? last).toLowerCase().split(/[\\/]/).filter(part => part !== '' && part !== '.').join('/')
+      const isInto = dest === folder || (folder !== '' && dest !== '' && (dest.endsWith(`/${folder}`) || folder.endsWith(`/${dest}`)))
 
-    return step.includes(base) && (
-      WRITER.test(step) ||
-      (COPIER.test(step) && (words.at(-1)?.endsWith(base) || /\s-dest/.test(step))) ||
-      words.some((word, i) => /^(?:-o|-out(?:file)?|--out[\w-]*|of)(?:[=:]|$)/.test(word) && (word.endsWith(base) || words[i + 1]?.endsWith(base))) ||
-      step.split('>').slice(1).some(after => after.trim().split(/[\s<)]/)[0]?.endsWith(base))
-    )
-  })
+      return isIt(step) && (
+        WRITER.test(step) ||
+        (EDITOR.test(step) && words.some(word => IN_PLACE.test(word))) ||
+        (COPIER.test(step) && (isIt(last) || /\s-dest/i.test(step) || (isInto && words.some(isIt)))) ||
+        words.some((word, i) => (OUTPUT.test(word) || (FETCHER.test(step) && FETCHED.test(word))) && (isIt(word) || isIt(words[i + 1]))) ||
+        step.split('>').slice(1).some(after => isIt(after.trim().split(/[\s<)]/)[0]))
+      )
+    })
+  }
+
+  return isWrite(told) || isWrite(told.replace(/"[^"]*"|'[^']*'/g, text => text.replace(/[;&|\n<>]/g, ' ')))
 }
 
 async function apiCommit($: Engine, command: string): Promise<Denial | undefined> {
@@ -1211,7 +1366,7 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
   const isMoved = invocations(command, CD, true).length > 0
   const isShare = await sharesOf($)
 
-  for (const file of files) {
+  for (const file of new Set(files)) {
     const isAbsolute = /^([A-Za-z]:)?[\\/]|^~(?=$|[\\/])/.test(file)
 
     // A cd before the call moves a relative path from the folder read here.
@@ -1327,23 +1482,38 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
       return glued === undefined ? [] : [[glued || (args[i + 1] ?? DYNAMIC)]]
     })
   })
-  const launchedIn = (text: string) => invocations(text, LAUNCHER, true).flatMap(args => args.flatMap((word, i) => {
-    const [, name = '', glued] = /^(?:--?|\/)([a-z]+)(?::([\s\S]*))?$/i.exec(word) ?? []
-    const isDir = name.toLowerCase() === 'wd' || abbreviates(name.toLowerCase(), 'workingdirectory', 2) || /^\/d$/i.test(word)
+  const launchedIn = (text: string) => [
+    ...invocations(text, LAUNCHER, true).flatMap(args => args.flatMap((word, i) => {
+      const [, name = '', glued] = /^(?:--?|\/)([a-z]+)(?::([\s\S]*))?$/i.exec(word) ?? []
+      const isDir = name.toLowerCase() === 'wd' || abbreviates(name.toLowerCase(), 'workingdirectory', 2) || /^\/d$/i.test(word)
 
-    return isDir ? [[glued || (args[i + 1] ?? DYNAMIC)]] : []
-  }))
+      return isDir ? [[glued || (args[i + 1] ?? DYNAMIC)]] : []
+    })),
+    // cmd's start /Ddir.
+    ...invocations(text, /^(.*[\\/])?start(\.exe)?$/i, true).flatMap(args => args.flatMap(word => /^\/d:?(.+)$/i.exec(word)?.slice(1) ?? []).map(dir => [dir])),
+    // Start-Job { git commit } -WorkingDirectory dir: the parser hands back no word after the block.
+    ...(/\b(?:start-job|sajb)\b/i.test(text) ? [...text.matchAll(/\}\s*-wo[a-z]*[\s:]+(?:"([^"]*)"|'([^']*)'|([^\s;|&]+))/gi)].map(([, double, single, bare]) => [double ?? single ?? bare ?? DYNAMIC]) : []),
+  ]
   const wrappedIn = (text: string) => FOLDER_RUNNERS.flatMap(([binary, own]) => invocations(text, binary, true).flatMap(args => {
-    // One that runs no git (uv run --directory api pytest) moves no commit; past the program, an option is that program's.
+    // Past the program, an option is that program's.
     const program = args.findIndex(word => GIT.test(word) || /^\S*(?:git|hub|sh)\S*\s|^git-/i.test(word))
-
-    return !args.some(word => /git|hub|[$\0]/i.test(word)) ? [] : args.slice(0, program < 0 ? args.length : program + 1).flatMap((word, i) => {
-      const [flag = '', glued] = word.split(/=(.*)/s)
+    const options = new Set<number>()
+    const dirs = args.slice(0, program < 0 ? args.length : program + 1).flatMap((word, i) => {
+      const [flag = '', value] = word.split(/=(.*)/s)
       const unit = /^(?:-p|--property=)?WorkingDirectory=([\s\S]*)$/.exec(word)?.[1]
-      const isDir = (own !== '' && word === own) || FOLDER_OPTIONS.some(name => abbreviates(flag.toLowerCase(), name, Math.min(8, name.length)))
+      const isShort = own !== '' && /^-[^-]/.test(word)
+      // -Cdir, -C dir, or ending a cluster (tmux new -dc dir).
+      const glued = unit ?? (isShort && word.startsWith(own) && word.length > 2 ? word.slice(2) : value)
+      const isDir = unit !== undefined || (isShort && (word.startsWith(own) || (/^-[a-zA-Z]+$/.test(word) && word.endsWith(own.slice(1))))) || FOLDER_OPTIONS.some(name => abbreviates(flag.toLowerCase(), name, Math.min(8, name.length)))
 
-      return unit !== undefined ? [[unit]] : isDir ? [[glued ?? args[i + 1] ?? DYNAMIC]] : []
+      isDir && options.add(glued === undefined ? i + 1 : i)
+
+      return isDir ? [[glued ?? args[i + 1] ?? DYNAMIC]] : []
     })
+    const others = args.filter((_, i) => !options.has(i))
+
+    // One that runs no git (uv run --directory "$PWD" pytest) moves no commit.
+    return others.some(word => RUNS_GIT.test(word)) || (others.some(word => /[$\0]/.test(word)) && others.some(word => /(?:^|\s)commit|--con/.test(word))) ? dirs : []
   }))
   // The parser hands calls back last first: turned round, so each cd is read after the ones before it.
   const cdsIn = (text: string) => [...invocations(text, CD, true).reverse(), ...chdirsIn(text), ...launchedIn(text), ...wrappedIn(text)]
@@ -1396,7 +1566,7 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
   }
 
   if (planned.isCommit && planned.isBlobStaged) {
-    throw new Refusal('git update-index stages a stored object by its id here, whose content this guard does not read. Run it in a command of its own, then git commit, so the index is read')
+    throw new Refusal('git update-index or read-tree stages a stored object by its id here, whose content this guard does not read. Run it in a command of its own, then git commit, so the index is read')
   }
 
   if (planned.isDirUnread) {
@@ -1447,7 +1617,13 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
     found.push(...(await scanRepo($, target, scope, seen, true)))
   }
 
-  for (const tree of planned.trees) {
+  const trees = new Map(planned.trees.map(tree => [JSON.stringify(tree), tree]))
+
+  if (trees.size > MOST_REPOS) {
+    throw new Refusal(`it commits or stages over ${MOST_REPOS} stored trees. Commit in a command of its own`)
+  }
+
+  for (const tree of trees.values()) {
     for (const base of bases) {
       found.push(...(await scanTree($, [...base, ...tree.globals], tree)))
     }
@@ -1511,22 +1687,59 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
   // Backticks in a quoted here-document's text (a message's `cat $HOME/x`) are not run: only $( ) is still read there.
   const quoted = [...command.matchAll(/<<-?\s*(['"])(\w+)\1[\s\S]*?\n[ \t]*\2\b/g)].map(found => [found.index, found.index + found[0].length] as const)
   // A program that filters a file (sed, jq) is handed its script too: a word of its that the shell fills in is passed over.
-  const catted = [
-    ...command.matchAll(
-      /(?:(?:\$\(|`|(?:-m|--message)[\s=]+\(+)\s*(?:<(?!<)|(?:[\w.:\\/-]*[\\/])?(?:cat|tac|head|tail|nl|type|gc|get-content|(sed|[gm]?awk|jq|yq|[ef]?grep|rg|cut|tr|sort|uniq|rev|fold|fmt|paste|strings|base64|less|more|bat|perl))(?:\.exe)?\s+(?:<(?!<))?)|=\s*(?:gc|get-content)\s+)((?:(?<=[\s<])(?:"(?:[^"$`]|\$(?!\())*"|'(?:[^'$`]|\$(?!\())*')|(?<![\s<])["']|<(?![<(])|[^()`|;&<>"'])*)/gi,
+  // A reader that is not first in its substitution: after another step ($(cd msgs && cat x)), or behind words that only run it
+  // ($(LC_ALL=C sed 1q x)). Each such step is read as a substitution of its own.
+  const inQuoted = (at: number) => quoted.some(([from, to]) => at > from && at < to)
+  const later = [...command.matchAll(/(\$\(|`)((?:"[^"`$]*"|'[^'`$]*'|[^()`"'])*)/g)]
+    .filter(({ 1: open, index }) => !(open === '`' && inQuoted(index)))
+    .flatMap(({ 2: inner = '' }) =>
+      // Not a here-document's text.
+      (inner.split(/<<(?!<)/)[0]?.match(/(?:"[^"]*"|'[^']*'|[^;&|\n"'])+/g) ?? []).flatMap((step, i) => {
+        const own = step.replace(/^\s*(?:(?:\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*|command|builtin|exec|env|sudo|time|nohup)\s+)+/, '')
+
+        return i > 0 || own !== step ? [`$(${own.trim()} )`] : []
+      }),
+    )
+    .join('\n')
+  // The folders a message's recursive search prints from.
+  const searched = new Set<string>()
+  // A program that filters a file (sed, jq) is handed its script too: a word of its that the shell fills in is passed over.
+  const cattedIn = (text: string, isLater: boolean) => [
+    ...text.matchAll(
+      /(?:(?:\$\(|`|(?:-m|--message)[\s=]+\(+)\s*(?:<(?!<)|(?:[\w.:\\/-]*[\\/])?(?:cat|tac|head|tail|nl|type|gc|get-content|(sed|[gm]?awk|jq|yq|[ef]?grep|rg|cut|tr|sort|uniq|rev|fold|fmt|paste|strings|base64|less|more|bat|perl))(?:\.exe)?\s+(?:<(?!<))?)|=\s*(?:(\()[\s(]*)?(?:gc|get-content)\s+)((?:(?<=[\s<])(?:"(?:[^"$`]|\$(?!\())*"|'(?:[^'$`]|\$(?!\())*')|(?<![\s<])["']|<(?![<(])|[^()`|;&<>"'])*)/gi,
     ),
-  ].filter(found => !(found[0].startsWith('`') && quoted.some(([from, to]) => found.index > from && found.index < to))).flatMap(found => {
+  ].filter(found => isLater || !(found[0].startsWith('`') && inQuoted(found.index))).flatMap(found => {
     // Its words, up to the end of the step: a quoted one may hold any character but a substitution, which is a name the shell
     // fills in. A quote inside a word closes one opened before the program (-m "x = gc a").
-    const [{ length }, filter, rest = ''] = found
-    const after = command.slice(found.index + length, found.index + length + 300)
+    const [{ length }, filter, paren, rest = ''] = found
+    const after = text.slice(found.index + length, found.index + length + 300)
     const isCut = /^[(<>"']/.test(after) && rest.includes('\n')
-    const words = (isCut ? rest.slice(0, rest.lastIndexOf('\n')) : /^["'][^"';|&\n]*?(?:\$\(|`)/.test(after) ? `${rest} $` : rest).match(/(?:"[^"]*"|'[^']*'|\\ |[^\s"'<])+/g) ?? []
+    const line = isCut ? rest.slice(0, rest.lastIndexOf('\n')) : /^["'][^"';|&\n]*?(?:\$\(|`)/.test(after) ? `${rest} $` : rest
+    const words = line.match(/(?:"[^"]*"|'[^']*'|\\ |[^\s"'<])+/g) ?? []
+    const ended = words.indexOf('--')
+    const options = words.filter((word, i) => (ended < 0 || i < ended) && word.startsWith('-') && !/^(?:-\w*[efmABCdD]|--(?:regexp|file))$/.test(words[i - 1] ?? ''))
+    const isSearch = /grep|^rg$/i.test(filter ?? '')
 
-    return words
-      .map(word => word.replace(/\\ /g, ' ').replace(/["']/g, ''))
-      .filter(file => !file.startsWith('-') && !(filter !== undefined && (filled(file) || DEVICE.test(file))))
+    // A count of lines is no text of the file.
+    if (filter !== undefined && (/^[^|;&\n)]*\|\s*wc\s/.test(after) || (isSearch && options.some(word => /^(?:-[abhHiLlnorsvwxzEGPyR0-9]*c|--count$)/.test(word))))) {
+      return []
+    }
+
+    const isRecursive = isSearch && (/^rg$/i.test(filter ?? '') || options.some(word => /^(?:-[a-zA-Z]*[rR]|--(?:dereference-)?recursive$)/.test(word))) && !options.some(word => /^(?:-[a-zA-Z]*[lLq]|--(?:files-with|quiet))/.test(word))
+    // A glob is no script: bare, and past a program's first word where that is its script.
+    const script = /^(?:sed|[gm]?awk|jq|yq|[ef]?grep|rg|tr|perl)$/i.test(filter ?? '') ? words.findIndex(word => !word.startsWith('-')) : -1
+    const isGlob = (file: string) => words.some((word, i) => i > script && word === file && /^[\w./\\~-]*[*?][\w.*?/\\-]*$/.test(word))
+    // A quote inside a name ("it's.txt", it\'s.txt) is part of it, or closes one opened elsewhere: both are looked for.
+    const plain = [
+      ...words.map(word => word.replace(/\\ /g, ' ').replace(/["']/g, '')),
+      ...(line.match(/(?:"[^"]*"|'[^']*'|\\[ "']|[^\s"'<])+/g) ?? []).map(word => word.replace(/"([^"]*)"|'([^']*)'|\\([ "'])/g, (_, double?: string, single?: string, one?: string) => double ?? single ?? one ?? '')),
+    ]
+    const files = plain.filter(file => !file.startsWith('-') && !(filter !== undefined && !isLater && isGlob(file) ? false : (filter !== undefined || paren !== undefined || isLater) && (filled(file) || DEVICE.test(file))))
+    isRecursive && files.forEach(file => searched.add(file))
+
+    return files
   })
+  const catted = [...cattedIn(command, false), ...cattedIn(later, true)]
 
   const read = [...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && !STDIN.test(file))
 
@@ -1549,6 +1762,10 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
 
       // One that is not there fails git too. git am takes a folder of patches; a word of a message's $(cat x) that is one is no file.
       if (stat === undefined || (stat.kind !== 'file' && !(scope.read ?? []).includes(file))) {
+        if (stat?.kind === 'dir' && searched.has(file)) {
+          throw new Refusal(`the message is text found in a whole folder (${sensitiveIn(file).length > 0 ? 'its name is not shown' : file}), which this guard does not read. Name the files to search`)
+        }
+
         continue
       }
 
@@ -1578,11 +1795,13 @@ const denialOf = (found: Found[]): Denial | undefined => {
   const where = [...new Set(found.map(one => `${named(one.file)}: ${one.names.join(', ')}`))].slice(0, 10).join('; ')
 
   const names = found.flatMap(one => one.names)
+  const note = found.find(one => one.note !== undefined)?.note
+  const more = note === undefined ? '' : ` ${note}.`
 
   if (names.every(isPii)) {
-    return ['pii-in-commit', `this commit would add personal data (${where}). Unstage the file (git restore --staged <file>) and ${PII_FIX.replace(/^R/, 'r')}`]
+    return ['pii-in-commit', `this commit would add personal data (${where}). Unstage the file (git restore --staged <file>) and ${PII_FIX.replace(/^R/, 'r')}${more}`]
   }
 
-  return ['secret-in-commit', `this commit would add a secret (${where}). Remove it from the file and read it from a secret store or the environment instead, unstage the file (git restore --staged <file>), add a file that only holds secrets to .gitignore, then commit again. If the value was ever pushed, rotate it.`]
+  return ['secret-in-commit', `this commit would add a secret (${where}). Remove it from the file and read it from a secret store or the environment instead, unstage the file (git restore --staged <file>), add a file that only holds secrets to .gitignore, then commit again. If the value was ever pushed, rotate it.${more}`]
 }
 
