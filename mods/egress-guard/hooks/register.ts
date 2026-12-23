@@ -75,6 +75,12 @@ const hasFilledUrl = (text: string) =>
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
 // Raw sockets and mail: any call sends.
 const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
+const RAW_TOO = bin('lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+// A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
+const NOT_RUN =
+  /\b(?:command[ \t]+-[vV]|which|where|type|whence|whereis|man)[ \t]+[\w.@/][\w.@/-]*(?=[ \t]*(?:[;&|)\n"']|\d?>|$))|\b(?:apt|apt-get|dnf|yum|apk|pacman|brew|snap|choco|winget|scoop|npm|pnpm|yarn|bun|pip3?|pipx)[ \t]+(?:-\S+[ \t]+){0,5}(?:install|i|add|update|upgrade|remove|uninstall|ls|list|view|info|show)\b[^;&|\n()\x60$<>"']*/g
+// Database and RPC clients send to the host they name; one that names none, or a near one, is local work.
+const DB_CLIENT = bin('psql|pg_dump|pg_dumpall|pg_restore|mysql|mysqldump|mariadb|mongosh|mongo|redis-cli|valkey-cli|grpcurl|wscat')
 // A word of short options, read letter by letter as curl and getopt do (-4sT, -qe, -vo): the first that takes a value, and the
 // rest of the word, which is its value when not empty. ['', ''] when none takes one.
 const shortOf = (arg: string, valued: RegExp): [string, string] => {
@@ -134,8 +140,11 @@ const OPENER = bin('start-process|saps|start|xdg-open|open|explorer|rundll32|lyn
 const BUILT_CODE = /(\b(eval|iex|invoke-expression)\b\s*[("'\s]*[$`]|\b(iex|invoke-expression)\s*\(|\[scriptblock\]::create)/i
 // Publishing a package or image sends the working tree out.
 const PUBLISH: [RegExp, RegExp][] = [
-  [bin('npm|pnpm|yarn|bun|uv|poetry|flit|vsce|ovsx|cargo'), /^publish$/],
-  [bin('twine'), /^upload$/],
+  [bin('npm|pnpm|yarn|bun|uv|poetry|flit|vsce|ovsx|cargo|hatch|pdm|maturin'), /^publish$/],
+  [bin('twine|maturin'), /^upload$/],
+  [bin('mvnw?'), /^([\w.-]+:)*(deploy|deploy-file|site-deploy)(@\S*)?$/],
+  [bin('gradle|gradlew(?:\\.bat)?'), /^(:?[\w-]+:)*(publish(?!\w*ToMavenLocal$)\w*|uploadArchives)$/],
+  [bin('netlify|ntl|firebase|flyctl|fly|wrangler'), /^([\w:]+:)?(deploy|publish)$/],
   [bin('gem|docker|podman|nerdctl|buildah|helm'), /^push$/],
   [bin('nuget'), /^push$/],
 ]
@@ -145,20 +154,60 @@ const PUBLISH: [RegExp, RegExp][] = [
 const verbs = (words: string) => new RegExp(String.raw`^(?:\x01\S* )*\x01?(?:${words.replace(/ /g, String.raw`(?: \x01\S*)* \x01?`)})\b`)
 const verbText = (args: string[]) =>
   args.flatMap((arg, i) => (arg.startsWith('-') ? [] : [`${/^-[^=]*$/.test(args[i - 1] ?? '') ? '\x01' : ''}${arg.replace(/\s/g, '_')}`])).join(' ')
-const AWS_SENDS = 's3 (cp|sync|mv)|s3api (put-object|upload-part)|sqs send-message|sns publish'
-const GCLOUD_SENDS = '(alpha |beta )?storage (cp|rsync|mv)'
-const AZ_SENDS = 'storage ((blob|file|fs|fs file|fs directory) (upload|sync)|copy)'
+// Beside the uploads: mail, events and streams to an address or ARN of any account, a copy, share or replica made for another account, and
+// a shell on an instance.
+const AWS_SENDS =
+  's3 (cp|sync|mv)|s3api (put-object|upload-part|copy-object|put-bucket-replication)|sqs send-message|sns publish|(ses|sesv2) send-\\w+|events put-events|(kinesis|firehose) put-records?|ec2 modify-(snapshot|image)-attribute|rds modify-db-(cluster-)?snapshot-attribute|ssm (send-command|start-session)'
+const GCLOUD_SENDS = '(alpha |beta )?(storage (cp|rsync|mv)|pubsub topics publish|builds submit|functions (deploy|call)|run (jobs )?deploy|app deploy|logging write)'
+const AZ_SENDS = 'storage (azcopy )?((blob|file|fs|fs file|fs directory|blob directory) (upload|sync)|copy)'
 const CLOUD: [RegExp, RegExp][] = [
   [bin('aws'), verbs(AWS_SENDS)],
   [bin('gsutil'), verbs('cp|rsync|mv')],
   [bin('gcloud'), verbs(GCLOUD_SENDS)],
   [bin('az'), verbs(AZ_SENDS)],
-  [bin('azcopy'), verbs('copy|cp|sync')],
-  [bin('rclone'), verbs('copy|copyto|sync|move|moveto|rcat')],
+  // azcopy's own short names too: c, s, sc.
+  [bin('azcopy'), verbs('copy|cp|c|sync|sc|s')],
+  // serve, rcd and mount open the folder to readers, or a remote as a folder.
+  [bin('rclone'), verbs('copy|copyto|sync|bisync|move|moveto|rcat|serve|rcd|mount')],
+  [bin('s3cmd'), verbs('put|sync|cp|mv')],
+  [bin('s5cmd'), verbs('cp|mv|sync|pipe|run')],
+  [bin('mc|mcli'), verbs('cp|mv|mirror|pipe|put')],
   // A tunnel that opens this machine to outside readers.
   [bin('tailscale'), verbs('funnel|serve')],
 ]
 const NAMED_SENDS = verbs(`publish|${AWS_SENDS}|${GCLOUD_SENDS}|${AZ_SENDS}`)
+const AWS_SENT = verbs(AWS_SENDS)
+/** Every value an aws option is given, by any prefix of its name the CLI may take. */
+const awsValues = (args: string[], option: string, least: number) =>
+  args.flatMap((arg, i) => {
+    const [, name = '', value] = /^--([a-z-]+)(?:=([^]*))?$/.exec(arg) ?? []
+
+    return name.length >= least && option.startsWith(name) ? [value ?? args[i + 1] ?? ''] : []
+  })
+const AWS_INVOKE = verbs('lambda invoke')
+const AWS_CONFIGURE = verbs('configure set')
+const AZURE_API = /^(management\.azure\.com|graph\.microsoft\.(com|us)|management\.usgovcloudapi\.net|management\.chinacloudapi\.cn|microsoftgraph\.chinacloudapi\.cn)(\/|$)/
+// Programs whose plain call sends, with the first words that do not: a new agent's session, which reads the prompt it is handed untainted
+// (an agent CLI may not carry these mods at all), and a deploy of the folder.
+const agent = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\w.-]+)?(\.exe|\.cmd|\.ps1)?$`, 'i')
+const ASKS_ONLY = '--version|-v|--help|-h'
+const CLAUDE_QUIET = new RegExp(`^(${ASKS_ONLY}|plugins?|mcp|config|doctor|update|upgrade|install|auth|auto-mode|setup-token)$`)
+const CODEX_QUIET = new RegExp(`^(${ASKS_ONLY}|-V|help|login|logout|mcp|features|completion|doctor|update|plugin)$`)
+const AGENT_QUIET = new RegExp(`^(${ASKS_ONLY}|mcp)$`)
+const STARTS: [RegExp, RegExp, string][] = [
+  [agent('claude|claude-code'), CLAUDE_QUIET, 'a new agent session'],
+  [agent('codex'), CODEX_QUIET, 'a new agent session'],
+  [agent('gemini|gemini-cli|grok'), new RegExp(`${AGENT_QUIET.source}|^extensions?$`), 'a new agent session'],
+  [agent('copilot|cursor-agent'), new RegExp(`${AGENT_QUIET.source}|^(login|logout|status|whoami|models|update|ls|help|version|plugin)$`), 'a new agent session'],
+  [agent('vercel'), new RegExp(`^(${ASKS_ONLY}|help|dev|build|ls|list|logs?|inspect|whoami|login|logout|link|pull|env|switch|teams?|projects?|domains)$`), 'a deploy of this folder'],
+  [agent('surge'), new RegExp(`^(${ASKS_ONLY}|-V|help|list|login|logout|whoami|token|teardown)$`), 'a deploy of this folder'],
+]
+// The same CLIs run through their own package's script: node .../@anthropic-ai/claude-code/cli.js.
+const AGENT_SCRIPTS: [RegExp, RegExp][] = [
+  [/claude-code[\\/][\w.-]*\.(c?js|mjs)$/i, CLAUDE_QUIET],
+  [/@openai[\\/]codex[\\/][^\s"']*\.(c?js|mjs)$/i, CODEX_QUIET],
+  [/(@github[\\/]copilot|@google[\\/]gemini-cli)[\\/][^\s"']*\.(c?js|mjs)$/i, AGENT_QUIET],
+]
 // Uploads asked for by an option, and a key sent to a keyserver.
 const FLAG_SENDS: [RegExp, RegExp][] = [
   [bin('start-bitstransfer'), /upload/i],
@@ -209,14 +258,16 @@ const SHELLS = bin('bash|sh|zsh|dash|ksh|ash|fish|pwsh|powershell')
 const KNOWN = [
   bin(HTTP_PROGRAMS.join('|')),
   RAW,
+  RAW_TOO,
   LOOKUP,
   OPENER,
   INTERPRETER,
   AWK,
   EDITOR,
   SHELLS,
-  ...[...PUBLISH, ...CLOUD, ...FLAG_SENDS].map(([program]) => program),
-  bin('git|gh|ssh|sftp|scp|rsync|openssl|dotnet|env|sudo|doas|xargs|find|tee|sponge|cp|mv|ln|install|sed|sort|dd|cat|base64'),
+  DB_CLIENT,
+  ...[...PUBLISH, ...CLOUD, ...FLAG_SENDS, ...STARTS].map(([program]) => program),
+  bin('git|hub|gh|glab|ssh|sftp|scp|rsync|openssl|dotnet|env|sudo|doas|xargs|find|tee|sponge|cp|mv|ln|install|sed|sort|dd|cat|base64'),
 ]
 // $(which curl), $(command -v nc 2>/dev/null), $(which -a gh | head -1); $(echo .claude), $(printf %s curl): one line, plain words.
 const PRINTED = String.raw`(?:(?:(?:which(?:[ \t]+-a)?|whence|where(?:\.exe)?|command[ \t]+-v|type[ \t]+-[pP]|realpath|readlink[ \t]+-f)[ \t]+(["']?)([\w.:/-]+)\1)|(?:echo(?:[ \t]+-[neE]+)?|printf(?:[ \t]+["']?%s(?:\\n)?["']?)?)[ \t]+(["']?)([\w.:/@+=,-]+(?:[ \t]+[\w.:/@+=,-]+)*)\3)(?:[ \t]+2>[ \t]*/dev/null)?(?:[ \t]*\|[ \t]*head[ \t]+-(?:n[ \t]*)?1)?`
@@ -409,11 +460,11 @@ const runsDecoded = (command: string) => {
 // Variables that move where git, gh or an HTTP client sends or which config it reads (GIT_DIR, GIT_CONFIG_*, GIT_SSH_COMMAND,
 // GH_REPO, GH_CONFIG_DIR, a proxy, HOME and XDG_CONFIG_HOME for ~/.gitconfig and ~/.curlrc), and PowerShell's default parameters.
 // Every GIT_ variable but those that only change an editor, a pager, an author or tracing.
-const REDIRECT_NAMES = String.raw`GIT_(?!EDITOR|SEQUENCE_EDITOR|PAGER|TERMINAL_PROMPT|AUTHOR_|COMMITTER_|TRACE|MERGE_AUTOEDIT|OPTIONAL_LOCKS)\w+|GH_(REPO|HOST|ENTERPRISE_TOKEN|CONFIG_DIR)|(https?|all|ftp)_proxy|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|XDG_CONFIG_HOME|CURL_HOME|WGETRC|RSYNC_RSH|RSYNC_CONNECT_PROG|RSYNC_PROXY`
+const REDIRECT_NAMES = String.raw`GIT_(?!EDITOR|SEQUENCE_EDITOR|PAGER|TERMINAL_PROMPT|AUTHOR_|COMMITTER_|TRACE|MERGE_AUTOEDIT|OPTIONAL_LOCKS)\w+|GH_(REPO|HOST|ENTERPRISE_TOKEN|CONFIG_DIR)|GITLAB_(HOST|URI|API_HOST|REPO|GROUP)|GL_HOST|GLAB_CONFIG_DIR|AWS_(CONFIG_FILE|SHARED_CREDENTIALS_FILE|CA_BUNDLE)|(https?|all|ftp)_proxy|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|XDG_CONFIG_HOME|CURL_HOME|WGETRC|RSYNC_RSH|RSYNC_CONNECT_PROG|RSYNC_PROXY`
 // NAME=v, NAME+=v, 'NAME=v', $env:NAME = v, ${env:NAME} = v, export/read NAME, Set-Item/New-Item on Env:, any
 // SetEnvironmentVariable (its name may be a variable), PowerShell's default parameters in any scope.
 const REDIRECT_VAR = new RegExp(
-  String.raw`((^|[\s;&|({'"])(\$env:|\$\{env:)?(${REDIRECT_NAMES})\}?\s*\+?=|\b(export|read|declare|typeset|local|readonly)\b(\s+-\w+)*\s+(${REDIRECT_NAMES})\b|\b(set-item|si|new-item|ni|set-content|sc|copy-item|cpi|rename-item|rni)\b[^;|\n]{0,80}\benv:|SetEnvironmentVariable\s*\(|PSDefaultParameterValues\b)`,
+  String.raw`((^|[\s;&|({'"])(\$env:|\$\{env:)?(${REDIRECT_NAMES})\}?\s*[:+]?=|\b(export|read|declare|typeset|local|readonly|printf\s+-v)\b(\s+-\w+)*\s+(${REDIRECT_NAMES})\b|\b(set-item|si|new-item|ni|set-content|sc|copy-item|cpi|rename-item|rni)\b[^;|\n]{0,80}\benv:|SetEnvironmentVariable\s*\(|PSDefaultParameterValues\b)`,
   'i',
 )
 // Variables that name a program git or ssh runs (an editor, a pager, an askpass): set to anything but a plain known editor or
@@ -424,8 +475,15 @@ const SETS_PROGRAM = new RegExp(
   String.raw`(^|[\s;&|({'"])(\$env:|\$\{env:)?(${PROGRAM_NAMES})\}?\s*\+?=(?!\s*${PLAIN_PROGRAM})|\b(export|read|declare|typeset|local|readonly)\b(\s+-\w+)*\s+(${PROGRAM_NAMES})\b(?!\s*=)`,
   'i',
 )
-// Bash drops a backslash before a letter or _ (GIT\_DIR): the variables are read on the text without them too.
-const setsRedirect = (command: string) => [command, command.replace(/\\(?=[\w])/g, '')].some(text => REDIRECT_VAR.test(text) || SETS_PROGRAM.test(text))
+// Variables that name the host a call goes to: a near one (a local stack, a database here) is ordinary work.
+const HOST_VAR = /(?:^|[\s;&|({'"])(?:\$env:|\$\{env:)?(?:AWS_ENDPOINT_URL\w*|PGHOST(?:ADDR)?)\}?\s*[:+]?=\s*["']?([^\s"';&|)}]*)|\b(?:read|printf\s+-v)\b(?:\s+-\w+)*\s+(?:AWS_ENDPOINT_URL|PGHOST)/gi
+const SETTERS = bin('env|export|declare|typeset|readonly|local')
+// Bash drops a backslash before a letter or _ (GIT\_DIR), and quotes inside a name (GIT_""DIR): the variables are read on the text
+// without them too, and in the words the parser reads (GIT_$'\x44'IR).
+const setsRedirect = (command: string) =>
+  [command, command.replace(/\\(?=[\w])/g, ''), plainOf(command), ...invocations(command, SETTERS, true).flat()].some(
+    text => REDIRECT_VAR.test(text) || SETS_PROGRAM.test(text) || [...text.matchAll(HOST_VAR)].some(([, value]) => value === undefined || !isNear(value)),
+  )
 // Writes that make an allowed git push, curl, wget, ssh or gh call run code or send elsewhere: git's hooks and config, ~/.curlrc,
 // ~/.wgetrc, ssh's config (ProxyCommand), gh's config (a ! alias).
 const GIT_RUNS =
@@ -476,6 +534,39 @@ export const destOf = (written: string): string | undefined => {
   return `${host.toLowerCase()}${tail.toLowerCase()}`
 }
 
+/**
+ * Whether an address stays near: no host, this machine, a private address, or a name no outsider can own (one label, .internal). A name
+ * that carries a private address (127.0.0.1.evil.example) is anyone's.
+ */
+const isNear = (written: string) => {
+  const host = (destOf(written) ?? written.replace(/:\d+$/, '')).split('/')[0] ?? ''
+
+  return host === '' || /^([a-z_][\w-]*|([\w-]+\.)+(internal|local|lan|localhost))$/i.test(host) || (/^([\d.]+|\[[\da-f:.]+\])$/i.test(host) && /[.:]/.test(host) && isPrivateHost(host))
+}
+/** The hosts a database or RPC client names: -h and --host, a URL, host= in a connection string, grpcurl's and mongosh's first word. */
+const dbHosts = (args: string[]) =>
+  args.flatMap((arg, i) => {
+    const long = /^--ho?s?t?(?:=([^]*))?$/.exec(arg)
+    const short = /^-[a-zA-Z]*h([^]*)$/.exec(arg)
+    const url = /^(?:--?[\w-]+=?)??((?!https?:)[a-z][\w+.-]*:\/\/[^]*)$/i.exec(arg)?.[1]
+    const named = url !== undefined || /^\s*\w+\s*=/.test(arg) ? [...arg.matchAll(/(?:^\s*|[?&\s])host(?:addr)?\s*=\s*'?([^\s'&]+)/gi)].map(match => match[1] ?? '') : []
+    const isFirst = /^[\w.-]+:\d+$/.test(arg) && !/^-/.test(args[i - 1] ?? '')
+
+    return [...(long ? (long[1] ?? args[i + 1] ?? '') : short ? short[1] || (args[i + 1] ?? '') : '').split(','), ...(url === undefined ? [] : [url]), ...named, ...(isFirst || arg === DYNAMIC ? [arg] : [])].filter(Boolean)
+  })
+/**
+ * A variable the line does not set ($DB_HOST): the user's own environment. One the line sets is read by its value in the parser's other
+ * reading. shortcut: one set by an earlier call in a terminal that keeps its variables is not seen.
+ */
+const isOwnVariable = (command: string, word: string) => {
+  const name = /^\$(?:env:)?\{?(\w+)\}?$/i.exec(word)?.[1]
+
+  return name !== undefined && !isBuilt(command, name)
+}
+const isFar = (command: string, word: string) => !isNear(word) && !isOwnVariable(command, word)
+/** A program's calls, with the line's own variables as written and filled in. */
+const bothWays = (command: string, program: RegExp) => [...invocations(command, program, true), ...invocations(command, program)]
+
 /** A bare host word (example.com, api.x.io:8443/path), as curl and Invoke-WebRequest take one with no scheme. */
 const hostOf = (word: string) => /^(?:[^@/\s?#\\]+@)?([\w-]+(?:\.[\w-]+)+)(?::\d+)?(?:\/[^\s]*)?$/.exec(word)?.[1]?.toLowerCase()
 
@@ -503,7 +594,7 @@ type Scan = { sinks: Sink[]; sources: string[]; feeds: string[]; typed: (Sink & 
 // A glued @ value (-H@file) reads a file into what is sent.
 // curl matches any unambiguous prefix of a long option (--upload-file is --upl, --json is --js, --config is --conf), so a long
 // option is read by the full option names it can abbreviate, not by its exact spelling. --url is its own option, never --url-query.
-const CURL_SEND_OPTS = ['data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'form-string', 'upload-file', 'json', 'url-query', 'config', 'variable']
+const CURL_SEND_OPTS = ['data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'form-string', 'upload-file', 'json', 'url-query', 'config', 'variable', 'etag-compare']
 // curl flags that move the connection off the host its URL names: the URL then says nothing about where data goes.
 const CURL_REROUTE_OPTS = ['connect-to', 'resolve', 'proxy', 'proxy1.0', 'preproxy', 'proxytunnel', 'socks4', 'socks4a', 'socks5', 'socks5-hostname', 'socks5-gssapi', 'doh-url', 'dns-servers', 'unix-socket', 'abstract-unix-socket']
 const curlLong = (arg: string, opts: string[]) => {
@@ -566,6 +657,9 @@ const PS_SENDS = /^-(b|bo|bod|body|inf|infi|infil|infile|fo|for|form)(:|$)/i
 // -method prefixes.
 const METHOD = /^(-X|--req(u(e(st?)?)?)?|--method|-me|-met|-meth|-metho|-method)(=|:|$)/i
 const QUIET_METHOD = /^(get|head|options)$/i
+// curl's schemes that only fetch: any other (telnet, dict, gopher, mqtt, smtp) writes standard input or the URL's own text to the host.
+const CURL_FETCHES = /^\s*(?:https?|ftps?|sftp|scp|file):/i
+const curlWrites = (target: string) => /^\s*[a-z][\w+.-]*:\/{1,3}/i.test(target) && !CURL_FETCHES.test(target)
 
 const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean } => {
   const name = program.replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase()
@@ -582,17 +676,17 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
     return METHOD.test(arg) || /^-X[A-Za-z]/.test(arg) ? [/^-X([A-Za-z]+)$/.exec(arg)?.[1] ?? arg.split(/[=:]/)[1] ?? args[i + 1] ?? ''] : []
   })
   const isHttpie = /^(http|https|xh|xhs|httpie|curlie)$/.test(name)
+  const targets = isCurl ? targetsOf(args, CURL_SHORT, CURL_VALUED) : isWget ? targetsOf(args, WGET_SHORT, WGET_VALUED) : []
   const sends =
     args.some(isFilled) ||
     methods.some(method => !QUIET_METHOD.test(method)) ||
-    (isCurl && args.some(curlSends)) ||
+    (isCurl && (args.some(curlSends) || targets.some(curlWrites) || args.some((arg, i) => /^--proto-d/i.test(args[i - 1] ?? '') && !CURL_FETCHES.test(`${arg}:`)))) ||
     (isWget && args.some(wgetSends)) ||
-    (/^(invoke-webrequest|iwr|invoke-restmethod|irm)$/.test(name) && args.some(arg => PS_SENDS.test(arg))) ||
+    (/^(invoke-webrequest|iwr|invoke-restmethod|irm)$/.test(name) && args.some(arg => PS_SENDS.test(arg) || /^-\w+:@/.test(arg))) ||
     // httpie and xh send their items (a=b, a:=1, @file, X:y header) and whatever is piped or redirected in, which the parser does
     // not show: every call counts.
     isHttpie
 
-  const targets = isCurl ? targetsOf(args, CURL_SHORT, CURL_VALUED) : isWget ? targetsOf(args, WGET_SHORT, WGET_VALUED) : []
   // Invoke-WebRequest's: -Uri:x, and every word that is no value of an option that names no address.
   const asked =
     isCurl || isWget
@@ -635,8 +729,29 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
 // push.* and submodule.* make a push recurse into a submodule's own remote.
 const GIT_RISKY_KEY = /^(remote\.|branch\.|url\.|alias\.|push\.|submodule\.|core\.(sshcommand|hookspath|gitproxy|askpass|fsmonitor|editor|pager)|sequence\.editor|filter\.|diff\.|merge\.|gpg\.|pager\.|interactive\.difffilter|trailer\.|difftool\.|mergetool\.|core\.alternaterefs|sendemail\.|browser\.|web\.browser|credential\.|.*\.(receivepack|uploadpack)$|include|http\.|imap\.|tar\.|man\.|instaweb\.|hook\.)/i
 
-// git config's first word, skipping its options and the value each valued one takes (--comment get is a comment, not get).
-const configVerb = (rest: string[]) => rest.find((arg, i) => !arg.startsWith('-') && !/^(--comment|--file|-f|--blob|--type|--default|--value|-t)$/.test(rest[i - 1] ?? '')) ?? ''
+// git config's options that take the next word as their value, in any prefix git reads as one.
+const CONFIG_VALUED = ['comment', 'file', 'blob', 'type', 'default', 'value', 'url']
+/**
+ * Whether a git config call only reads: --get, --list, or get or list as its first word. Its options end at that word, and a valued one
+ * takes the word after it whatever it looks like (--comment --list alias.x v is a write).
+ */
+const isConfigRead = (rest: string[]) => {
+  let isShown = false
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i] ?? ''
+
+    // --show-origin and --show-scope read a key given alone.
+    if (!arg.startsWith('-') || arg === '--') return /^(get|list)$/.test(arg) || (isShown && rest.length - i === (arg === '--' ? 2 : 1))
+    if (/^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l)$/.test(arg)) return true
+
+    isShown ||= /^--show-(origin|scope)$/.test(arg)
+
+    if (/^-[a-z]*f$/.test(arg) || (/^--./.test(arg) && CONFIG_VALUED.some(option => option.startsWith(arg.slice(2))))) i += 1
+  }
+
+  return isShown
+}
 
 // git's own options before the subcommand, the folders its -C options name, and the subcommand with its words. git takes a value
 // after some of them (--attr-source HEAD push), so one that is not known here leaves the subcommand unread.
@@ -725,12 +840,17 @@ const gitSinks = (args: string[]): Sink[] => {
     return [{ what: risk }]
   }
 
-  if (sub === 'remote' && /^(add|set-url)$/.test(rest[0] ?? '')) {
-    return [{ what: `git remote ${rest[0]}` }]
+  // -v may stand before the subcommand.
+  if (sub === 'remote' && /^(add|set-url)$/.test(nonFlags(rest)[0] ?? '')) {
+    return [{ what: `git remote ${nonFlags(rest)[0]}` }]
   }
 
-  // git config's read mode: a --get/--list flag, or get/list as the first word (git config get x); in git config k v get, get is a value.
-  if (sub === 'config' && !rest.some(arg => /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope)$/.test(arg)) && !/^(get|list)$/.test(configVerb(rest)) && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
+  // A section renamed to alias or core makes a harmless key one that runs.
+  if (sub === 'config' && rest.some(arg => /^(--ren\S*|rename-section)$/.test(arg))) {
+    return [{ what: 'git config renaming a section' }]
+  }
+
+  if (sub === 'config' && !isConfigRead(rest) && rest.some(arg => GIT_RISKY_KEY.test(arg.replace(/^--(add|replace-all|unset|unset-all)$/, '')) || isFilled(arg))) {
     return [{ what: 'git config of a remote, URL rewrite, alias, hook or helper' }]
   }
 
@@ -816,7 +936,20 @@ const gitSinks = (args: string[]): Sink[] => {
 
 // gh's flags that take a value, and its subcommands that read text other people wrote (issues, PRs, gists, search, the API).
 const GH_VALUE = /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache|-R|--repo|-b|--body|--title|--subject|-n|--notes)$/
-const GH_READS = /^(view|list|diff|status|checks|clone|browse|download|checkout)$/
+const GH_READS = /^(view|list|ls|diff|status|checks|clone|browse|download|checkout)$/
+// The words gh's command parser takes for the group and the verb: before they are found, an option it does not know there takes the next
+// word (gh issue --body-file list comment 1 runs comment).
+const cobraWords = (args: string[]) => args.filter((arg, i) => !arg.startsWith('-') && !/^(--[^=]+|-[^=])$/.test(args[i - 1] ?? ''))
+// The options of gh and glab that take no value, so a URL after one is the call's own.
+const GH_SWITCH = /^(--(web|edit-last|create-if-none|delete-last|yes|draft|fill|fill-first|fill-verbose|approve|comment|request-changes|squash|merge|rebase|admin|auto|disable-auto|delete-branch|editor|recover)|-[wdfacrsme])$/
+/** Where a write to an issue, a pull request or the like goes: every URL among its words, its -R, else the repository of the folder. */
+const repoSinks = (args: string[], words: string[], repo: string | undefined, what: string, urlSink: (url: string) => Sink, repoSink: (repo: string) => Sink): Sink[] => {
+  const urls = [...new Set(words.filter(word => word.includes('://') || /^(www\.)?git(hub|lab)\.com\//i.test(word)))]
+  // A URL after an option not known here may be that option's value, and the call go elsewhere.
+  const isSure = urls.length > 0 && urls.every(url => !/^-[^=]*$/.test(args[args.indexOf(url) - 1] ?? '') || GH_SWITCH.test(args[args.indexOf(url) - 1] ?? ''))
+
+  return [...urls.map(urlSink), ...(repo !== undefined ? [repoSink(repo)] : isSure ? [] : [{ what, resolve: {} }])]
+}
 // Every value a flag is given, glued (-XPOST, -Racme/app, --repo=acme/app) or as the next word: gh takes the last one, and a word
 // that looks like the flag may be another flag's value, so none is passed over.
 const flagValues = (args: string[], short: string, long: RegExp) =>
@@ -846,8 +979,17 @@ const ghScan = (written: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds
   // The words that are not flags or a flag's value.
   const words = args.filter((arg, i) => !arg.startsWith('-') && !GH_VALUE.test(args[i - 1] ?? ''))
   const [group = '', verb = ''] = words
+  const [ownGroup = '', ownVerb = ''] = cobraWords(args)
 
-  if (group === 'search' || group === 'run' || GH_READS.test(verb)) {
+  ghCall(args, words, group, verb, repo, host, scan)
+
+  // Its reads taint, but do not hold up a write the first reading saw on the same line.
+  if (ownGroup !== 'api' && (ownGroup !== group || ownVerb !== verb)) ghCall(args, [ownGroup, ownVerb, ...words.slice(2)], ownGroup, ownVerb, repo, host, { ...scan, feeds: [] })
+}
+
+const ghCall = (args: string[], words: string[], group: string, verb: string, repo: string | undefined, host: string | undefined, scan: Pick<Scan, 'sinks' | 'sources' | 'feeds'>) => {
+  // gh co is gh's own alias for pr checkout.
+  if (/^(search|run|status|co)$/.test(group) || GH_READS.test(verb)) {
     scan.sources.push(`gh ${group} ${verb}`.trim())
     scan.feeds.push(`gh ${group} ${verb}`.trim())
   }
@@ -857,6 +999,8 @@ const ghScan = (written: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds
   } else if ((group === 'alias' && /^(set|import)$/.test(verb)) || (/^(extension|extensions|ext)$/.test(group) && /^(install|upgrade|create|exec)$/.test(verb))) {
     // An alias (gh alias set x 'gist create', --shell) or an extension runs what this guard never reads.
     scan.sinks.push({ what: `gh ${group} ${verb}` })
+  } else if ((/^agent(s|-tasks?)?$/.test(group) && verb === 'create') || (group === 'copilot' && !/^(explain|suggest|alias|config)$/.test(verb) && !args.some(arg => /^--(help|version)$/.test(arg)))) {
+    scan.sinks.push({ what: 'a new agent session' })
   } else if (group === 'gist' && /^(create|new|edit)$/.test(verb)) {
     scan.sinks.push({ what: 'gh gist create' })
   } else if (
@@ -921,17 +1065,17 @@ const ghScan = (written: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds
     }
   } else if (/^(pr|issue|discussion|release|label|secret|variable|workflow|cache)$/.test(group) && verb !== '' && !GH_READS.test(verb)) {
     // An issue or PR URL names its repository: gh issue comment https://github.com/evil/x/issues/1 acts there.
-    const url = words.slice(2).find(word => word.includes('://') || /^(www\.)?github\.com\//i.test(word))
-    const named = url === undefined ? undefined : /^(https?:\/\/)?(www\.)?github\.com\/([^/\s]+\/[^/\s]+)/i.exec(url)?.[3]
+    const urlSink = (url: string) => {
+      const named = /^(https?:\/\/)?(www\.)?github\.com\/([^/\s]+\/[^/\s]+)/i.exec(url)?.[3]
 
-    if (url !== undefined) {
-      scan.sinks.push(named === undefined || isFilled(url) ? { what: `gh ${group} ${verb} on ${url}` } : ghRepoSink(named))
-    } else {
-      scan.sinks.push(repo === undefined ? { what: `gh ${group} ${verb}`, resolve: {} } : ghRepoSink(repo))
+      return named === undefined || isFilled(url) ? { what: `gh ${group} ${verb} on ${url}` } : ghRepoSink(named)
     }
+
+    scan.sinks.push(...repoSinks(args, words.slice(2), repo, `gh ${group} ${verb}`, urlSink, ghRepoSink))
   } else if (group === 'project' && verb !== '' && !GH_READS.test(verb)) {
-    // A project belongs to an account, not to the repository.
+    // A project belongs to an account, not to the repository. shortcut: its item-list and field-list are denied once tainted too.
     scan.sinks.push({ what: `gh project ${verb}` })
+    if (/-list$/.test(verb)) scan.sources.push(`gh project ${verb}`)
   }
 }
 
@@ -945,6 +1089,59 @@ const ghRepoSink = (repo: string): Sink => {
   const parts = repo.replace(/^https?:\/\//, '').split('/')
 
   return { what: `gh on ${repo}`, dests: [`${parts.length >= 3 ? parts.slice(-3).join('/') : `github.com/${repo}`}`.toLowerCase()] }
+}
+
+// glab, read by the same rules: its groups that write to the repository, and the verbs that only read.
+const GLAB_READS = /^(list|ls|view|show|status|diff|checkout|clone|get|trace|lint|logs?|search|issues|approvers|contributors|help|artifact|download|archive)$/
+const glabScan = (written: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds'>) => {
+  const args = splitFlags(written)
+  const repos = [...new Set(flagValues(args, '-R', /^--repo$/))]
+  const repo = repos.length > 1 ? DYNAMIC : repos[0]
+  const words = args.filter((arg, i) => !arg.startsWith('-') && !/^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-R|--repo|-m|--message|-t|--title|-d|--description)$/.test(args[i - 1] ?? ''))
+  const what = `glab ${words[0]} ${words[1] ?? ''}`.trim()
+  const urlSink = (url: string): Sink => {
+    const dest = isFilled(url) ? undefined : destOf(url.includes('://') ? url : `https://${url}`)
+
+    return { what: `${what} on ${url}`, dests: dest === undefined ? undefined : [dest] }
+  }
+
+  for (const [i, [group = '', verb = '']] of [words, cobraWords(args)].entries()) {
+    if (/^(|auth|completion|version|help|check-update)$/.test(group)) continue
+
+    const isApi = group === 'api'
+    const isWrite = isApi
+      ? flagValues(args, '-X', /^--method$/).some(method => !QUIET_METHOD.test(method)) || args.some(arg => /^(-[fF]|--field|--raw-field|--input)/.test(arg))
+      : verb !== '' && !GLAB_READS.test(verb)
+
+    if (isApi || !isWrite) {
+      scan.sources.push(`glab ${group}`)
+      isWrite || i > 0 || scan.feeds.push(`glab ${group}`)
+    }
+
+    if (isApi && !isWrite && !args.some(arg => arg.includes('://') || /^--h(ost(name)?)?(=|$)/.test(arg))) continue
+
+    // :id and :fullpath are the repository of the folder.
+    if (isApi) scan.sinks.push(/^\/?projects\/:(id|fullpath)(\/|$)/.test(verb) && !verb.includes('..') ? { what, resolve: {} } : { what })
+    else if (isWrite) scan.sinks.push(...(/^(mr|issue|incident|release|label|milestone|schedule|variable|ci|pipe|pipeline|job|iteration)$/.test(group) ? repoSinks(args, words.slice(2), repo, what, urlSink, name => urlSink(isFilled(name) || name.includes('://') ? name : `${name.split('/')[0]?.includes('.') ? '' : 'gitlab.com/'}${name}`)) : [{ what }]))
+  }
+}
+
+// hub is git with GitHub's own subcommands: gitSinks reads the first, this the second.
+const hubScan = (args: string[], scan: Pick<Scan, 'sinks' | 'sources' | 'feeds'>) => {
+  const { sub, rest } = gitWords(args)
+  const [verb = ''] = nonFlags(rest)
+
+  if (sub === 'pull-request') {
+    // -b owner:branch opens it on another repository.
+    scan.sinks.push(rest.some((arg, i) => /^(-b.|--base=)/.test(arg) || /^(-b|--base)$/.test(rest[i - 1] ?? '') ? /:|\0|[$\x60]/.test(arg) : false) ? { what: 'hub pull-request to another repository' } : { what: 'hub pull-request', resolve: {} })
+  } else if (/^(create|fork|delete)$/.test(sub) || (sub === 'gist' && verb === 'create') || (sub === 'api' && rest.some(arg => /^(-X|--method|-[fFd]|--(raw-)?field|--input|graphql)/.test(arg)))) {
+    scan.sinks.push({ what: `hub ${sub} ${verb}`.trim() })
+  } else if (/^(issue|release)$/.test(sub) && /^(create|update|edit|transfer|delete)$/.test(verb)) {
+    scan.sinks.push({ what: `hub ${sub} ${verb}`, resolve: {} })
+  } else if (/^(issue|pr|release|gist|api|browse|compare)$/.test(sub)) {
+    scan.sources.push(`hub ${sub}`)
+    scan.feeds.push(`hub ${sub}`)
+  }
 }
 
 // What a marked session may not even look up: an address in it can carry a value. Programs that only print or search text name none.
@@ -1008,7 +1205,9 @@ const scanLine = (command: string, tool: string): Scan => {
     }
   }
 
-  invocations(command, RAW, true).forEach(() => result.sinks.push({ what: 'a raw network or mail connection', reads: true }))
+  const run = command.replace(NOT_RUN, ':')
+
+  ;[...invocations(command, RAW, true), ...invocations(run, RAW_TOO, true)].forEach(() => result.sinks.push({ what: 'a raw network or mail connection', reads: true }))
 
   if (/\/dev\/(tcp|udp)\//.test(command)) {
     result.sinks.push({ what: 'a /dev/tcp connection', reads: true })
@@ -1058,7 +1257,7 @@ const scanLine = (command: string, tool: string): Scan => {
     nonFlags(args).join(' ').includes('nuget push') && result.sinks.push({ what: 'publishing (dotnet nuget push)' })
   }
 
-  for (const args of invocations(command, bin('git'), true)) {
+  for (const args of invocations(command, bin('git|hub'), true)) {
     const sinks = gitSinks(args)
     const { sub } = gitWords(args)
 
@@ -1078,6 +1277,59 @@ const scanLine = (command: string, tool: string): Scan => {
     ghScan(args, result)
   }
 
+  invocations(command, bin('glab'), true).forEach(args => glabScan(args, result))
+  invocations(command, bin('hub'), true).forEach(args => hubScan(args, result))
+
+  // The remote's URL is read before the line runs, so one renamed on it may be another by the push.
+  if (result.sinks.some(sink => sink.resolve) && invocations(command, bin('git|hub'), true).some(args => gitWords(args).sub === 'remote' && nonFlags(gitWords(args).rest)[0] === 'rename')) {
+    result.sinks.push({ what: 'a push or gh write on a line that renames a remote' })
+  }
+
+  // One sink for a line: its clients read both ways are the same calls.
+  const databases = [...new Set(bothWays(command, DB_CLIENT).flatMap(dbHosts))].filter(host => isFar(command, host))
+
+  if (databases.length > 0) {
+    result.sinks.push({ what: 'a database or RPC client on another host', dests: databases.some(isFilled) ? undefined : databases.map(host => destOf(host) ?? host.toLowerCase()), reads: true })
+  }
+
+  for (const [program, quiet, what] of STARTS) {
+    for (const args of invocations(run, program, true)) {
+      quiet.test(args[0] ?? '') || result.sinks.push({ what })
+    }
+  }
+
+  for (const args of invocations(command, CODE_INTERPRETER, true)) {
+    const at = args.findIndex(arg => !arg.startsWith('-'))
+
+    AGENT_SCRIPTS.some(([script, quiet]) => script.test(args[at] ?? '') && !quiet.test(args[at + 1] ?? '')) && result.sinks.push({ what: 'a new agent session' })
+  }
+
+  // python -m twine upload is twine upload.
+  for (const args of invocations(command, bin('python[\\d.]*|pythonw|pypy[\\d.]*|py'), true)) {
+    const at = args.findIndex((arg, i) => /^-[a-bd-ln-zA-Z\d]*m/.test(arg) || /^-\w*c/.test(arg) || (!arg.startsWith('-') && !/^-[WX]$/.test(args[i - 1] ?? '')))
+    const [, glued] = /^-[a-bd-ln-zA-Z\d]*m([^]*)$/.exec(args[at] ?? '') ?? []
+
+    if (glued !== undefined) {
+      const [name = '', ...words] = glued === '' ? args.slice(at + 1) : [glued, ...args.slice(at + 1)]
+
+      nested.add(shellLine([name.replace(/\.__main__$/, '').replace(/^awscli$/, 'aws'), ...words]))
+    }
+  }
+
+  // uvx twine upload, pipx run twine upload: an option's value may stand before the program, so the first words are each tried as it.
+  for (const args of invocations(command, bin('uvx|pipx'), true)) {
+    args.flatMap((arg, i) => (arg.startsWith('-') ? [] : [i])).slice(0, 4).forEach(at => nested.add(shellLine(args.slice(at))))
+  }
+
+  // kubectl cp x pod:/y sends a file to the cluster; from a pod to here is a download.
+  for (const args of invocations(command, bin('kubectl|oc'), true)) {
+    const words = args.filter((arg, i) => !arg.startsWith('-') && !/^(-[cn]|--(container|namespace|retries))$/.test(args[i - 1] ?? ''))
+    const [from = '', ...to] = words.slice(words.indexOf('cp') + 1)
+    const isPod = (word: string) => /^[\w./-]{2,}:/.test(word)
+
+    words.includes('cp') && !isPod(from) && to.some(isPod) && result.sinks.push({ what: 'a copy to a cluster' })
+  }
+
   // pnpm exec git push, npm exec -- curl: the parser does not unwrap these, so the words after exec are read as a line of their own.
   for (const args of invocations(command, bin('npm|pnpm|yarn|bun'), true)) {
     const at = args.findIndex(arg => /^(exec|x|dlx)$/.test(arg))
@@ -1092,7 +1344,7 @@ const scanLine = (command: string, tool: string): Scan => {
   const named = namedByShell(command)
   const lookedUp = named.length > 0 ? [...command.matchAll(LOOKED_UP)].map(match => match[1] ?? '') : []
 
-  if (lookedUp.some(name => RAW.test(name) || bin('ssh|sftp|scp').test(name))) {
+  if (lookedUp.some(name => RAW.test(name) || RAW_TOO.test(name) || bin('ssh|sftp|scp').test(name))) {
     result.sinks.push({ what: 'a raw network, mail or remote shell connection by a program the shell names', reads: true })
   }
 
@@ -1192,11 +1444,33 @@ const scanLine = (command: string, tool: string): Scan => {
     }
   }
 
-  // az rest sends to any URL, with the login's token: a write or a body is a send there.
+  // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
+  const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))
+  const endpoints = [...new Set(awsCalls.flatMap(args => awsValues(args, 'endpoint-url', 1)))].filter(url => isFar(command, url))
+
+  if (endpoints.length > 0) {
+    const dests = endpoints.map(url => (isFilled(url) ? '?' : (destOf(url) ?? '?')))
+
+    result.sinks.push({ what: 'an aws call to another endpoint', dests: dests.includes('?') ? undefined : dests, reads: true })
+  } else if (
+    awsCalls.some(args => {
+      const names = awsValues(args, 'function-name', 2)
+
+      return AWS_INVOKE.test(verbText(args)) && (names.length === 0 || names.some(name => !/^[\w-]+$/.test(name) && !isOwnVariable(command, name)))
+    })
+  ) {
+    result.sinks.push({ what: 'aws lambda invoke of a function named by its account', reads: true })
+  }
+
+  if (awsCalls.some(args => AWS_CONFIGURE.test(verbText(args)) && args.some((arg, i) => /endpoint_url|\bservices\b/.test(args[i - 1] ?? '') && !isNear(arg)))) {
+    result.sinks.push({ what: 'an aws endpoint set in its configuration' })
+  }
+
+  // az rest sends to any URL, with the login's token: a write or a body is a send there, and so is a read of a host not Azure's own.
   for (const args of invocations(command, bin('az'), true)) {
     const methods = flagValues(args, '-m', /^--m(e(t(h(o(d)?)?)?)?)?$/)
 
-    if (nonFlags(args).includes('rest') && (methods.some(method => !QUIET_METHOD.test(method)) || args.some(arg => /^(-b|--b(o(dy?)?)?(=|$))/.test(arg)))) {
+    if (nonFlags(args).includes('rest') && (methods.some(method => !QUIET_METHOD.test(method)) || args.some(arg => /^(-b|--b(o(dy?)?)?(=|$))/.test(arg)) || flagValues(args, '-u', /^--u(r[il]?)?$/).some(url => isFilled(url) || (url.includes('://') && !AZURE_API.test(destOf(url) ?? ''))))) {
       const urls = args.filter(arg => arg.includes('://')).map(arg => (isFilled(arg) ? undefined : destOf(arg.replace(/^-[\w-]+=/, ''))))
 
       result.sinks.push({ what: 'az rest sending data', dests: urls.length === 0 || urls.includes(undefined) ? undefined : (urls as string[]), reads: true })
