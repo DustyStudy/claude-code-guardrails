@@ -64,30 +64,70 @@ const isFilled = (word: string) => {
 /** Thrown where the verb or the tool is the shell's to fill in: read as an install. */
 class Filled extends Error {}
 
-// Each way to read the verb, with the arguments after it. An unlisted option before a word may take that word as its value
-// (npm --foo bar install x), so the word after it is read as the verb too, for as many such options as there are.
-const readings = (args: Args, valued: RegExp): [string, string[]][] => {
+// How many words the readings of one command have gone over. One tool that runs another, each read several ways, doubles at every
+// step (yarn --a yarn --a yarn): past the limit the command is not read, so it does not run.
+let wordsRead = 0
+const spend = (words: number) => {
+  wordsRead += words
+
+  if (wordsRead > 4_000_000) {
+    throw new Filled()
+  }
+}
+
+// Each word that can be the first, with the arguments after it: a verb, a subcommand, the program to run. An unlisted option before
+// a word may take that word as its value (npm --foo bar install x), so the word after it is read too, for as many such options as
+// there are. `flag` names the options known to take no value; npm's parser gives even those a true or false.
+const heads = (args: Args, valued: RegExp, flag = NEVER): [string, string[]][] => {
+  spend(200 + args.length)
   const { words, at } = parse(args, valued)
   const found: [string, string[]][] = []
 
   for (const [n, word] of words.entries()) {
     const here = at[n] ?? 0
+    const before = args[here - 1] ?? ''
 
-    // A substitution before the verb can hold the verb itself (--prefix $(echo x install evil)); a variable is read only as the verb.
-    if (isFilled(word) || args.slice(0, here).some(arg => arg.includes(MARK))) {
-      throw new Filled()
-    }
+    spend(args.length / 8)
+    found.push([word, args.slice(here + 1)])
 
-    // bash drops a backslash in a word, cmd a caret: inst\all is install.
-    found.push([word.replace(/[\\^]/g, ''), args.slice(here + 1)])
-
-    if (!/^-[^=]*$/.test(args[here - 1] ?? '')) {
+    if (!/^-[^=]*$/.test(before) || (flag.test(before) && !/^(true|false)$/.test(word))) {
       break
     }
   }
 
   return found
 }
+
+// Each way to read the verb, with the arguments after it.
+const readings = (args: Args, valued: RegExp): [string, string[]][] => {
+  const filled = args.findIndex(arg => arg.includes(MARK))
+
+  return heads(args, valued).map(([word, rest]) => {
+    // A substitution before the verb can hold the verb itself (--prefix $(echo x install evil)); a variable is read only as the verb.
+    if (isFilled(word) || (filled >= 0 && filled < args.length - rest.length - 1)) {
+      throw new Filled()
+    }
+
+    // bash drops a backslash in a word, cmd a caret: inst\all is install.
+    return [word.replace(/[\\^]/g, ''), rest]
+  })
+}
+
+// A tool's arguments read as they are, and again with its options spelled in full where it takes them another way.
+const alsoAs =
+  (check: Check, rewrite: (args: Args) => string[]): Check =>
+  (args, depth) => {
+    if (check(args, depth)) {
+      return true
+    }
+
+    const again = rewrite(args)
+
+    return again.some((arg, i) => arg !== args[i]) && check(again, depth)
+  }
+// Options a tool takes any start of, spelled in full.
+const spelled = (starts: readonly (readonly [RegExp, string])[]) => (args: Args) =>
+  args.map(arg => starts.reduce((text, [start, full]) => text.replace(start, full), arg))
 
 // An exact version of a registry name: pkg@1.2.3, @scope/pkg@1.2.3 or pkg[extra]==1.2.3, not a range, a tag, a wildcard or a URL.
 // After @x.y.z only a -prerelease or +build: npx evil@1.2.3.x is a range.
@@ -137,15 +177,31 @@ const YES = /^(-y|--y(es?)?(=(?!false$).*)?)$/
 // Runner options known to take no value. npm reads any other --x it does not know as taking the word after it: npx --editor vi evil runs evil.
 const RUN_FLAG =
   /^--(no-[\w-]+|quiet|silent|verbose|json|force|offline|prefer-offline|prefer-online|ignore-scripts|ignore-existing|legacy-peer-deps|strict-peer-deps|global|isolated|refresh|bun|dry-run|foreground-scripts|workspaces|include-workspace-root|if-present|preview|native-tls|force-reinstall|system-site-packages|fetch-missing-python|shell-mode|help|version)$/
+// The same for short ones, alone or in a group. Any other may take the word after it: uvx -P ruff==0.4.1 evil runs evil.
+const RUN_FLAGS = /^-[adfghlnqrsvyBDEOSUV]+$/
+const RUN_SHORT = /^-[adfghlnqrsvyBDEOSUV]*\w$/
 const runsUnpinned = (args: Args, valued: RegExp, from: RegExp, also = NEVER, no = RUNNER_NO, chain = 0): boolean => {
+  spend(args.length)
   const parsed = parse(args, valued, true)
   const { words, at, flags, values } = parsed
   const first = at[0] ?? -1
   const before = args[first - 1] ?? ''
 
-  // Read again with an unknown --x before the first word taking that word as its value; the chain of them is read by recursion.
-  // More than 8 in a row is not read, so it does not run: each reading copies the list.
-  if (first > 0 && /^--[^=]+$/.test(before) && !no.test(before) && !YES.test(before) && !RUN_FLAG.test(before)) {
+  // npm's parser takes a true or false after any option as its value, and --no false is yes. npx makes --no-install --yes=false first.
+  if (first > 0 && /^(true|false)$/.test(words[0] ?? '') && /^-[^=]+$/.test(before) && before !== '--no-install') {
+    const read = words[0] === 'false' && no.test(before) ? '--yes' : before
+
+    if (chain >= 8 || runsUnpinned([...args.slice(0, first - 1), read, ...args.slice(first + 1)], valued, from, also, no, chain + 1)) {
+      return true
+    }
+  } else if (
+    // Read again with an unknown --x before the first word taking that word as its value; the chain of them is read by recursion.
+    // More than 8 in a row is not read, so it does not run: each reading copies the list. pnpm dlx -c is --shell-mode, a flag.
+    first > 0 &&
+    ((/^--[^=]+$/.test(before) && !RUN_FLAG.test(before)) || (RUN_SHORT.test(before) && !RUN_FLAGS.test(before) && !(before === '-c' && NOPT.has(valued)))) &&
+    !no.test(before) &&
+    !YES.test(before)
+  ) {
     if (chain >= 8 || runsUnpinned([...args.slice(0, first - 1), ...args.slice(first + 1)], valued, from, also, no, chain + 1)) {
       return true
     }
@@ -302,6 +358,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
       runsUnpinned(args, runValued, PACKAGE, NEVER, exempt)
   const run = runAs(no)
   const check = (args: Args, nested = 0): boolean => {
+    spend(4 * args.length)
     const isLockOff = isLockless(args)
 
     // yarn --no-lockfile: no verb is an install. pnpm 10 runs dependencies' install scripts under --dangerously-allow-all-builds.
@@ -310,13 +367,18 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
     }
 
     return readings(args, valued).some(([written, rest]) => {
+      spend(rest.length)
       const { words, at } = parse(rest, valued)
-      // npm reads installTest as install-test.
-      const verb = isCamel ? written.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`) : written
+      // npm reads installTest as install-test, and any start of config and pkg no other verb shares.
+      const verb = isCamel
+        ? written.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`).replace(/^con(fi?)?$/, 'config').replace(/^pk$/, 'pkg')
+        : written
+      // The arguments after a subcommand (config set, audit fix), whatever options stand before it.
+      const after = (name: string) => heads(rest, valued, RUN_FLAG).find(([word]) => word === name)?.[1]
 
-      // yarn global add, yarn workspace web add, yarn workspaces foreach add: the verb comes after.
-      if (nested < 2 && /^(global|workspaces?)$/.test(verb)) {
-        return check(verb === 'global' ? rest : rest.slice((at[0] ?? rest.length) + 1), nested + 1)
+      // yarn global add, yarn workspace web add, yarn workspaces foreach add, pnpm recursive (multi, m) add: the verb comes after.
+      if (nested < 2 && /^(global|workspaces?|recursive|multi|m)$/.test(verb)) {
+        return check(/^workspace/.test(verb) ? rest.slice((at[0] ?? rest.length) + 1) : rest, nested + 1)
       }
 
       // npm reads its options wherever they stand: npm --package=evil exec x, npm --call="pip install x" exec.
@@ -346,7 +408,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
 
       // npm audit fix --force and update --latest move past the ranges package.json declares. An option before the verb counts too.
       if (
-        (/^au(d(it?)?)?$/.test(verb) && words[0] === 'fix' && args.some(arg => /^(-[a-zA-Z]*f[a-zA-Z]*|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
+        (/^au(d(it?)?)?$/.test(verb) && after('fix') !== undefined && args.some(arg => /^(-[a-zA-Z]*f[a-zA-Z]*|--fo(r(ce?)?)?(=(?!false$).*)?)$/.test(arg))) ||
         (/^(up|update|upgrade)$/.test(verb) && args.some(arg => /^(-[a-zA-Z]*L[a-zA-Z]*|--lat(e(st?)?)?(=(?!false$).*)?)$/.test(arg)))
       ) {
         return true
@@ -370,9 +432,9 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
       // npm pkg set dependencies.x=<url> or overrides.x=^1 writes what the next install fetches: only x.y.z or a file: path passes.
       // bun pm pkg set is the same; pnpm.overrides and pnpm.packageExtensions are pnpm's. packageManager names the tool corepack
       // fetches: only name@x.y.z, with or without its +sha hash.
-      const pkgSet = verb === 'pkg' && words[0] === 'set' ? 1 : verb === 'pm' && words[0] === 'pkg' && words[1] === 'set' ? 2 : 0
-      if (pkgSet > 0) {
-        return words.slice(pkgSet).some(word => {
+      const pkgSet = verb === 'pkg' ? after('set') : verb === 'pm' && words[0] === 'pkg' && words[1] === 'set' ? rest : undefined
+      if (pkgSet !== undefined) {
+        return parse(pkgSet, valued).words.some(word => {
           const [, key, value] = /^([^=]*)=([\s\S]*)$/.exec(word) ?? []
 
           return (
@@ -386,7 +448,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
 
       // bun c is create, not config.
       if (/^(c|config|set)$/.test(verb) && !installs.test(verb)) {
-        return (verb === 'set' || words[0] === 'set') && setsNoLock(rest)
+        return (verb === 'set' || after('set') !== undefined) && setsNoLock(rest)
       }
 
       // yarn plugin import loads code into every later yarn call: only a file on this machine is pinned.
@@ -396,7 +458,7 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
 
       // pnpm exec pip install x, yarn run pip install x, and pnpm's own fallback, pnpm pip install x: the program is read as its own command.
       return /^(exec|run|run-script)$/.test(verb)
-        ? handsTo(words[0] ?? '', rest.slice((at[0] ?? rest.length) + 1), 0)
+        ? runsProgram(rest, valued, 0)
         : // A bare install from a registry the command names (--registry=x, npm_config_registry=x) resolves what the lockfile does not pin there.
           (installs.test(verb) &&
             (words.length > 0 || isLockOff || isJsIndexFromEnv || remoteIndexes(parse(args, valued)).some(([, index]) => !DEFAULT_REGISTRY.test(index)))) ||
@@ -421,6 +483,27 @@ const npm = js(
   NPM_NO,
   '|-c|--cal',
 )
+// npm and pnpm drop any number of dashes from an option they know (-registry=x is --registry=x, --c x is -c x) and read a word made
+// of one-letter options as each of them (-yc x is -y -c x). What follows -- is the program's.
+const dashed = (args: Args) => {
+  const end = args.indexOf('--')
+
+  return args.flatMap((arg, i) => {
+    const [, name, value = ''] = (end < 0 || i < end ? /^-+([^-=][^=]*)(=[\s\S]*)?$/.exec(arg) : undefined) ?? []
+
+    if (name === undefined) {
+      return [arg]
+    }
+
+    if (!/^[aBCcDdEfgHhLlmnOPpqSsvwy]+$/.test(name) || /^(all|ca|call)$/.test(name)) {
+      return [`--${name}${value}`]
+    }
+
+    return [...name].map((letter, n) => `-${letter}${n === name.length - 1 ? value : ''}`)
+  })
+}
+// -userconfig x: the rule on the command's text reads --userconfig alone.
+const anyDashes = (check: Check) => alsoAs((args, depth) => args.some(arg => /^--(user|global)c/.test(arg)) || check(args, depth), dashed)
 const pnpm = js('--filter|-F|-C|--dir|--registry|--loglevel|--store-dir|--reporter', /^(i|install|add|up|update|upgrade|create)$/, /^dlx$/)
 const yarn = js('--cwd|--network-timeout|--registry|--modules-folder|--cache-folder|--mutex', /^(install|add|up|upgrade|create)$/, /^dlx$/)
 // bun c is create, bun up update.
@@ -434,12 +517,14 @@ const WITH = /^(-w|--with(-requirements|-editable)?)$/
 // over plain HTTP or a certificate it does not check.
 const hasUvConfig = (args: Args) => args.some(arg => /^--(config-file|allow-insecure-host|trusted-host)(=|$)/.test(arg))
 const uvx: Check = args => hasUvConfig(args) || runsUnpinned(args, UV, /^--from$/, WITH)
+// uv's options known to take no value: the word after one is the script or the program. Any other unlisted one may take it.
+const UV_FLAG =
+  /^(-[mnqsvUh]+|--(module|script|gui-script|all-(extras|groups|packages)|(no|only)-dev|dev|no-(default-groups|editable|env-file|sync|project|index|sources|build|build-isolation|binary|cache|managed-python|python-downloads|progress|config|preview)|exact|isolated|active|locked|frozen|upgrade|reinstall|compile-bytecode|refresh|managed-python|quiet|verbose|system-certs|native-tls|offline|preview|help))$/
 // uv sync and uv run install from uv.lock. uv lock --upgrade rewrites the lockfile and installs nothing: it runs.
 const uv: Check = (args, depth = 0) =>
   hasUvConfig(args) ||
   readings(args, UV).some(([verb, rest]) => {
-    const { words, at, values } = parse(rest, UV, true)
-    const after = rest.slice((at[0] ?? rest.length) + 1)
+    const { words } = parse(rest, UV, true)
 
     switch (verb) {
       case 'pip':
@@ -454,18 +539,25 @@ const uv: Check = (args, depth = 0) =>
       // uv self update fetches uv itself: only an x.y.z is pinned.
       case 'self':
         // An x.y.z after --token is the option's value, not the version.
-        return words[0] === 'update' && !after.some((word, i) => /^v?\d+\.\d+\.\d+$/.test(word) && !/^--[^=]+$/.test(after[i - 1] ?? ''))
+        return heads(rest, UV, UV_FLAG).some(
+          ([sub, after]) => sub === 'update' && !after.some((word, i) => /^v?\d+\.\d+\.\d+$/.test(word) && !/^--[^=]+$/.test(after[i - 1] ?? '')),
+        )
       case 'tool':
-        return words[0] === 'run' ? uvx([...indexesBefore(args, after, UV), ...after]) : /^(install|upgrade)$/.test(words[0] ?? '')
-      case 'run':
+        return heads(rest, UV, UV_FLAG).some(([sub, after]) => (sub === 'run' ? uvx([...indexesBefore(args, after, UV), ...after]) : /^(install|upgrade)$/.test(sub)))
+      case 'run': {
+        const scripts = heads(rest, UV, UV_FLAG)
+        // uv's own options: all before the last word that can be the script.
+        const own = parse(rest.slice(0, rest.length - (scripts.at(-1)?.[1].length ?? -1) - 1), UV)
+
         // uv run pip install x: the command it runs is read as its own. uv run https://x/y.py fetches the script and its dependencies.
         return (
           isIndexFromEnv ||
-          remoteIndexes(parse(rest.slice(0, at[0] ?? rest.length), UV)).length > 0 ||
-          values.some(([option]) => WITH.test(option)) ||
-          /^https?:/i.test(words[0] ?? '') ||
-          handsTo(words[0] ?? '', after, depth)
+          remoteIndexes(own).length > 0 ||
+          own.values.some(([option]) => WITH.test(option)) ||
+          scripts.some(([word]) => /^https?:/i.test(word)) ||
+          runsProgram(rest, UV, depth, UV_FLAG)
         )
+      }
       default:
         return false
     }
@@ -506,6 +598,12 @@ const addsWithPip = (value: string) => {
   return words.length > 0 || values.some(([name]) => /^(-r|--requirement|-e|--editable|-c|--constraint)$/.test(name)) || value.includes('://')
 }
 const PIPX = options('--spec|--python|--pip-args|--index-url|-i|--suffix|--preinstall')
+// pipx takes any start of an option no other shares.
+const PIPX_STARTS = [
+  [/^--spe?(?==|$)/, '--spec'],
+  [new RegExp(`^--${short('pip-args', 2)}(?==|$)`), '--pip-args'],
+  [new RegExp(`^--(${short('preinstall', 4)}(?==|$)|pre?(?==))`), '--preinstall'],
+] as const
 const pipx: Check = args =>
   readings(args, PIPX).some(([verb, rest]) => {
     // pipx runpip venv install x: pip's own arguments follow the venv.
@@ -569,11 +667,13 @@ const GEM_EXACT = /^(=\s*)?\d[\w.-]*$/
 const GEM = options('-v|--version|-i|--install-dir|-n|--bindir|-s|--source|-P|--trust-policy|--platform')
 // gem exec -v 2.5.0 bundler add x: the gem it runs is read as its own command.
 const gemExec: Check = (args, depth = 0) =>
-  readings(args, GEM).some(([verb, rest]) => {
-    const { words, at } = parse(rest, GEM, true)
-
-    return /^ex(ec?)?$/.test(verb) && handsTo(words[0] ?? '', rest.slice((at[0] ?? rest.length) + 1), depth)
-  })
+  // gem exec --gem bundler bundle add x: the option's value comes before the program.
+  readings(args, GEM).some(([verb, rest]) => /^ex(ec?)?$/.test(verb) && runsProgram(rest, GEM, depth))
+// RubyGems takes any start of an option no other shares.
+const GEM_STARTS = [
+  [/^--so(u(r(ce?)?)?)?(?==|$)/, '--source'],
+  [/^--vers(i(on?)?)?(?==|$)/, '--version'],
+] as const
 const gemInstall = named(
   GEM,
   // gem exec fetches the gem it runs, as npx does.
@@ -618,7 +718,7 @@ const goInstall = named(
   GO,
   /^(install|get)$/,
   parsed =>
-    isModMod(parsed) || parsed.flags.some(flag => /^-u(=|$)/.test(flag)) || parsed.words.some(word => !LOCAL.test(word) && !GO_PINNED.test(word) && !/@none$/.test(word)),
+    isModMod(parsed) || parsed.flags.some(flag => /^--?u(=|$)/.test(flag)) || parsed.words.some(word => !LOCAL.test(word) && !GO_PINNED.test(word) && !/@none$/.test(word)),
 )
 // go run takes one package, then that program's arguments. Without a version it is built from go.mod and go.sum.
 const goRun = named(GO, /^run$/, parsed => isModMod(parsed) || ((parsed.words[0] ?? '').includes('@') && !GO_PINNED.test(parsed.words[0] ?? '')))
@@ -672,7 +772,9 @@ const composerConfig = named(
 )
 // composer self-update (selfupdate, or any start of it from sel) moves composer itself to the newest: only x.y.z is pinned.
 const composerSelfUpdate = named(COMPOSER, /^sel(f(-(u(p(d(a(te?)?)?)?)?)?|u(p(d(a(te?)?)?)?)?)?)?$/, ({ words }) => !words.some(word => /^v?\d+\.\d+\.\d+$/.test(word)))
-const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerSelfUpdate(args)
+// composer repository (repo) add x and set-url x write what composer config repositories.x writes.
+const composerRepository = named(COMPOSER, options(short('repository', 3)), ({ words }) => words.some(word => /^(add|set-url)$/i.test(word)))
+const composer: Check = args => composerRequire(args) || composerCreate(args) || composerConfig(args) || composerRepository(args) || composerSelfUpdate(args)
 
 // poetry add takes pkg==1.2.3 or pkg@1.2.3; poetry install reads poetry.lock. poetry source add, --source x and
 // poetry config repositories.x y point installs at another index.
@@ -720,7 +822,14 @@ const condaConfig: Check = raw => {
     parse(raw, CONDA).words[0] === 'config' &&
     args.some(
       (arg, i) =>
-        (condaOption(arg, 'set') && /^(channel_alias|channels|default_channels|custom_channels|custom_multichannels)\b/.test(args[i + 1] ?? '')) ||
+        // --stdin reads settings the guard cannot see from the pipe.
+        condaOption(arg, 'stdin') ||
+        (condaOption(arg, 'set') &&
+          (/^(channel_alias|channels|default_channels|custom_channels|custom_multichannels|channel_settings)\b/.test(args[i + 1] ?? '') ||
+            // As the .condarc rule: ssl_verify off or a CA file, safety_checks other than enabled.
+            (args[i + 1] === 'ssl_verify' && !/^(true|yes|on|1|truststore)$/i.test(args[i + 2] ?? '')) ||
+            (args[i + 1] === 'safety_checks' && !/^enabled$/i.test(args[i + 2] ?? '')))) ||
+        (['add', 'append', 'prepend'].some(full => condaOption(arg, full)) && args[i + 1] === 'channel_settings') ||
         (['add', 'append', 'prepend'].some(full => condaOption(arg, full)) &&
           /^(channels|default_channels|custom_channels|custom_multichannels)\b/.test(args[i + 1] ?? '') &&
           isUnknownChannel(args[i + 2] ?? '')),
@@ -730,8 +839,25 @@ const condaConfig: Check = raw => {
 // conda env create -f URL, conda install --file URL, micromamba create -f URL: a remote env or spec file names whatever it likes.
 const condaRemoteFile: Check = args =>
   args.some((arg, i) => (/^(-f|--f(i(le?)?)?)$/.test(arg) ? REMOTE_URL.test(args[i + 1] ?? '') : /^(--f(i(le?)?)?=|-f)/.test(arg) && REMOTE_URL.test(arg.replace(/^(--f(i(le?)?)?=|-f)/, ''))))
+// conda env create user/env fetches that environment from anaconda.org, and micromamba env create takes packages as create does. A
+// file on this machine (-f x, environment.yml) is setup from the repo.
+const CONDA_ENV = options(`${CONDA.source.slice(2, -2)}|-f|--platform|--subdir|--console|--experimental`)
+const condaEnv: Check = args =>
+  readings(args, CONDA).some(
+    ([verb, rest]) =>
+      verb === 'env' &&
+      heads(rest, CONDA_ENV).some(([sub, after]) => {
+        const parsed = parse(after, CONDA_ENV)
+
+        return (
+          /^(create|update)$/.test(sub) &&
+          (condaChannels(parsed).some(isUnknownChannel) || parsed.words.some(word => !CONDA_EXACT.test(word) && !LOCAL.test(word) && (REMOTE_URL.test(word) || !/\.ya?ml$/i.test(word))))
+        )
+      }),
+  )
 const conda: Check = (args, depth = 0) =>
   condaInstall(args) ||
+  condaEnv(args) ||
   condaRemoteFile(args) ||
   condaConfig(args) ||
   readings(args, CONDA).some(([verb, rest]) => {
@@ -754,7 +880,8 @@ const pipenv: Check = args =>
   parse(args, PIPENV).values.some(([option, value]) => option === '--extra-pip-args' && addsWithPip(value)) ||
   named(
     PIPENV,
-    /^install$/,
+    // pipenv upgrade and update lock the names they are given, new ones too.
+    /^(install|update|upgrade)$/,
     // PIPENV_PYPI_MIRROR set in the command is --pypi-mirror. A requirements file fetched from elsewhere names whatever it likes.
     parsed =>
       isIndexFromEnv ||
@@ -783,9 +910,11 @@ const selfUpdate =
   }
 // pixi add takes a conda spec (x==1.2.3, x=1.2.3) or a PyPI one; pixi exec fetches what it runs, as npx does.
 const PIXI = options('--manifest-path|-p|--platform|-f|--feature|-s|--spec|-c|--channel|-e|--environment')
+const PIXI_SHORT: Record<string, string> = { x: 'exec', a: 'add', g: 'global' }
 const pixi: Check = args =>
-  readings(args, PIXI).some(([verb, rest]) =>
+  readings(args, PIXI).some(([written, rest]) =>
     {
+      const verb = PIXI_SHORT[written] ?? written
       const parsed = parse(rest, PIXI, verb === 'exec')
       const { words } = parsed
       // A -c channel or channel:: off the well-known list serves whatever it likes under an exact version, as for conda.
@@ -795,7 +924,7 @@ const pixi: Check = args =>
       return verb === 'exec'
         ? runsUnpinned(rest, PIXI, /^(-s|--spec)$/) || unpinned([])
         : verb === 'global'
-          ? /^(update|upgrade(-all)?)$/.test(words[0] ?? '') || (/^(install|add)$/.test(words[0] ?? '') && unpinned(words.slice(1)))
+          ? heads(rest, PIXI).some(([sub, after]) => /^(update|upgrade(-all)?)$/.test(sub) || (/^(install|i|add|a)$/.test(sub) && unpinned(parse(after, PIXI).words)))
           : verb === 'add' && unpinned(words)
     },
   )
@@ -823,6 +952,7 @@ const runsNext =
   (valued: RegExp, verbs: RegExp, isAfterVersion = false): Check =>
   (args, depth = 0) =>
     readings(args, valued).some(([verb, rest]) => {
+      spend(rest.length)
       const { words, at } = parse(rest, valued)
 
       return verbs.test(verb) && words.slice(0, isAfterVersion ? 2 : 1).some((word, n) => handsTo(word, rest.slice((at[n] ?? rest.length) + 1), depth))
@@ -1017,20 +1147,20 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   ['php', phpScript, String.raw`php[\d.]*`],
   ['uv', uv, 'uvw?'],
   ['uvx', uvx],
-  ['pipx', pipx],
-  ['npm', npm.check, String.raw`npm|npm-cli\.js|npm\.[cm]?js|npm[\\/]index\.js`],
-  ['pnpm', pnpm.check, String.raw`pnpm|pnpm\.[cm]?js`],
+  ['pipx', alsoAs(pipx, spelled(PIPX_STARTS))],
+  ['npm', anyDashes(npm.check), String.raw`npm|npm-cli\.js|npm\.[cm]?js|npm[\\/]index\.js`],
+  ['pnpm', anyDashes(pnpm.check), String.raw`pnpm|pnpm\.[cm]?js`],
   ['yarn', yarn.check, String.raw`yarn|yarnpkg|yarn[-\w.]*\.[cm]?js`],
   ['bun', bun.check],
-  ['npx', npm.runAs(NPX_NO), String.raw`npx|npx-cli\.js|npx\.[cm]?js`],
-  ['pnpx', pnpm.run, String.raw`pnpx|pnpx\.[cm]?js`],
+  ['npx', anyDashes(npm.runAs(NPX_NO)), String.raw`npx|npx-cli\.js|npx\.[cm]?js`],
+  ['pnpx', anyDashes(pnpm.run), String.raw`pnpx|pnpx\.[cm]?js`],
   ['bunx', bun.run],
   ['corepack', corepack, String.raw`corepack|corepack\.[cm]?js`],
   // cargo +nightly install, composer global require: neither word is the verb or a package.
   ['cargo', args => cargo(args.filter(arg => !arg.startsWith('+')))],
   // cargo-binstall and cargo-quickinstall run as their own programs, as cargo binstall does.
   ['cargo-binstall', args => cargo(['binstall', ...args]), 'cargo-binstall|cargo-quickinstall'],
-  ['gem', (args, depth) => gemInstall(args) || gemExec(args, depth) || gemSources(args) || gemUpdate(args)],
+  ['gem', alsoAs((args, depth) => gemInstall(args) || gemExec(args, depth) || gemSources(args) || gemUpdate(args), spelled(GEM_STARTS))],
   // GOSUMDB=off, GONOSUMDB, GONOSUMCHECK, GOPRIVATE or GOINSECURE in the command: a proxy serves any code under an exact version.
   // go1.22.0 and gotip are Go's own release and tip wrappers.
   [
@@ -1126,6 +1256,11 @@ function handsTo(name: string, args: Args, depth: number): boolean {
 
   return check !== undefined && (depth > 3 || check(args, depth + 1))
 }
+
+// The program a tool runs, whatever options stand before it. Only the first is the shell's to name: a later one is more often the
+// program's own argument (bun run --watch x.ts $ARGS).
+const runsProgram = (args: Args, valued: RegExp, depth: number, flag = RUN_FLAG) =>
+  heads(args, valued, flag).some(([word, rest], n) => (n === 0 || !isFilled(word)) && handsTo(word, rest, depth))
 
 // A second reading that puts a word where the shell would put arguments the guard cannot see: a brace list and xargs' {}. What
 // xargs or parallel append the shared parser marks itself. One character for a brace, so a line of JSON grows by nothing and
@@ -2186,6 +2321,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 const judged = (command: string) => {
   explored.clear()
   exploredLength = 0
+  wordsRead = 0
 
   return refusal(command)
 }
