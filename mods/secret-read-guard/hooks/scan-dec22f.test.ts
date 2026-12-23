@@ -628,7 +628,10 @@ const COMMANDS: readonly (readonly [id: string, place: string, tool: string, isA
   ]],
 ]
 
-COMMANDS.forEach(([id, place, tool, isAllowed, commands], i) =>
+// Four commands a test, so that a loaded machine stays inside the test's own time limit.
+COMMANDS.flatMap(([id, place, tool, isAllowed, commands]) =>
+  Array.from({ length: Math.ceil(commands.length / 4) }, (_, at) => [id, place, tool, isAllowed, commands.slice(at * 4, at * 4 + 4)] as const),
+).forEach(([id, place, tool, isAllowed, commands], i) =>
   test(`scan f ${id}: ${isAllowed ? 'runs' : 'denied'} by ${tool} in ${place} (${i})`, async (...handler) => {
     const isDenied = world(handler, place)
     const wrong: string[] = []
