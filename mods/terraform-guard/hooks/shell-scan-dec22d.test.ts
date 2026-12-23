@@ -107,6 +107,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["Get-ChildItem | Where-Object { ($_.Name -like \"*.tf\") -and ($_.Length -gt 1) } | Select-Object Name", true],
   ["Set-Location \"C:\\infra\\\"; $r = @(terraform destroy -auto-approve); \"done\"", false],
   ["Set-Location \"C:\\infra\\\"; if ((terraform destroy -auto-approve) -match \"x\") { }", false],
+  ["Write-Host \\(terraform destroy -auto-approve)", false],
+  ["Write-Host (terraform destroy -auto-approve)", false],
   // Blanks that split no word in bash.
   ["X=a\u2003b terraform destroy -auto-approve", false],
   ["X=a\u00a0b terraform destroy -auto-approve", false],

@@ -3230,7 +3230,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
     const texts = [substituted, ...(isQuoted ? [visible.replaceAll('$(', ' (')] : [])]
     const written = texts.flatMap(one => [
       ...lex(one, shell, state),
-      ...(shell === 'powershell' && one.includes('(') ? lex(one, shell, state, true) : []),
+      // Where bash may take the ( for text, in a string that ends elsewhere there or escaped: its reading splits at every other one.
+      ...(shell === 'powershell' && one.includes('(') && /["']|\\\(/.test(one) ? lex(one, shell, state, true) : []),
       ...variants(one, shell, state).flatMap(other => {
         spend(state, other.length)
 
