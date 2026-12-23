@@ -32,7 +32,8 @@ const TOKENS = new RegExp(
     String.raw`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`,
     // The other private key files: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
     String.raw`---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`,
-    String.raw`\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}`,
+    // Blanks up to the first line break are matched apart from the rest, so a long run of empty lines is read once.
+    String.raw`\bPrivate-Lines:\s*\d+[^\S\n]*\n\s*[A-Za-z0-9+/]{20,}`,
     String.raw`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}`,
     String.raw`\bGOCSPX-[A-Za-z0-9_-]{24,}`,
     String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}`,
@@ -147,6 +148,8 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
     }
   }
 
+  const isNamed = SECRET_NAMED.test(text)
+
   // A base64 value that reaches into a replaced span is decoded with the file around it (an Edit that fills in its last characters).
   for (const match of text.matchAll(BASE64_VALUE)) {
     const value = match[1] ?? ''
@@ -154,7 +157,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
     const start = end - value.length
 
     if (spans.some((at, j) => j % 2 === 0 && at <= end && (spans[j + 1] ?? 0) >= start)) {
-      const secret = decodedSecret(match[0])
+      const secret = decodedSecret(match[0], isNamed)
 
       if (secret !== undefined) {
         return secret
@@ -164,7 +167,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
 
   // A secret key's value in its own field (a Kubernetes or ECS env's value:) filled in beside a name the file holds: each word
   // that reaches into a replaced span is read as a written text's is.
-  if (SECRET_NAMED.test(text)) {
+  if (isNamed) {
     let i = 0
 
     for (const word of text.matchAll(/[^\s"'`=,;()<>]+/g)) {
@@ -237,7 +240,9 @@ const bareSecret = (command: string) =>
 
     // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value; the escape keeps the word from being a path.
     // A $VAR or ${...} may expand to nothing, so it is not a character after the run.
-    const plain = word.replace(/\\(?=\/)/g, '').replace(/\$(?:\{[^}]*\}|\w+)/g, '')
+    // Past the last } no ${ closes, so none is looked for there: a long run of open ones stays linear.
+    const closed = word.lastIndexOf('}') + 1
+    const plain = (word.slice(0, closed).replace(/\$(?:\{[^}]*\}|\w+)/g, '') + word.slice(closed).replace(/\$\w+/g, '')).replace(/\\(?=\/)/g, '')
     const runs = [...plain.matchAll(BARE_SECRET)]
     const isPath = runs.length > 0 && PATH_WORD.test(word)
     // Where the word's trailing key characters start: a run that reaches them has no non-key character after it. Found once
@@ -251,20 +256,24 @@ const bareSecret = (command: string) =>
     return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
   })
 // A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
-// base64decode() argument, a bare tool field), decoded and read again.
-// shortcut: only the first 4000 characters of a run are decoded; a longer encoded file passes.
-const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,4000}={0,2})/g
-const decodedSecret = (text: string) => {
-  for (const [, value = ''] of text.matchAll(BASE64_VALUE)) {
+// base64decode() argument, a bare tool field), decoded whole and read again.
+const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,})={0,2}/g
+// A line break inside an encoded file (the base64 command wraps at 76 columns, MIME and PEM at 64), as itself or as \n in a string.
+const BASE64_WRAP = /(?<=[A-Za-z0-9+/]{48})(?:\\r)?(?:\r?\n|\\n)[ \t]*(?=[A-Za-z0-9+/])/g
+// isNamed: the text around the value names the secret key, so one encoded alone (a Kubernetes Secret's data:) counts too.
+const decodedSecret = (text: string, isNamed = SECRET_NAMED.test(text)) => {
+  const joined = text.replace(BASE64_WRAP, '')
+
+  for (const [, value = ''] of [...text.matchAll(BASE64_VALUE), ...(joined === text ? [] : joined.matchAll(BASE64_VALUE))]) {
     let decoded: string
 
     try {
-      decoded = atob(value.slice(0, value.length - (value.length % 4)))
+      decoded = atob(value.length % 4 === 1 ? value.slice(0, -1) : value)
     } catch {
       continue
     }
 
-    const secret = secretIn(decoded)
+    const secret = secretIn(decoded) ?? (isNamed && bareSecret(decoded) ? AWS_KEY : undefined)
 
     if (secret !== undefined) {
       return secret
@@ -276,8 +285,8 @@ const decodedSecret = (text: string) => {
 // Text written to a file or sent to a tool: a secret key whose value sits apart from its name (a Kubernetes env's name: and
 // value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, a base64 value is decoded, and so is each escape of the
 // file's or the URL's format (\x41, its \u and octal forms, %41).
-const secretInText = (text: string) =>
-  secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text) ?? secretIn(decodeEscapes(text)))
+const secretInText = (text: string, isNamed = SECRET_NAMED.test(text)) =>
+  secretIn(text) ?? (isNamed && bareSecret(text) ? AWS_KEY : decodedSecret(text, isNamed) ?? secretIn(decodeEscapes(text)))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml(::\$DATA)?[. ]*$/i
@@ -562,8 +571,9 @@ const oidcFindings = (text: string, isGithub: boolean): string[] => {
     ]
   }
 
-  // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in.
-  const wild = subs.filter(sub => /^[*?]+$|^repo:[^:]*[*?]/.test(sub))
+  // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in. So does one
+  // in the claim's name (*:ref:refs/heads/main, repo*) or that opens its value (repository_owner:*).
+  const wild = subs.filter(sub => /^[^:]*[*?]|^repo:[^:]*[*?]|^[^:]+:[*?]/.test(sub))
 
   if (!/:sub"/.test(text)) {
     found.push('trusts GitHub Actions OIDC without a :sub condition, so any repository can assume it; pin it to repo:<org>/<repo>:...')
@@ -680,20 +690,64 @@ const unpinned = (text: string) =>
 
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
 // A trust may name the provider only by reference (aws_iam_openid_connect_provider.github.arn).
+const oidcIn = (text: string): string[] => {
+  // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
+  const isGithub =
+    /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
+    conditionValues(text, 'sub').some(sub => sub.startsWith('repo:'))
+
+  return isGithub || /openid_connect_provider\.[\w-]+/.test(text) ? oidcFindings(text, isGithub) : []
+}
+
+// A condition the text does not spell out: a reference, a merge(), a for expression or a dynamic block.
+const UNREAD_CONDITION = /\b(?:Condition|String(?:Equals|Like)\w*)"?\s*[=:]\s*(?:(?![{\s])|\{\s*for\b)|\bdynamic\s+"?condition\b/
 const trustFindings = (source: string): string[] => {
   if (!/AssumeRoleWithWebIdentity|Federated/.test(source)) {
     return []
   }
 
   const text = unpinned(source)
-  // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
-  const isGithub =
-    /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
-    conditionValues(text, 'sub').some(sub => sub.startsWith('repo:'))
+  // Each statement again on its own, so a role whose trust is pinned does not answer for another in the same file. Braces
+  // inside strings become spaces, so offsets hold.
+  const plain = eachString(text, quoted => quoted.replace(/[{}]/g, ' '))
+  const closed = blocksIn(plain)
+  const parents = new Map([...closed.values()].flatMap(block => block.kids.map(kid => [kid, block] as const)))
+  const statements = new Set(
+    innermost(plain, closed, [...plain.matchAll(/AssumeRoleWithWebIdentity|Federated/g)].map(match => match.index ?? 0)).flatMap(
+      block => (block !== undefined && /\bprincipals?"?\s*[=:]?\s*$/i.test(plain.slice(block.start, block.open)) ? parents.get(block) : block) ?? [],
+    ),
+  )
+  const alone = [...statements]
+    .sort((a, b) => a.open - b.open)
+    // One that holds another is not a statement: what is left does not overlap, so each character is read once more.
+    .filter((block, i, all) => (all[i + 1]?.open ?? Infinity) > block.close)
+    .map(block => plain.slice(block.open, block.close + 1))
+    .filter(statement => !UNREAD_CONDITION.test(statement) && !/\beffect"?\s*[=:]\s*"Deny"/i.test(statement))
+    .flatMap(oidcIn)
 
-  return /AssumeRoleWithWebIdentity|Federated/.test(text) && (isGithub || /openid_connect_provider\.[\w-]+/.test(text))
-    ? oidcFindings(text, isGithub)
-    : []
+  // The whole text already counts every wildcard :sub in it.
+  return [...oidcIn(text), ...alone.filter(one => !one.includes('wildcard repository'))]
+}
+
+// The innermost closed block around each offset (in ascending order), in one pass.
+const innermost = (text: string, closed: Map<number, Block>, at: number[]) => {
+  const around: (Block | undefined)[] = []
+  const stack: number[] = []
+
+  for (let i = 0; i < text.length && around.length < at.length; i += 1) {
+    while (around.length < at.length && at[around.length] === i) {
+      const open = stack[stack.length - 1]
+      around.push(open === undefined ? undefined : closed.get(open))
+    }
+
+    if (text[i] === '{') {
+      stack.push(i)
+    } else if (text[i] === '}') {
+      stack.pop()
+    }
+  }
+
+  return around
 }
 
 // Each wildcard principal needs a condition in its own statement: the block around Principal = "*", or the block around the
@@ -715,24 +769,7 @@ const principalFindings = (source: string): string[] => {
   const conditions = [...keys.matchAll(/\bCondition"?\s*[=:]|\bcondition\s*\{/g)].map(match => match.index ?? 0)
   const closed = blocksIn(text)
   const parents = new Map([...closed.values()].flatMap(block => block.kids.map(kid => [kid, block] as const)))
-  // The innermost { open at each match, in one pass.
-  const around = new Map<number, Block | undefined>()
-  const stack: number[] = []
-  let next = 0
-
-  for (let i = 0; i < text.length && next < wild.length; i += 1) {
-    while (next < wild.length && (wild[next]?.index ?? 0) === i) {
-      const open = stack[stack.length - 1]
-      around.set(i, open === undefined ? undefined : closed.get(open))
-      next += 1
-    }
-
-    if (text[i] === '{') {
-      stack.push(i)
-    } else if (text[i] === '}') {
-      stack.pop()
-    }
-  }
+  const around = innermost(text, closed, wild.map(match => match.index ?? 0))
 
   // Whether a condition starts inside the block: the first one after its { comes before its }.
   const hasCondition = (block: Block) => {
@@ -752,8 +789,8 @@ const principalFindings = (source: string): string[] => {
     return low < conditions.length && (conditions[low] ?? 0) < block.close
   }
 
-  const bare = wild.some(match => {
-    const inner = around.get(match.index ?? 0)
+  const bare = wild.some((match, i) => {
+    const inner = around[i]
     const statement = inner === undefined || match[1] === 'Principal' ? inner : parents.get(inner)
 
     return statement === undefined ? conditions.length === 0 : !hasCondition(statement)
@@ -963,10 +1000,13 @@ const jsonFindings = (source: string): string[] => {
     found.push(NO_FIPS_BACKEND)
   }
 
-  for (const [kind, [name, body]] of ['variable', 'output'].flatMap(kind => labelled(kind).map(one => [kind, one] as const))) {
-    if (!isSecretName(name) || body.type === 'bool' || typeof body.default === 'boolean') {
+  for (const [kind, [key, body]] of ['variable', 'output'].flatMap(kind => labelled(kind).map(one => [kind, one] as const))) {
+    if (!isSecretName(key) || body.type === 'bool' || typeof body.default === 'boolean') {
       continue
     }
+
+    // Any JSON key gets here, line breaks and all, and a finding is read as this guard's own words: only a real name is quoted.
+    const name = /^[\w-]{1,64}$/.test(key) ? key : '(not a valid name)'
 
     if (!isTrue(body.sensitive)) {
       found.push(notSensitive(kind, name))
@@ -1195,7 +1235,25 @@ const sentSecret = (value: unknown) => {
 
   collect(value, 0)
 
-  return [secretIn(JSON.stringify(value) ?? ''), ...leaves.map(secretInText)].find(found => found !== undefined)
+  const whole = JSON.stringify(value) ?? ''
+  // The name may sit in another field than the value ({"name": "AWS_SECRET_ACCESS_KEY", "value": ...}), or be its key.
+  const isNamed = [whole, ...leaves].some(one => SECRET_NAMED.test(one))
+
+  return [secretIn(whole), ...leaves.map(leaf => secretInText(leaf, isNamed))].find(found => found !== undefined)
+}
+
+// A file on another machine (\\host\share\x, //host/share/x, \\?\UNC\host\share\x). Windows signs the user in to that host as
+// soon as the path is opened, so the guard does not open one a call only names. WSL's shares are this machine, and a session
+// that works on a share is signed in to its host already.
+const hostOf = (path: string) => /^[\\/]{2,}(?:[?.][\\/]+UNC[\\/]+)?([^\\/]+)/i.exec(path)?.[1]?.toLowerCase()
+const readText = async ($: EngineInterface, file: string) => {
+  const host = hostOf(file)
+
+  if (host !== undefined && !['?', '.', 'wsl$', 'wsl.localhost'].includes(host) && host !== hostOf(await $.session.cwd().then(String, () => ''))) {
+    return undefined
+  }
+
+  return $.fs.read(file).then(String, () => undefined)
 }
 
 export const register: Register = on => {
@@ -1211,7 +1269,7 @@ export const register: Register = on => {
     const loose = (value: string) => value.replace(/\r\n/g, '\n').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
     const { old_string: rawOld = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
     const old = loose(rawOld)
-    const read = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+    const read = e.tool === 'Edit' ? await readText($, file) : undefined
     const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
@@ -1245,7 +1303,7 @@ export const register: Register = on => {
     // whole too; a file that cannot be read leaves the text alone, as before.
     const whole =
       e.tool === 'Edit' && ran.deny === undefined && (TERRAFORM.test(file) || WORKFLOW.test(file))
-        ? await $.fs.read(file).then(String, () => undefined)
+        ? await readText($, file)
         : undefined
     const found = lint(file, whole === undefined ? [text] : [text, whole])
 
@@ -1319,7 +1377,7 @@ export const register: Register = on => {
         return next(e)
       }
 
-      const read = (file: string) => $.fs.read(file).then(String, () => undefined)
+      const read = (file: string) => readText($, file)
       const before = await Promise.all(files.map(read))
       const ran = await next(e)
 
