@@ -39,7 +39,7 @@ test('an approval of what a commit held does not cover the same command once oth
   })
   on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
 
-  const deny = async () => ((await $.tool.call({ tool: 'Bash', command: COMMAND } as never)) as { deny?: string }).deny
+  const deny = async (more: object = {}) => ((await $.tool.call({ tool: 'Bash', command: COMMAND, ...more } as never)) as { deny?: string }).deny
   const id = /Approval id ([0-9a-f]{16})/.exec((await deny()) ?? '')?.[1] ?? ''
   approvals = [{ id, at: NOW }]
 
@@ -49,8 +49,11 @@ test('an approval of what a commit held does not cover the same command once oth
   expect(other).toContain('src/deploy.ts')
   expect(other).not.toContain(id)
 
-  // Unspent: the commit the user approved still has its one run.
+  // Unspent: the commit the user approved still has its one run, in the sandbox only.
   staged = added('test/fixture.ts')
+  const outside = await deny({ dangerouslyDisableSandbox: true })
+  expect(outside).toContain('outside the sandbox')
+  expect(outside).not.toContain(id)
   expect(await deny()).toBeUndefined()
   expect(await deny()).toContain(id)
 })

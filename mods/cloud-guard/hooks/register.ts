@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -1416,7 +1416,10 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
   }
 
   for (const tool of TOOLS) {
-    for (const args of invocations(command, tool.binary, true)) {
+    // corepack hands on to a package runner. The CDK behind one is read below, where a folder's name (pnpm --filter cdk watch) is told from it.
+    const line = tool === CDK ? command.replace(/\bcorepack[ \t]+(?=(?:npm|pnpm|yarn)[ \t])/g, '') : command
+
+    for (const args of invocations(line, tool.binary, true)) {
       const found = toolRefusal(tool, args, command, true, env)
 
       if (found !== undefined) {
@@ -1697,7 +1700,7 @@ export const register: Register = on => {
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
     const [rule, reason] = refusal(command, await environment($)) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => (next.called ? next(e) : failed($, e.tool, String((e as { command?: unknown }).command ?? ''))))

@@ -793,6 +793,13 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
   }
 }
 
+/**
+ * What a deny adds when the call turns the sandbox off. An approval id covers the reason it was shown with, so one given for the
+ * command in the sandbox does not run it outside.
+ */
+export const outsideSandbox = (input: unknown) =>
+  (input as { dangerouslyDisableSandbox?: unknown }).dangerouslyDisableSandbox === true ? ' It also asks to run outside the sandbox.' : ''
+
 /** finalize, then the decision log line for what it decided. The one call a guard makes at its decision point. */
 export async function settle($: EngineInterface, d: Omit<Call, 'mod' | 'input'> & { input?: string }): Promise<Final> {
   const out = await finalize($, { ...d, mod: $.plugin.name, input: d.input ?? '' })

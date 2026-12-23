@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -1155,8 +1155,12 @@ const denied = (written: string, depth = 0): string | undefined => {
   const mark = (text: string) => (depth > 0 ? text : markUnquoted(text).replace(/`([^`\n]*)`/g, `${MARK}\`$1\``).replace(/\$?\(/g, `${MARK}$&`))
   const marked = mark(command)
 
-  if (unreadable(marked) !== undefined) {
-    return 'a command with more substitutions than the guard reads'
+  const unread = unreadable(marked)
+
+  if (unread !== undefined) {
+    return unread.includes('give the value a name')
+      ? 'a command with an index the guard cannot read (in code, give the value a name first: x = rows[0], then print(x))'
+      : 'a command with more substitutions than the guard reads'
   }
 
   for (const text of new Set([command, marked, scripted, mark(scripted)])) {
@@ -2595,7 +2599,7 @@ export const register: Register = on => {
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
     const [rule, reason] = refusal(command, cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

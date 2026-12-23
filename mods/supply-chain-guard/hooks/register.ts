@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { loadPolicy, settle } from './policy'
+import { loadPolicy, outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -4000,7 +4000,7 @@ export const register: Register = on => {
     const [rule, reason] =
       policy !== undefined && (await isListedRegistry($, command, policy.registries)) ? ['policy-registry', ''] : (refused ?? ['allow', ''])
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

@@ -234,8 +234,8 @@ const WRAPPER =
 // A tool with many verbs of its own, one of which runs the words after it as a command (bundle exec prog, npm exec -- prog, ip netns
 // exec NAME prog, cmake -E env A=1 prog, git bisect run prog, git submodule foreach 'prog ...'): that verb, a word that must stand
 // before it, and how many words stand between it and the program. Only what follows the verb is a command, so npm install x is none.
-const LAUNCHER = /^(?:.*[\\/])?(bundle|npm|pnpm|yarn|bun|rbenv|pyenv|nodenv|goenv|rustup|ip|cmake|git)(?:\.(?:exe|cmd))?$/i
-const LAUNCHES: Record<string, readonly [verb: RegExp, after?: RegExp, names?: number]> = {
+const LAUNCHER = /^(?:.*[\\/])?(bundle|npm|pnpm|yarn|bun|rbenv|pyenv|nodenv|goenv|rustup|ip|cmake|git|pulumi|esc|lerna|nx|turbo|gum)(?:\.(?:exe|cmd))?$/i
+const LAUNCHES: Record<string, readonly [verb: RegExp, after?: RegExp, names?: number, valued?: RegExp]> = {
   npm: [/^(exec|x)$/],
   pnpm: [/^(exec|dlx)$/],
   yarn: [/^(exec|dlx)$/],
@@ -244,8 +244,14 @@ const LAUNCHES: Record<string, readonly [verb: RegExp, after?: RegExp, names?: n
   ip: [/^exec$/, /^(netns|vrf)$/, 1],
   cmake: [/^(env|time|chdir)$/, /^-E$/],
   git: [/^(run|foreach)$/, /^(bisect|submodule)$/],
+  pulumi: [/^run$/, /^env$/, 1, /^(-l|--lifetime|-C|--cwd|--color|-v|--verbose|--tracing|--profiling|--memprofilerate)$/],
+  esc: [/^run$/, undefined, 1, /^(-l|--lifetime|--env)$/],
+  lerna: [/^exec$/, undefined, 0, /^(--scope|--ignore|--concurrency|--since|--loglevel|--max-buffer|--profile-location|--include-dependents|--exclude-dependents)$/],
+  nx: [/^exec$/, undefined, 0, /^(-p|--projects?|-t|--targets?|-c|--configuration|--exclude|--parallel|--base|--head|--files|--runner|--output-?style)$/i],
+  turbo: [/^exec$/, undefined, 0, /^(-F|--filter|--cwd|--concurrency|--cache-dir|--log-order|--output-logs|--team|--token|--api)$/],
+  gum: [/^spin$/, undefined, 0, /^(-s|--spinner|--title|-a|--align|--timeout|--padding|--margin|--spinner\.\S+|--title\.\S+)$/],
 }
-const LAUNCH_GROUP = /^(workspaces?|foreach|submodule|bisect|netns|vrf)$/
+const LAUNCH_GROUP = /^(workspaces?|foreach|submodule|bisect|netns|vrf|env)$/
 const LAUNCH_VALUED = /^(-p|--package|-w|--workspace|-C|--dir|--prefix|--filter)$/
 // The command with such a launch gone, its program in the tool's place (sudo bundle exec prog a is sudo prog a too), or undefined.
 const launched = (command: Command): Command | undefined => {
@@ -266,7 +272,7 @@ const launched = (command: Command): Command | undefined => {
       continue
     }
 
-    const [verb, after, count = 0] = LAUNCHES[name] ?? [/^exec$/]
+    const [verb, after, count = 0, valued = LAUNCH_VALUED] = LAUNCHES[name] ?? [/^exec$/]
     let to = at + 1
 
     // Up to the verb only the tool's options, their values and its groups may stand.
@@ -285,7 +291,7 @@ const launched = (command: Command): Command | undefined => {
       const word = words[to] ?? ''
 
       if (/^-/.test(word)) {
-        to += LAUNCH_VALUED.test(word) ? 1 : 0
+        to += valued.test(word) ? 1 : 0
 
         if (word === '--' && names === 0) {
           to++
@@ -304,8 +310,8 @@ const launched = (command: Command): Command | undefined => {
       continue
     }
 
-    // foreach hands its words to a shell.
-    const instead = isForeach && words.slice(to).some(word => /\s/.test(word)) ? ['eval'] : []
+    // foreach hands its words to a shell, and so do lerna, nx and turbo.
+    const instead = (isForeach || /^(lerna|nx|turbo)$/.test(name)) && words.slice(to).some(word => /\s/.test(word)) ? ['eval'] : []
     const moved = (list: readonly number[]) => list.flatMap(one => (one <= at ? [one] : one >= to ? [one - to + at + instead.length] : []))
     const spliced = (list: readonly string[]) => [...list.slice(0, at), ...instead, ...list.slice(to)]
 
@@ -332,7 +338,7 @@ const PS_ASSIGNMENT = new RegExp(String.raw`(^|[\n;|&({=]|\b(?:return|throw|exit
 const PLAIN_TARGET = /^(?:(?:\[[^\]]*\])*\$[\w:.{}[\]]*(?:[ \t]+[-+*/%]?=[ \t]+|[-+*/%]?=(?![ \t])))+$/
 const withoutTargets = (text: string) => text.replace(PS_ASSIGNMENT, (whole: string, before: string, targets: string) => (PLAIN_TARGET.test(targets) ? whole : `${before} `))
 // PowerShell's assignment written as one word: $out=terraform runs terraform.
-const ASSIGNED = /^(?:\[[^\]]*\])*\$[\w:.{}]+[-+*/%]?=(.+)$/s
+const ASSIGNED = /^(?:\[[^\]]*\])*\$[\w:.{}[\]]+[-+*/%]?=(.+)$/s
 // A heredoc's opening: its - (<<- drops leading tabs) and its tag word as written, which bash cooks as a word: <<\EOF, <<"E"OF
 // and <<'EOF' all end at a line EOF, and any quote or backslash in it keeps $( ) in the body unexpanded. <<< is a here-string.
 const OPENER = /<<(?!<)(-?)[ \t]*((?:\$'(?:[^'\\\n]|\\[^\n])*'|[^\s;&|()<>'"\\]|\\[^\n]|'[^'\n]*'|"[^"\n]*")+)/y
@@ -452,9 +458,64 @@ const MAKEFILE = /^(gnu)?makefile$|\.mk$|^justfile$/i
 // find or xargs handing files to a shell, or running them: any written file may be one of them.
 const RUNS_FOUND =
   /(?:\s-(?:exec|ok)(?:dir)?|(?:^|[\s;&|(])(?:g?xargs|parallel)(?:\.exe)?)\s(?:[^;&|\n]{0,200}?[\s\\/])?(?:bash|sh|zsh|dash|ksh|ash)(?=\s|$)(?!\s+-\w*c\s)|\s-(?:exec|ok)(?:dir)?\s+\{\}/i
-const isRun = (source: string, name: string) =>
+const isRun = (source: string, name: string, globs: readonly string[]) =>
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
-  (isRunAgain(source, name) && (SCRIPTISH.test(name) || SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
+  ((isRunAgain(source, name) || standsFor(globs, name)) && (SCRIPTISH.test(name) || SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
+// The file names with a wildcard in a command (bash x*.sh runs the xy.sh it wrote), or undefined where every written file counts as
+// run: a wildcard with no name in it handed to a shell, looped over or run (bash *, for f in *, ./*), or more than can be checked.
+// shortcut: a brace list's names (bash {xy,z}.sh) are not matched.
+const wildNames = (source: string): string[] | undefined => {
+  const found = new Set<string>()
+
+  for (const part of source.split(/[;&|\n]/)) {
+    let isHanded = false
+    let isLoop = false
+
+    for (const [at, word] of part.split(/[\s()<>=]+/).filter(Boolean).entries()) {
+      isLoop ||= word === 'for'
+      isHanded ||= READER.test(word) || SOURCER.test(word) || (isLoop && word === 'in')
+
+      const name = /[*?[]/.test(word) ? (word.split(/[\\/]/).pop() ?? '') : ''
+
+      if (/[*?[]/.test(name)) {
+        if (/\w/.test(name.replace(/\[[^\]]*\]/g, ''))) {
+          found.add(name)
+        } else if (isHanded || (at === 0 && name !== word)) {
+          return undefined
+        }
+      }
+    }
+  }
+
+  return found.size > 4096 ? undefined : [...found]
+}
+// Whether a wildcard can stand for a name, each [ ] taken as any one character. It goes back to the last * only, so the work is the
+// two lengths multiplied at most.
+const isLike = (glob: string, name: string) => {
+  const like = glob.replace(/\[[^\]]+\]/g, '?')
+  let [i, k, star, from] = [0, 0, -1, 0]
+
+  while (k < name.length) {
+    if (like[i] === '*') {
+      star = i++
+      from = k
+    } else if (i < like.length && (like[i] === '?' || like[i] === name[k])) {
+      i++
+      k++
+    } else if (star >= 0) {
+      i = star + 1
+      k = ++from
+    } else {
+      return false
+    }
+  }
+
+  return /^\**$/.test(like.slice(i))
+}
+// A written name that is itself a wildcard (cp *.sh dir) is where it is written, not where it is run.
+const standsFor = (globs: readonly string[], name: string) => !/[*?[]/.test(name) && globs.some(glob => isLike(glob, name))
+// Whether a word names a written file, by a wildcard too (python x*.py).
+const isWrittenName = (word: string, written: readonly string[]) => written.includes(nameOf(word)) || (/[*?[]/.test(word) && written.some(name => standsFor([nameOf(word)], name)))
 // Whether a name stands as a command's program (cat > x <<EOF ... EOF; chmod +x x; ./x), its folder or none before it, or with
 // its folder after a word that is no flag or after find's -exec (sudo ./x, find . -exec /tmp/x \;): so --body-file /tmp/x is not.
 const isProgram = (source: string, name: string) => {
@@ -800,18 +861,20 @@ const replacedBy = (words: readonly string[]) => {
 // Whether xargs or parallel has only wrappers (xargs env, xargs nice -n 5), its input's own string (parallel {}) or, for parallel,
 // nothing to run: its input then names the program.
 const FEEDER_SWITCH = /^--(null|no-run-if-empty|verbose|interactive|exit|open-tty|dry-?run|keep-order|bar|progress|eta|will-cite|no-notice|line-?buffer(ed)?|lb|ungroup|group|tag|xargs|quote|resume(-failed)?|plain|pipe|round-robin|shuf|semaphore)$/
+// GNU parallel under its other name.
+const SEM = /^(.*[\\/])?sem(\.exe)?$/i
 const runsInput = (words: readonly string[]) => {
-  if (!words.some(word => FEEDER_NAME.test(word))) {
+  if (!words.some(word => FEEDER_NAME.test(word) || SEM.test(word))) {
     return false
   }
 
   // replacements passes over the word after a long option, which one with no value has none of.
-  const list = words.filter(word => !FEEDER_SWITCH.test(word))
+  const list = words.filter(word => !FEEDER_SWITCH.test(word)).map(word => word.replace(SEM, 'parallel'))
   const { found, program } = replacements(list)
   const rest = list.slice(program).filter(word => !/^\d*[<>]/.test(word))
   const at = programAt(rest)
 
-  return at < rest.length ? found.some(one => (rest[at] ?? '').startsWith(one)) : rest.length > 0 || words.some(word => /^(.*[\\/])?parallel(\.exe)?$/i.test(word))
+  return at < rest.length ? found.some(one => (rest[at] ?? '').startsWith(one)) : rest.length > 0 || list.some(word => /^(.*[\\/])?parallel(\.exe)?$/i.test(word))
 }
 
 // DYNAMIC for each word from `start` on that holds a replaced string, or for every one past MOST_REPLACED strings.
@@ -966,8 +1029,6 @@ type State = {
   isFilled: boolean
   strings: Set<string>
   texts: Set<string>
-  // isShown: the line is heredoc code whose printed text is only shown (isShownCode), so its print(r['a']) names no program.
-  isShown: boolean
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
@@ -987,7 +1048,6 @@ type Command = {
   glued: number[]
   joins: number[]
   targets: number[]
-  called?: string[]
 }
 
 const spend = (state: State, cost: number) => {
@@ -1953,7 +2013,6 @@ const lex = (source: string, shell: Shell, state: State, splitsParens = shell !=
   let isAfterText = false
   // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
   let parens = 0
-  let lineAt = 0
 
   const endCommand = (isPiped: boolean) => {
     // Nothing between a pipe and a & or a line end (|& prog, a | at the end of a line): the pipe goes on to the next command.
@@ -2090,23 +2149,13 @@ const lex = (source: string, shell: Shell, state: State, splitsParens = shell !=
     } else if (char === '\n' || char === ';' || char === '|') {
       endWord()
       endCommand(char === '|')
-      lineAt = char === '\n' ? at + 1 : lineAt
     } else if (char === '(' || char === ')') {
       endWord()
 
       // PowerShell takes ( ) among the arguments as one: terraform destroy ('-auto-approve').
       if (splitsParens) {
         command.isGroup ||= char === '(' && command.raw.length === 0
-
-        // Only a call that is a command of its own: not in ( ), where a line may be an array's words, nor piped into, nor after
-        // words on a line before it (sudo \).
-        const isAlone =
-          state.isShown && shell === 'bash' && char === '(' && parens === 0 && at - lineAt < 200 &&
-          command.raw.length === 1 && command.dynamic.length === 0 && command.stdin.length === 0 && commands.at(-2)?.isPiped !== true
-        const called = isAlone ? calledNames(text, lineAt, at, command.raw[0] ?? '') : undefined
-
         endCommand(false)
-        command.called = called
         command.isClosing = char === ')' && parens > 0
         parens = Math.max(0, parens + (char === '(' ? 1 : -1))
       } else if (char === '(') {
@@ -2283,82 +2332,6 @@ const isGlob = (word?: string) => {
   // A name needs written text besides the pattern (terr*, /bin/b?sh): a bare [...] is a list or an index in code (['aws','s3']),
   // and one with = is an assignment in code (sys.argv=['aws']).
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
-}
-// A line that is one printing call in another language's code and nothing else, its first argument indexed: print(r['a'], x),
-// console.log(rows[0]);, with or without the mark aws-guard puts before a ( . Any other call may run what the index names
-// (os.system(c[0])), so it stays refused. No shell takes the r['a'] for a program: bash stops at a ( glued to a word that is no
-// keyword, before the line runs, and zsh reads the whole call as one glob word, which stands for a file named print if it has the
-// qualifiers in the ( ), or, with those off, for one whose name starts with print (calledNames).
-const INDEX = String.raw`\[(?:-?\d+|'[\w ]+'|"[\w ]+")\]`
-const CALL_LINE = new RegExp(
-  String.raw`[ \t]*(print|console\.(?:log|error|warn|info|debug))(\uFDD3?)\((([A-Za-z_][\w.]*(?:${INDEX}[\w.]*)+)((?:, ?(?!file=)(?:[\w.=]|${INDEX}|'[^'\\\n]*'|"[^"\\$\x60\n]*")+)*))\);?[ \t]*\r?(?=\n|$)`,
-  'y',
-)
-// A letter no glob qualifier starts with, or d or l with no number after it: zsh refuses the word, so nothing on the line runs.
-const NO_QUALIFIER = /^(?:[bhijkqvyzBCHJKQVZ_]|[dl][^\d+-])/
-// Whether what such a call prints is only shown: no alias (zsh's may bear a call's name), print and console used only as calls and
-// never set, no pipe or file for the output to reach a shell by, no other standard output set in the code, and nothing in it that
-// runs a command: guards read a command there only where it is written out, and the refusal is what stops the rest.
-// shortcut: python's x > 3, a JS template's ` and | head refuse too; tell them from a shell's own if that bites.
-const RUNS_COMMAND = /subprocess|child_process|popen|\bpty\b|\b(?:system|eval|exec(?:Sync|File|FileSync|[lv]p?e?)?|(?:posix_)?spawn\w*)\uFDD3?\(/i
-const NOT_PLAIN_PRINT =
-  /\b(?:def|function|sub)\b[ \t*]*(?:print|console)\b|\bprint\b(?!\uFDD3?\()|\bconsole\b(?!\.(?:log|error|warn|info|debug)\uFDD3?\()|\bstd(?:in|out|err)\b(?!\.(?:reconfigure|flush)\uFDD3?\()|redirect_std|\bdup2\b/
-const printsOnly = (text: string) =>
-  !/alias/i.test(text.replace(/["'\\]/g, '')) &&
-  !NOT_PLAIN_PRINT.test(text) &&
-  !RUNS_COMMAND.test(text) &&
-  !/[|>`]|[$<]\uFDD3?\(/.test(text.replace(/\d?>(?:&\d|[ \t]*\/dev\/null)(?![^\s;)])|\|\||\)[ \t]*[=-]>/g, ' '))
-// A guard may ask about a heredoc's body alone, which does not show where its output goes (python3 - <<'EOF' | sh), so that is read
-// from the whole command, asked about first: the last text with a heredoc in it. A text is part of it when each of its lines is,
-// quotes, blanks, << tags and the guards' marks aside; one that is not and has a pipe or a file is a command of its own.
-let whole = { lines: new Set<string>(), isShown: false }
-const isShownCode = (source: string): boolean => {
-  const lines = source.replace(/<<-?[ \t]*[^\s|;&()<>]*/g, '').split('\n').map(line => line.replace(/[\s\\'"`\uFDD3]/g, ''))
-
-  if (lines.every(line => whole.lines.has(line))) {
-    return whole.isShown
-  }
-
-  const isShown = printsOnly(source)
-
-  if (source.includes('<<') || !isShown) {
-    whole = { lines: new Set(lines), isShown: isShown && source.includes('<<') }
-
-    return whole.isShown
-  }
-
-  return false
-}
-// The names such a call can be to zsh, or undefined where it may run something else: a qualifier may run code or add
-// words (e, P) or skip text (u, g, f) up to where the character after its letter stands again.
-// shortcut: zsh's reading is worked out from its manual, not run; what is not plainly harmless there stays refused.
-const calledNames = (text: string, lineAt: number, at: number, program: string): string[] | undefined => {
-  CALL_LINE.lastIndex = lineAt
-  const [, name = '', mark = '', args = '', first = '', rest = ''] = CALL_LINE.exec(text) ?? []
-
-  if (name === '' || name + mark !== program || text.indexOf('(', lineAt) !== at) {
-    return undefined
-  }
-
-  const bare = first.replace(/\[[^\]]*\]/g, index => ' '.repeat(index.length))
-
-  if (!NO_QUALIFIER.test(args) && [...bare.matchAll(/[ugfeP]/g)].some(({ index }) => args[index + 1] === '[' || args.includes(args[index + 1] ?? '', index + 2))) {
-    return undefined
-  }
-
-  let names = [name]
-
-  // Each [ ] is one of its characters. A second argument's comma and blank stand in no program's name.
-  for (const [part] of rest === '' ? first.matchAll(/\[[^\]]*\]|[^[]+/g) : []) {
-    names = names.flatMap(one => (part.startsWith('[') ? [...new Set(part.replace(/[[\]'"]/g, ''))].map(char => one + char) : [one + part]))
-
-    if (names.length > 64) {
-      return undefined
-    }
-  }
-
-  // The one program of such a name that shows a secret: guards look for it in the text, not in a call.
-  return names.some(one => /^printenv(\.exe)?$/i.test(one)) ? undefined : names
 }
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 const ASSIGNMENT = /^\w+(\[[^\]]*\])?\+?=/
@@ -3543,7 +3516,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
     }
 
     for (let i = commands.length - 1; i >= 0; i--) {
-      const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false, called } = commands[i] ?? {}
+      const { raw = [], words = [], dynamic = [], targets = [], isPiped = false, isCalled = false } = commands[i] ?? {}
       const next = commands[i + 1]?.words ?? []
       // A { ends a command: what is piped to coproc JOB { source /dev/stdin; } or time { bash; } reaches the one after it.
       const body = next.length > 0 && leads(next) ? (commands[i + 2]?.words ?? []) : []
@@ -3559,7 +3532,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
         (isWritten &&
           ([next, body].some(list => list.some(word => READER.test(word)) || sources(list) || opensShell(list) || runsInput(list) || MAKE_STDIN.test(list.join(' '))) ||
             isNamedNext ||
-            ((feeds || state.pipesRead || next.some(word => state.written?.includes(nameOf(word)))) && next.length > 0) ||
+            ((feeds || state.pipesRead || next.some(word => isWrittenName(word, state.written ?? []))) && next.length > 0) ||
             (opensGroup && readerAfter))) ||
         (coprocReads && raw.some((word, k) => /^\d*>&?.*\$/.test(word) || (/^\d*>&?$/.test(word) && (raw[k + 1] ?? '').includes('$'))))
       readerAfter ||= words.some(word => READER.test(word)) || sources(words)
@@ -3658,14 +3631,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // package with its extras (uvx fastapi[standard]). In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
-      // Not the first argument of a call in code (print(r['a'])): the names zsh could read it as are read as programs instead, and
-      // the line's strings as commands, as zsh works out a word in [ ] as arithmetic, which runs code a variable holds.
-      if (called !== undefined && depth === 0) {
-        evaluates = true
-        spend(state, called.join('').length)
-        called.forEach(name => add([name]))
-      } else if (shell === 'bash' && [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs|uvx|pipx)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(/^(.*[\\/])?find(\.exe)?$/i.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].some(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))) {
-        throw new Unreadable('a wildcard in the program word cannot be read')
+      const wild = shell !== 'bash' ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs|uvx|pipx)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(/^(.*[\\/])?find(\.exe)?$/i.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))
+
+      if (wild !== undefined) {
+        // print(rows[0]) in inline code: bash's ( ends the call's name, so its indexed argument stands as a program.
+        throw new Unreadable(`a wildcard in the program word cannot be read${/^\w[\w.]*\[/.test(wild) ? ' (for an index in Python or JavaScript code, give the value a name first: x = rows[0], then print(x))' : ''}`)
       }
 
       // xargs or parallel among a wrapper's words, itself or in a script it runs: what it runs gets words from the input.
@@ -3877,7 +3847,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // data.json reads data.json).
       const args = readerArgs.filter(word => !word.startsWith('-'))
       const scriptAt = args.findIndex(word => SCRIPTISH.test(nameOf(word)))
-      const runsWrittenFile = args.slice(0, scriptAt < 0 ? 1 : scriptAt + 1).some(word => state.written === undefined || state.written.includes(nameOf(word)))
+      const runsWrittenFile = args.slice(0, scriptAt < 0 ? 1 : scriptAt + 1).some(word => state.written === undefined || isWrittenName(word, state.written))
 
       if (readerAt >= 0 && (runsWrittenFile || readerArgs.some(word => STDIN_FILE.test(word)) || readerArgs.every(word => word.startsWith('-')))) {
         const fed = [
@@ -3897,7 +3867,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       // Any other program handed a written file (awk -f x.awk, sed -f x.sed) gets the bodies as words too.
-      if (!CODE_READER.test(kept[readerAt] ?? '') && state.bodies.length > 0 && state.written !== undefined && kept.slice(1).some(word => state.written?.includes(nameOf(word)))) {
+      if (!CODE_READER.test(kept[readerAt] ?? '') && state.bodies.length > 0 && state.written !== undefined && kept.slice(1).some(word => isWrittenName(word, state.written ?? []))) {
         spend(state, state.bodies.join('').length)
         placed.push(...state.bodies)
       }
@@ -4119,8 +4089,9 @@ const commandsOf = (source: string): string[][] => {
       // Both ways a name may be written, each name of either sought in both.
       const forms = /\\|\$['"]/.test(source) ? [plain, cookedNames(source)] : [plain]
       const lists = forms.map(writtenNames)
-      const runsFound = RUNS_FOUND.test(plain)
-      const written = lists.includes(undefined) ? undefined : [...new Set(lists.flatMap(names => names ?? []))].filter(name => runsFound || forms.some(form => isRun(form, name)))
+      const globs = forms.map(wildNames)
+      const runsFound = RUNS_FOUND.test(plain) || globs.includes(undefined)
+      const written = lists.includes(undefined) ? undefined : [...new Set(lists.flatMap(names => names ?? []))].filter(name => runsFound || forms.some((form, at) => isRun(form, name, globs[at] ?? [])))
       const defines = definesReader(source)
 
       const readings = isTyped ? [source, source.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [source]
@@ -4128,7 +4099,7 @@ const commandsOf = (source: string): string[][] => {
       last = {
         source,
         isTyped,
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), isShown: isShownCode(source) })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set() })),
       }
     } catch (error) {
       last = { source, isTyped, why: error instanceof Unreadable ? error.message : 'the command could not be read' }

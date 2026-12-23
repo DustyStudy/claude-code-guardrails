@@ -1,8 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations as callsIn, launchCommandOf, namedByShell, unreadable } from './shell'
+import { outsideSandbox, settle } from './policy'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations as callsIn, launchCommandOf, namedByShell, unreadable, Unreadable } from './shell'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
 let calls: { source: string; found: Map<string, string[][]> } | undefined
@@ -127,6 +127,8 @@ const SECRET_FILE = new RegExp(
     // GnuPG's secret keys: one file per key in private-keys-v1.d (any name), and gpg 1's secring.
     String.raw`/(\.gnupg|appdata/roaming/gnupg)/(private-keys-v1\.d/[^/]+|secring\.gpg)$`,
     String.raw`/\.claude/\.credentials\.json$`,
+    // The guardrails console's token, in its data folder.
+    String.raw`/guardrails-console/\.token$`,
     // MCP servers' tokens and the account's own; a project's .mcp.json is left readable, as projects commit it.
     String.raw`(^|/)\.claude\.json(\.backup[^/]*)?$`,
     // Other tools' tokens: crates.io, Databricks, s3cmd, boto, Pulumi, RubyGems, rclone, wrangler, hub, glab, .NET user secrets.
@@ -169,7 +171,7 @@ const SECRET_DIR =
 // subfolders (~/.cargo/registry), which hold none.
 const HOME_DIRS = [
   '',
-  ...'.ssh .aws .aws/sso .aws/login .aws/sso/cache .aws/cli/cache .aws/login/cache .azure .kube .docker .config .config/gcloud .config/gh .config/git .claude .codex .terraform.d appdata appdata/local appdata/local/.identityservice appdata/roaming appdata/roaming/gcloud appdata/roaming/terraform.d'
+  ...'.ssh .aws .aws/sso .aws/login .aws/sso/cache .aws/cli/cache .aws/login/cache .azure .kube .docker .config .config/gcloud .config/gh .config/git .claude .claude/guardrails-console .codex.terraform.d appdata appdata/local appdata/local/.identityservice appdata/roaming appdata/roaming/gcloud appdata/roaming/terraform.d'
     .split(' ')
     .map(dir => `/${dir}`),
   ...'.cargo .pulumi .gem .gradle .m2 .wrangler .config/.wrangler .config/rclone .config/glab-cli .config/nushell .local/share/fish .ipython .zsh_sessions appdata/roaming/rclone appdata/roaming/nushell appdata/roaming/microsoft/usersecrets appdata/roaming/microsoft/windows/powershell/psreadline'
@@ -220,6 +222,7 @@ const HOME_FILES = [
   ...GCLOUD.flatMap(name => [`.config/gcloud/${name}`, `appdata/roaming/gcloud/${name}`]),
   '.codex/auth.json',
   '.claude/.credentials.json',
+  '.claude/guardrails-console/.token',
   '.gnupg/private-keys-v1.d/*',
   '.gnupg/secring.gpg',
   'appdata/roaming/gnupg/private-keys-v1.d/*',
@@ -4926,7 +4929,22 @@ export const register: Register = on => {
     }
 
     const { cwd, world, isHomeless } = await sessionWorld($)
-    let found = isHomeless ? NO_HOME : denial(e.tool, written, world)
+    let found: ReturnType<typeof denial>
+
+    try {
+      found = isHomeless ? NO_HOME : denial(e.tool, written, world)
+    } catch (error) {
+      if (!(error instanceof Unreadable)) {
+        throw error
+      }
+
+      // Denied as a guard that failed is, past any policy, but with what the parser could not read.
+      const reason = `${error.message}, so the command is not run unread.`
+
+      await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason, input: written })
+
+      return { deny: `${$.plugin.name}: ${reason}` }
+    }
 
     // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
     // folder whose every file is guarded, and a recursive search as from the home folder. Accepted false positive: type README.md
@@ -5000,7 +5018,7 @@ export const register: Register = on => {
     }
 
     const [rule, reason] = found ?? ['allow', '']
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: written })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: written })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { finalize, loadPolicy, settle } from './policy'
+import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
 import { persistenceOf, pipelines } from './persist'
 import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
@@ -64,7 +64,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login|xprofile|xinitrc|xsession|xsessionrc|bashrc\.d|zshrc\.d)|\.oh-my-zsh\/custom\/[^/]+\.zsh|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-console|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login|xprofile|xinitrc|xsession|xsessionrc|bashrc\.d|zshrc\.d)|\.oh-my-zsh\/custom\/[^/]+\.zsh|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // The files other coding agents read their hooks from, or that turn hooks off there: the adapters install the guards in them.
 // Cursor (and its .grok folder), Codex, Gemini CLI, Copilot. Sources: each adapters/<agent>/README.md.
 const AGENT_NAMED =
@@ -101,6 +101,7 @@ const SAMPLES = [
   '.claude/plugins',
   '.claude/guardrails-log',
   '.claude/guardrails-state',
+  '.claude/guardrails-console',
   '.claude/guardrails-policy.json',
   '.claude.json',
   '.mcp.json',
@@ -200,7 +201,7 @@ const guardedOf = (
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile', ...AGENT_SAMPLES.filter(name => !name.startsWith('.github'))].map(name => `${norm(home)}/${name}`)),
-    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', 'guardrails-console', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
     ...[...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)].flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
     ...userLinks.entries.map(norm),
     ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
@@ -403,7 +404,7 @@ const readWords = (command: string, home: string): readonly string[] =>
 const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
-const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
+const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state|guardrails-console)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
@@ -575,7 +576,7 @@ const flatten = (text: string) =>
 // What follows .claude when a steering file is meant, and the entries Claude Code itself writes there.
 const STEER_AFTER = /^[\\/]+(?:claude\.md|rules|output-styles|skills|agents|commands|[^\\/\s,;|&()<>]{1,255}\.md)(?![\w.-])/i
 const NOT_STEER_AFTER =
-  /^[\\/]+(?:projects|plans|todos|settings[\w.-]*|plugins|hooks|guardrails-log|guardrails-state|shell-snapshots|statsig|ide|session-env|file-history|debug|history\.jsonl|tasks|teams|agent-memory|keybindings\.json|cache|downloads)(?![\w.-])/i
+  /^[\\/]+(?:projects|plans|todos|settings[\w.-]*|plugins|hooks|guardrails-log|guardrails-state|guardrails-console|shell-snapshots|statsig|ide|session-env|file-history|debug|history\.jsonl|tasks|teams|agent-memory|keybindings\.json|cache|downloads)(?![\w.-])/i
 const STEER_WORD = /(?<![\w.-])(?:claude\.md|rules|output-styles|skills|agents|commands)(?![\w.-])|\.md(?!\w)/gi
 // A write that may land on a user-level steering file through a path built at run time. Each .claude in the text:
 // - home named anywhere in the command: any .claude not followed by an entry Claude Code writes (projects, plans, todos),
@@ -1655,8 +1656,9 @@ const envOf = async ($: EngineInterface): Promise<Env> => ({
 // A decision with the organization policy applied and logged: a deny rule may deny an allow, and a managed exemption may run a
 // deny in its named scope. Observe mode does not run config-guard's denies: they keep the guards, their settings and the policy
 // file itself in place, so the measurement observe mode is for would not survive them running.
-async function judged<T>($: EngineInterface, tool: string, rule: string, reason: string, input: string, run: () => T) {
-  const out = await settle($, { tool, rule, decision: reason ? 'deny' : 'allow', reason, input, observe: false })
+async function judged<T>($: EngineInterface, call: string | { tool: string }, rule: string, reason: string, input: string, run: () => T) {
+  const tool = typeof call === 'string' ? call : String(call.tool)
+  const out = await settle($, { tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(call)}`, input, observe: false })
 
   return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
 }
@@ -1689,13 +1691,13 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
   // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
   if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
-    return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return judged($, e, 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
   const refused = (reason: string) =>
-    judged($, String(e.tool), 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    judged($, e, 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
 
   if (why !== undefined) {
     return refused(why)
@@ -1720,11 +1722,11 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     (CLAUDE_NAMED.test(command) && namedByShell(command).some(isConfigChange)) ||
     invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
   ) {
-    return judged($, String(e.tool), 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
+    return judged($, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
   if ((claudeRuns(command).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded].some(text => movesHome(text) || emptiesEnv(text))) {
-    return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
+    return judged($, e, 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
   }
 
   // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
@@ -1739,7 +1741,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const unprompted = unmessaged.map(one => prompts.reduce((text, word) => text.replaceAll(word, ''), one))
 
   if (agents.some(isUnhook) || (agents.length > 0 && (/\s--disable[=\s]+["']?[$`]|\benv\s+(-i|-|--ignore-environment)\s/.test(command) || unprompted.some(text => movesHome(text) || emptiesEnv(text))))) {
-    return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
+    return judged($, e, 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
   const asWritten = [...unmessaged.flatMap(text => [text, expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)])]
@@ -1775,13 +1777,13 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   ]
 
   if (lines.some(setsSetting) || lines.some(setsPersistently) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
-    return judged($, String(e.tool), 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
+    return judged($, e, 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
   }
 
   const persists = persistsAsWritten ?? lines.filter(text => !asWritten.includes(text)).map(persistenceOf).find(found => found !== undefined)
 
   if (persists !== undefined) {
-    return judged($, String(e.tool), 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
+    return judged($, e, 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
   }
 
   // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
@@ -1793,7 +1795,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const views = [...new Set([command, expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command))])]
 
   const tooManyFolders = () =>
-    judged($, String(e.tool), 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    judged($, e, 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
 
   // Counted in the text, as the parser reads a repeated call once.
   if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
@@ -1886,7 +1888,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     unplaced &&
     (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
   ) {
-    return judged($, String(e.tool), 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
+    return judged($, e, 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
   }
 
   // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
@@ -1925,7 +1927,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
   if (changes || changesLive) {
-    return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
+    return judged($, e, 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
   }
 
   // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.
@@ -1937,11 +1939,11 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   )
 
   if (placesAgent) {
-    return judged($, String(e.tool), 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
+    return judged($, e, 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
   }
 
   if (read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
-    return judged($, String(e.tool), 'allow', '', command, () => next(e))
+    return judged($, e, 'allow', '', command, () => next(e))
   }
 
   // A command that writes: its paths are looked up where they land, through a link or short name.
@@ -1957,15 +1959,15 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : from).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
 
   if (writes.length > MOST_WRITTEN) {
-    return judged($, String(e.tool), 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return judged($, e, 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
   // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
   if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-    return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return judged($, e, 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
   if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-    return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return judged($, e, 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
   const landed = await Promise.all(reached.map(base => lookup(base).then(stat => stat.realPath, () => undefined)))
@@ -1975,7 +1977,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
       (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
     )
   ) {
-    return judged($, String(e.tool), 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
+    return judged($, e, 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
   }
 
   const linked = await Promise.all([...writes, ...written.map(word => [word, cwd] as const)].map(([word, base]) => landsGuarded(lookup, word, resolve(word, base, home), guarded)))
@@ -1992,8 +1994,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   return judged(
     $,
-    String(e.tool),
-    leads ? 'linked-path' : 'allow',
+    e,
+    leads ?'linked-path' : 'allow',
     leads
       ? `this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`
       : '',

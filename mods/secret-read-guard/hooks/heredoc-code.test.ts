@@ -2,11 +2,17 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { unreadable } from './shell'
 
-// Code handed to an interpreter by a quoted heredoc: a print whose first argument is indexed (print(r['a'])) is no wildcard in a
-// program's name, while everything a shell could take for one stays refused.
+// Code handed to an interpreter by a quoted heredoc: an index as a call's first argument (print(r['a'])) reads as a wildcard in a
+// program's name, so it is refused, and the deny says to give the value a name first.
 const heredoc = (program: string, body: string) => `${program} <<'EOF'\n${body}\nEOF`
 
 const RUNS: readonly string[] = [
+  heredoc('python3 -', 'x = rows[0]\nprint(x)'),
+  heredoc('python3 -', "for r in rows:\n    x = r['a']\n    print(x)"),
+  heredoc('node -', "const x = r['a']\nconsole.log(x)"),
+]
+
+const INDEXED: readonly string[] = [
   heredoc('python3 -', 'print(rows[0])'),
   heredoc('python3 -', "print(r['a'])"),
   heredoc('python3 -', 'print(r["a"])'),
@@ -104,7 +110,7 @@ const UNREAD: readonly (readonly [string, string])[] = [
   ['an index of many characters each', "print(r['abcdefghij']['abcdefghij'])"],
 ]
 
-const check = (tool: string, command: string, isAllowed: boolean) =>
+const check = (tool: string, command: string, isAllowed: boolean, says = '') =>
   test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
     mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
@@ -118,10 +124,15 @@ const check = (tool: string, command: string, isAllowed: boolean) =>
       return { result: { stdout: '', stderr: '', interrupted: false } }
     })
 
-    await $.tool.call({ tool, command })
+    const ran = await $.tool.call({ tool, command })
 
     expect(hasRun).toBe(isAllowed)
+    expect(ran.deny ?? '').toContain(says)
   })
+
+for (const command of INDEXED) {
+  check('Bash', command, false, 'give the value a name first')
+}
 
 for (const command of RUNS) {
   check('Bash', command, true)

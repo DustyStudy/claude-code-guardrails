@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -3916,17 +3916,15 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown; dangerouslyDisableSandbox?: unknown }
+    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
     const command = String(input.command ?? '')
-    // An approval is for the reason it was shown with, so one given for the command in the sandbox does not run it outside.
-    const outside = input.dangerouslyDisableSandbox === true ? ' It also asks to run outside the sandbox.' : ''
     setProject(await $.session.cwd().catch(() => ''))
 
     // run_in_terminal's cwd is read as a cd before the command; a reused tab (tab_id) runs in a folder nobody can see, so a
     // whole-folder delete there is read with no cd at all.
     const [rule, why] = refusal(inUnknownFolder(input) ? command : commandOf({ ...input, command })) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why === '' ? '' : `${why}${outside}`, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why === '' ? '' : `${why}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

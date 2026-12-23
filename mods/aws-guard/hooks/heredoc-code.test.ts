@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-// Code handed to an interpreter by a quoted heredoc: a print whose first argument is indexed (print(r['a'])) is no wildcard in a
-// program's name, and an AWS call anywhere beside it is still found.
+// Code handed to an interpreter by a quoted heredoc: an index as a call's first argument (print(r['a'])) reads as a wildcard in a
+// program's name where the guard reads the body as commands, so it is refused, and an AWS call anywhere beside it is still found.
 const CMD = 'aws iam delete-role --role-name x'
 const heredoc = (program: string, body: string) => `${program} <<'EOF'\n${body}\nEOF`
 
@@ -10,8 +10,9 @@ const LISTED = 'python -m awscli iam delete-role --role-name x'
 
 const CASES: readonly (readonly [string, boolean])[] = [
   [heredoc('python3 -', 'print(rows[0])'), true],
-  [heredoc('python3 -', "for r in rows:\n    print(r['a'])"), true],
-  [heredoc('python3 -', "import json\nd = json.load(open('x.json'))\nfor k in d['items']:\n    print(k['name'], k['id'])"), true],
+  [heredoc('python3 -', "for r in rows:\n    x = r['a']\n    print(x)"), true],
+  [heredoc('python3 -', "for r in rows:\n    print(r['a'])"), false],
+  [heredoc('python3 -', "import json\nd = json.load(open('x.json'))\nfor k in d['items']:\n    print(k['name'], k['id'])"), false],
   [heredoc('node -', "for (const r of rows) {\n  console.log(r['a']);\n}"), true],
   [heredoc('python3 -', `import os\nfor r in rows:\n    print(r['a'])\nos.system('${CMD}')`), false],
   [heredoc('python3 -', `import subprocess\nprint(r['a'])\nsubprocess.run(['aws', 'iam', 'delete-role', '--role-name', 'x'])`), false],
