@@ -616,10 +616,10 @@ const withHeredocText = (text: string, state: State) => {
   let out = ''
   let last = 0
 
-  for (const match of text.matchAll(/(\$\(|`)\s*cat(?:[ \t]+-)?[ \t]*(?=<<)/g)) {
+  for (const match of text.matchAll(/(\$\(|`)\s*(?:command[ \t]+|\\|\/(?:usr\/)?bin\/)?cat(?:[ \t]+-)?[ \t]*(?=<<)/g)) {
     const from = match.index + match[0].length
     const opener = match.index < last || !(runsText || isProgramPlace(text, match.index)) ? undefined : heredocAt(text, from, true)
-    const line = opener === undefined ? '' : (/^[ \t]*\r?\n/.exec(text.slice(from + opener.length, from + opener.length + 64))?.[0] ?? '')
+    const line = opener === undefined ? '' : (/^[^\n<>]*\n/.exec(text.slice(from + opener.length, from + opener.length + 256))?.[0] ?? '')
 
     if (opener === undefined || line === '') {
       continue
@@ -639,11 +639,12 @@ const withHeredocText = (text: string, state: State) => {
     }
 
     const stop = end.index + end[0].length
-    const isQuoted = text[match.index - 1] === '"' || text[stop + 1] === '"'
+    const before = text[match.index - 1]
     const body = text.slice(start, end.index).trimEnd()
     const shown = match[1] === '`' ? body.replace(/\\([\\`$])/g, '$1') : body
+    const literal = shown.replace(/["\\$`]/g, '\\$&')
 
-    out += text.slice(last, match.index) + (isQuoted || text[match.index - 1] === '=' ? shown.replace(/["\\$`]/g, '\\$&').replace(/^[\s\S]*$/, one => (isQuoted ? one : `"${one}"`)) : rewritten(shown, false))
+    out += text.slice(last, match.index) + (before === '=' ? `"${literal}"` : before === '"' || text[stop + 1] === '"' ? literal : rewritten(shown, false))
     last = stop + 1
   }
 
@@ -2755,7 +2756,7 @@ const withArguments = (body: string, words: readonly string[]): string => {
 }
 
 // What an expansion that edits its value makes of it: ${a//x/ }, ${a#x}, ${a%x}, ${a,,} and ${a:1:2}.
-const EDITS = /\$\{\w+(?:\[[@*]\])?(?:[/#%^,]|:\s*-?\d)/
+const EDITS = /\$\{\w+(?:\[[@*]\])?(?:[/#%^,]|:(?!-)\s*-?\d)/
 const EDIT = /^\$\{\w+(?:\[[@*]\])?(\/[/#%]?|##?|%%?|\^\^?|,,?|:)([^{}$]*)\}$/
 const GLOB_CLASS: Record<string, string> = { space: '\\s', blank: ' \\t', digit: '\\d', punct: '!-/:-@\\[-`\\{-~', alpha: 'a-zA-Z', upper: 'A-Z', lower: 'a-z' }
 const edited = (value: string, use: string, state: State): string => {
@@ -2766,7 +2767,7 @@ const edited = (value: string, use: string, state: State): string => {
   }
 
   if (how === ':') {
-    const [, from, count] = /^\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?$/.exec(rest) ?? []
+    const [, from, count] = /^(?!-)\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?$/.exec(rest) ?? []
     const cut = from === undefined ? value : value.slice(Number(from))
 
     return count === undefined ? cut : cut.slice(0, Number(count))
@@ -2795,7 +2796,7 @@ const edited = (value: string, use: string, state: State): string => {
   )
 
   // Paid for by the ways a pattern of so many * may be tried.
-  spend(state, 8 * value.length + value.length ** (stars + 1) / 8)
+  spend(state, 32 * value.length + value.length ** (stars + 1) / 8)
 
   if (pattern === '') {
     return value
@@ -2803,7 +2804,7 @@ const edited = (value: string, use: string, state: State): string => {
 
   return how === '%'
     ? value.replace(new RegExp(`^([\\s\\S]*)${pattern}$`), '$1')
-    : value.replace(new RegExp(/^(#|\/#)/.test(how) ? `^${pattern}` : how.includes('%') ? `${pattern}$` : pattern, how === '//' ? 'g' : ''), () => cookedWord(by))
+    : value.replace(new RegExp(/^(#|\/#)/.test(how) ? `^${pattern}` : how.includes('%') ? `${pattern}$` : pattern, how === '//' ? 'g' : ''), cookedWord(by).replaceAll('$', '$$$$'))
 }
 
 // The line with the names it sets put in where they are used; `target`: another text those names are put in, in its place;

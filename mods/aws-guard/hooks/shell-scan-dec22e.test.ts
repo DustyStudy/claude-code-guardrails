@@ -35,6 +35,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   // Joined lines, further forms.
   ["ssh a \"ssh b \\\"aws iam\\\"\" \"'delete-role' --role-name x\"", false],
   ["watch \"watch 'aws iam'\" 'delete-role --role-name x'", false],
+  // Ordinary edits.
+  ["REGION=us-east-1; aws s3 ls --region \"${REGION//_/-}\"", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

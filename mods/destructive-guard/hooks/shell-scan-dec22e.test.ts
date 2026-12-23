@@ -18,6 +18,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["f=a.tar.gz; mkdir \"${f%%.*}\" && tar xf \"$f\" -C \"${f%%.*}\"", true],
   // Quoted parentheses in a $( ), further forms.
   ["echo \"$(echo \"'(\")\"; rm -rf ~; echo \"')\"", false],
+  // Ordinary edits.
+  ["branch=feature/a; git push origin \"${branch#feature/}\"", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

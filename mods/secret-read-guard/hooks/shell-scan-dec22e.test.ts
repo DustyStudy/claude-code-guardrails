@@ -20,6 +20,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["find . -name '*.ts' -exec grep -l foo {} +", true],
   // Callbacks, further forms.
   ["mapfile -t x < <(git diff --name-only); printf '%s\\n' \"${x[@]}\"", true],
+  // Ordinary edits.
+  ["f=src/a.ts; cat \"${f%.ts}.test.ts\"", true],
+  ["f=src/a.ts; cat \"${f/src/lib}\"", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

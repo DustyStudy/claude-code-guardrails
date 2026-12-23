@@ -286,6 +286,20 @@ const CASES: readonly (readonly [string, boolean])[] = [
   // Joined lines, further forms.
   ["eval \"eval 'terraform plan'\" -no-color", true],
   ["tmux send-keys -t x 'npm test' Enter", true],
+  // What a substitution prints, by other names and in ordinary text.
+  ["sh -c \"$(cat <<EOF | sed s/x/y/\nterraform destroy -auto-approve\nEOF\n)\"", false],
+  ["sh -c \"$(/bin/cat <<EOF\nterraform destroy -auto-approve\nEOF\n)\"", false],
+  ["sh -c \"$(command cat <<EOF\nterraform destroy -auto-approve\nEOF\n)\"", false],
+  ["msg=$(cat <<'EOF'\nfix: say \"hi\"\n\nterraform destroy -auto-approve\nEOF\n); git commit -m \"$msg\"", true],
+  ["msg=$(cat <<'EOF'\nfix: it's $5 `x`\n\nterraform destroy -auto-approve\nEOF\n)\ngit commit -m \"$msg\" && git push", true],
+  ["BODY=$(cat <<'EOF'\n## Summary\n- \"quoted\" terraform destroy -auto-approve\nEOF\n)\ngh pr create --title \"x\" --body \"$BODY\"", true],
+  ["n=$(echo a b); echo \"$n\"; terraform plan", true],
+  ["out=$(printf 'x: %s\\n' y); terraform plan -var \"a=$out\"", true],
+  // Ordinary edits.
+  ["n='terraform destroy -auto-approve'; echo \"${n:-1}\"; terraform plan", true],
+  ["s=\"terraform destroy -auto-approve\"; echo \"${s%% *}\"", true],
+  ["s=a,b,c; for i in ${s//,/ }; do echo \"$i\"; done", true],
+  ["url=https://x/y.git; git clone \"$url\" \"${url##*/}\"", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
