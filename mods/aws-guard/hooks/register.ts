@@ -323,13 +323,23 @@ const unreadCommand =
     has(/^--cli-i/)(args) || unreadValue(options, false, isFilled)(args, valued)
 // AWS's own documents that run no command a parameter carries: their parameters may be unread. Every name given must be one, and the
 // value must stay one word: a split $P or a bare $(...) can add another --document-name.
-const PLAIN_DOCUMENT = /^AWS-(StartPortForwardingSession(ToRemoteHost)?|StartSSHSession|RunPatchBaseline|ConfigureAWSPackage|UpdateSSMAgent|GatherSoftwareInventory)$/
+const PLAIN_DOCUMENT = /^AWS-(StartPortForwardingSession(ToRemoteHost)?|StartSSHSession|RunPatchBaseline|UpdateSSMAgent|GatherSoftwareInventory)$/
 const runsNoCommand = (args: readonly string[]) =>
   !args.includes(DYNAMIC) &&
   !has(/^--cli-i/)(args) &&
   valueOf(DOCUMENT, PLAIN_DOCUMENT)(args) &&
   !valueOf(DOCUMENT, new RegExp(`^(?!${PLAIN_DOCUMENT.source.slice(1)})`))(args) &&
   !valueOf(PARAMETERS, SPLIT)(args)
+// AWS-ConfigureAWSPackage runs the scripts of the package it is told: only AWS's own by its name written out runs, as no other account
+// can publish under aws, amazon or amzn. shortcut: a batch of associations and a maintenance window's task are not read for it.
+const PACKAGE_DOCUMENT = /(^|\/)AWS-ConfigureAWSPackage$/i
+const installsUnread = (text: string) => {
+  const names = [...text.matchAll(/(?<![\w$-])name["']?\s{0,20}[=:]\s{0,20}(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;}]*)/gi)].flatMap(([, value = '']) =>
+    value.split(/[[\]\s,"'@()]+/).filter(Boolean),
+  )
+
+  return names.length === 0 || /\\u/i.test(text) || !names.every(one => /^(aws|amazon|amzn)[\w-]*$/i.test(one))
+}
 // Calls denied only with the option that makes them destroy or expose: one `s3 rm`, a secret deleted with its recovery window and
 // a private upload still run. The CLI takes an option by any unambiguous prefix, so the shortest one is matched. A row that reads
 // an option's value denies when the shell fills that value in; a substitution elsewhere (--bucket $(terraform output ...)) runs.
@@ -470,7 +480,8 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
       [
         `ssm ${operation}`,
         (args: readonly string[], valued: ReadonlySet<string>) =>
-          valueOf(prefixOf('--name'), RUNBOOK)(args) || unreadValue(prefixOf('--name'))(args, valued) || unreadCommand(PARAMETERS)(args, valued),
+          valueOf(prefixOf('--name'), RUNBOOK)(args) || unreadValue(prefixOf('--name'))(args, valued) || unreadCommand(PARAMETERS)(args, valued) ||
+          (valueOf(prefixOf('--name'), PACKAGE_DOCUMENT)(args) && installsUnread(args.join(' '))),
       ] as const,
   ),
   [
@@ -491,7 +502,12 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ),
   // A command a remote shell or a container is handed, from a file, JSON input or the shell, is not read.
   ...['ssm send-command', 'ssm start-session'].map(
-    call => [call, (args: readonly string[], valued: ReadonlySet<string>) => unreadCommand(PARAMETERS)(args, valued) && !runsNoCommand(args)] as const,
+    call =>
+      [
+        call,
+        (args: readonly string[], valued: ReadonlySet<string>) =>
+          (unreadCommand(PARAMETERS)(args, valued) && !runsNoCommand(args)) || (valueOf(DOCUMENT, PACKAGE_DOCUMENT)(args) && installsUnread(args.join(' '))),
+      ] as const,
   ),
   ...['ecs run-task', 'ecs start-task'].map(call => [call, unreadCommand(prefixOf('--overrides'), isWhollyUnread)] as const),
   ['ecs execute-command', unreadCommand(prefixOf('--command'), isWhollyUnread)],
@@ -716,9 +732,9 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
   ],
   [
     SEND_CMDLET,
-    'a remote command the guard does not read',
+    'a remote command, or a package, the guard does not read',
     (args, command) =>
-      !args.some((word, i) => /^-DocumentN\w*$/i.test(args[i - 1] ?? '') && PLAIN_DOCUMENT.test(word.replace(/^["']|["']$/g, ''))) && remoteFilledIn(command, SEND_CMDLET),
+      (args.some(word => PACKAGE_DOCUMENT.test(word.replace(/^["']|["']$/g, ''))) && installsUnread(command)) || !args.some((word, i) => /^-DocumentN\w*$/i.test(args[i - 1] ?? '') && PLAIN_DOCUMENT.test(word.replace(/^["']|["']$/g, ''))) && remoteFilledIn(command, SEND_CMDLET),
   ],
   // The CLI row's launch specifications, as a whole; -SpotFleetRequestConfig_TargetCapacity holds none.
   [
