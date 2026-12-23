@@ -39,6 +39,17 @@ for (const big of [
   `cp ${Array.from({ length: 6_000 }, (_, i) => `/$a${i}/`).join(' ')}`,
   `cp /${'$x'.repeat(30_000)}`,
   `echo ${'.git...'.repeat(9_000)}`,
+  'pipx run '.repeat(24),
+  'pipx run '.repeat(7_000),
+  'uvx a '.repeat(10_000),
+  'npm x '.repeat(10_000),
+  'npm install x '.repeat(4_500),
+  `az ${'-a storage -b blob '.repeat(3_500)}`,
+  'xargs -a claude '.repeat(4_000),
+  'sudo ls claude;'.repeat(4_200),
+  'PGHOST=$A '.repeat(6_400),
+  Array.from({ length: 5_000 }, (_, i) => `PGHOST=$A${i}`).join(' '),
+  '$x//a.b/c '.repeat(6_400),
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

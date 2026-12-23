@@ -65,7 +65,7 @@ const isMetadataV4 = (address: number) =>
 
 // Names that resolve to a metadata service, and wildcard-DNS names that carry its address (169.254.169.254.nip.io,
 // 169-254-169-254.sslip.io, a9fea9fe.nip.io, fd00-ec2--254.sslip.io).
-const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\.|(^|[.-])(fd00-0?ec2|fd20-(00)?ce)-[0-9a-f-]*\./
+const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])(100[.-]100[.-]100[.-]200|168[.-]63[.-]129[.-]16|192[.-]0[.-]0[.-]192)([.-]|$)|(^|[.-])(a9fe[0-9a-f]{4}|646464c8|a83f8110|c00000c0)\.|(^|[.-])(fd00-0?ec2|fd20-(00)?ce)-[0-9a-f-]*\./
 
 // %XX is read as the URL parsers of Node and curl read it, full-width digits and dots after it too; an IPv6 address's % opens its zone.
 const clean = (host: string) => {
