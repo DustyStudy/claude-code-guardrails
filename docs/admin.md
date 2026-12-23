@@ -302,7 +302,8 @@ file must be a plain file at that path: a link or junction is refused.
 
 - `rules` with `"effect": "deny"` deny calls the guards would allow, matched by regexes on the command, AWS profile and
   account, git branch and origin remote. A command is matched as typed and as the shell reads it (quotes, escapes and
-  redirections gone, options moved behind the other words), so write a rule for the plain form: `git push( .*)? main`. A rule
+  redirections gone, options moved behind the other words), and with an option and its value taken out from between the words
+  (`gh -R o/r repo create` matches a rule for `gh repo create`), so write a rule for the plain form: `git push( .*)? main`. A rule
   that ends in `$` can miss a command whose options stand elsewhere: leave the `$` out. A rule scoped by profile, account,
   branch or repository also applies when the command may pick another one (`--profile`, `HOME=`, `cd`, `git -C`, `sudo aws`),
   as the guard cannot tell. A repository rule keeps applying in the session after the origin is changed. tf-lint applies deny
@@ -362,7 +363,8 @@ installed (add `approve@claude-code-guardrails` to managed-settings `enabledPlug
 PowerShell or Monitor command ends with `Approval id <16 hex>`. If the user wants that exact command to run once, they type
 `/guardrails-approve <id>` themselves. The approval covers only that command, in that folder and session, once, within
 `ttlSeconds`; it is logged as `approved` with the id. It never covers a guard failure, a call the guard could not read, a call
-your organization's own deny rule matches, or a non-shell tool. The model, other plugins, peer sessions and tool results
+your organization's own deny rule matches, or a non-shell tool. An approval of a call in the sandbox does not cover the same
+call with the sandbox turned off: that one has an id of its own. The model, other plugins, peer sessions and tool results
 cannot approve: only the user's own Enter at the prompt or their Remote Control message. The residual risks are in
 [known-limits.md](known-limits.md#residual-risk-after-the-dec-19-roadmap).
 

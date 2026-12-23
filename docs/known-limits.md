@@ -489,7 +489,11 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   supplies. Several checks stop at a count (files, folders, statements): past it most deny, and the exceptions are named here.
   A program that wraps another command is looked through when the parser knows it; one off that list is not, nor is a command
   handed to an MCP tool under an unusual field name. Command text that another program prints and a shell then runs is read
-  only in the common forms.
+  only in the common forms. When a default value names the program (`${TOOL:-docker}`), the words after it are read as a command
+  only where the default is empty, `echo` or a known wrapper. *Harmless but denied:* a risky option added on a condition
+  (`${F:+--force}`, or a PowerShell `if`), as it is always read as given; a safety option added on a condition, which may be
+  missing (`aws s3 rm s3://b/k ${R:+--dryrun}`); inline code that prints a risky command into a shell, whatever its logic; and
+  a script written in the command and run many times with different arguments (write it in one call, run it in the next).
 - **Files that run something later.** Editor and tmux startup files, `.vscode/tasks.json`, a project's git hooks and `.envrc`
   stay writable, because projects edit them every day. Review changes to them as you would code. A container that mounts your
   whole home folder is not checked for what it writes there.
@@ -498,12 +502,14 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
   credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere.
   *Harmless but denied:* `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
-  `tar` with `--exclude` after the folder (put it first), and listing all of `HKCU:`.
+  `tar` with `--exclude` after the folder (put it first), listing all of `HKCU:`, and a PowerShell regular expression with a
+  `*` in double quotes, after `-replace` or on a property (`$_.Name -match 'a.*'`), which is read as a wildcard for files.
 - **destructive-guard.** A `cd` that fails before a `;` is taken to have worked: join with `&&`. A delete whose list comes from
   a file or another program is not checked. A bare `hg push` or `svn commit` and `make --eval` are not checked. A SQL file is checked only when the same command writes it, and not when it is
   copied or renamed in between. In inline code, only the first 200 delete calls are read, and a path kept in a variable
   is not followed everywhere. The body of a GitHub GraphQL call is not read from a file. *Harmless but denied:* any
-  `diskshadow /s` script, `git repack -a -d` in a shallow or fresh clone, and `include.path` set for one command.
+  `diskshadow /s` script, `git repack -a -d` in a shallow or fresh clone, `include.path` set for one command, and a regular
+  expression's `.exec('...')` in inline code on text that reads as destructive SQL.
 - **terraform-guard.** An alias or function that applies a plan is not followed when something is piped into it, nor is a plan
   name that a `read` or a function fills in. A script file the command writes and runs is read only as described above.
   *Harmless but denied:* a loop over saved plans without `< /dev/null`, and a Terraform MCP server's destroy tool even as
@@ -511,23 +517,28 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **aws-guard.** A definition file that cannot be read, that the same command changes, or that a variable or another program
   supplies is not checked for task, job, build and state machine definitions: review those, and hold the role to least
   privilege. An S3 access logging status read from a file runs. In SDK code a value held in a variable is not read. AWS's own
-  SSM documents that install or configure run, and so does a package install through a State Manager association or a
-  maintenance window. An alias file already on disk, or reached through a link, is not read. On an
+  SSM documents that install or configure run, and so does a package install through a batch of State Manager associations
+  or a maintenance window. An alias file already on disk, or reached through a link, is not read. On an
   MCP server without `aws` in its name, a delete tool for a service off the list runs: deny such a tool by name. *Harmless
   but denied:* an unquoted extra-arguments variable on a delete, and `aws configure set role_arn` or `source_profile`.
 - **cloud-guard.** `az vm create` opens SSH or RDP to the internet by default and runs: pass `--nsg-rule NONE`. Properties given
   to `az resource` from a file, a manifest given to `kubectl delete -f`, and the list `kubectl apply --prune` uses by default
   are not read. A package script under another name (`npm run deploy`) is not opened. A Pulumi or CDK destroy whose prompt is
   answered through a pipe runs. *Harmless but denied:* a binding and the
-  word cluster-admin in one manifest that do not belong together, and `--yes false`.
-- **supply-chain-guard.** Proxy settings are not checked. A file fetched by a client off its list, or inside a whole folder, and
+  word cluster-admin in one manifest that do not belong together, `--yes false`, and in PowerShell and the terminal tool a
+  namespace kept in a variable (`-n $NS`), even one the same line sets: write its name.
+- **supply-chain-guard.** Proxy settings are not checked, nor is a custom CA given by a flag or a variable for one install. A pickle
+  is checked only where inline code loads the download itself. A download that reaches a shell in a roundabout way, such as through
+  a function, is not always seen. A file fetched by a client off its list, or inside a whole folder, and
   then run is not seen as a download. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
   `Pipfile`, `composer.json`) is not read, nor is a package tool started through a second wrapper. A registry version added by
   `packageExtensions` runs: the lockfile diff shows it. *Harmless but denied:* copying an `.npmrc` or `nuget.config`, a
-  URL in a comment of a watched file, and `uv run --extra`.
+  URL in a comment of a watched file, `uv run --extra`, and inline code that loads a pickle it downloaded, from localhost too.
 - **config-guard.** Writes to `~/.aws/credentials` run, as do a folder moved or a download unpacked into `~/.aws`. Firewall changes
   through `nft` or `iptables-restore`, and an `iptables` rule that names only a protocol, are not checked. Options a program reads
-  from a file are not read. *Harmless but denied:* running or linting your status line script, giving `~/.aws/config` to a
+  from a file are not read. The console's data folder is guarded at its default place only: one moved with
+  `GUARDRAILS_CONSOLE_DATA` is not. *Harmless but denied:* deleting `~/.aws/config`, a PowerShell write to a path that starts
+  with a type in brackets (`Set-Content [System.IO]$x`), running or linting your status line script, giving `~/.aws/config` to a
   program the guard does not know, and `source ~/.bashrc` before another command.
 - **commit-secret-guard.** `git merge --squash` and `git revert -n` before a commit in the same command are not read, nor is a file
   another program writes in that command: commit in a separate call. A `cd` that fails is taken to have worked. An approval
@@ -536,8 +547,8 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **egress-guard.** Scripts and make targets that send are not read. Short values in a GET's address, a host name lookup or a
   header the guard does not know pass, so keep the sandbox's network allowlist on. A name or redirect that leads to a metadata
   address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not
-  seen. *Harmless but denied once tainted:* agent command lines, `aws ssm start-session`, and a push on the same line as a clone
-  or `gh pr checkout`.
+  seen. *Harmless but denied once tainted:* agent command lines, `aws ssm start-session`, a push on the same line as a clone,
+  and a push that names no remote on the same line as `gh pr checkout`.
 - **injection-guard.** Remotes named `origin` and `upstream` are trusted. "Ignore previous instructions" with a condition worded as
   install steps can still read as ordinary text. Only the first 5 folders one command works in are followed, and a download into a
   folder a variable names is not. A forked session starts unmarked: use `/clear` or a new session after a mark, not a fork.

@@ -75,7 +75,8 @@ a tool the old matcher leaves out, such as a search or a web tool, is not checke
 
 File changes are judged by the file they produce. A patch that does not match the file on disk, and an edit with no text the
 adapter knows, are denied. On Windows a shell command is judged as Bash and as PowerShell. A tool the adapter does not know is
-judged as an MCP tool, so the session counts as having read untrusted content.
+judged as an MCP tool, so the session counts as having read untrusted content. For Codex its name is `mcp__codex__<name>`: use
+that in `EGRESS_GUARD_ALLOW` or the policy's `egress.allow`.
 
 If your own code imports an adapter: the Cursor and Gemini adapters export `toEvents`, which returns a list, where they used to
 export `toEvent`.
@@ -110,6 +111,9 @@ command (`--command`); `adapters/ci/action.yml` is a composite action for it. Se
 `--command` judges the command as if untrusted content had been read, since an agent wrote it. It may send data only to the
 repository's own git remotes. For a deploy or upload elsewhere, name the host in the job's environment:
 `EGRESS_GUARD_ALLOW=deploy.example.com`.
+
+Flags that turn the hook off or run the agent where the hook is not are refused, among them `--settings`, `--bare`, `--cloud`,
+`--environment`, `--desktop`, `--bg` and `--teleport`.
 
 ## Red-team corpus
 
