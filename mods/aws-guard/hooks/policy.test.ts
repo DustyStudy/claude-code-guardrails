@@ -499,7 +499,7 @@ test('hostile: a profile the command picks in short, quoted or escaped form is s
   }
   expect(await denied($, 'env AWS_PRO""FILE=prod ' + send)).toBe(true)
   expect(await denied($, 'env AWS_PRO{FILE=prod,X=1} ' + send)).toBe(true)
-  expect(await denied($, send + ' --region $R --cli-input-json {"a":1} --filters "Name=x,Values={a,b}"')).toBe(false)
+  expect(await denied($, send + ' --region $R --cloud-watch-output-config {"a":1} --filters "Name=x,Values={a,b}"')).toBe(false)
 
   // An exemption scoped to the sandbox profile does not follow the command to another one.
   const rules = [{ id: 'sandbox', effect: 'allow', mods: ['aws-guard'], builtin: 'denied-call', when: { command: 'aws iam delete-role .*', awsProfile: '^sandbox$' }, reason: 'sandbox' }]
