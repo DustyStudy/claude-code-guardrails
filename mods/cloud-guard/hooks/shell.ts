@@ -1517,7 +1517,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
     isWordStart = (shell === 'bash' ? ' \t\n;|&(' : ' \t\r\n;|&(){}').includes(char)
 
     if (isExactPs) {
-      isExpression = '\n;|&({'.includes(char) ? undefined : (isExpression ?? (/\s/.test(char) ? undefined : /[$[@\d]/.test(char)))
+      isExpression = '\n;|&({'.includes(char) ? undefined : (isExpression ?? (/\s/.test(char) ? undefined : /[$[@\d!+-]/.test(char)))
       isWordStart ||= '],=+'.includes(char) || (isExpression === true && char !== '$')
     }
 
@@ -2187,9 +2187,11 @@ const withPlainNames = (text: string): string => {
 }
 // The line with each # as a plain character where bash may read it so: in an extended pattern (!(#b)) and in [[ ]] ([[ $l =~ (#|x) ]]).
 const withPatternHashes = (text: string) =>
-  text.includes('#') ? text.replace(/[?*+@!]\([^()\n]{0,200}\)|\[\[\s[\s\S]{0,1000}?\s\]\]/g, part => part.replace(/(?<!\\)#/g, '\\#')) : text
+  text.includes('#') ? text.replace(/[?*+@!]\((?:[^()\n]|\([^()\n]{0,200}\)){0,200}\)|\[\[\s[\s\S]{0,1000}?\s\]\]/g, part => part.replace(/(?<!\\)#/g, '\\#')) : text
 // zsh runs the text of a glob qualifier's e (x(e:'prog ...':), x(#qe{'prog ...'})) as code for each file.
 const GLOB_CODE = /(?<=[^\s;|&()<>])\((?:#q)?[^\s()'"]{0,20}?e([^\w\s'"()])((?:'[^']*'|"[^"]*"|\\[\s\S]|[^\s()'"\\])+)\)/g
+// The same with its delimiters inside the quotes: x(e'{prog ...}').
+const GLOB_CODE_QUOTED = /(?<=[^\s;|&()<>])\((?:#q)?[^\s()'"]{0,20}?e(?:'[^\w\s']([^']+)'|"[^\w\s"]([^"]+)")[^\s()'"]{0,20}\)/g
 // Where the command after cmd's if condition starts: if not exist x prog, if /i a==b prog, if %V% EQU 1 prog. A %V% is no word here
 // (dynamic).
 const afterCmdIf = (words: readonly string[], dynamic: readonly number[], at: number): number => {
@@ -2629,6 +2631,10 @@ const read = (source: string, depth: number, state: State): string[][] => {
     nested(cookedWord(code.slice(0, Math.max(0, code.lastIndexOf(close)))))
   }
 
+  for (const [, single, double = ''] of source.matchAll(GLOB_CODE_QUOTED)) {
+    nested((single ?? double).slice(0, -1))
+  }
+
   // A cmd for loop runs its body once per item, the variable filled in anywhere in a word (for %i in (delete-role) do aws iam %i,
   // %~i, %%i in a .bat): the body is read once per item of a plain list, or with a %VAR% the guards cannot read where the items
   // come from a command, a file or a wildcard (for /f, for /r, *).
@@ -2653,8 +2659,11 @@ const read = (source: string, depth: number, state: State): string[][] => {
   }
 
   // Start-Process runs its program with the -ArgumentList items joined by spaces (Start-Process pwsh -ArgumentList '-c','prog x'):
-  // the program and items, by name or by place, are read as one command line.
-  for (const [, statement = ''] of source.matchAll(/(?:^|[\s;&|({])(?:Start-Process|saps)(\s[^;&|\n]*)/gi)) {
+  // the program and items, by name or by place, are read as one command line,
+  // its text up to a ; & or |, and up to one outside quotes.
+  const starts = [/(?:^|[\s;&|({])(?:Start-Process|saps)(\s[^;&|\n]*)/gi, /(?:^|[\s;&|({])(?:Start-Process|saps)(\s(?:'[^'\n]*'|"[^"\n]*"|[^;&|\n])*)/gi]
+
+  for (const [, statement = ''] of starts.flatMap(pattern => [...source.matchAll(pattern)])) {
     const tokens = [...statement.matchAll(/'((?:[^']|'')*)'|"([^"]*)"|(,)|([^\s,'"()@]+)/g)].map(([, a, b, comma, bare]) =>
       comma ? ',' : (a?.replaceAll("''", "'") ?? b ?? bare ?? ''),
     ).flatMap(token => {

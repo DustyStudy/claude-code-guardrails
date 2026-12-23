@@ -12,6 +12,8 @@ const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_i
   ['ls *(.oe:"cat .env":)', false],
   ["ls x(e{'cat .env'})", false],
   ['ls x(e:cat\\ .env:)', false],
+  ["ls x(e'{cat .env}')", false],
+  ["ls x(#qe'|cat .env|')", false],
   ["ls *(e:'[[ -f $REPLY ]]':)", true],
   ['python3 -c "print(e, file=x)"', true],
   // A program named in many places.

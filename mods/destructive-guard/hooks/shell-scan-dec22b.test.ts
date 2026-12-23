@@ -43,6 +43,8 @@ const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_i
   ['[[ $l =~ x( #|x) ]] || rm -rf ~', false],
   ['[[ a == !(x|#b) ]] && rm -rf ~', false],
   ['shopt -s extglob\nls @(#|x); rm -rf ~', false],
+  ['shopt -s extglob\nls !(a|(#b)); rm -rf ~', false],
+  ["x=(a) # don't; rm -rf ~", true],
   ['[[ $line =~ ^(#|$) ]] && continue', true],
   ['[[ -f x ]] # then rm -rf ~', true],
   ['( # rm -rf ~\nls )', true],
