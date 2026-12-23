@@ -11,6 +11,9 @@ export type Reading = {
   texts: string[]
   /** The target of every > and >>, in nested command lines too. */
   targets: string[]
+  /** The words the shell fills in a piece of: each such piece between FROM and TO, with the words of its command and its place
+   * among them (none for a redirection's target). */
+  filled: { word: string; by?: readonly string[]; at: number }[]
   /** Where each << that opens a heredoc stands: not one in quotes or a comment. */
   openers: Set<number>
 }
@@ -21,10 +24,13 @@ const LONGEST = 65_536
 // A quoted string or heredoc body is read as a command line of its own only when a word of the line names a shell, and this many
 // levels deep; a commit or PR message never is.
 const DEEPEST_STRING = 4
+const MOST_ESCAPED = 2000
 const POWERSHELL = /^(.*[\\/])?(pwsh|powershell|iex|invoke-expression)(\.exe)?$/i
 const POSIX_SHELL = /^(.*[\\/])?(bash|sh|zsh|dash|ksh|fish|cmd|wsl|eval|ssh|su|xargs|parallel|watch|source|trap)(\.exe)?$/i
 const MESSAGE = /^(-a?m|--message|--body|--title)$/
 // Whether a command is git's or gh's, whose message is prose, by its first word; undefined for one that only stands before it.
+// Words after which git runs another program: a -m behind them is that program's.
+export const STARTS_OTHER = /^(bisect|submodule|foreach|(.*[\\/])?(bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell)(\.exe)?)$/i
 const LEAD = /^(\w+\+?=[\s\S]*|-.*|[{}!&]|sudo|time|nohup|command|builtin|if|then|else|elif|while|until|do)$/
 export const messenger = (word: string) => (LEAD.test(word) ? undefined : /^(.*[\\/])?(git|gh)(\.exe)?$/i.test(word))
 // A variable that names home stays as it is; any other is empty as far as a glued piece of a path goes (sett${x}ings.json).
@@ -35,6 +41,8 @@ const MEMBER = /\$(?:\w+:)?\w+(?:\.\w+|\[[^\][\s]{0,64}\])+/y
 const TAG = /<<(-?)[ \t]*((?:[^\s;&|()<>'"\\]|\\[^\n]|'[^'\n]*'|"[^"\n]*")+)/y
 // Around the name of a variable while its word is put together; '' is a $( ).
 const [FROM, TO] = ['\uE000', '\uE001']
+/** A filled piece of a word: the variable's name, with % when an expansion changes its value, or nothing for a $( ). */
+export const FILLED = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // Around the number of a heredoc body, until it is known whether a shell reads the line's text.
 const BODY = '\uE002'
 // An unquoted { , and } of a bash word, until its brace lists are written out.
@@ -44,7 +52,7 @@ const PLAIN_BRACE: Record<string, string> = { [OPEN]: '{', [COMMA]: ',', [CLOSE]
 const BODIES = new RegExp(`${BODY}(\\d+)${BODY}`, 'g')
 const MARK = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // PowerShell's $( ) is an expression; bash runs what it prints.
-const spell = (name: string, shell: Shell) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? `\${${name}}` : `$${name}`)
+const spell = (marked: string, shell: Shell, name = marked.replace(/%$/, '')) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? `\${${name}}` : `$${name}`)
 
 const ansi = (text: string) =>
   (text
@@ -128,6 +136,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
   const text = (shell === 'powershell' ? source.replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201E]/g, '"') : source).replace(/[\uE000-\uE005]/g, '?')
   const targets: string[] = []
   const openers = new Set<number>()
+  const filledIn: Reading['filled'] = []
   const nested: string[] = []
   const isPs = shell === 'powershell'
   const inner = new Set<Shell>()
@@ -148,6 +157,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     for (const one of reading.texts) keep(isScript && unreadable(one) !== undefined ? `script-text '${one.replace(/'/g, '"')}'` : one)
 
     targets.push(...reading.targets)
+    filledIn.push(...reading.filled)
   }
 
   // What a $ or ` at `at` gives its word, and where it ends.
@@ -188,7 +198,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
       // ${env:X} = 1 sets X, as $env:X = 1 does.
       if (isPs && /^[ \t]*[-+*/%?]{0,2}=(?!=)/.test(text.slice(end + 1, end + 40))) return [`$${name}${rest}`, end + 1]
 
-      return [HOME.test(name) ? `\${${name}}` : isPs || value === undefined ? `${FROM}${name}${TO}` : value, end + 1]
+      return [HOME.test(name) ? `\${${name}}` : isPs || value === undefined ? `${FROM}${name}${rest === '' ? '' : '%'}${TO}` : value, end + 1]
     }
 
     VARIABLE[shell].lastIndex = at
@@ -246,7 +256,12 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     let wasQuoted = false
     let isTarget = false
     let isGit: boolean | undefined
+    let said: string[] = []
     let parens = 0
+    const endCommand = () => {
+      isGit = undefined
+      said = []
+    }
 
     const add = (piece: string, end: number) => {
       word += piece
@@ -264,9 +279,16 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
 
         if (POSIX_SHELL.test(value)) inner.add('bash')
         if (POWERSHELL.test(value)) inner.add('powershell')
-        if (/\s/.test(value) && !(isGit && (MESSAGE.test(previous) || /^--(message|body|title)=/.test(value)))) scripts.push(value)
 
-        isGit ??= messenger(value)
+        const isProse = isGit && (MESSAGE.test(previous) || /^--(message|body|title)=/.test(value))
+
+        if (/\s/.test(value) && !isProse) scripts.push(value)
+        // Text with blanks is a path only where it is written to or starts as one.
+        if (one.includes(FROM) && !isProse && (isTarget || !/\s/.test(value) || /^([~/\\.]|[a-z]:)/i.test(value))) filledIn.push({ word: one, at: said.length, ...(isTarget ? {} : { by: said }) })
+
+        if (!isTarget) said.push(value)
+
+        isGit = isGit && !isProse && STARTS_OTHER.test(value) ? false : (isGit ?? messenger(value))
         previous = value
       }
 
@@ -297,6 +319,9 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         else at++
       } else if (char === '"' || (!isPs && char === '$' && next === '"')) {
         const [body, end] = within(at + (char === '$' ? 2 : 1), '"', depth)
+
+        // No shell runs such a line, and every later reading of it would look for that quote's end from each \" again.
+        if (!isPs && strings === 0 && end >= text.length && (text.match(/\\"/g) ?? []).length > MOST_ESCAPED) throw new Unreadable('a quote is never closed')
 
         wasQuoted = true
         add(body, end + 1)
@@ -398,14 +423,14 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         }
       } else if (/\s/.test(char)) {
         endWord()
-        if (char === '\n') isGit = undefined
+        if (char === '\n') endCommand()
         out += char
         at++
       } else if (/[;|&()<>]/.test(char) || (isPs && /[{}]/.test(char))) {
         const wasTarget = isTarget && !isOpen
 
         endWord()
-        if (!/[<>]/.test(char)) isGit = undefined
+        if (!/[<>]/.test(char)) endCommand()
         parens += char === '(' ? 1 : char === ')' ? -1 : 0
         parens = Math.max(0, parens)
         isTarget = char === '>' || (wasTarget && /[&|]/.test(char))
@@ -442,5 +467,5 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     else texts[texts.length - 1] = joined
   }
 
-  return { texts, targets, openers }
+  return { texts, targets, filled: filledIn, openers }
 }

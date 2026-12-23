@@ -19,6 +19,9 @@ const AUTOSTART_KEY = new RegExp(
   'i',
 )
 const REGISTRY_WRITER = bin('new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp')
+// What hands a registry writer its key through a pipe: gi Run | Set-ItemProperty -Name x ...
+const KEY_GETTER = bin('get-item|gi|get-childitem|gci|ls|dir|get-itemproperty|gp|resolve-path|rvpa')
+const PIPED_WRITER = /\|\s*(new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp)(?=\s|$)/i
 // Where a relative registry path starts: a key moved to, or a PSDrive made on one.
 const TO_KEY = bin('cd|chdir|sl|set-location|pushd|push-location')
 const NEW_DRIVE = bin('new-psdrive|ndr|mount')
@@ -119,6 +122,42 @@ const CSRUTIL = bin('csrutil')
 // Programs that stop whatever they name, and managers that stop it given a verb (systemctl stop x, service x stop, net stop x).
 // One statement of a line (a pipeline stays whole): a rule that pairs two words reads them in the same one.
 const statements = (text: string) => text.split(/;|&&|\|\||\n/)
+// The same, with a pipeline or bracket that goes on over more lines kept as one: a line that ends in | , ( or a backtick, one that
+// starts with |, and a { } block a pipe feeds. Read beside the plain split, as quotes are read here and not there.
+export const pipelines = (text: string) => {
+  const parts: string[] = []
+  // Whether each bracket still open keeps its lines together.
+  const open: boolean[] = []
+  let held = 0
+  let from = 0
+  let isPiped = false
+  let last = ''
+
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at] ?? ''
+    const isDouble = (char === '|' || char === '&') && text[at + 1] === char
+
+    if (char === '"' || char === "'") {
+      const end = text.indexOf(char, at + 1)
+
+      if (end > 0) at = end
+    } else if (char === '(' || char === '{') {
+      open.push(char === '(' || isPiped)
+      held += open.at(-1) ? 1 : 0
+    } else if (char === ')' || char === '}') {
+      held -= open.pop() ? 1 : 0
+    } else if (held === 0 && (char === ';' || isDouble || (char === '\n' && !/[|,`]/.test(last) && !/^\s{0,200}\|(?!\|)/.test(text.slice(at, at + 202))))) {
+      parts.push(text.slice(from, at))
+      at += isDouble ? 1 : 0
+      from = at + 1
+      isPiped = false
+    } else if (char === '|') isPiped = true
+
+    if (!/\s/.test(char)) last = char
+  }
+
+  return [...parts, text.slice(from)]
+}
 const WRITER_WORD = /(^|[\s(&])(new-itemproperty|set-itemproperty|copy-itemproperty|move-itemproperty|rename-itemproperty|new-item|set-item|sp|ni|si|cpp|mp|rnp)(?=\s|$)/i
 // A statement that moves to a key or keeps it in a variable ($k = 'HKCU:\...\Run') for a later one.
 const MOVE_WORD = /(^|[\s(&])(set-location|sl|cd|chdir|push-location|pushd|set-variable|sv|new-variable|nv)(?=\s)|^\s*(\[[\w.]+\]\s*)?(\$[\w:{}]+|[A-Za-z_]\w*)\s*=/i
@@ -127,7 +166,7 @@ const WINDOWS_KEY = /windows nt[\\/]+currentversion[\\/]+windows\b/i
 const WINDOWS_VALUE = /\b(load|run|(load|requiresigned)?appinit_dlls)\b/i
 // A service or process stopped by its object's own method, where the line gets one: (Get-Service x).Stop(), Get-Process x | % Kill.
 const GETS_RUNNING = bin('get-service|gsv|get-process|gps|ps|get-ciminstance|gcim|get-wmiobject|gwmi')
-const STOP_METHOD = /\.(stop|kill|pause|stopservice|terminate|changestartmode)\s*\(|(?:^|[\s|])(?:foreach-object|foreach|%)\s+(?:-m\w*[\s:]+)?["']?(stop|kill|pause)\b/i
+const STOP_METHOD = /\.\s*["']?(stop|kill|pause|stopservice|terminate|changestartmode)["']?\s*\(|(?:^|[\s|])(?:foreach-object|foreach|%)\s+(?:-m\w*[\s:]+)?["']?(stop|kill|pause)\b/i
 const namesGuard = (part: string) => {
   const rest = part.replace(/\b(get|write|new)-eventlog\b/gi, '')
 
@@ -158,9 +197,9 @@ const SECURITY_WORD = /windefend|defend(er)?\b|\*defend|\bsense\b|wdnissvc|msmpe
 const SECURITY_PROCESS = /\b(sysmon\d*|msmpeng|mssense|nissrv|securityhealthservice|csfalconservice|falcond|sentinelagent|elastic-agent|wazuh-agent|osqueryd|auditd|wdavdaemon)(\.exe)?\b/i
 // .NET profilers load a DLL into every .NET process; a screensaver path runs a program when the session idles.
 const LOADER_VALUE = /\b(cor|coreclr)_(enable_profiling|profiler(_path\w*)?)\b|\bscrnsave\.exe\b/i
-const STOP_WORD = /(^|[\s|(&])(stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps)(?=\s|$)/i
-const PIPED_STOP = bin('stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps')
-const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps')
+const STOP_WORD = /(^|[\s|(&])(stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps)(?=\s|$)|[|{]\s*kill(?=\s|$)|\bkill\s+(-\w+\s+)?\$\w/i
+const PIPED_STOP = bin('stop-service|spsv|set-service|suspend-service|remove-service|stop-process|spps|kill')
+const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps|kill')
 const SERVICE_MANAGER = bin('set-service|net|net1|sc|systemctl|service|launchctl|svcadm|rc-service')
 const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|config|-startuptype|-st|-status|start=)$/
 // Services and agents that protect or record the host, by service and by process name. SECURITY_PROCESS holds those that are no
@@ -294,16 +333,16 @@ export const persistenceOf = (text: string): string | undefined => {
   }
 
   // A writer's key is in its own statement, or comes from an earlier Set-Location (cd HKCU:\...\Run; New-ItemProperty -Path . ...).
-  const parts = statements(text)
+  const readings = [statements(text), pipelines(text)]
   const autostart = (part: string) => AUTOSTART_KEY.test(part.replace(/\//g, '\\').replace(/\\{2,}/g, '\\'))
 
   if (
-    (calls(REGISTRY_WRITER).length > 0 && writesAutostart(calls(TO_KEY), calls(NEW_DRIVE), calls(REGISTRY_WRITER))) ||
+    (calls(REGISTRY_WRITER).length > 0 && writesAutostart(calls(TO_KEY), calls(NEW_DRIVE), [...calls(REGISTRY_WRITER), ...(PIPED_WRITER.test(text) ? calls(KEY_GETTER) : [])])) ||
     calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
     (calls(REGISTRY_WRITER).length > 0 &&
-      follows(parts, part => WRITER_WORD.test(part), autostart, autostart)) ||
+      readings.some(parts => follows(parts, part => WRITER_WORD.test(part), autostart, autostart))) ||
     ((calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || API_REGISTRY.test(text)) &&
-      parts.some(part => WINDOWS_KEY.test(part) && WINDOWS_VALUE.test(part.replace(WINDOWS_KEY, ' ')))) ||
+      readings.flat().some(part => WINDOWS_KEY.test(part) && WINDOWS_VALUE.test(part.replace(WINDOWS_KEY, ' ')))) ||
     (LOADER_VALUE.test(text) && (calls(REG).length > 0 || calls(REGISTRY_WRITER).length > 0 || calls(bin('setx')).length > 0 || /SetEnvironmentVariable|SetValue/i.test(text)))
   ) {
     return 'writes a registry key that starts a program or weakens a protection'
@@ -420,10 +459,10 @@ export const persistenceOf = (text: string): string | undefined => {
     (/\bkill\b/.test(text) && calls(bin('pidof|pgrep')).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name)))) ||
     // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
     (calls(PIPED_STOP).length > 0 &&
-      (follows(parts, part => STOP_WORD.test(part), part => SECURITY_WORD.test(part) || hasSecurityWord(part), namesSecurity) || stopsKept(parts))) ||
+      readings.some(parts => follows(parts, part => STOP_WORD.test(part), part => SECURITY_WORD.test(part) || hasSecurityWord(part), namesSecurity) || stopsKept(parts))) ||
     (STOP_METHOD.test(text) &&
       (calls(GETS_RUNNING).length > 0 || /ServiceController|Diagnostics\.Process/i.test(text)) &&
-      follows(parts, part => STOP_METHOD.test(part), namesGuard, namesGuard)) ||
+      readings.some(parts => follows(parts, part => STOP_METHOD.test(part), namesGuard, namesGuard))) ||
     calls(SERVICE_MANAGER).some(args => lower(args).some(word => SERVICE_OFF.test(word)) && args.some(isSecurity))
   ) {
     return 'stops or disables a security or logging service'

@@ -41,7 +41,7 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 }
 
 // A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
-for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ', 'gsv *a*b?c* | spsv; ', '$a = "b*"; spsv $c; ', 'iptables -A INPUT -s a/1 -m comment; ', 'Get-Item Env:SECRET_READ_ALLOW; ', 'env -u a -u b c; ']) {
+for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ', 'gsv *a*b?c* | spsv; ', '$a = "b*"; spsv $c; ', 'iptables -A INPUT -s a/1 -m comment; ', 'Get-Item Env:SECRET_READ_ALLOW; ', 'env -u a -u b c; ', 'cp x .claude/$f.x; ', 'Get-Item a | Remove-Item; ', '\n', ' ', 'a#', 'unset ']) {
   test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
     world(on)
     on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
@@ -58,8 +58,25 @@ for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ',
   })
 }
 
+// One word given to git config very many times, and a quote never closed behind as many escaped ones.
+for (const [name, command] of [['git config', `git config --global ${'get '.repeat(15_000)}`], ['an open quote', `git commit -m "${'\\"'.repeat(30_000)}`]] as const) {
+  test(`a 60 KB line is read in under a second and by no failed guard: ${name}`, async ($, on) => {
+    world(on)
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+    let fastest = Infinity
+
+    for (let i = 0; i < 3 && fastest >= 1000; i++) {
+      const started = Date.now()
+      expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command }))).not.toContain('guard failed')
+      fastest = Math.min(fastest, Date.now() - started)
+    }
+
+    expect(fastest).toBeLessThan(1000)
+  })
+}
+
 // An agent file's text is checked whole, however long.
-for (const unit of ['mcpServers: [a]\n', ', !a mcpServers', 'mcpServers:\n  - a\n', '!`git status` ', '!`git log -1', '```!\n', '- a\n\n']) {
+for (const unit of ['\\', 'mcpServers: [a]\n', ', !a mcpServers', 'mcpServers:\n  - a\n', '!`git status` ', '!`git log -1', '```!\n', '- a\n\n']) {
   test(`a 1 MB agent file is read in under two seconds: ${JSON.stringify(unit)}`, async ($, on) => {
     world(on)
     on('tool.call', () => ({ result: {} }))
