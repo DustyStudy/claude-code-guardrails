@@ -100,8 +100,14 @@ type Scope = { tracked?: string[] | 'all'; untracked?: string[] | 'all'; ignored
 const unhidden = (scope: Scope) => (scope.isUnhidden ? ['-c', 'core.excludesFile=/dev/null'] : [])
 
 // A UTF-16 file (Windows PowerShell 5.1's > and Out-File) read as UTF-8 has a NUL beside each character: read without them, and
-// as it is too: in a zero-padded binary the NULs part the fields, and without them a key is glued to its neighbours.
-const asText = (text: string) => ((text.slice(0, 4096).match(/\0/g)?.length ?? 0) * 3 >= Math.min(text.length, 4096) ? `${text.replace(/\0/g, '')}\0${text}` : text)
+// as it is too: in a zero-padded binary the NULs part the fields, and without them a key is glued to its neighbours. In any other
+// file, the lines PowerShell's >> appended that way are read beside it.
+const WIDE = /(?:[\t\n\r\x20-\x7e]\0){8,}[\x20-\x7e]?/g
+const asText = (text: string) => {
+  const wide = (text.slice(0, 4096).match(/\0/g)?.length ?? 0) * 3 >= Math.min(text.length, 4096) ? text : (text.match(WIDE) ?? []).join('\n')
+
+  return wide === '' ? text : `${wide.replace(/\0/g, '')}\0${text}`
+}
 
 // A folder as git and this guard's own reads take it: ~ is home, and on a Windows host Git Bash's /c/x (Cygwin's /cygdrive/c,
 // WSL's /mnt/c) is C:/x and its /tmp the TEMP folder. PowerShell's own /c/x is a folder on the drive it is in.

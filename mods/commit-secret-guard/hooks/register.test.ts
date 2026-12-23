@@ -690,6 +690,12 @@ const CASES: readonly (readonly [string, Record<string, Repo>, RegExp | undefine
   // Dec 22 review: a zero-padded binary's fields are parted by NULs, which are not taken out as a UTF-16 file's are.
   ['gh api -X PUT repos/o/r/contents/conf.txt --input body.json', body('body.json', `{"message":"x","content":"${btoa(PADDED)}"}`), /an AWS access key id/],
   ['git add -A && git commit -m x', { '/repo': { untracked: { 'db.bin': PADDED } } }, /db\.bin: an AWS access key id/],
+  // UTF-16 lines appended to a plain text file (Windows PowerShell's >>), in either byte order and with no line end.
+  ...[40, 800].flatMap(lines => [
+    ['git add -A && git commit -m x', { '/repo': { untracked: { 'n.txt': 'header line\r\n'.repeat(lines) + utf16(`KEY=${GITHUB}\r\n`) } } }, /n\.txt: a GitHub token/] as const,
+    ['git add -A && git commit -m x', { '/repo': { untracked: { 'n.txt': 'header line\r\n'.repeat(lines) + [...`KEY=${GITHUB}`].map(one => `\0${one}`).join('') } } }, /n\.txt: a GitHub token/] as const,
+    ['git add -A && git commit -m x', { '/repo': { untracked: { 'n.txt': 'header line\r\n'.repeat(lines) + utf16('one more line, no secret in it\r\n') } } }, undefined] as const,
+  ]),
   // git init runs back in the first folder after a subshell, a popd, a nested shell or env -C.
   ['(cd web && npm ci) && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
   ['pushd web && npm ci && popd && git init && git add -A && git commit -m x', FRESH, /config\.json: a GitHub token/],
