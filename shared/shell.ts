@@ -3889,7 +3889,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
           }
 
           state.ran.add(run)
-          spend(state, 48 * (text.length + given.length))
+          spend(state, 96 * (text.length + given.length))
 
           for (const placed of placedCalls(`ccgscript() {\n${text}\n}\nccgscript ${given}`, state)) {
             nested(placed)
