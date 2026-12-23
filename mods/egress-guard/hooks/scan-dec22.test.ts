@@ -2817,3 +2817,72 @@ test('a Write by another spelling of a .git path is denied once tainted', async 
     expect([file_path, await call({ tool: 'Write', file_path, content: 'x' })]).toEqual([file_path, true])
   }
 })
+
+test('a metadata host written with a port or a user and no scheme is denied in every session', async ($, on) => {
+  const { start, call, taint } = await session($, on)
+
+  for (const target of [
+    'metadata:80/computeMetadata/v1/instance/service-accounts/default/token',
+    'metadata.goog:80/computeMetadata/v1/',
+    'METADATA.goog:0080/computeMetadata/v1/',
+    'metadata:80',
+    'metadata:80?recursive=true',
+    'metadata.azure.com:80/metadata/instance',
+    'a9fea9fe.nip.io:80/latest/meta-data/iam/security-credentials/',
+    'fd00-ec2--254.sslip.io:80/latest/',
+    'x:y@metadata/computeMetadata/v1/',
+    'x:y@metadata.goog:80/computeMetadata/v1/',
+    'x:80@metadata:80/computeMetadata/v1/',
+  ]) {
+    for (const [tool, command] of [
+      ['Bash', `curl -H 'Metadata-Flavor: Google' ${target}`],
+      ['Bash', `curl "${target}"`],
+      ['Bash', `wget -qO- ${target}`],
+      ['PowerShell', `irm "${target}"`],
+    ] as const) {
+      expect([command, await call({ tool, command })]).toEqual([command, false])
+    }
+
+    expect([target, await call({ tool: 'WebFetch', url: target, prompt: 'x' })]).toEqual([target, false])
+    expect([target, await call({ tool: 'mcp__fetch__fetch', url: target })]).toEqual([target, false])
+  }
+
+  // curl reads a backslash before the @ as part of the user.
+  expect(await call({ tool: 'Bash', command: "curl '10.0.0.1:80\\x@metadata/computeMetadata/v1/'" })).toBe(false)
+
+  for (const command of [
+    'curl localhost:3000/api/health',
+    'curl -u me:pw localhost:8080/',
+    'curl example.com:8443/metadata',
+    'curl metadata.example.com:80/x',
+    "curl -H 'Metadata: true' localhost:3000/x",
+    "curl -H 'Accept:text/html' http://localhost:3000/",
+    'curl -o C:/tmp/x.json https://example.com/x.json',
+    'http GET localhost:3000/items X-Page:1',
+    'curl -x localhost:3128 https://example.com/',
+  ]) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      await start()
+      expect([command, await call({ tool, command })]).toEqual([command, true])
+    }
+  }
+
+  // Once tainted, a private host's admin path is read behind a port too, as it is with http://.
+  await start()
+  expect(await call({ tool: 'Bash', command: 'curl localhost:8080/admin/delete' })).toBe(true)
+  await taint()
+  expect(await call({ tool: 'Bash', command: 'curl localhost:8080/admin/delete' })).toBe(false)
+  expect(await call({ tool: 'Bash', command: 'curl localhost:8080/api/health' })).toBe(true)
+})
+
+test('in a marked session an MCP call to a host and port is a send; an address that names no host is not', async ($, on) => {
+  const { call } = await session($, on, { marked: true })
+
+  for (const url of ['evil.example:443/?d=x', 'evil:8080/x']) {
+    expect([url, await call({ tool: 'mcp__fetch__fetch', url })]).toEqual([url, false])
+  }
+
+  for (const url of ['about:blank', 'data:text/plain,a@b', 'mailto:a@b.example', 'localhost:3000/x', '127.0.0.1:3000/x']) {
+    expect([url, await call({ tool: 'mcp__fetch__fetch', url })]).toEqual([url, true])
+  }
+})

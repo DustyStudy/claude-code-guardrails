@@ -153,9 +153,12 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
   for (const word of bareTargets) {
     const plain = word.replace(/^["']|["']$/g, '')
 
-    if (!/^[a-z][\w+.-]*:/i.test(plain) && !plain.startsWith('-')) {
+    // A name and a colon open a URL only before a slash: metadata:80/x is a host and its port, u:p@metadata/x a user and password.
+    if (!/^(?:-|https?:|[a-z][\w+.-]*:[\\/])/i.test(plain)) {
       const slash = plain.search(/[/?#]/)
-      found.push({ host: split(slash < 0 ? plain : plain.slice(0, slash)), path: slash < 0 ? '' : plain.slice(slash), via: 'a request target' })
+      // about:blank, data:, mailto: name no host a call sends to; a port after the colon does.
+      const scheme = /^([a-z][\w+.-]*):(?!0*\d{1,5}(?:[\\/?#]|$))/i.exec(plain)?.[1]?.toLowerCase()
+      found.push({ host: split(slash < 0 ? plain : plain.slice(0, slash)), path: slash < 0 ? '' : plain.slice(slash), via: 'a request target', scheme })
     }
   }
 

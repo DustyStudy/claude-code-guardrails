@@ -7,6 +7,7 @@ for (const big of [
   `gpg ${'gpg -c '.repeat(9_000)}`,
   `curl ${'http://a@'.repeat(7_000)}`,
   `curl ${'169.254.'.repeat(8_000)}`,
+  `curl a:${'0'.repeat(63_000)}x`,
   `reg add ${'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\'.repeat(1_300)}`,
   `Start-Process ${'C:\\Users\\a b\\'.repeat(4_500)}x.exe`,
   `find ${'-r '.repeat(10_000)} | openssl enc ${'x '.repeat(10_000)}`,
