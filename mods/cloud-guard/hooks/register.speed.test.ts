@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+const many = (count: number, one: (name: string) => string) => Array.from({ length: count }, (_, i) => one(i.toString(36).padStart(3, 'a'))).join(' ')
+
 // Each near-64 KB command is read in quickly: many calls to every tool, long option lists, many filled-in words. One test a command,
 // since the engine stops a test at 5 seconds in all.
 for (const command of [
@@ -30,6 +32,18 @@ for (const command of [
   `az storage account update ${'--set a=b '.repeat(6_000)}`,
   `gcloud compute firewall-rules create r --allow '^;^${'tcp:80;'.repeat(9_000)}'`,
   `gsutil acl ch -${'a'.repeat(60_000)} gs://b`,
+  // Thousands of distinct calls, each of which reads the whole command.
+  `alias p='pulumi up -y --plan'\n${many(5_000, one => `p ${one};`)}`,
+  many(1_900, one => `pulumi up --plan ${one} -y;`),
+  many(2_400, one => `helm uninstall ${one} -n dev;`),
+  many(3_500, one => `cdk deploy ${one};`),
+  many(2_600, one => `kubectl apply -f ${one};`),
+  // Inline code: many strings, strings that name a CLI, quotes never closed, an escape in an escape.
+  `python -c "import subprocess; run([${"'az',".repeat(9_000)}])"`,
+  `python -c "import subprocess\n${many(190, one => `f('az storage account update ${one} ${'--set a=b '.repeat(28)}')\n`)}"`,
+  `python -c "import subprocess; '${"\\\\'".repeat(18_000)}"`,
+  `node -e 'child_process ${'"`'.repeat(28_000)}'`,
+  `vim ${'!vim '.repeat(12_000)}!az a`,
 ]) {
   test(`a long command is read quickly: ${command.slice(0, 70)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
@@ -41,3 +55,17 @@ for (const command of [
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 }
+
+// One long argument text beside many command-like keys makes a long line of each.
+test('an MCP input of many long command lines is denied quickly', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} as never }))
+
+  const keys = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`a${i}_cmd`, `k${i}`]))
+  const started = Date.now()
+  const ran = await $.tool.call({ tool: 'mcp__x__run', ...keys, args: 'kubectl get pods; '.repeat(3_500) } as never)
+
+  expect(Date.now() - started).toBeLessThan(5_000)
+  expect(JSON.stringify(ran)).toContain('more command lines than the guard reads')
+})

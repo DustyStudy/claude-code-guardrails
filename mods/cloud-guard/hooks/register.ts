@@ -10,6 +10,19 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 const ASK_USER = "needs the user's explicit confirmation. Give them the exact command to run themselves with the `!` prefix."
 const r = String.raw
 
+// What is read of the whole command is read once, not once a call: a line holds thousands of calls.
+const perCommand = <T>(read: (command: string) => T) => {
+  let last: { command: string; value: T } | undefined
+
+  return (command: string): T => {
+    if (last?.command !== command) {
+      last = { command, value: read(command) }
+    }
+
+    return last.value
+  }
+}
+
 // A program by name, with a folder before it and a Windows extension after it (az.cmd, gcloud.cmd, kubectl.exe).
 const bin = (names: string) => new RegExp(r`^(.*[\\/])?(${names})(\.exe|\.cmd|\.bat|\.ps1)?$`, 'i')
 
@@ -185,8 +198,9 @@ const hasLooseFilled = (args: readonly string[], switches?: RegExp) =>
 // The same, for a call whose lists of a=b values are most often filled in (az deployment group create --parameters env=$ENV $MORE): the
 // words of a --parameters list, a value behind its own name (--name=$N, tag=$T) and one joined to the word before it
 // (-n web-$(date +%s), which the parser gives as two words) carry no option.
+const HAS_OWN_WORD = perCommand(command => /\s(\$\(|`)/.test(command))
 const mayCarryOption = (args: readonly string[], command: string, switches?: RegExp) => {
-  const hasOwnWord = /\s(\$\(|`)/.test(command)
+  const hasOwnWord = HAS_OWN_WORD(command)
   let isList = false
 
   return hasLooseFilled(
@@ -204,7 +218,7 @@ const mayCarryOption = (args: readonly string[], command: string, switches?: Reg
 }
 
 // What the session's environment sets for the tools: a repo's .claude/settings.json can set these too.
-type Env = { skipConfirmations?: string; helmNamespace?: string }
+type Env = { skipConfirmations?: string; helmNamespace?: string; cdkApproval?: string; cdkYes?: string; cdkForce?: string; cdkWatch?: string }
 
 // `rest`: the words after the rule's path. `firsts`: those of them that may be the first, past the maybe-values. `env`: the session's.
 type More = { rest: readonly string[]; firsts: readonly string[]; env: Env }
@@ -445,7 +459,8 @@ const AZ: Tool = {
     { id: 'az-delete', path: words('account', 'management-group', 'delete'), what: 'az account management-group delete' },
     { id: 'az-delete', path: words('account', 'subscription', 'cancel'), what: 'az account subscription cancel' },
     { id: 'az-policy', path: words('policy', 'assignment', 'delete'), what: 'az policy assignment delete' },
-    { id: 'az-policy', path: words('policy', 'exemption', 'create'), what: 'az policy exemption create' },
+    { id: 'az-policy', path: words('policy', 'exemption', 'create|update'), what: 'az policy exemption create or update' },
+    { id: 'az-policy', path: words('policy', '(set-)?definition', 'delete|update'), what: 'an Azure Policy definition changed or deleted' },
     {
       id: 'az-policy',
       path: words('policy', 'assignment', 'create|update'),
@@ -478,6 +493,21 @@ const AZ: Tool = {
     },
     { id: 'az-nsg', path: words('vm', 'create'), what: 'a VM with SSH or RDP open to the internet', when: args => valueIs(args, azOption('--nsg-rule', 6), /^(ssh|rdp)$/i) },
   ],
+}
+
+// The Azure Developer CLI, whose down deletes every resource group of an environment.
+const AZD: Tool = {
+  name: 'azd',
+  binary: bin('azd'),
+  valued: /^(-C|--cwd|-e|--environment|-o|--output)$/,
+  switches: /^(--debug|--no-prompt|--force|--purge|-h|--help)$/,
+  rules: [words('down'), words('infra', 'delete')].map(path => ({
+    id: 'az-delete',
+    path,
+    what: 'azd down without a prompt, or with a purge',
+    when: (args: readonly string[]) => isOn(args, /^--(force|purge|no-prompt)$/),
+    loose: true,
+  })),
 }
 
 // --- Google Cloud ------------------------------------------------------------------------------------------------------------
@@ -653,6 +683,14 @@ const beforePodCommand = (args: readonly string[], pod?: string) => {
 }
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
+// A binding to cluster-admin written in the command as YAML or JSON: a heredoc, a here-string, a piped echo, a file made just before.
+// shortcut: any cluster-admin beside any binding counts, whichever object it stands in; parse the manifest if that bites.
+const BINDS_ADMIN = perCommand(command => {
+  const text = command.replace(/[\\`]n/g, '\n').replace(/["'\\]/g, '')
+
+  return /\bkind[ \t]{0,8}:\s{0,8}(cluster)?rolebinding(list)?\b/i.test(text) && /\bcluster-admin\b/i.test(text)
+})
+
 const KUBECTL: Tool = {
   name: 'kubectl',
   // oc is OpenShift's kubectl; k3s and microk8s carry one (k3s kubectl, microk8s kubectl, microk8s.kubectl).
@@ -684,6 +722,12 @@ const KUBECTL: Tool = {
       loose: true,
     },
     { id: 'k8s-admin', path: words('create', 'rolebinding'), what: 'a role binding to cluster-admin', when: isClusterAdmin },
+    ...[words('apply|create|replace'), words('auth', 'reconcile')].map(path => ({
+      id: 'k8s-admin',
+      path,
+      what: 'a manifest that binds cluster-admin',
+      when: (_: readonly string[], command: string) => BINDS_ADMIN(command),
+    })),
     { id: 'k8s-admin', path: words('adm', 'policy', 'add-(cluster-)?role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
     { id: 'k8s-admin', path: words('policy', 'add-role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
     ...[words('set', 'subject'), words('patch|edit')].map(path => ({
@@ -711,9 +755,15 @@ const KUBECTL: Tool = {
   ],
 }
 
-// HELM_NAMESPACE given prod or a filled-in value by any setter (X=$NS, Set-Item Env:X prod, printf -v X prod); $X alone reads it.
-const HELM_SETS_PROD =
-  /(?<!\$\{?)HELM_NAMESPACE["'}]?[ \t]{0,4}(?:(?:[=,]|<<<|-Value\b:?)[ \t]{0,4})?["']?(?:prod|(?!\$(?:null|false)\b)[$`%!])/i
+// Whether the command gives the variable `name` the value, or a filled-in one, by any setter (X=$NS, Set-Item Env:X prod,
+// printf -v X prod); $X alone reads it.
+const setsTo = (name: string, value: string) => {
+  const set = new RegExp(r`(?<!\$\{?)${name}["'}]?[ \t]{0,4}(?:(?:[=,]|<<<|-Value\b:?)[ \t]{0,4})?["']?(?:${value}|(?!\$(?:null|false)\b)[$\x60%!])`, 'i')
+
+  return perCommand(command => set.test(command))
+}
+const HELM_SETS_PROD = setsTo('HELM_NAMESPACE', 'prod')
+const HELM_NAMES_PROD = perCommand(command => /HELM_NAMESPACE\s*[=:]\s*["']?prod/i.test(command))
 
 const HELM: Tool = {
   name: 'helm',
@@ -729,8 +779,8 @@ const HELM: Tool = {
       what: 'helm uninstall in a prod namespace',
       when: (args, command, { env }) =>
         valueIs(args, /^(-n|--namespace)$/, /^prod/i) ||
-        /HELM_NAMESPACE\s*[=:]\s*["']?prod/i.test(command) ||
-        ((/^\s*prod/i.test(env.helmNamespace ?? '') || HELM_SETS_PROD.test(command)) && valuesOf(sureWords(args, HELM), /^(-n|--namespace)$/).length === 0),
+        HELM_NAMES_PROD(command) ||
+        ((/^\s*prod/i.test(env.helmNamespace ?? '') || HELM_SETS_PROD(command)) && valuesOf(sureWords(args, HELM), /^(-n|--namespace)$/).length === 0),
     },
   ],
 }
@@ -738,30 +788,36 @@ const HELM: Tool = {
 // --- Pulumi and CDK ----------------------------------------------------------------------------------------------------------
 
 const PULUMI_BIN = bin('pulumi')
-const SKIP_VAR = 'PULUMI_SKIP_CONFIRMATIONS'
 const PS_EMPTY = r`(?:\$null|\$false|""|'')`
-// The mentions of PULUMI_SKIP_CONFIRMATIONS that leave the prompt on, each read from the end of the name.
-const KEEPS_PROMPT = [
+// The mentions of a switch variable (PULUMI_SKIP_CONFIRMATIONS, CDK_YES) that leave it off, each read from the end of its name.
+const leavesOff = (name: string) => [
   // Set to false: X=false, 'X', 'false'.
   r`["'}]?[ \t]{0,4}[=:,]?[ \t]{0,4}["']?(?:false|0)\b`,
   // Taken away: unset -v A X, export -n X, env -u X, Remove-Item -Path Env:X.
-  r`(?<=(?:\b(?:unset|export[ \t]{1,4}-n)(?:[ \t]{1,4}(?:-v|\w{1,64})){0,8}|[ \t]-u|--unset|\b(?:Remove-Item|ri|rm|del)(?:[ \t]{1,4}-?\w{1,64}){0,6})[ \t=]{0,4}["']?(?:Env:[\\/]?)?${SKIP_VAR})(?!["']?[ \t]{0,4}\+?=)`,
+  r`(?<=(?:\b(?:unset|export[ \t]{1,4}-n)(?:[ \t]{1,4}(?:-v|\w{1,64})){0,8}|[ \t]-u|--unset|\b(?:Remove-Item|ri|rm|del)(?:[ \t]{1,4}-?\w{1,64}){0,6})[ \t=]{0,4}["']?(?:Env:[\\/]?)?${name})(?!["']?[ \t]{0,4}\+?=)`,
   // Emptied: X= and X='' in a shell, where PowerShell's $env:X = would take what follows; $env:X = $null; SetEnvironmentVariable('X', $null).
-  r`(?<!Env:[\\/]?${SKIP_VAR})=(?:""|'')?(?=[\s;&|)]|$)`,
-  r`(?<=\$\{?env:${SKIP_VAR})\}?[ \t]{0,4}=[ \t]{0,4}${PS_EMPTY}(?=[ \t]{0,4}(?:[;\r\n}]|$))`,
+  r`(?<!Env:[\\/]?${name})=(?:""|'')?(?=[\s;&|)]|$)`,
+  r`(?<=\$\{?env:${name})\}?[ \t]{0,4}=[ \t]{0,4}${PS_EMPTY}(?=[ \t]{0,4}(?:[;\r\n}]|$))`,
   r`["'][ \t]{0,4},[ \t]{0,4}${PS_EMPTY}[ \t]{0,4}[,)]`,
   // Only read or spoken of: $X, ${X:-}, a whole $env:X, "X is not set".
-  r`(?<=\$\{?${SKIP_VAR})(?![ \t]{0,4}:?=)`,
-  r`(?<=\$env:${SKIP_VAR})(?=["']?[ \t]{0,4}(?:[;|\r\n]|$))`,
+  r`(?<=\$\{?${name})(?![ \t]{0,4}:?=)`,
+  r`(?<=\$env:${name})(?=["']?[ \t]{0,4}(?:[;|\r\n]|$))`,
   r`[ \t]is[ \t](?:not[ \t]|un)?set\b`,
 ]
 // Any other mention counts as set: X=1, X=$V, Set-Item Env:X true, printf -v X.
-const SETS_SKIP = new RegExp(`${SKIP_VAR}(?!${KEEPS_PROMPT.join('|')})`, 'i')
+const setsOn = (name: string) => {
+  const set = new RegExp(`${name}(?!${leavesOff(name).join('|')})`, 'i')
+
+  return perCommand(command => set.test(command))
+}
+const SETS_SKIP = setsOn('PULUMI_SKIP_CONFIRMATIONS')
+const NAMES_SKIP = perCommand(command => /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command))
+const isSet = (value: string | undefined) => /^\s*(true|1)\s*$/i.test(value ?? '')
 const skipsConfirm = (args: readonly string[], command: string, { env }: Pick<More, 'env'>) =>
   isOn(args, /^(--yes|-y|--skip-preview|-f)$/) ||
-  /^\s*(true|1)\s*$/i.test(env.skipConfirmations ?? '') ||
-  /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command) ||
-  SETS_SKIP.test(command)
+  isSet(env.skipConfirmations) ||
+  NAMES_SKIP(command) ||
+  SETS_SKIP(command)
 // pulumi up --plan FILE applies a plan saved by pulumi preview --save-plan FILE, as terraform apply tfplan does.
 const savedPlan = (args: readonly string[]) => {
   const plans = valuesOf(args, /^--plan$/)
@@ -770,7 +826,15 @@ const savedPlan = (args: readonly string[]) => {
   return plans.length > 0 && valuesOf(sureWords(args, PULUMI), /^--plan$/).length > 0 && plans.every(one => one !== '' && !isFilled(one))
 }
 // A plan saved in the same command is applied before anyone reads it. shortcut: a plan of another stack counts too; run them apart.
-const planMadeHere = (command: string) => invocations(command, PULUMI_BIN, true).some(args => args.some(one => /^--save-plan(=|$)/.test(one)))
+const planMadeHere = perCommand(command => invocations(command, PULUMI_BIN, true).some(args => args.some(one => /^--save-plan(=|$)/.test(one))))
+// A verb other tools have too (watch, deploy --yes) is read after a program the shell names ($PM watch) only where the command names this one.
+const names = (tool: string) => {
+  const name = new RegExp(tool, 'i')
+
+  return perCommand(command => name.test(command.replace(/["'`\\^]/g, '')))
+}
+const NAMES_PULUMI = names('pulumi')
+const NAMES_CDK = names('cdk')
 
 const PULUMI: Tool = {
   name: 'pulumi',
@@ -793,30 +857,61 @@ const PULUMI: Tool = {
       what: 'pulumi up of a plan saved in the same command, so no one reviews it',
       when: (args, command, more) => skipsConfirm(args, command, more) && savedPlan(args) && planMadeHere(command),
     },
-    { id: 'pulumi-destroy', path: words('destroy|down'), what: 'pulumi destroy without a prompt', when: skipsConfirm, loose: true },
+    {
+      id: 'pulumi-up-without-plan',
+      path: words('watch'),
+      what: 'pulumi watch, which updates the stack at each change without a plan or a prompt,',
+      when: (_, command) => NAMES_PULUMI(command),
+    },
+    { id: 'pulumi-destroy', path: words('destroy|down|dn'), what: 'pulumi destroy without a prompt', when: skipsConfirm, loose: true },
     { id: 'pulumi-stack-rm', path: words('stack', 'rm|remove'), what: 'pulumi stack rm --force', when: args => isOn(args, /^(--force|-f)$/), loose: true },
   ],
 }
+
+const CDK_SETS_NEVER = setsTo('CDK_REQUIRE_APPROVAL', 'never')
+const CDK_SETS_DEPLOY = setsOn(r`CDK_(?:YES|WATCH)(?!\w)`)
+const CDK_SETS_DESTROY = setsOn(r`CDK_(?:YES|FORCE)(?!\w)`)
 
 const CDK: Tool = {
   name: 'cdk',
   // As a package a runner fetches it may carry a version: npx aws-cdk@2 destroy.
   binary: bin(r`(cdk|aws-cdk)(@[^\s\\/]*)?`),
   valued:
-    /^(-a|--app|-c|--context|-p|--plugin|--profile|--proxy|--ca-bundle-path|-r|--role-arn|-o|--output|--toolkit-stack-name|--require-approval|-O|--outputs-file|--progress|-m|--method|--concurrency|--asset-parallelism|-E|--build-exclude|--parameters|--change-set-name|--notification-arns|-t|--tags)$/,
+    /^(-a|--app|-c|--context|-p|--plugin|--profile|--proxy|--ca-bundle-path|-r|--role-arn|-o|--output|--toolkit-stack-name|--require-?[aA]pproval|-O|--outputs-file|--progress|-m|--method|--concurrency|--asset-parallelism|-E|--build-exclude|--parameters|--change-set-name|--notification-arns|-t|--tags)$/,
   rules: [
     // shortcut: requireApproval in cdk.json is not read; a filled-in stack name (deploy $STACK) runs.
     {
       id: 'cdk-no-approval',
       path: words('deploy'),
       what: 'cdk deploy --require-approval never',
-      when: args => valueIs(args, /^--require-approval$/, /^never$/i),
+      when: args => valueIs(args, /^--require-?approval$/i, /^never$/i),
     },
+    // --yes answers the approval prompt, and watch deploys at each change with the approval set to never. Any option may come as CDK_*.
+    {
+      id: 'cdk-no-approval',
+      path: words('deploy'),
+      what: 'cdk deploy without its approval prompt (--yes, --watch, or a CDK_ variable that sets one)',
+      when: (args, command, { env }) =>
+        NAMES_CDK(command) &&
+        (isOn(args, /^(--yes|-y|--watch)$/) ||
+          /^\s*never\s*$/i.test(env.cdkApproval ?? '') ||
+          isSet(env.cdkYes) ||
+          isSet(env.cdkWatch) ||
+          CDK_SETS_NEVER(command) ||
+          CDK_SETS_DEPLOY(command)),
+    },
+    { id: 'cdk-no-approval', path: words('watch'), what: 'cdk watch, which deploys at each change without approval,', when: (_, command) => NAMES_CDK(command) },
     { id: 'cdk-destroy', path: words('destroy'), what: 'cdk destroy --force', when: args => isOn(args, /^(--force|-f)$/) },
+    {
+      id: 'cdk-destroy',
+      path: words('destroy'),
+      what: 'cdk destroy without a prompt',
+      when: (args, command, { env }) => NAMES_CDK(command) && (isOn(args, /^(--yes|-y)$/) || isSet(env.cdkYes) || isSet(env.cdkForce) || CDK_SETS_DESTROY(command)),
+    },
   ],
 }
 
-const TOOLS: readonly Tool[] = [AZ, GCLOUD, GSUTIL, KUBECTL, HELM, PULUMI, CDK]
+const TOOLS: readonly Tool[] = [AZ, AZD, GCLOUD, GSUTIL, KUBECTL, HELM, PULUMI, CDK]
 
 // Read verbs: a filled-in word after one is a name (gcloud compute instances describe $VM), not the operation.
 // Whole words, or with a hyphenated suffix (get-iam-policy): `logging` is a group, not a log read.
@@ -1027,11 +1122,16 @@ const CMDLETS: readonly (readonly [string, string, (args: readonly string[], com
   ['Set-AzSecurityPricing', 'a Defender for Cloud plan set to Free', args => psIs(args, /^-Pri/i, /^free$/i) || psPositional(args).some(one => /^free$/i.test(one))],
   ['Set-AzSecurityAutoProvisioningSetting', 'Defender for Cloud auto-provisioning turned off', args => !psOn(args, /^-EnableAuto/i)],
   ['New-AzRoleAssignment|Remove-AzRoleAssignment|Set-AzRoleAssignment|New-AzRoleDefinition|Set-AzRoleDefinition|Remove-AzRoleDefinition', 'an Azure role assignment or definition change', always],
-  ['New-AzADAppCredential|New-AzADSpCredential|New-AzADServicePrincipal|New-AzADAppFederatedCredential|Update-AzADAppFederatedCredential|(New|Update)-AzFederatedIdentityCredentials?|Add-MgApplicationPassword|Add-MgServicePrincipalPassword', 'an Entra app or service principal credential', always],
+  [
+    'New-AzRole(Assignment|Eligibility)ScheduleRequest|(New|Update|Remove)-AzRoleManagementPolicy(Assignment)?',
+    'an Azure role granted, or its activation rules changed, through Privileged Identity Management',
+    always,
+  ],
+  ['New-AzAD(App|Application|Sp|ServicePrincipal)Credential|New-AzADServicePrincipal|New-AzADAppFederatedCredential|Update-AzADAppFederatedCredential|(New|Update)-AzFederatedIdentityCredentials?|Add-MgApplicationPassword|Add-MgServicePrincipalPassword', 'an Entra app or service principal credential', always],
   ['Remove-AzKeyVault|Remove-AzKeyVaultKey', 'a key vault or key deleted', always],
   ['Remove-AzKeyVaultSecret|Remove-AzKeyVaultCertificate', 'a key vault item purged', args => psOn(args, /^-InR/i)],
   ['New-AzStorageAccount|Set-AzStorageAccount', 'storage public blob access or shared key access turned on', args => psOn(args, /^-Allow[BS]/i)],
-  ['New-AzStorageContainer|Set-AzStorageContainerAcl', 'a storage container opened to the public', psContainerOpen],
+  ['New-AzStorageContainer|New-AzDatalakeGen2FileSystem|Set-AzStorageContainerAcl', 'a storage container opened to the public', psContainerOpen],
   ['New-AzRmStorageContainer|Update-AzRmStorageContainer', 'a storage container opened to the public', args => psIs(args, /^-Pu/i, /^(blob|container)$/i)],
   ['Remove-AzResourceGroup|Remove-AzManagementGroup', 'a resource group or management group deleted', always],
   ['Remove-AzResource', 'an Azure resource deleted by its id', always],
@@ -1043,7 +1143,8 @@ const CMDLETS: readonly (readonly [string, string, (args: readonly string[], com
   ],
   ['Invoke-AzRestMethod|Invoke-AzRest', 'an Azure REST call with a method other than GET', args => psIs(args, /^-M/i, NOT_READ)],
   ['Update-AzSubscription', 'a subscription cancelled', args => args.some(one => /cancel/i.test(one) || isFilled(one))],
-  ['Remove-AzPolicyAssignment|New-AzPolicyExemption', 'a policy assignment removed or exempted', always],
+  ['Remove-AzPolicyAssignment|(New|Set|Update)-AzPolicyExemption', 'a policy assignment removed or exempted', always],
+  ['(Set|Update|Remove)-AzPolicy(Set)?Definition', 'an Azure Policy definition changed or deleted', always],
   [
     'New-AzPolicyAssignment|Set-AzPolicyAssignment|Update-AzPolicyAssignment',
     'a policy assignment not enforced, or with scopes left out',
@@ -1076,8 +1177,101 @@ const moduleCall = (args: readonly string[]): readonly string[] | undefined => {
 const PYTHON = bin('python[\\d.]*|py|pypy[\\d.]*')
 const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun')
 
+// --- Inline code -------------------------------------------------------------------------------------------------------------
+
+// Interpreters whose code (python -c, node -e, a heredoc) may start one of the CLIs, and programs with a shell escape (vim -c '!cmd').
+// shortcut: a script file's own text, an escape read from stdin and a command line the code builds from pieces pass.
+const CODE_RUNNER = bin('i?python[\\d.]*|pypy[\\d.]*|pyw?|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php[\\d.]*|lua(jit|[\\d.]*)|[gmn]?awk|rscript|osascript')
+const BACKTICKS_RUN = bin('perl|ruby|php[\\d.]*')
+const ESCAPER = bin('n?vim?|ex|view|ipython[\\d.]*|psql|mysql|mariadb|sqlite3|duckdb|gdb|lldb')
+const ESCAPE = /(?:^|[\s;|:+%])(?:\\?!|\.(?:shell|system)\s|(?:shell|system)\s)([^\n]+)/g
+// Code that starts a program. Without one its strings are text, as in print('az group delete').
+const STARTS =
+  /subprocess|child_process|\bpopen|\b(?:Deno|Bun)\.|\bgetline\b|do shell script|\$`|%x[({[]|\b(?:system|exec\w*|spawn\w*|shell_exec|passthru|proc_open|posix_spawn\w*|getoutput|qx)\s{0,4}[([{'"`%]/i
+// An escaped character outside a string, so each quote is met once; then a string's text: Python's triple quotes, ', ", `, qx() and %x().
+const STRING =
+  /\\[^]|'''([^]*?)'''|"""([^]*?)"""|'((?:[^'\\\n]|\\[^])*)'|"((?:[^"\\\n]|\\[^])*)"|`((?:[^`\\]|\\[^])*)`|(?:\bq[xw]|%[xw])[({[]([^(){}[\]\n]*)[)}\]]/g
+const CLOUD_WORD = /(?<![\w-])(azd?|gcloud|gsutil|kubectl|oc|k3s|microk8s|helm3?|pulumi|cdk)(?!\w)|azure\.cli|\w-(Az|Mg)[A-Z]/i
+const quoted = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
+
+// What one command's inline code, or one tool's input, may hold: more is denied, not read on, so the work stays bounded.
+const MOST_CODE_LINES = 200
+const MOST_TEXT = 256 * 1024
+type Budget = { lines: number; text: number }
+
+// Hands `add` the command lines in code: each string alone, and strings in a row as one call (run(['az', 'group', x, '--yes']),
+// spawn('az', ['group'])), from the first and from each that names a CLI, as execvp names it twice. False once `add` takes no more.
+const linesInCode = (code: string, add: (line: string) => boolean): boolean => {
+  const addRow = (row: readonly string[]) =>
+    row.length < 2 || row.every((word, i) => (i > 0 && !TOOLS.some(tool => tool.binary.test(word))) || add(row.slice(i).map(quoted).join(' ')))
+  let row: string[] = []
+  let end = 0
+
+  for (const found of code.matchAll(STRING)) {
+    const written = found.slice(1).find(one => one !== undefined)
+
+    if (written === undefined) {
+      continue
+    }
+
+    const word = written.replace(/\\([^])/g, (_, one: string) => (one === 'n' ? '\n' : one === 't' ? ' ' : one))
+
+    // What stands between the strings of one call: commas, brackets, a name, but no parenthesis.
+    if (found.index - end > 200 || /[;()]/.test(code.slice(end, found.index))) {
+      if (!addRow(row)) {
+        return false
+      }
+
+      row = []
+    }
+
+    row.push(word)
+    end = found.index + found[0].length
+
+    if (/\s/.test(word) && !add(word)) {
+      return false
+    }
+  }
+
+  return addRow(row)
+}
+
+const codeRefusal = (command: string, env: Env, budget: Budget): [rule: string, reason: string] | undefined => {
+  const textsOf = (binary: RegExp) => invocations(command, binary).flatMap(args => (args.length > 1 ? [...args, args.join(' ')] : args))
+  const backticked = new Set(textsOf(BACKTICKS_RUN).filter(one => one.includes('`')))
+  const escapers = textsOf(ESCAPER)
+  const codes = [...textsOf(CODE_RUNNER), ...escapers].filter(one => STARTS.test(one) || backticked.has(one))
+  // PowerShell hands on \" as typed, which the program reads as ".
+  const texts = new Set(codes.flatMap(one => (/\\["']/.test(one) ? [one, one.replace(/\\(["'])/g, '$1')] : [one])))
+  const lines = new Set<string>()
+  const add = (line: string) => {
+    if (CLOUD_WORD.test(line.replace(/["'\\^`]/g, '')) && !lines.has(line)) {
+      lines.add(line)
+      budget.lines += 1
+      budget.text += line.length
+    }
+
+    return budget.lines <= MOST_CODE_LINES && budget.text <= MOST_TEXT
+  }
+
+  if (!escapers.every(one => [...one.matchAll(ESCAPE)].every(([, line = '']) => add(line))) || ![...texts].every(text => linesInCode(text, add))) {
+    return ['unreadable', `inline code that names cloud CLIs more often than the guard reads ${ASK_USER}`]
+  }
+
+  for (const line of lines) {
+    // A string of code need not be a command line: one that cannot be read as such is left.
+    const found = line === command || unreadable(line) !== undefined ? undefined : refusal(line, env, budget)
+
+    if (found !== undefined) {
+      return found
+    }
+  }
+
+  return undefined
+}
+
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
-const refusal = (command: string, env: Env): [rule: string, reason: string] | undefined => {
+const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0 }): [rule: string, reason: string] | undefined => {
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
 
@@ -1116,6 +1310,12 @@ const refusal = (command: string, env: Env): [rule: string, reason: string] | un
 
     for (const at of ats) {
       const rest = args.slice(at + 1)
+
+      // A package's own watch script in a folder named cdk (pnpm --filter cdk watch, yarn workspace cdk watch) is no cdk watch.
+      if (rest[0] === 'watch' && /^(--filter|-F|--prefix|-C|--dir|--cwd|-w|--workspace|workspace)$/.test(args[at - 1] ?? '')) {
+        continue
+      }
+
       const end = rest.indexOf('--')
       // Far into the line cdk may be a folder or a file (npm test -- packages/cdk $FILE): only a script's place makes a filled-in word its operation.
       const isScript = at <= 2 || /^(run|run-script|exec|x|dlx|--)$/.test(args[at - 1] ?? '')
@@ -1145,7 +1345,7 @@ const refusal = (command: string, env: Env): [rule: string, reason: string] | un
     }
   }
 
-  return undefined
+  return codeRefusal(command, env, budget)
 }
 
 // The command lines in an MCP tool's input: each string or list under a command-like key (command, cmd, cli_command, script, code,
@@ -1156,8 +1356,12 @@ const ARGS_KEY = /^(args|arguments|argv)$/i
 const MOST_LINES = 64
 const asText = (value: unknown): string =>
   Array.isArray(value) ? value.map(asText).join(' ') : typeof value === 'string' ? value : value === null || typeof value === 'object' ? '' : String(value)
-const commandLines = (input: unknown): string[] => {
+// A list as a server that starts the program without a shell hands it over: each item one word, whatever it holds.
+const asWords = (value: unknown): string => (Array.isArray(value) ? value.map(one => quoted(asText(one))).join(' ') : asText(value))
+// `lines`: the values joined with blanks, as a shell would read them. `listed`: the lists among them read as words.
+const commandLines = (input: unknown): { lines: string[]; listed: string[] } => {
   const lines: string[] = []
+  const listed: string[] = []
   const walk = (node: unknown, depth: number): void => {
     if (node === null || typeof node !== 'object' || depth > 8) {
       return
@@ -1168,15 +1372,19 @@ const commandLines = (input: unknown): string[] => {
     const isCommand = (key: string) => !Array.isArray(node) && COMMAND_KEY.test(key.replace(/([a-z\d])([A-Z])/g, '$1_$2'))
 
     if (args !== undefined) {
-      lines.push(
-        ...(entries.some(([key]) => isCommand(key)) ? [] : [asText(args)]),
-        ...entries.flatMap(([, value]) => (typeof value === 'string' && TOOLS.some(tool => tool.binary.test(value)) ? [`${value} ${asText(args)}`] : [])),
-      )
+      const starts = [
+        ...(entries.some(([key]) => isCommand(key)) ? [] : ['']),
+        ...entries.flatMap(([, value]) => (typeof value === 'string' && TOOLS.some(tool => tool.binary.test(value)) ? [`${value} `] : [])),
+      ]
+
+      lines.push(...starts.map(start => start + asText(args)))
+      listed.push(...starts.map(start => start + asWords(args)))
     }
 
     for (const [key, value] of entries) {
       if (isCommand(key)) {
         lines.push(`${asText(value)} ${asText(args ?? '')}`.trim(), ...(Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : []))
+        listed.push(`${asWords(value)} ${asWords(args ?? '')}`.trim())
       }
 
       walk(value, depth + 1)
@@ -1185,15 +1393,43 @@ const commandLines = (input: unknown): string[] => {
 
   walk(input, 0)
 
-  return [...new Set(lines)]
+  return { lines: [...new Set(lines)], listed: listed.filter(one => !lines.includes(one)) }
 }
 
-const mcpRefusal = (lines: readonly string[], env: Env): [rule: string, reason: string] | undefined => {
-  if (lines.length > MOST_LINES) {
+// The CLIs an MCP server's or its tool's name stands for (mcp__azure__extension_az, mcp__gcloud__run_gcloud_command): such a tool may
+// take the arguments alone and add the program's name itself.
+const SERVED: readonly (readonly [name: string, program: string])[] = [
+  ['az(?![a-z])|azure', 'az'],
+  ['azd(?![a-z])', 'azd'],
+  ['gcloud|google[_-]?cloud|gcp(?![a-z])', 'gcloud'],
+  ['gsutil', 'gsutil'],
+  ['kubectl|kubernetes|k8s|openshift', 'kubectl'],
+  ['helm(?![a-z])', 'helm'],
+  ['pulumi', 'pulumi'],
+  ['cdk(?![a-z])', 'cdk'],
+]
+const servedBy = (tool: string) => {
+  const name = tool.replace(/([a-z\d])([A-Z])/g, '$1_$2')
+
+  return SERVED.filter(([pattern]) => new RegExp(`(?<![a-z])(${pattern})`, 'i').test(name)).map(([, program]) => program)
+}
+
+const mcpRefusal = (tool: string, { lines, listed }: ReturnType<typeof commandLines>, env: Env): [rule: string, reason: string] | undefined => {
+  const programs = servedBy(tool)
+  const given = [...lines, ...listed]
+  // A line that names a program, or starts with no plain word, is read as it stands.
+  const bare = given.filter(line => {
+    const first = /^\s*(\S*)/.exec(line)?.[1] ?? ''
+
+    return /^["'-]*[a-z]/i.test(first) && !isFilled(first) && !TOOLS.some(one => one.binary.test(first))
+  })
+  const all = [...given, ...programs.flatMap(program => bare.map(line => `${program} ${line}`))]
+
+  if (lines.length > MOST_LINES || all.reduce((sum, line) => sum + line.length, 0) > MOST_TEXT) {
     return ['unreadable', `the tool's input is with more command lines than the guard reads. ${ASK_USER}`]
   }
 
-  for (const line of lines) {
+  for (const line of all) {
     const found = refusal(line, env)
 
     if (found !== undefined) {
@@ -1208,6 +1444,10 @@ const mcpRefusal = (lines: readonly string[], env: Env): [rule: string, reason: 
 const environment = async ($: Parameters<typeof logDecision>[0]): Promise<Env> => ({
   skipConfirmations: await $.env.get('PULUMI_SKIP_CONFIRMATIONS').catch(() => 'true'),
   helmNamespace: await $.env.get('HELM_NAMESPACE').catch(() => 'prod'),
+  cdkApproval: await $.env.get('CDK_REQUIRE_APPROVAL').catch(() => 'never'),
+  cdkYes: await $.env.get('CDK_YES').catch(() => 'true'),
+  cdkForce: await $.env.get('CDK_FORCE').catch(() => 'true'),
+  cdkWatch: await $.env.get('CDK_WATCH').catch(() => 'true'),
 })
 
 const failed = async ($: Parameters<typeof logDecision>[0], tool: string, input?: string) => {
@@ -1253,8 +1493,9 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const lines = commandLines(input)
-    const [rule, reason] = (lines.length > 0 ? mcpRefusal(lines, await environment($)) : undefined) ?? ['allow', '']
+    const read = commandLines(input)
+    const lines = [...read.lines, ...read.listed]
+    const [rule, reason] = (lines.length > 0 ? mcpRefusal(tool, read, await environment($)) : undefined) ?? ['allow', '']
 
     if (!reason) {
       // The policy's deny rules are tried on each command line, as on a shell tool's.
