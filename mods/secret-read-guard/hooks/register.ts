@@ -3659,7 +3659,8 @@ const codeLines = (command: string): string[] => {
   pipelines.forEach((pipeline, statement) => {
     pipeline.forEach(({ raw, fed }, i) => {
       const words = raw.map(unquoted)
-      const upstream = pipeline.slice(0, i).map(stage => stage.raw.slice(1))
+      // Only a code program reads what is piped to it: built for every stage, a long pipeline's grow with the square.
+      const upstream = words.some(word => CODE_PROGRAM.test(nameOf(word))) ? pipeline.slice(0, i).map(stage => stage.raw.slice(1)) : []
 
       lines.push(...gitRuns(words))
 
