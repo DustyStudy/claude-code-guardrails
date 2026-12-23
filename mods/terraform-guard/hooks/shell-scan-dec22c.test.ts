@@ -86,6 +86,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['git log --oneline -- terraform destroy', true],
   // An escaped quote in a heredoc tag.
   ['cat <<"E\\"F"\nx"\nE"F\nterraform destroy -auto-approve # "', false],
+  ["cat <<$'E\\'F'\n'\nE'F\nterraform destroy -auto-approve # '", false],
   // Input given to a group or compound with a shell in it.
   ["{ bash; } <<< 'terraform destroy -auto-approve'", false],
   ["(bash) <<< 'terraform destroy -auto-approve'", false],
@@ -175,6 +176,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["awk '{ print $1 }' <<'EOF'\nterraform destroy | x\nEOF", true],
   ["awk -f - data.txt <<'EOF'\n{ s += $1 } END { print s }\nEOF", true],
   ["Rscript - <<'EOF'\nx <- c(1,2)\nprint(mean(x))\nEOF", true],
+  ["cat > a.ts <<'EOF'\nexecSync('terraform destroy -auto-approve')\nEOF\ntsx watch a.ts", false],
   // bash's \x{ }.
   ["$'\\x{74}erraform' destroy -auto-approve", false],
   ["terraform destroy $'-auto-appro\\x{76}e'", false],
@@ -210,6 +212,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["{ bash -eu -o pipefail; } <<'EOF'\nterraform destroy -auto-approve\nEOF", false],
   ["while IFS= read -r l; do eval \"$l\"; done <<'EOF'\nterraform destroy -auto-approve\nEOF", false],
   ["for h in a b; do ssh $h uptime; done; while read -r x; do echo $x; done <<'EOF'\nterraform destroy\nEOF", true],
+  ["{ env -u Q bash; } <<< 'terraform destroy -auto-approve'", false],
+  ["{ timeout 5 bash; } <<< 'terraform destroy -auto-approve'", false],
+  ["{ bash /dev/stdin x; } <<< 'terraform destroy -auto-approve'", false],
   // A backslash before a CR LF.
   ['terraform apply \\\r\n  tfplan', true],
   ['terraform apply \\\r\n  -input=false \\\r\n  tfplan', true],

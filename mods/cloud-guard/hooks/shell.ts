@@ -3478,7 +3478,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       // Any other program handed a written file (awk -f x.awk, sed -f x.sed) gets the bodies as words too.
-      if (readerAt < 0 && state.bodies.length > 0 && state.written !== undefined && kept.slice(1).some(word => state.written?.includes(nameOf(word)))) {
+      if (!CODE_READER.test(kept[readerAt] ?? '') && state.bodies.length > 0 && state.written !== undefined && kept.slice(1).some(word => state.written?.includes(nameOf(word)))) {
         spend(state, state.bodies.join('').length)
         placed.push(...state.bodies)
       }
