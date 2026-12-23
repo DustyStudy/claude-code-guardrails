@@ -32,3 +32,20 @@ for (const text of HOSTILE) {
 test('a marker after 3 MB of filler is still found', () => {
   expect(injectionsIn(`${'a'.repeat(3_000_000)}<system-reminder>`).strong.length).toBeGreaterThan(0)
 })
+
+// The routing of a command stays linear on 100 KB.
+for (const text of ['rg x;', 'find . ', 'find .;', 'grep -r x | ', 'git fetch ', 'git submodule ', 'git pull a@', 'npm -a b ', 'gh -R x ', 'cd a;', 'cd a && git clone u . ;', 'git clone x/y ', ' '.repeat(100) + '|rg x']) {
+  test(`a long command is routed quickly: ${JSON.stringify(text.slice(0, 20))}`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: 'C:\\Users\\me' }))
+    on('process.run', () => ({ deny: 'no git' }))
+    on('fs.stat', () => ({ deny: 'ENOENT' }))
+    on('tool.call', () => ({ result: {}, text: 'ok' }))
+    await $.tool.call({ tool: 'Bash', command: 'git clone https://github.com/x/y' } as never)
+
+    const started = Date.now()
+
+    await $.tool.call({ tool: 'Bash', command: text.repeat(Math.ceil(100_000 / text.length)) } as never)
+    expect(Date.now() - started).toBeLessThan(4_000)
+  })
+}
