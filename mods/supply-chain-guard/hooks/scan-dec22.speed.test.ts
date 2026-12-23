@@ -14,6 +14,13 @@ for (const big of [
   `ssh ${'\\" ssh '.repeat(9_000)}`,
   `aws s3 ls ${'aws -a b '.repeat(7_000)}| sh`,
   `scp h:a ${'h:a '.repeat(12_000)}. && sh x`,
+  // Each npm explore reads the line after it again: 2^n readings before.
+  `${'npm explore a -- '.repeat(20)}ls`,
+  `${'npm explore a -- '.repeat(3_500)}ls`,
+  `npm ${'--x explore '.repeat(5_000)}`,
+  `git mv ${'nuget.config '.repeat(4_800)}`,
+  `gcloud ${'-a b '.repeat(12_000)}storage cat | sh`,
+  `curl https://e.x | parallel ${':::: -a '.repeat(8_000)}x`,
   `echo ${'source "https://a/" '.repeat(3_000)}>> Gemfile.x`,
   `echo ${'repositories "url":"'.repeat(3_000)}> composer.json.x`,
 ]) {

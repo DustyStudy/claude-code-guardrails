@@ -286,6 +286,9 @@ const setsNoLock = (rest: Args) =>
     )
   })
 
+// The lines npm explore handed on in one command, and whether each is refused: each is read once, as refusal() reads a command several
+// ways and one explore inside another would multiply them. Past 8 of them the command is denied unread.
+const explored = new Map<string, boolean>()
 // A package named on the command line comes from the registry as it is today, not from a lockfile.
 // Only npm's -c is --call (and --cal its start), with a command line as its value; pnpm's -c is --shell-mode, a flag.
 const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false, no = RUNNER_NO, call = '', selfUpdate = /^self-update$/) => {
@@ -324,7 +327,19 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
 
       // npm explore x -- npm install y hands what follows the package to a shell.
       if (isCamel && EXPLORE.test(verb)) {
-        return refusal(words.slice(1).join(' ')) !== undefined
+        const line = words.slice(1).join(' ')
+        const key = `${isIndexFromEnv} ${isJsIndexFromEnv} ${isGoModFromEnv} ${line}`
+        const known = explored.get(key)
+
+        if (known !== undefined || explored.size >= 8) {
+          return known ?? true
+        }
+
+        explored.set(key, true)
+        const isRefused = refusal(line) !== undefined
+        explored.set(key, isRefused)
+
+        return isRefused
       }
 
       // npm audit fix --force and update --latest move past the ranges package.json declares. An option before the verb counts too.
@@ -740,7 +755,11 @@ const pipenv: Check = args =>
     /^install$/,
     // PIPENV_PYPI_MIRROR set in the command is --pypi-mirror. A requirements file fetched from elsewhere names whatever it likes.
     parsed =>
-      isIndexFromEnv || addsUnpinned(parsed) || parsed.values.some(([option, value]) => /^(-i|--index|--pypi-mirror|-r|--requirements)$/.test(option) && REMOTE_URL.test(value)),
+      isIndexFromEnv ||
+      addsUnpinned(parsed) ||
+      parsed.values.some(([option, value]) => /^(-i|--index|--pypi-mirror|-r|--requirements)$/.test(option) && REMOTE_URL.test(value)) ||
+      // -r in a group of short options holds its value too: -drhttps://...
+      parsed.flags.some(flag => /^-[a-zA-Z]*r.*:\/\//.test(flag)),
   )(args)
 // PDM_PYPI_URL set in the command is pdm's index.
 // pdm config pypi.url x (or pypi.<name>.url x) points installs at another index.
@@ -1396,7 +1415,9 @@ const SSH_CALL = /(?<![\w.-])ssh(\.exe)?(?=\s)(?:[^|;&()<>\n"'\\]|\\[\s\S]|"(?:[
 // .NET's WebClient, HttpClient and WebRequest fetch as irm does.
 // A git clone fetches a folder whose scripts can be run next: git clone x && sh x/install.sh.
 // lynx -source, w3m -dump_source, nc, socat and openssl s_client print what a server sends, as curl does.
-const FETCH = String.raw`((curl|curlie|wget2?|aria2c|lynx|w3m|e?links2?|ncat|netcat|nc|socat|telnet|axel|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|(https?|t?ftp)(?=\s)|openssl(\.exe)?\s+s_client|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view|repo\s+clone)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|(hg|fossil)(\.exe)?\s+clone|svn(\.exe)?\s+(checkout|co|export)|aws(\.exe)?\s+(-\S+\s+([^-\s]\S*\s+)?){0,8}(s3\s+(cp|mv)|s3api\s+get-object)|gsutil(\.cmd)?\s+(-\S+\s+([^-\s]\S*\s+)?){0,8}(cp|mv|cat)|gcloud(\.cmd)?\s+storage\s+(cp|mv|cat)|az(\.cmd)?\s+storage\s+\w+\s+download|rclone(\.exe)?\s+(-\S+\s+([^-\s]\S*\s+)?){0,8}(cat|copy|copyto|copyurl)|(scp|sftp|rsync|dig|nslookup)(\.exe)?(?=\s)|lwp-(request|download)|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create)(?![\w-])`
+// Options before a verb, each with or without a value.
+const OPTIONS = String.raw`(-\S+\s+([^-\s]\S*\s+)?){0,8}`
+const FETCH = String.raw`((curl|curlie|wget2?|aria2c|lynx|w3m|e?links2?|ncat|netcat|nc|socat|telnet|axel|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|(https?|t?ftp)(?=\s)|openssl(\.exe)?\s+s_client|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view|repo\s+clone)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|(hg|fossil)(\.exe)?\s+clone|svn(\.exe)?\s+(checkout|co|export)|aws(\.exe)?\s+${OPTIONS}(s3\s+${OPTIONS}(cp|mv)|s3api\s+${OPTIONS}get-object)|gsutil(\.cmd)?\s+${OPTIONS}(cp|mv|cat)|gcloud(\.cmd)?\s+${OPTIONS}((alpha|beta)\s+)?storage\s+${OPTIONS}(cp|mv|cat)|az(\.cmd)?\s+${OPTIONS}storage\s+${OPTIONS}(\w+\s+${OPTIONS}){1,2}download|rclone(\.exe)?\s+${OPTIONS}(cat|copy|copyto|copyurl)|(scp|sftp|rsync|dig|nslookup)(\.exe)?(?=\s)|lwp-(request|download)|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create)(?![\w-])`
 const FETCHES = new RegExp(String.raw`(?<![\w-])${FETCH}`, 'i')
 // wsl runs its arguments, or what it reads, in Linux's shell; tclsh reads a script from the pipe.
 const SHELL = String.raw`(r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|cmd|pwsh|powershell|iex|invoke-expression|wsl|tclsh`
@@ -1412,25 +1433,36 @@ const WRAPPER = String.raw`(${WRAPPER_NAMES})(\s+(-\S+(\s+${NOT_WRAPPER}[^-\s]\S
 const NOT_SHELL = String.raw`(?!(\S*[\\/])?(${SHELL})(\.exe)?(\s|$))`
 const WRAPPER_AT = String.raw`(${WRAPPER_AT_NAMES})(\s+(-\S+(\s+${NOT_WRAPPER}${NOT_SHELL}(?!\d|[^\s\\/]*[\\/])[^-\s]\S*)?|\w+=\S*|(?!\w+=)${NOT_SHELL}(\d\S*|[^-\d\s][^\s\\/]*[\\/]\S*)))*\s+`
 // at and batch queue what they read for /bin/sh; lua, osascript, Rscript - and R read their code from the pipe.
-// GNU parallel and sem with no command run each line; irb, pry, expect, nu, wish, jshell and groovysh read code as lua does, and
-// awk with -f -. A group opens it too: | (sh), | { bash; }. A shell named by a variable ($SHELL) can be any shell. deno run -, bun run - and
+// GNU parallel and sem with no command, or with eval, run each line; irb, pry, expect, nu, wish, jshell and groovysh read code as lua
+// does, and awk with -f -. A group opens it too: | (sh), | { bash; }. A shell named by a variable ($SHELL) can be any shell. deno run -, bun run - and
 // uv run - read code from the pipe as python - does. Each family's options that take a value are read with it (python -W ignore -).
+const CONSOLE = 'expect|nu|wish|jshell|groovysh'
 const CODE_FROM_PIPE = new RegExp(
-  String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|[gmn]?awk(\s+(?!-f|--file)\S+)*\s+(-f|--file=?)\s*(-|\/dev\/stdin|\/dev\/fd\/0))|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|parallel|sem|irb|pry|expect|nu|wish|jshell|groovysh)(\.exe)?(?![\w.-])(?<rest>.*)$`,
+  String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|eval)|(?<awk>[gmn]?awk)|(?<lines>parallel|sem)|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby|irb|pry)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|${CONSOLE})(\.exe)?(?![\w.-])(?<rest>.*)$`,
   'is',
 )
 // An interpreter reads code from the pipe with no script, with -, or with stdin named as a file; a redirection changes nothing.
-const readsStdin = (valued: string) =>
-  new RegExp(String.raw`^(\s+((${valued})\s+[^\s>-][^\s>]*|-\S*|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0|\d*>>?\s*[^\s>]+))*[\s)};]*$`)
+const readsStdin = (valued: string, also = '(?!)') =>
+  new RegExp(String.raw`^(\s+((${valued})\s+[^\s>-][^\s>]*|${also}|-\S*|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0|\d*>>?\s*[^\s>]+))*[\s)};]*$`)
 const READS_STDIN = {
   py: readsStdin('-W|-X|--check-hash-based-pycs'),
   js: readsStdin('-r|--require|--import|-C|--conditions|--loader|--experimental-loader|--input-type'),
   perl: readsStdin('-I'),
   ruby: readsStdin('-I|-r|-C|-E|-F'),
   php: readsStdin('-d|-c|-z'),
-  // parallel's options that take a value.
-  other: readsStdin('-j|--jobs|-P|--max-procs|-n|-N|--delay|--timeout|--retries|--joblog|-S|--sshlogin'),
+  // awk takes its program from the pipe with -f - alone; -F- is a field separator.
+  awk: /\s(-[fE]|--file|--exec)[\s=]*["']?(-|\/dev\/stdin|\/dev\/fd\/0)(?![\w.\/-])/,
+  // parallel's options that take a value, a file of lines (:::: x) and a bare {}.
+  lines: readsStdin(
+    String.raw`-[jPnNSaIJCdELs]|--(jobs|max-procs|max-args|max-lines|max-chars|max-replace-args|delay|timeout|retries|joblog|sshlogin|sshloginfile|slf|sshdelay|ssh|halt|halt-on-error|tmpdir|tempdir|load|noswap-limit|limit|nice|memfree|memsuspend|results|res|colsep|delimiter|arg-file|arg-sep|arg-file-sep|basefile|bf|block|block-size|compress-program|decompress-program|env|header|profile|recstart|recend|return|rpl|tagstring|termseq|transferfile|tf|trc|trim|tmpl|workdir|wd|id|semaphorename|semaphoretimeout|st|group-by|shard|bin|filter)|::::\+?|<`,
+    String.raw`::::\+?|["']?\{\}["']?|<[^\s<>]+`,
+  ),
+  other: readsStdin('(?!)'),
 }
+// Whether what CODE_FROM_PIPE matched runs what the pipe brings: a shell always, the others by their arguments.
+const runsPiped = (groups: Record<string, string | undefined> = {}) =>
+  groups['shell'] !== undefined || READS_STDIN[familyOf(groups)].test(groups['rest'] ?? '')
+const familyOf = (groups: Record<string, string | undefined>) => (Object.keys(READS_STDIN) as (keyof typeof READS_STDIN)[]).find(name => groups[name]) ?? 'other'
 // Code that runs what it reads from the pipe: python3 -c "exec(sys.stdin.read())", node -e "eval(require('fs').readFileSync(0, 'utf8'))".
 const evalsStdin = (rest: string) => /\b(exec|eval)\s*\(/.test(rest) && /\bstdin\b|readFileSync\s*\(\s*(0|["']\/dev\/stdin)/i.test(rest)
 // PowerShell's % { iex $_ } and ForEach-Object { Invoke-Expression $_ } run each line the pipe brings.
@@ -1439,7 +1471,7 @@ const FOREACH_EVAL = /^\s*(%|foreach(-object)?)\s+(-process\s+)?\{[^}]*(?<![\w-]
 // (a substitution where a command starts, not x=$(curl x)), iex (irm x), [scriptblock]::Create($(irm x)), .InvokeScript((irm x)).
 // zsh's =(curl x) is a file holding the download; php -r takes code as python -c does; the ScriptBlock type may be written in full.
 const SUBSTITUTED = new RegExp(
-  String.raw`(?<![\w.-])(${SHELL}|source|eval|\.|(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|node(js)?|deno|bun|tsx|perl|ruby|php[\d.]*)(\.exe)?(\s+(-\S*|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0))*\s*(<{1,3}\s*)?(["']([^"'\n]*?[;&|]\s*)?)?(<\(|(?<=\s)=\(|\$\(|\x60|\()\s*(\(\s*)*(sudo\s+)?${FETCH}|(\[([\w.]*\.)?scriptblock\]::create(\.invoke)?|\.invokescript|\.newscriptblock)\s*\(\s*(\$?\(\s*)*${FETCH}`,
+  String.raw`(?<![\w.-])(${SHELL}|source|eval|\.|(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|node(js)?|deno|bun|tsx|perl|ruby|php[\d.]*|irb|pry|[gmn]?awk|parallel|sem|${CONSOLE})(\.exe)?(\s+(-\S*|::::\+?|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0))*\s*(<{1,3}\s*)?(["']([^"'\n]*?[;&|]\s*)?)?(<\(|(?<=\s)=\(|\$\(|\x60|\()\s*(\(\s*)*(sudo\s+)?${FETCH}|(\[([\w.]*\.)?scriptblock\]::create(\.invoke)?|\.invokescript|\.newscriptblock)\s*\(\s*(\$?\(\s*)*${FETCH}`,
   'i',
 )
 // The stages again, split only outside ( ) and { }: { curl x; } | sh pipes the whole group, and | (cd /tmp && sh) pipes into the group.
@@ -1490,8 +1522,16 @@ const WRAPPER_WORD = /^(sudo|doas|env|command|exec|nohup|time|nice|timeout|then|
 // dpkg -i x.deb, apt install ./x.deb, rpm -i x.rpm, dnf install ./x.rpm, installer -pkg x.pkg.
 const SHELL_RUNNER =
   /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage)(\.exe)?$/i
-const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia)(\.exe)?$/i
-const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx)$/i
+const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia|irb|pry|[gmn]?awk|expect|nu|wish|jshell|groovysh)(\.exe)?$/i
+const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
+// GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
+const PARALLEL = /^(?:[^\s'"]*[\\/])?(?:parallel|sem)$/i
+const runsLinesOf = (stage: string) => {
+  const words = stage.trim().split(/\s+/)
+  const at = words.findIndex(word => !WRAPPER_WORD.test(word))
+
+  return PARALLEL.test(words[at] ?? '') && READS_STDIN.lines.test(` ${words.slice(at + 1).join(' ')}`)
+}
 // A stage that only reads the file, piped into a shell: cat i.sh | bash.
 const READER = /^(cat|type|gc|get-content)(\.exe)?$/i
 const baseName = (path: string) => path.replace(/^.*[\\/]/, '').toLowerCase()
@@ -1509,24 +1549,45 @@ const globTest = (glob: string) =>
     : new RegExp(`^${glob.toLowerCase().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/[*?]/g, '.*')}$`)
 // certutil -urlcache -f URL name and bitsadmin /transfer j URL name save to the word after each URL.
 const savedAfterUrl = (program: string, after: string[]) =>
-  /^(.*[\\/])?(certutil|start-bitstransfer|bitsadmin)(\.exe)?$/i.test(program) ? after.flatMap((word, n) => (/:\/\//.test(word) ? [after[n + 1] ?? ''] : [])) : []
-// scp host:x/i.sh ., aws s3 cp s3://b/i.sh x.sh and the like save under the source's name or the last word's. A copy to another host
-// (its last word is remote) saves nothing here. aws s3api get-object names its file last, az storage blob download with -f.
-const REMOTE_FILE = /^[^\s\\/:]{2,}:|^r:/i
-const savedByCopy = (program: string, after: string[]) => {
+  /^(.*[\\/])?(certutil|start-bitstransfer|bitsadmin|lwp-download)(\.exe)?$/i.test(program) ? after.flatMap((word, n) => (/:\/\//.test(word) ? [after[n + 1] ?? ''] : [])) : []
+// host:path, s3://b/k, or a one-letter ssh alias (e:i.sh; C:\x and C:/x are drives).
+const REMOTE_FILE = /^[^\s\\/:]{2,}:|^[a-z]:(?![\\/])/i
+const COPY_VERB = /^(cp|mv|cat|copy|copyto|copyurl|move|moveto|rename|get-object)$/
+// The options of these tools whose value is the next word. One that is not listed leaves its value as an operand, which only denies more.
+const COPY_OPTION =
+  /^--(region|profile|endpoint-url|output|query|ca-bundle|color|cli-\w+-timeout|acl|sse|sse-\S+|storage-class|content-\w+|cache-control|metadata|metadata-directive|expires|exclude|include|exclude-from|include-from|files-from|filter|source-region|bucket|key|version-id|range|project|account|configuration|verbosity|format|billing-project|config|transfers|checkers|bwlimit|log-level|log-file|rsh|port|timeout|chmod|chown|partial-dir|backup-dir|temp-dir|password-file)$/
+const copyOption = (tool: string) => (tool === 'scp' || tool === 'sftp' ? /^-[346ABCOpqRrsTvaf]*[bcDFiJloPSX]$/ : tool === 'rsync' ? /^-[a-zA-Z0-9]*[eTBMf]$/ : tool === 'gsutil' ? /^-[ouhi]$/ : /(?!)/)
+// What a copying tool reads and writes, in order: its words past the verb, without its options and their values.
+const operands = (program: string, after: Args) => {
+  const tool = baseName(program).replace(/\.\w+$/, '')
+  const list = after.slice(after.findIndex(word => COPY_VERB.test(word)) + 1)
+
+  return list.filter((word, n) => !word.startsWith('-') && !COPY_OPTION.test(list[n - 1] ?? '') && !copyOption(tool).test(list[n - 1] ?? ''))
+}
+// scp host:x/i.sh ., aws s3 cp s3://b/i.sh x.sh and the like save under the source's name or a name after it. A copy to another host
+// (nothing on this machine after the remote name) saves nothing here. aws s3api get-object names its file, az storage takes -f or --dest.
+const savedByCopy = (program: string, after: Args): string[] => {
   if (/^(.*[\\/])?az(\.cmd)?$/i.test(program)) {
-    return after.filter((_, n) => /^(-f|--file)$/.test(after[n - 1] ?? ''))
+    return after.includes('download')
+      ? after.flatMap((word, n) => (/^(-[fdp]|--(file|dest|path))$/.test(after[n - 1] ?? '') ? [word] : (/^(?:-[fdp]=?|--(?:file|dest|path)=)(.+)$/.exec(word)?.[1] ?? [])))
+      : []
   }
 
   if (!COPIER.test(program) && !STORE.test(program)) {
     return []
   }
 
-  const words = after.filter(word => !word.startsWith('-'))
-  const from = words.slice(0, -1).filter(word => REMOTE_FILE.test(word))
-  const to = words.at(-1) ?? ''
+  const words = operands(program, after)
 
-  return after.includes('get-object') ? [to] : from.length > 0 && !REMOTE_FILE.test(to) ? [...from.map(word => word.replace(/^[^:]*:/, '')), to].filter(word => !/^\.{1,2}$/.test(word)) : []
+  if (after.includes('get-object')) {
+    return words
+  }
+
+  const from = words.filter(word => REMOTE_FILE.test(word))
+  const to = words.slice(words.findIndex(word => REMOTE_FILE.test(word)) + 1).filter(word => !REMOTE_FILE.test(word))
+
+  // sftp host:x/i.sh saves i.sh here with no second name.
+  return from.length > 0 && (to.length > 0 || /sftp(\.exe)?$/i.test(program)) ? [...from.map(word => word.replace(/^[^:]*:/, '')), ...to].filter(word => !/^\.{1,2}$/.test(word)) : []
 }
 const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
@@ -1570,7 +1631,8 @@ const runsSavedDownload = (text: string) => {
         is(program) ||
         (SHELL_RUNNER.test(program) && after.some(is)) ||
         (LANGUAGE_RUNNER.test(program) && after.some(word => is(word) && CODE_FILE.test(word))) ||
-        (READER.test(program) && after.some(is) && parts[i + 1] === '|' && (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next)))
+        (after.some(is) && runsLinesOf(stage)) ||
+        (READER.test(program) && after.some(is) && parts[i + 1] === '|' && (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next) || runsLinesOf(parts[i + 2] ?? '')))
 
       // shortcut: after an unpack, any path or code file counts, as its folder is not known (tar x && ./x/install, unzip && python x/i.py).
       // java -jar runs any file the command saved, whatever its name; make after an unpack runs the archive's Makefile.
@@ -1604,7 +1666,10 @@ const runsSavedDownload = (text: string) => {
         saved.add(baseName(file ?? fromUrl ?? downloaded ?? ''))
       }
 
-      for (const word of [...savedAfterUrl(program, after), ...savedByCopy(program, after)]) {
+      // The copying tool may stand behind a word that is not read as a wrapper: bash -c "scp h:i.sh x.sh; sh x.sh".
+      const copier = words.findIndex(word => COPIER.test(word) || STORE.test(word))
+
+      for (const word of [...savedAfterUrl(program, after), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)))]) {
         saved.add(baseName(word))
       }
 
@@ -1741,10 +1806,9 @@ const runsDownload = (text: string) => {
           (FOREACH_EVAL.test(piped) ||
             [...piped.split(/\|\||[;&|\n]/), ...[...`${stage} ${piped}`.matchAll(/>\(([^()]*)\)/g)].map(([, inner = '']) => inner)].some(program => {
               const next = /\S/.test(program) ? CODE_FROM_PIPE.exec(program) : null
-              const { shell, py, js, perl, ruby, php, rest = '' } = next?.groups ?? {}
-              const family = py ? 'py' : js ? 'js' : perl ? 'perl' : ruby ? 'ruby' : php ? 'php' : 'other'
+              const { py, js, perl, ruby, php, rest = '' } = next?.groups ?? {}
 
-              return next !== null && (shell !== undefined || READS_STDIN[family].test(rest) || (family !== 'other' && (evalsStdin(rest) || evalsLine())))
+              return next !== null && (runsPiped(next.groups) || ((py ?? js ?? perl ?? ruby ?? php) !== undefined && (evalsStdin(rest) || evalsLine())))
             }))
         )
   }
@@ -1773,9 +1837,8 @@ const pipesToCode = (line: string) =>
     .slice(1)
     .some(stage => {
       const next = CODE_FROM_PIPE.exec(stage.replace(/^&/, '').split(/\|\||[;&]/)[0] ?? '')
-      const { shell, py, js, perl, ruby, php, rest = '' } = next?.groups ?? {}
 
-      return next !== null && (shell !== undefined || READS_STDIN[py ? 'py' : js ? 'js' : perl ? 'perl' : ruby ? 'ruby' : php ? 'php' : 'other'].test(rest))
+      return next !== null && runsPiped(next.groups)
     })
 // A substitution that decodes, standing where a command starts: what it prints is the command. $(echo ... | base64 -d), or in backticks,
 // after a keyword or a wrapper (if, then, do, !, time, sudo, env), after X=1, or in quotes. x=$(...), x=($(...)) and echo $(...) still run.
@@ -2115,6 +2178,12 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   return undefined
+}
+
+const judged = (command: string) => {
+  explored.clear()
+
+  return refusal(command)
 }
 
 // A package-firewall registry the organization policy lists (registries.npm, registries.pip; managed file only) checks what it
@@ -2590,7 +2659,7 @@ const configKeys = (file: string, text: string) =>
     /repositories/.test(text) &&
     /(^|[{,.\s])["']?url["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text)) ||
   // Bundler's config: a mirror serves every later gem; certificates not checked.
-  (BUNDLE_CONFIG.test(file) && /BUNDLE_(MIRROR__|SSL_VERIFY_MODE)/i.test(text)) ||
+  (BUNDLE_CONFIG.test(file) && /BUNDLE_(MIRROR__|SSL_VERIFY_MODE|SSL_CA_CERT)/i.test(text)) ||
   // Go's env file, what go env -w writes.
   (GO_ENV_FILE.test(file) && text.split(/\r?\n/).some(setsGoSource)) ||
   (PYPROJECT.test(file) &&
@@ -2618,14 +2687,15 @@ const CONFIG_KEY = new RegExp(
 )
 // Every writer too, whatever the text: printf 'package-lock\075false' > .npmrc builds the key where no regex can read it.
 const COPIES =
-  /^(.*[\\/])?(cp|mv|ln|install|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren|tee|tee-object|set-content|add-content|out-file|sc|ac|new-item|ni|dd|mklink|fsutil|rsync|robocopy|xcopy|scp|ditto|p?rename)(\.exe)?$/i
+  /^(.*[\\/])?(g?(cp|mv|ln|install|tee|dd)|copy|move|copy-item|move-item|rename-item|cpi|mi|rni|ren|tee-object|set-content|add-content|out-file|sc|ac|new-item|ni|mklink|fsutil|xcopy|ditto|p?rename)(\.exe)?$/i
 // A redirection onto one: > .npmrc, >> ~/.npmrc, *> $HOME\.npmrc, > .npmrc::$DATA.
 const redirected = (file: string) => new RegExp(String.raw`(?<!-)>\|?\s*["']?[^\s"';&|<>()]*${file}[. ]*(::?[^\s"';&|<>()\\/:]*)?(?![\w.-])`, 'i')
 const REDIRECTED = redirected(CONFIG_FILE)
 const IN_PLACE = /^(.*[\\/])?(sed|perl)(\.exe)?$/i
 // A write or append method onto one: [IO.File]::WriteAllText('.npmrc', ...), fs.writeFileSync('.npmrc'), open('pip.conf', 'w').
 // shortcut: the file is matched anywhere in the command, so writing another file beside a mention of .npmrc is denied too.
-const WRITE_CALL = /(\.|::)(write|append|create|copy|move|replace|rename|link|symlink)\w*\s*\(|(?<![\w.-])(rename|link|symlink)\s*\(|\bopen\s*\([^()]*,\s*["'][rbt]*[wax+]/i
+// Perl and Ruby take the call without its parentheses: rename 'rc', '.npmrc'.
+const WRITE_CALL = /(\.|::)(write|append|create|copy|move|replace|rename|link|symlink)\w*\s*\(|\.(mv|cp|ln_s)\s*\(|(?<![\w.-])(rename|link|symlink)\s*\(|\.(rename|link|symlink|write|copy|move|mv|cp|ln_s)\s+(["'][^"'\n]{0,300}["']|\$\w+)\s*,|(?<![\w.-])(rename|link|symlink)\s+(["'][^"'\n]{0,300}["']|\$\w+)\s*,\s*["'$]|\bopen\s*\([^()]*,\s*["'][rbt]*[wax+]/i
 // An argument that ends in one, whatever comes before: bash reads $HOME\.npmrc as $HOME.npmrc, PowerShell as a path.
 const namedAs = (file: string) => new RegExp(String.raw`${file}[. ]*(::?[^\\/:]*)?$`, 'i')
 const NAMED = namedAs(CONFIG_FILE)
@@ -2633,12 +2703,19 @@ const NAMED = namedAs(CONFIG_FILE)
 const calls = (command: string, binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
 // pnpm's and yarn's files only beside a key that turns the lockfile off or force on: echo 'lockfile: false' >> pnpm-workspace.yaml.
 // shortcut: a copy onto one, or a key the text builds, is not read; pnpm-workspace.yaml is written in ordinary work. Upgrade if one is seen.
-const LOCK_CONFIG = /(?<![\w.-])(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config\.yaml|\.yarnrc(\.ya?ml)?)[. ]*(?![\w.-])/i
+const LOCK_FILE = String.raw`(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config\.yaml|\.yarnrc(\.ya?ml)?)`
+const LOCK_CONFIG = new RegExp(String.raw`(?<![\w.-])${LOCK_FILE}[. ]*(?![\w.-])`, 'i')
 // .yarnrc's registry "x" and --registry "x" too, and yarnPath, yarn-path and strict TLS turned off.
 const LOCK_CONFIG_KEY = new RegExp(
-  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|(pnpmfile|pnpmfilePath|globalPnpmfile|registries|overrides)["']?\s*:|(strictSsl|verifyStoreIntegrity)["']?\s*:(?!\s*["']?true\b)|plugins["']?\s*:(?!\s*\[\s*\])|(script-?shell|node-?options|package-?extensions|cafile|httpsCaFilePath|caFilePath)["']?\s*:|checksumBehavior["']?\s*:(?!\s*["']?throw\b)|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
+  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|(pnpmfile|pnpmfilePath|globalPnpmfile|registries|overrides)["']?\s*:|(strictSsl|verifyStoreIntegrity)["']?\s*:(?!\s*["']?true\b)|plugins["']?\s*:(?!\s*\[\s*\])|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
   'i',
 )
+// Keys that name a program, a dependency or a CA, denied only where the command writes the file: a search or a commit message names them too.
+// yarn classic's cafile has a space for the colon.
+const LOCK_WRITE_KEY =
+  /(?<![\w-])["']?((script-?shell|node-?options|package-?extensions|ca|httpsCaFilePath|caFilePath)["']?\s*:|(--([\w-]+\.)?)?cafile["']?[\s:]|checksumBehavior["']?\s*:(?!\s*["']?throw\b))/i
+const LOCK_REDIRECTED = redirected(LOCK_FILE)
+const LOCK_NAMED = namedAs(LOCK_FILE)
 // pyproject.toml beside an index or source key: echo '[[tool.uv.index]]' >> pyproject.toml.
 const PYPROJECT_NAME = /(?<![\w.-])pyproject\.toml[. ]*(?![\w.-])/i
 const PYPROJECT_KEY =
@@ -2691,14 +2768,33 @@ const downloadsOnto = (text: string) => {
 
   return false
 }
-// A command that writes onto a file: a redirection, a write or rename method, a copy or move, git mv, or an edit in place.
+// Tools that name a file they only read or skip (rsync --exclude nuget.config, scp nuget.config host:): judged by what they write here.
+// A watched file moved or copied under its own name was judged when it was written.
+const COPY_TOOLS = ['rsync', 'scp', 'sftp', 'git', 'hg', 'svn', 'aws', 'gsutil', 'gcloud', 'az', 'rclone'].map(tool => [tool, bin(tool)] as const)
+const copiesOnto = (tool: string, args: Args, name: RegExp) => {
+  if (/^(git|hg|svn)$/.test(tool) && !args.some(arg => /^(mv|move|rename)$/.test(arg))) {
+    return false
+  }
+
+  const words = operands(tool, args)
+  const to = words.map(word => name.test(word)).lastIndexOf(true)
+  const base = baseName(words[to] ?? '')
+
+  return (
+    savedByCopy(tool, args).some(word => name.test(word)) ||
+    (!words.some(word => REMOTE_FILE.test(word)) && words.slice(0, Math.max(0, to)).some(from => !name.test(from) || baseName(from) !== base))
+  )
+}
+// A command that writes onto a file: a redirection, a write or rename method, a copy or move, or an edit in place.
 const writes = (command: string, unquoted: string, onto: RegExp, name: RegExp) => {
   const names = (args: Args) => args.some(arg => name.test(arg))
 
   return (
     [command, unquoted].some(text => onto.test(text) || WRITE_CALL.test(text)) ||
     calls(command, COPIES).some(names) ||
-    calls(command, GIT).some(args => args.some(arg => /^(mv|move|rename)$/.test(arg)) && names(args)) ||
+    COPY_TOOLS.some(([tool, binary]) => calls(command, binary).some(args => copiesOnto(tool, args, name))) ||
+    // robocopy's /XF names files it leaves out.
+    calls(command, bin('robocopy')).some(args => names(args.join('\n').split(/\n\/x[fd]\n/i, 1)[0]?.split('\n') ?? [])) ||
     calls(command, IN_PLACE).some(args => names(args) && args.some(arg => /^(-[a-zA-Z]*i|--in-place)/.test(arg)))
   )
 }
@@ -2714,6 +2810,7 @@ const MANIFEST_WRITES = (
 const shellConfigWrite = (command: string, unquoted: string) =>
   [command, unquoted].some(text => PYPROJECT_NAME.test(text) && PYPROJECT_KEY.test(text)) ||
   [command, unquoted].some(text => LOCK_CONFIG.test(text) && LOCK_CONFIG_KEY.test(text)) ||
+  ([command, unquoted].some(text => LOCK_CONFIG.test(text) && LOCK_WRITE_KEY.test(text)) && writes(command, unquoted, LOCK_REDIRECTED, LOCK_NAMED)) ||
   MANIFEST_WRITES.some(
     ([mention, onto, name, isBad]) => mention.test(command) && [command, unquoted].some(text => isBad(text.replace(/\\n/g, '\n'))) && writes(command, unquoted, onto, name),
   ) ||
@@ -2782,7 +2879,7 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
     const command = String((e as { command?: unknown }).command ?? '')
-    const refused = refusal(command)
+    const refused = judged(command)
     // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
     const policy = refused?.[0] === 'unpinned-install' && RUNS_HERE.test(e.tool) ? await loadPolicy($) : undefined
     const [rule, reason] =
@@ -2812,7 +2909,7 @@ export const register: Register = on => {
 
     try {
       command = launchCommandOf(input, launchJson)
-      why = command === '' ? undefined : refusal(command)
+      why = command === '' ? undefined : judged(command)
     } catch (error) {
       why = ['unreadable-launch', `${(error as Error).message}, so what preview_start would run cannot be checked. Fix .claude/launch.json, ${'or give the user the exact command to run themselves with the `!` prefix.'}`]
     }
