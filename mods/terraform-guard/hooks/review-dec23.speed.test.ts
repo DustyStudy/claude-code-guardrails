@@ -9,6 +9,7 @@ const LINES: readonly (readonly [string, string])[] = [
   ['many runs of a written script', SCRIPT + './x.sh a b; '.repeat(5_000)],
   ['a written script with many arguments', `${SCRIPT}./x.sh ${'a '.repeat(31_000)}`],
   ['a long written script run often', `cat > x.sh <<'E'\n${'"$@"; '.repeat(5_000)}\nE\n${'./x.sh a; '.repeat(3_000)}`],
+  ['a long written script run with many arguments', `cat > x.sh <<'E'\n${'"$@"; '.repeat(5_000)}\nE\n${Array.from({ length: 2_400 }, (_, i) => `./x.sh a${i}; `).join('')}`],
   ['many read names and a file', `echo a > f; ${Array.from({ length: 5_000 }, (_, i) => `read a${i}`).join('; ')} < f; $a1`],
   ['many evals and a file', `echo a > f; ${'eval a '.repeat(8_000)}f`],
   ['many prefixes that may be nothing', '${X:+echo} git push; '.repeat(3_000)],

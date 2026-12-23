@@ -1060,6 +1060,8 @@ type State = {
   // variable, read as command lines at the line's end if it runs one; texts: every input that may be such a variable's text.
   isFilled: boolean
   strings: Set<string>
+  // Each written script read with the arguments it was run with, so a line's many readings read it once.
+  ran: Set<string>
   texts: Set<string>
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
@@ -3878,8 +3880,16 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
         scripts ??= [...new Set([...state.bodies, ...commands.flatMap(one => (one.isPiped || one.raw.some(word => /^\d*>/.test(word)) ? (printed(one.words) ?? []) : []))])].filter(text => FORWARDED.test(text))
 
+        // The same arguments again read the same; others are paid for by what putting them in costs.
         for (const text of scripts) {
-          spend(state, text.length + given.length)
+          const run = `${state.isNamed}${state.isEvaluated}${given}\0${text}`
+
+          if (state.ran.has(run)) {
+            continue
+          }
+
+          state.ran.add(run)
+          spend(state, 48 * (text.length + given.length))
 
           for (const placed of placedCalls(`ccgscript() {\n${text}\n}\nccgscript ${given}`, state)) {
             nested(placed)
@@ -4169,7 +4179,7 @@ const commandsOf = (source: string): string[][] => {
       last = {
         source,
         isTyped,
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set() })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set() })),
       }
     } catch (error) {
       last = { source, isTyped, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
