@@ -2532,12 +2532,12 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['download-to-shell', `this hands a download straight to a shell or an interpreter, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (invocations(command, FETCHER).length > 0 && views(command).some(downloadsOnto)) {
+  if (invocations(command, FETCHER).length > 0 && views(command).some(text => downloadsOnto(longNames(text)))) {
     return ['download-onto-config', `this writes a download straight onto a package manager's config, a manifest or lockfile, or a file that runs on its own later (a shell profile, a git hook, .envrc, .vscode/tasks.json), so content nobody read is installed or run. Download it to another file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   // Written with its folders the command may be too long to read.
-  if ([...new Set([command, inFolders(command)])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
+  if ([...new Set([command, inFolders(longNames(command))])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
     return ['config-write', `this edits, copies onto or sets a key in a package manager's config (npm, pnpm, yarn, pip, uv, bun, cargo, conda, gem, bundler, nuget, go, poetry, pdm), or adds a source to a manifest, which can turn the lockfile or hashes off or point installs at another registry. Give the user the exact change to make themselves.`]
   }
 
@@ -2940,12 +2940,18 @@ const normalized = (text: string) =>
 
       return code <= 0x10ffff ? String.fromCodePoint(code) : all
     })
-    .replace(/^([ \t]*)\?[ \t]*([^\n]*)\n[ \t]*:/gm, (_: string, lead: string, key: string) => `${lead}${key.trimEnd()}:`)
-    // A tag or anchor before a key (!!str key:, &a key:) is no part of it; npm's key[]= is the key.
-    .replace(/(^|[\s{,[-])([!&][^\s,{}[\]]*[ \t]+)+/gm, '$1')
+    .replace(/^([ \t]*)\?([^\n]*)\n[ \t]*:/gm, (_: string, lead: string, key: string) => `${lead}${key.trim()}:`)
+    // A tag or anchor before a key (!!str key:, &a key:) is no part of it; npm's key[]= is the key. Taken a word at a time, so that a
+    // long -!-!-! is read once.
+    .replace(/[^\s,{}[\]]+[ \t]*/g, (word, at: number, all: string) => {
+      const tag = /^[!&]/.test(word) && !/[\]}]/.test(all[at - 1] ?? '') ? 0 : word.search(/(?<=-)[!&]/)
+
+      return tag < 0 || !/[ \t]$/.test(word) ? word : word.slice(0, tag)
+    })
     .replace(/^([ \t]*[\w@:/.-]+)\[\][ \t]*=/gm, '$1=')
 // YAML joins a line that ends in \ inside double quotes to the next, without its indent: "lock\ then   file" on the next line is lockfile.
-const folded = (text: string) => text.replace(/"(?:[^"\\]|\\[\s\S])*"/g, quoted => quoted.replace(/\\\r?\n[ \t]*/g, ''))
+// A quote that never closes is taken to the end, so the text is read once, and left as it is.
+const folded = (text: string) => text.replace(/"(?:[^"\\]|\\[\s\S])*("?)/g, (quoted, end: string) => (end === '' ? quoted : quoted.replace(/\\\r?\n[ \t]*/g, '')))
 // An explicit YAML key (? key) may span lines, comments or a block scalar, an alias (*k : x) stands for any key, and a verbatim tag
 // (!<tag:yaml.org,2002:str>) may stand before one: in these files each is denied rather than read.
 const YAML_HIDDEN_KEY = /^[ \t]*\?([ \t]|$)|(^|[\s{,[-])!<|(^[ \t]*(-[ \t]+)*|[{,[][ \t]*)\*[^\s,{}[\]]+[ \t]*:([ \t]|$)/m
@@ -2964,7 +2970,7 @@ const yamlList = (text: string, key: string) =>
       // A bare - takes its item from the next line: read as an item of its own, so the list is denied.
       ...block.split('\n').map(line => /^[ \t]*-(.*)$/.exec(line.replace(/#.*/, ''))?.[1]?.replace(/^[ \t]*$/, MARK) ?? ''),
     ]
-      .map(item => item.replace(/^[\s[]+|[\s\]]+$/g, '').replace(/^["']|["']$/g, ''))
+      .map(item => item.replace(/^[\s[]+/, '').replace(/(?<![\s\]])[\s\]]+$/, '').replace(/^["']|["']$/g, ''))
       .filter(item => item !== ''),
   )
 // The values of a YAML map under a key: key: {a: 1, b: 2}, or key: then lines indented deeper. A line with no `key: value` (a
@@ -2977,6 +2983,23 @@ const yamlMap = (text: string, key: string) =>
       .map(item => (/^[^:]*[^:\s]:([ \t]|$)/.test(item) ? item.replace(/^[^:]*[^:\s]:[ \t]*/, '') : item))
       .map(item => item.replace(/^["']|["']$/g, '')),
   )
+// yarn berry's packageExtensions gives any package more dependencies. One from the registry passes, as in a package.json; a URL, git, a
+// path, a script (exec:) or an alias (*x) is denied. Words that a : follows are keys; a comment is read up to its first quote.
+const YAML_WORD = /"([^"]*)"([ \t]*:)?|'([^']*)'([ \t]*:)?|(?<=\s)#(?:[^\n"']|(?<=\w)'(?=\w))*|([^\s,{}"']+)([ \t]+:(?=\s|$))?/g
+const extendsFromElsewhere = (text: string) => {
+  const blocks = [...text.matchAll(/(?:^|[{,])([ \t]*)["']?packageExtensions["']?[ \t]*:([^\n]*(?:\n(?:\1[ \t]+[^\n]*|[ \t]*(?:#[^\n]*)?))*)/gim)]
+  const count = (line: string, brace: string) => line.replace(/"(?:[^"\\]|\\.)*"?|'[^']*'?|#.*/g, '').split(brace).length
+  // A block that is empty, or a { that does not close on its line, may go on at any indent: read to the file's end.
+  const open = blocks.find(([, , block = '']) => block.trim() === '' || block.split('\n').some(line => count(line, '{') !== count(line, '}')))
+
+  return [...blocks.map(([, , block = '']) => block), open === undefined ? '' : text.slice(open.index)].some(block =>
+    [...block.matchAll(YAML_WORD)].some(([, double, isDoubleKey, single, isSingleKey, plain = '', isPlainKey]) => {
+      if ((isDoubleKey ?? isSingleKey ?? isPlainKey) !== undefined || plain.endsWith(':')) return false
+
+      return /^\*\w/.test(plain) || /[:/]/.test((double ?? single ?? plain).replace(/^(npm|workspace):/, ''))
+    }),
+  )
+}
 // pnpm's overrides: x.y.z, - (drop the dependency) or $name (the project's own spec); a range, URL, git or catalog: entry is denied.
 // A nested map's key line (foo:) reads as '' and passes; its own lines are read in turn.
 const isExactOverride = (value: string) => value === '' || /^(\d+\.\d+\.\d+([-+][\w.+-]*)?|-|\$[\w@/.-]+)$/.test(value)
@@ -3065,6 +3088,7 @@ const configKeys = (file: string, text: string) =>
       /(^|[{,])[ \t]*["']?(git|shell)["']?[ \t]*:(?![ \t]*["']?[\^~]?\d+\.\d+\.\d+([-+][\w.]+)?["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text))) ||
   // A yarn plugin, a path or a spec, runs as code in every yarn call.
   (YARNRC_YML.test(file) && yamlList(text, 'plugins').length > 0) ||
+  (YARNRC_YML.test(file) && extendsFromElsewhere(text)) ||
   // yarn classic reads --registry and --<verb>.registry as registry; yarn-path names a script every yarn call runs.
   (YARNRC.test(file) &&
     (/no-lockfile/i.test(text) ||
@@ -3086,7 +3110,8 @@ const configKeys = (file: string, text: string) =>
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?(httpsCaFilePath|caFilePath)["']?[ \t]*:/im.test(text)) ||
   (BUNFIG.test(file) && /(^|[{,.])[ \t]*["']?(ca|cafile)["']?[ \t]*=/im.test(text)) ||
   // npm expands ${VAR} in a key: script-${X?}shell is script-shell. A key holding one is denied rather than read.
-  (NPMRC.test(file) && /^(?![ \t]*[#;])[^=\n]*\$\{/m.test(text)) ||
+  // A lone \r starts a line too: each is read on its own, so a file of them stays linear.
+  (NPMRC.test(file) && /^(?![ \t]*[#;])[^=\n\r]*\$\{|\r[^=\n\r]*\$\{/m.test(text)) ||
   (NPMRC.test(file) &&
     /^[ \t]*["']?((script-shell|node-options|git|shell|onload-script|init-module|globalconfig|userconfig|(global-)?pnpmfile)["']?[ \t]*=|(package[-_]lock|lockfile|shrinkwrap|strict-ssl|verify-store-integrity)["']?[ \t]*=(?![ \t]*["']?true["']?[ \t]*\r?$)|(force|dangerously-allow-all-builds)["']?[ \t]*=(?![ \t]*["']?false["']?[ \t]*\r?$)|(@[^=\s]*:)?registry["']?[ \t]*=(?![ \t]*["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$))/im.test(text)) ||
   // pip drops a key's leading --, and reads trusted-host as a host whose certificate it does not check.
@@ -3158,6 +3183,19 @@ const configKeys = (file: string, text: string) =>
       /(^|[{,.])[ \t]*["']?(index-url|extra-index-url|find-links|default-index)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text) ||
       (/(^|[\s.[{,"'])(index|source)["']?[ \t]*[\]=]/m.test(text) &&
         /(^|[{,.])[ \t]*["']?url["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text))))
+
+// These files and their folders by their Windows 8.3 short names, spelled out: CARGO~1/CONFIG~1.TOM is .cargo/config.toml. The name
+// keeps its first six characters (two and a hash after four alike, or for one as short as uv: UV5E45~1.TOM), the extension three.
+const SHORT_NAMES =
+  '.npmrc pip.conf pnpm-workspace.yaml .yarnrc .yarnrc.yml .yarnrc.yaml uv.toml .bunfig.toml .condarc .gemrc pyproject.toml nuget.config pdm.toml poetry.toml composer.json config.toml config.yaml .cargo .bundle .config'
+    .split(' ')
+    .map(long => {
+      const [, stem = '', ext = ''] = /^\.?([^.]+)\.?(\w{0,3})/.exec(long) ?? []
+
+      return [new RegExp(String.raw`^(${stem.slice(0, 6)}|${stem.slice(0, 2)}[0-9a-f]{4})~\d+${ext === '' ? '' : `[.]${ext}`}$`, 'i'), long] as const
+    })
+const longNames = (text: string) =>
+  text.replace(/(?<![\w.~-])[\w-]{1,6}~\d+(\.\w{1,3})?(?![\w~-]|\.\w)/g, short => SHORT_NAMES.find(([name]) => name.test(short))?.[1] ?? short)
 
 // The same in a command: a config file named beside a key it would set (echo force=true >> .npmrc), or edited in place, copied or
 // moved onto, where the text cannot be read (sed -i, cp x .npmrc).
@@ -3386,14 +3424,8 @@ export const register: Register = on => {
     const text = isEdit ? edits.map(one => String(one?.new_string ?? '')).join('\n') : String((e.tool === 'Write' ? input.content : input.new_source) ?? '')
     const file = String((e.tool === 'NotebookEdit' ? input.notebook_path : input.file_path) ?? '')
     // Win32 drops a trailing dot or space: a write to .npmrc. lands on .npmrc.
-    // An 8.3 short name lands on the long one: NPMRC~1, PIP~1.CON, PNPM-W~1.YAM, YARNRC~1.YML.
     // Doubled slashes, /./ and x/../ go: .cargo//config.toml.
-    const name = within('', file)
-      .replace(/[. ]+$/, '')
-      .replace(/(^|[\\/])npmrc~\d+$/i, '$1.npmrc')
-      .replace(/(^|[\\/])pip~\d+\.con$/i, '$1pip.conf')
-      .replace(/(^|[\\/])pnpm-w~\d+\.yam$/i, '$1pnpm-workspace.yaml')
-      .replace(/(^|[\\/])yarnrc~\d+(\.yml)?$/i, '$1.yarnrc$2')
+    const name = longNames(within('', file).replace(/[. ]+$/, ''))
     const isWatched = [NPMRC, PIP_CONF, PNPM_CONF, YARNRC, YARNRC_YML, UV_TOML, BUNFIG, CARGO_CONFIG, CONDARC, GEMRC, PYPROJECT, NUGET_CONFIG, PDM_TOML, BUNDLE_CONFIG, GO_ENV_FILE, POETRY_CONF].some(watched => watched.test(name))
     const isManifest = [GEMFILE, PIPFILE, COMPOSER_JSON].some(manifest => manifest.test(name))
     // An Edit may change only a value (true to false): the file is read and the edit applied. One that cannot be read is denied, as
