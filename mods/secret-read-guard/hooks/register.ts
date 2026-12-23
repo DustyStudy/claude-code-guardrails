@@ -3029,19 +3029,28 @@ const readParts = (command: string) => {
   // Every file of a folder is judged only where its names reach a program that prints the files: find | xargs wc -l | tail prints counts,
   // whatever else on the line reads a file. A loop's body and a $( ) hand them on by a variable or the shell: a reader with one.
   const takesNames = (args: readonly string[]) => args.some(arg => /[$\u0000]|%\w/.test(arg))
-  const isHandedOn =
-    [...readers, redirectedOf(command)].some(takesNames) ||
-    statements.some(stages => stages.slice(1).some(([program]) => PIPE_READER.test(nameOf(program)))) ||
-    invocations(command, HANDS_ON).some(takesNames) ||
-    invocations(command, bin('git')).some(args => takesNames(args) && gitShown([...args, HANDED]).includes(HANDED)) ||
-    runners.some(args => isInlineCode(['node', ...args]) && takesNames(args))
+  let handedOn: boolean | undefined
+  const isHandedOn = () =>
+    (handedOn ??=
+      [...readers, redirectedOf(command)].some(takesNames) ||
+      statements.some(stages => stages.slice(1).some(([program]) => PIPE_READER.test(nameOf(program)))) ||
+      invocations(command, HANDS_ON).some(takesNames) ||
+      invocations(command, bin('git')).some(args => takesNames(args) && gitShown([...args, HANDED]).includes(HANDED)) ||
+      runners.some(args => isInlineCode(['node', ...args]) && takesNames(args)))
   const opens = opener()
   const opensNames = (stage: readonly string[]) => {
     const run = stage.findIndex(word => /^(xargs|parallel)$/.test(nameOf(word)))
 
     return run >= 0
       ? opens(stage.slice(run))
-      : archivesNames(stage) || PIPE_READER.test(nameOf(stage[0])) || (isHandedOn && stage.some(word => NAME_READER.test(nameOf(word)) || /^(%|foreach-object|foreach|\$_)$/i.test(word)))
+      : archivesNames(stage) || PIPE_READER.test(nameOf(stage[0])) || (stage.some(word => NAME_READER.test(nameOf(word)) || /^(%|foreach-object|foreach|\$_)$/i.test(word)) && isHandedOn())
+  }
+  // What find -exec runs, up to its + or \;. One longer than is read is taken to print the file.
+  const opensFound = (words: readonly string[], at: number) => {
+    const after = words.slice(at + 1, at + 65)
+    const end = after.findIndex(word => /^[+\u0006]$/.test(word))
+
+    return (end < 0 && after.length === 64) || opens(end < 0 ? after : after.slice(0, end))
   }
   const openedIn = (stages: readonly (readonly string[])[]) => {
     let last: number | undefined
@@ -3049,19 +3058,16 @@ const readParts = (command: string) => {
     return (at: number) => {
       last ??= stages.map(opensNames).lastIndexOf(true)
 
-      return last > at || (stages[at] ?? []).some((word, i, words) => /^-(exec|ok)(dir)?$/.test(word) && opens(words.slice(i + 1).slice(0, words.slice(i + 1).findIndex(one => /^[+\u0006]$/.test(one)) >>> 0)))
+      return last > at || (stages[at] ?? []).some((word, i, words) => /^-(exec|ok)(dir)?$/.test(word) && opensFound(words, i))
     }
   }
-  const handedOn = isHandedOn || statements.flat().some(archivesNames)
   const walkers = [
     ...[...statementsOf(grouped), ...(piped.length > 0 ? statementsOf(grouped.replace(/\|\s*[({]/g, '| ')) : [])].flatMap(stages => listersOf(stages, openedIn(stages))),
-    ...(handedOn
-      ? [
-          // $(find . -type f | wc -l) is a number, not names.
-          ...substitutedIn(grouped).filter(stages => !stages.some(stage => /^(xargs )?(-\S+ )*wc( |$)/.test(stage.join(' ')))),
-          ...[...grouped.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)].flatMap(([, body = '']) => statementsOf(body)),
-        ].flatMap(stages => listersOf(stages, () => true))
-      : []),
+    ...[
+      // $(find . -type f | wc -l) is a number, not names.
+      ...substitutedIn(grouped).filter(stages => !stages.some(stage => /^(xargs )?(-\S+ )*wc( |$)/.test(stage.join(' ')))),
+      ...[...grouped.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)].flatMap(([, body = '']) => statementsOf(body)),
+    ].flatMap(stages => listersOf(stages, () => isHandedOn() || statements.flat().some(archivesNames))),
   ]
   // A search from above the home folder: gci -Recurse C:\ | sls x.
   const listedSearches = listers
