@@ -914,9 +914,23 @@ const MOST_NESTED = 50
 // The program a $( ) in a program's place looks up: $(which curl), $(command -v nc), & (Get-Command ssh).
 const LOOKED_UP = /\b(?:which|where(?:\.exe)?|command\s+-v|type\s+-\w+|get-command|gcm)\s+(?:-\S+\s+)*["']?([\w.\\/-]+)/gi
 
+// Where spelled's reading may not be the shell's: words an echo prints, and a line that defines a function or an alias (echo() { ...; }).
+const RESPELT = /\b(echo|printf)\b|\(\s*\)|\b(function|alias)\b|\b(set|new)-(alias|item)\b|\b(sal|nal)\b/i
+
 /** What a command line sends and fetches. Throws Unreadable for a line it cannot read. */
 export const scan = (written: string, tool: string): Scan => {
   const command = spelled(written)
+  const found = scanLine(command, tool)
+
+  if (command === written || !RESPELT.test(written)) return found
+
+  // Read as written too: a send in either reading is one.
+  const raw = scanLine(written, tool)
+
+  return { sinks: [...found.sinks, ...raw.sinks], sources: [...new Set([...found.sources, ...raw.sources])], feeds: [...found.feeds, ...raw.feeds], typed: [...found.typed, ...raw.typed] }
+}
+
+const scanLine = (command: string, tool: string): Scan => {
   const result: Scan = { sinks: [], sources: [], feeds: [], typed: [] }
   // Command lines another program runs from its own arguments (git rebase -x '...'), read like this one at the end.
   const nested = new Set<string>()
@@ -1936,13 +1950,14 @@ export const register: Register = on => {
 
     // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
     const launch = PREVIEW_TOOLS.includes(tool)
-      ? spelled(launchCommandOf(input, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined)))
+      ? launchCommandOf(input, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
       : ''
 
     if (launch !== '') {
-      const ssrf = ssrfOf(reachesOf(launch), Boolean(why))
+      const line = spelled(launch)
+      const ssrf = ssrfOf(reachesOf(line), Boolean(why))
 
-      if (ssrf?.text !== undefined || opensChannel(launch)) {
+      if (ssrf?.text !== undefined || opensChannel(line)) {
         return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, launch)
       }
 
@@ -1963,7 +1978,7 @@ export const register: Register = on => {
       const reason = why ?? (found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
 
       for (const sink of reason ? sinksOf(found) : []) {
-        const what = await blocked($, sink, allow, launch, tool)
+        const what = await blocked($, sink, allow, line, tool)
 
         if (what !== undefined) {
           return deny('shell-sink', `${what}, from .claude/launch.json,`, launch)
@@ -1977,11 +1992,13 @@ export const register: Register = on => {
 
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
-      const command = spelled(commandOf({ ...input, command: input.command ?? '' }))
+      const command = commandOf({ ...input, command: input.command ?? '' })
+      // Judged with its printed words filled in; logged, and matched against the policy, as written.
+      const line = spelled(command)
       const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
-      const ssrf = ssrfOf(reachesOf(command), Boolean(why))
+      const ssrf = ssrfOf(reachesOf(line), Boolean(why))
 
-      if (ssrf?.text !== undefined || opensChannel(command)) {
+      if (ssrf?.text !== undefined || opensChannel(line)) {
         return refuse(ssrf?.rule ?? 'c2-channel', ssrf?.text ?? C2, command)
       }
 
@@ -1989,7 +2006,7 @@ export const register: Register = on => {
         return deny(ssrf.rule, ssrf.what, command)
       }
 
-      if (why && writesInstructions(command, await $.session.cwd(), tool)) {
+      if (why && writesInstructions(line, await $.session.cwd(), tool)) {
         return deny('instruction-write', 'a command that writes a file later sessions read as instructions (CLAUDE.md, AGENTS.md, memory, agents, skills)', command)
       }
 
@@ -2011,7 +2028,7 @@ export const register: Register = on => {
 
       if (reason) {
         for (const sink of sinksOf(found)) {
-          const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, command, tool)
+          const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, line, tool)
 
           if (what !== undefined) {
             return refuse('shell-sink', denial(reason, what), command)
@@ -2025,7 +2042,7 @@ export const register: Register = on => {
         const { cwd, home, temps, roots } = await placesOf($)
         const root = norm(await $.session.root().catch(() => ''), cwd)
         const names = { HOME: home, USERPROFILE: home, PWD: cwd, TEMP: temps[0] ?? '', TMP: temps[1] ?? '', TMPDIR: temps[2] ?? '' }
-        const outside = outsideRead(command, foldersOf(command, cwd), [...roots, root], Object.fromEntries(Object.entries(names).filter(([, path]) => path !== '')))
+        const outside = outsideRead(line, foldersOf(line, cwd), [...roots, root], Object.fromEntries(Object.entries(names).filter(([, path]) => path !== '')))
 
         if (outside !== undefined) {
           await taint($, `a file outside the project (${outside.slice(0, 200)})`)

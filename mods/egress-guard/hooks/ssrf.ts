@@ -130,7 +130,7 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
   const found: Reach[] = []
 
   for (const match of text.matchAll(URL_AT)) {
-    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL', scheme: match[0].split(':')[0]?.toLowerCase() })
+    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL', scheme: match[0].split(':')[0]?.toLowerCase().replace(/^[^a-z]+/, '') })
   }
 
   // curl 169.254.169.254/latest, iwr 2852039166: a request target with no scheme.
