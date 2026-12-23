@@ -36,6 +36,12 @@ for (const big of [
   `V=a; V=b; V=c; terraform destroy ${'$V'.repeat(30_000)}`,
   `terragrunt ${'--a apply '.repeat(6_500)}`,
   `psql -c '${'\\aa'.repeat(20_000)}'`,
+  // Dec 22 scan, second list: every apply read the whole line again, and a line's words read as a command of their own.
+  `terraform destroy -auto-approve; exit; x(){ terraform; }; ${Array.from({ length: 2_500 }, (_, i) => `tofu apply a${i}; `).join('')}`,
+  Array.from({ length: 1_200 }, (_, i) => `ansible a -a 'cd x${i};terraform destroy'; `).join(''),
+  `terragrunt run --all destroy ${'--a --no-auto-approve '.repeat(2_500)}`,
+  `terraform apply p; terraform plan -out=q; ${'( '.repeat(20_000)}`,
+  `mcp ${'subprocess system '.repeat(3_500)}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('env.get', () => ({ value: undefined }))
