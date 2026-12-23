@@ -2244,9 +2244,21 @@ const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|cd|mkdir
 // A download of many files, or of one whose name the server or a config file gives.
 const SAVES_ANY_NAME = /\s-[a-zA-Z]*[KJrRim](?=[\s=]|$)|\s--(?:config|remote-(?:header-name|name-all)|content-disposition|recursive|mirror|input-file|execute)|\s-[Ki]\S|\s(?:sync|rsync)\s/
 const DOWNLOADER = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud)(\.exe)?$/i
+// A stage that only gives a variable one plain word. A shell reads the file BASH_ENV or ENV names.
+const SETS_WORD = /^\s*(?!BASH_ENV|ENV=|PATH=|LD_)\w+=(["']?)(?!-)[\w./:@-]*\1\s*$/
+// A script given an option of its own (bash scripts/deploy.sh --config c.yaml) downloads nothing by it.
+const SCRIPT_CALL = /(?<=[\n;&|])\s*(?:ba|z|da|k)?sh\s+[\w./-]+\.(?:ba|z)?sh\s[^\n;&|'"]*/g
+// Whether a variable adds no word of its own: the text sets it nowhere, or to one plain word (HOST="h:run.sh h" is two files).
+const isOneWord = (name: string, text: string) =>
+  !new RegExp(`(?<![\\w$])${name}(?!\\w)`).test(text.replace(new RegExp(String.raw`\$\{${name}\}|(?<![\w$-])${name}=(["']?)(?!-)[\w./:@-]*\1(?=[\s;&|]|$)`, 'g'), ' ')) && !/\s-v/.test(text)
 // Whether a download's stage writes out every name it saves under: no glob, brace, quote inside a word or %xx, and a variable only
-// where the file is named beside it (curl -o users.csv "$URL").
-const namesItsFiles = (stage: string) => {
+// where the file is named beside it (curl -o users.csv "$URL"), or behind it in the same word (aws s3 cp "s3://$BUCKET/users.csv" .).
+const namesItsFiles = (written: string, text: string) => {
+  const stage = /\b(?:curl|wget2?)\b/i.test(written)
+    ? written
+    : written
+        .replace(/(\s--(?:profile|region|project)[\s=]+["']?)\$(?:(\w+)|\{(\w+)\})(?=["']?(?:\s|$))/g, (whole: string, option: string, bare?: string, braced?: string) => (isOneWord(bare ?? braced ?? '', text) ? `${option}x` : whole))
+        .replace(/(?<=\s["']?(?:\w+:\/\/)?(?:[\w.-]+@)?)\$(?:(\w+)|\{(\w+)\})(?=[\w./:-]*[:/][\w-][\w.-]*["']?(?:\s|$))/g, (whole: string, bare?: string, braced?: string) => (isOneWord(bare ?? braced ?? '', text) ? 'x' : whole))
   const bare = stage.replace(/(:\/\/[^\s"'?]*)\?[\w=&.,-]*/g, '$1')
   const isNamed = /\bwget2?\b/i.test(bare)
     ? /\s(?:-[a-zA-Z]*O|--output-document)[\s=]+["']?[\w./-]+["']?(?=\s|$)/.test(bare)
@@ -2355,7 +2367,7 @@ const runsSavedDownload = (text: string) => {
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
   const lowered = text.toLowerCase()
-  let mayHaveWritten = SAVES_ANY_NAME.test(text) || /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
+  let mayHaveWritten = SAVES_ANY_NAME.test(text.replace(SCRIPT_CALL, ' ')) || /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
   for (let i = 0; i < parts.length; i += 2) {
@@ -2428,7 +2440,7 @@ const runsSavedDownload = (text: string) => {
       }
     }
 
-    mayHaveWritten ||= words.length > 0 && (!WRITES_NO_SCRIPT.test(program) || (DOWNLOADER.test(program) && !namesItsFiles(stage.replace(HARMLESS_REDIRECT, ' '))))
+    mayHaveWritten ||= words.length > 0 && !SETS_WORD.test(stage) && (!WRITES_NO_SCRIPT.test(program) || (DOWNLOADER.test(program) && !namesItsFiles(stage.replace(HARMLESS_REDIRECT, ' '), text)))
 
     // One moved, copied or read into another name is saved under that name too.
     if (saved.size > 0 && (COPIES.test(program) || (READER.test(program) && stage.includes('>'))) && after.some(isSaved)) {

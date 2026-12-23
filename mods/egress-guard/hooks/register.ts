@@ -1566,10 +1566,15 @@ type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean }
 const HTTP_WORD = new RegExp(`(?<![\\w.-])(?:${HTTP_PROGRAMS.join('|')})(?![\\w:-])`, 'gi')
 const VARIABLE = /\$(?:(\w+)|\{(\w+)[^{}]*\})/g
 // set with options alone (set -euo pipefail) changes no $1, and a comment does nothing. One with a quote in it may stand in a string.
-const SETS_OPTIONS = /(?<![\w-])set(?:[ \t]+[-+][a-zA-Z]+(?:[ \t]+(?:pipefail|errexit|nounset|errtrace|xtrace)(?!\w))?)+[ \t]*(?=[;\n]|&&|$)/g
-const COMMENT = /(?<=^|[\s;])#[^\n"'\x60$\\;&|<>()]*(?=\n|$)/g
+const SETS_OPTIONS = /(?<![\w-])set(?:[ \t]+[-+][a-zA-Z]+(?:[ \t]+(?:pipefail|errexit|nounset|errtrace|xtrace)(?!\w))?)+[ \t]*(?=[;\n]|&&|\|\||$)/g
+const COMMENT = /(?<=^|[\s;])#[^\n"'\x60$\\;&|<>()]*(?=\n|$)|(?<=^|\n)[ \t]*#[^\n"'\x60$\\;&|<>]*(?=\n|$)/g
+// A message an echo prints. With no separator in it, what it holds is no command even where the quotes are misread.
+const MESSAGE = /(?<![\w-])(echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:"[^"\\\x60;\n|&<>(]*"|'[^'\\\x60;\n|&<>(]*')/g
+const VENV = /(?<![\w-])(?:source|\.)[ \t]+[\w./-]*bin\/activate[ \t]*(?=[;\n]|&&|$)/g
+// A name for the address of a service, which is no secret (DATABASE_URL, with a password in it, is none of these).
+const ADDRESS_NAME = /^(?:(?:API|APP|BACKEND|BASE|HEALTH|SERVER|SERVICE|SITE|TEST)_?)*(?:URL|HOST|BASE)$/
 // Gives a name, or $1, a value that is not followed.
-const FILLS_NAME = /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source|alias)(?![\w-])|(?:^|[\n;&|])\s*\.\s/
+const FILLS_NAME = /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source|alias|(?:declare|local|typeset)\s+-\w*n)(?![\w-])|(?:^|[\n;&|])\s*\.\s/
 // A word's quoted and escaped parts, blanks and all.
 const QUOTED_PART = String.raw`\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"`
 /** Whether the shell fills in nothing here but variables whose name is known to hold written text (not ${1:-$TOKEN}). */
@@ -1577,6 +1582,47 @@ const isWrittenText = (text: string, isKnown: (name: string) => boolean) =>
   !/\$\(|\x60|[<>]\(/.test(text) && !/\$[\w{]/.test(text.replace(VARIABLE, (whole: string, bare?: string, braced?: string) => (whole.lastIndexOf('$') === 0 && isKnown(bare ?? braced ?? '') ? '' : whole)))
 const FUNCTION_NAME = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)|(?<![\w-])function[ \t]+([\w.-]+)/g
 const FUNCTION_BODY = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)\s*\{((?:[^{}]|\$\{[^{}]*\})*)\}/g
+// Where words go that are not arguments. One with a substitution in it is kept, as it may hold another call.
+const REDIRECT = new RegExp(String.raw`(?:\d|&)?>>?[|&]?[ \t]*((?:${QUOTED_PART}|[^\s;&|<>"'\\])+)`, 'g')
+// What makes a function known to another shell, or prints it.
+const SHARES_FUNCTIONS = /(?<![\w-])(?:(?:export|declare|typeset)[ \t]+-\w*[fx]|type[ \t]|set[ \t]+-\w*a|allexport)/
+const WRITES_SCRIPT = /(?<=^|[\n;&|])[ \t]*cat[ \t]*(?:>[ \t]*(["']?)([\w./-]+)\1[ \t]*<<-?[ \t]*(["']?)(\w+)\3|<<-?[ \t]*(["']?)(\w+)\5[ \t]*>[ \t]*(["']?)([\w./-]+)\7)[ \t]*\n/g
+const lastPart = (path: string) => path.replace(/^.*\//, '').toLowerCase()
+/**
+ * The one script that can hold the line's download: its name, '' where the download stands in the line itself and no script reaches it,
+ * undefined where that cannot be told, so that any script may.
+ */
+const scriptOfCall = (command: string) => {
+  const has = (text: string) => text.search(HTTP_WORD) >= 0
+
+  if (!command.includes('<<')) {
+    return !SHARES_FUNCTIONS.test(command) && has(command.replace(new RegExp(QUOTED_PART, 'g'), '""')) ? '' : undefined
+  }
+
+  const [written, ...others] = command.matchAll(WRITES_SCRIPT)
+  const name = lastPart(written?.[2] ?? written?.[8] ?? '')
+
+  if (written === undefined || others.length > 0 || command.split('<<').length !== 2 || name === '') {
+    return undefined
+  }
+
+  const start = written.index + written[0].length
+  const end = command.slice(start - 1).search(new RegExp(String.raw`\n\t*${written[4] ?? written[6]}(?=\n|$)`))
+
+  if (end < 0 || !has(command.slice(start, start + end))) {
+    return undefined
+  }
+
+  // Run or made executable it is still that file; named in any other way, or swept up by a pattern, it may get another name.
+  const file = String.raw`["']?(?:\$\{?PWD\}?/)?[\w./-]*(?<![\w-])${name.replace(/\./g, '\\.')}(?![\w.-])`
+  const rest = `${command.slice(0, written.index)}\n${command.slice(start + end)}`
+    .replace(new RegExp(String.raw`(?:(?<=^|[\n;&|(])[ \t]*|(?<![\w-])(?:if|then|do|else|while|until|!|time|nohup|chmod[ \t]+[\w+=,]+|(?:ba|z|da|k)?sh(?:[ \t]+-[eux]+)*)[ \t]+)${file}`, 'gi'), ' ')
+    .toLowerCase()
+
+  return rest.includes(name) || /(?<![\w-])(?:cp|mv|ln|install|rsync|dd|tee|cat)[ \t][^\n;|&]*[*?[$]/.test(rest) ? undefined : name
+}
+// xargs and find -exec put words of their own behind the ones written here.
+const ADDS_WORDS = new RegExp(String.raw`(?<![\w-])(?:xargs|parallel|fd|-exec(?:dir)?|-ok(?:dir)?)(?![\w.-])((?:${QUOTED_PART}|[^;\n&|"'\\])*)`, 'g')
 /** Whether the line hands its functions and scripts, whose $1 may reach the download, written text alone. */
 const handsWrittenText = (command: string, isKnown: (name: string) => boolean) => {
   const names = [...command.matchAll(FUNCTION_NAME)].map(([, name, other]) => name ?? other ?? '')
@@ -1590,12 +1636,32 @@ const handsWrittenText = (command: string, isKnown: (name: string) => boolean) =
       })
       .map(([, name = '']) => name),
   )
-  const callees = names.filter(name => !printers.has(name) || names.indexOf(name) !== names.lastIndexOf(name)).map(name => name.replace(/\./g, '\\.'))
-  // A shell, a script by its extension or its path, and a program a variable names ($f x).
-  const runs = [...callees.map(name => `(?<![\\w.-])${name}`), String.raw`(?<![\w.-])(?:ba|z|da|k)?sh`, String.raw`\.(?:ba|z|k)?sh`, String.raw`(?<=(?:^|[\n;&|(])[ \t]{0,20})(?:\.{0,2}/[\w./-]+|"?\$\{?\w+\}?"?)`]
-  const calls = new RegExp(String.raw`(?:${runs.join('|')})(?![\w.-])(?![ \t]*[(=])((?:${QUOTED_PART}|[^;\n&|"'\\])*)`, 'g')
+  // Quotes and backslashes inside a name leave it that name (g\et).
+  const callees = names
+    .filter(name => name !== '' && (!printers.has(name) || names.indexOf(name) !== names.lastIndexOf(name)))
+    .map(name => [...name].map(char => char.replace('.', '\\.')).join(`["'\\\\]{0,2}`))
+  const callee = `(?<![\\w.-])(?:${callees.join('|')})(?![\\w.-])`
+  const script = scriptOfCall(command)
+  const isReached = (path: string) => script === undefined || (script !== '' && lastPart(path) === script)
 
-  return [...command.matchAll(calls)].every(([, handed = '']) => isWrittenText(handed, isKnown))
+  if ([...command.matchAll(ADDS_WORDS)].some(([, run = '']) => (callees.length > 0 && new RegExp(callee).test(run)) || (script === undefined ? /[/$]|sh(?![\w-])/.test(run) : script !== '' && run.toLowerCase().includes(script)))) {
+    return false
+  }
+
+  // A shell, a script by its path or its extension, and a program a variable names ($f x, "$D/x.sh" y).
+  const runs = [...(callees.length > 0 ? [callee] : []), String.raw`(?<shell>(?<![\w.-])(?:ba|z|da|k)?sh)`, String.raw`(?<=(?:^|[\n;&|(])[ \t]{0,20})(?:(?<path>\.{0,2}/[\w./-]+)|"?\$\{?\w+\}?(?<under>/[\w./-]+)?)`, String.raw`(?<ending>\.(?:ba|z|k)?sh)`]
+  const calls = new RegExp(String.raw`(?:${runs.join('|')})(?![\w.-])["']?(?![ \t]*[(=])(?<handed>(?:${QUOTED_PART}|&>|[<>]&|>\||[^;\n&|"'\\])*)`, 'g')
+
+  return [...command.matchAll(calls)].every(({ index, groups: { shell, path, under, ending, handed = '' } = {} }) => {
+    // The file a shell is given is no argument of the script (bash "$PWD/x.sh" a).
+    const [given = '', , file] = shell === undefined ? [] : (/^[ \t]+(?:-[eux]+[ \t]+)*(["']?)(?:\$\{?PWD\}?\/)?([\w./-]*(?:\/[\w.-]+|\.(?:ba|z|k)?sh))\1(?=[\s<>]|$)/.exec(handed) ?? [])
+    const run = file ?? path ?? under ?? (ending === undefined ? undefined : `${/[\w.-]*$/.exec(command.slice(Math.max(0, index - 200), index))?.[0]}${ending}`)
+
+    return (
+      (run === undefined ? shell !== undefined && script === '' : !isReached(run)) ||
+      isWrittenText(handed.slice(given.length).replace(REDIRECT, (whole: string, target: string) => (/[(\x60]/.test(target) ? whole : ' ')), isKnown)
+    )
+  })
 }
 /**
  * Whether these are all one call the line writes once, some with the function's or script's arguments put in and the others with their
@@ -1604,19 +1670,20 @@ const handsWrittenText = (command: string, isKnown: (name: string) => boolean) =
 const isOneCall = (command: string, calls: HttpCall[]) => {
   const uncommented = command.replace(COMMENT, '')
 
-  if ((plainOf(uncommented).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || FILLS_NAME.test(uncommented.replace(SETS_OPTIONS, ''))) {
+  if ((plainOf(uncommented).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || FILLS_NAME.test(uncommented.replace(MESSAGE, '$1').replace(SETS_OPTIONS, '').replace(VENV, ''))) {
     return false
   }
 
   const isWritten = (name: string) => {
     const values = [
       ...[...command.matchAll(new RegExp(String.raw`(?<![\w$-])${name}(?:\[[^\]]*\])?\+?=((?:${QUOTED_PART}|\((?:${QUOTED_PART}|[^)"'\\])*|[^\s;&|"'\\])*)`, 'g'))].map(([, value = '']) => value),
-      ...[...command.matchAll(new RegExp(String.raw`(?<![\w-])(?:for|select)\s+${name}\s+in\s([^;\n]*)`, 'g'))].map(([, list = '']) => (/[*?[]/.test(list) ? '$(ls)' : list)),
+      ...[...command.matchAll(new RegExp(String.raw`(?<![\w-])(?:for|select)\s+${name}\s+in\s([^;\n]*)`, 'g'))].map(([, list = '']) => (/[*?[]/.test(list) ? '$(ls)' : /(?<![\w-])seq[ \t]*\(/.test(command) ? list : list.replace(/\$\(seq(?:[ \t]+-?\d+)+\)/g, ''))),
     ]
-    // The address used when the caller sets none (BASE=${BASE:-http://localhost:3000}).
-    const own = new RegExp(String.raw`\$\{${name}:?-https?://[^\s{}$\x60]*\}`)
+    // The address used when the caller sets none (BASE=${BASE:-http://localhost:3000}, BASE="${BASE_URL:-...}").
+    const own = (value: string) =>
+      value.replace(/\$\{(\w+):?-https?:\/\/[^\s{}$\x60]*\}/, (whole: string, from: string) => (from === name || (ADDRESS_NAME.test(from) && !new RegExp(`(?<![\\w$-])${from}(?!\\w|:?-|\\})`).test(command)) ? '' : whole))
 
-    return /^\d$/.test(name) || (values.length > 0 && !command.includes(`{${name}=`) && !command.includes(`{${name}:=`) && values.every(value => isWrittenText(value.replace(own, ''), one => /^\d$/.test(one))))
+    return /^\d$/.test(name) || (values.length > 0 && !command.includes(`{${name}=`) && !command.includes(`{${name}:=`) && values.every(value => isWrittenText(own(value), one => /^\d$/.test(one))))
   }
 
   if (!handsWrittenText(command, isWritten)) {
