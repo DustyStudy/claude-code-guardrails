@@ -31,6 +31,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['env aws ec2 describe-instances --query "Reservations[].Instances[].[InstanceId, State.Name]"', true],
   ['uvx --from awscli aws iam delete-role --role-name x', false],
   ['uvx --from awscli aws s3 ls', true],
+  ['uvx fastapi[standard] dev', true],
+  ["sudo python3 -c 'import json, sys; print(json.load(open(sys.argv[1])))' x.json", true],
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

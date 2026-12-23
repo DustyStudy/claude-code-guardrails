@@ -440,15 +440,18 @@ const cookedWord = (word: string) =>
   word.replace(/\\([\s\S])|'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"/g, (_, escaped?: string, single?: string, double?: string) => escaped ?? single ?? (double ?? '').replace(/\\(["\\$`])/g, '$1'))
 // A cooked word put back where it stands in "..." (quoted) or bare, where the shell splits it on blanks and reads nothing else in it.
 const rewritten = (word: string, isQuoted: boolean) => (isQuoted ? word.replace(/["\\]/g, '\\$&') : word.replace(/\s+/g, ' ').replace(/[^\w $()`{}@%+=:,./-]/g, '\\$&'))
-// The line with each $(echo ...), $(printf ...) and `echo ...` as what it prints (eval "$(echo prog verb)", bash -c "$(printf 'prog verb')").
+// The line with each $(echo ...), $(printf ...) and `echo ...` as what it prints, where that may be run: anywhere in a line with an
+// eval or a shell (eval "$(echo prog verb)", bash -c "$(printf 'prog verb')"), else in a program's place. Among a program's
+// arguments it stays a word the shell fills in, which guards judge.
 const withEchoed = (text: string) => {
+  const runsText = /\b(?:eval|iex|invoke-expression)\b/i.test(text) || SHELL.test(text)
   let out = ''
   let last = 0
 
   for (const match of text.matchAll(/(\$\(|`)[ \t]*(?=(?:echo|printf)[ \t])/g)) {
     const from = match.index + match[0].length
 
-    if (match.index < last) {
+    if (match.index < last || !(runsText || /(?:^|[\n;&|({])[ \t]*$/.test(text.slice(Math.max(0, match.index - 64), match.index)))) {
       continue
     }
 
@@ -935,7 +938,8 @@ const heredocAt = (text: string, at: number, isExact: boolean) => {
   }
 
   // $'...' and $"..." quote too ($'EOF' ends at EOF).
-  const tag = (isExact ? word.replace(/\\\r?\n/g, '') : word).replace(/\\([\s\S])|(\$?)'([^']*)'|\$?"((?:[^"\\]|\\[\s\S])*)"/g, (_, escaped?: string, dollar?: string, single?: string, double?: string) =>
+  const quotes = isExact ? /\\([\s\S])|(\$?)'([^']*)'|\$?"((?:[^"\\]|\\[\s\S])*)"/g : /\\([\s\S])|(\$?)'([^']*)'|\$?"([^"]*)"/g
+  const tag = (isExact ? word.replace(/\\\n/g, '') : word).replace(quotes, (_, escaped?: string, dollar?: string, single?: string, double?: string) =>
     escaped ?? (single === undefined ? (isExact ? (double ?? '').replace(/\\(["\\$`])/g, '$1') : (double ?? '')) : dollar ? decode(single) : single),
   )
 
@@ -1955,13 +1959,15 @@ const bodyEnd = (text: string, at: number, state: State, readsQuotes: boolean): 
 }
 // A function's body with a call's words put in, as its shell would hand them on. "$@", "${@:2}" and $args are the words as written.
 const ARGUMENT =
-  /\\[\s\S]|["']|\$\{?args\b\}?(?:\[(\d+)?([^\]]*)\])?|@args\b|\$(?:([@*])|(\d)|\{([@*])(?::(\d+))?[^{}]*\}|\{(\d+)[^{}]*\})/gi
+  /\\[\s\S]|["'()]|\$\(|\$\{?args\b\}?(?:\[(\d+)?([^\]]*)\])?|@args\b|\$(?:([@*])|(\d)|\{([@*])(?::(\d+))?[^{}]*\}|\{(\d+)[^{}]*\})/gi
 const WHOLE_ARGUMENTS = /"\$(?:@|\{@(?::(\d+))?\})"/y
 const withArguments = (body: string, words: readonly string[]): string => {
   const cooked = words.map(cookedWord)
   let out = ''
   let last = 0
   let isQuoted = false
+  // Whether each ( open here stands in "...": the text in a $( ) has quotes of its own (out="$("$@")").
+  const outer: boolean[] = []
 
   ARGUMENT.lastIndex = 0
 
@@ -1970,6 +1976,15 @@ const withArguments = (body: string, words: readonly string[]): string => {
     let value: string
 
     if (part.startsWith('\\')) {
+      continue
+    } else if (part === '$(' || part === '(' || part === ')') {
+      if (part === '$(' || (part === '(' && !isQuoted)) {
+        outer.push(isQuoted)
+        isQuoted = false
+      } else if (part === ')' && !isQuoted) {
+        isQuoted = outer.pop() ?? false
+      }
+
       continue
     } else if (part === "'") {
       const close = isQuoted ? -1 : body.indexOf("'", match.index + 1)
@@ -2576,7 +2591,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // one is no word here, and the word after it is the program's.
       const isBare = (at: number) => /^\d*[<>]+[&|]?$/.test(raw[at] ?? '') && !targets.includes(at)
 
-      while (from < raw.length && isLead(raw, from)) {
+      // cmd's @ (no echo) and its blanks (, ; =) may stand apart from the program or be glued to it (below).
+      while (from < raw.length && (isLead(raw, from) || (shell === 'cmd' && /^[@,;=]+$/.test(raw[from] ?? '')))) {
         from += isBare(from) ? 2 : 1
       }
 
@@ -2585,7 +2601,6 @@ const read = (source: string, depth: number, state: State): string[][] => {
       const kept = words.slice(from).filter((_, at) => isKept(from + at))
       const assigned = ASSIGNED.exec(kept[0] ?? '')
 
-      // cmd drops an @ (no echo) and its blanks (, ; =) before a program.
       if (shell === 'cmd' && /^[@,;=]/.test(kept[0] ?? '')) {
         kept[0] = (kept[0] ?? '').replace(/^[@,;=]+/, '')
       }
@@ -2631,7 +2646,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       // bash expands a glob in the program word to a path (/usr/bin/terr* destroy, /bin/b?sh <<EOF), first or right after a
-      // wrapper: which program runs is not known, so the line is refused. find takes paths, not a program, there. In a string read
+      // wrapper: which program runs is not known, so the line is refused. find takes paths, not a program, there, and uvx and pipx a
+      // package with its extras (uvx fastapi[standard]). In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
       // Not the first argument of a call in code (print(r['a'])): the names zsh could read it as are read as programs instead, and
@@ -2640,7 +2656,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
         evaluates = true
         spend(state, called.join('').length)
         called.forEach(name => add([name]))
-      } else if (shell === 'bash' && [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined].some(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))) {
+      } else if (shell === 'bash' && [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !/^(.*[\\/])?(find|g?xargs|uvx|pipx)(\.exe)?$/i.test(kept[0] ?? '') ? raw[from + 1] : undefined].some(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))) {
         throw new Unreadable('a wildcard in the program word cannot be read')
       }
 
@@ -3178,7 +3194,7 @@ const isStart = (names: readonly string[]) => /^(start-process|saps|start)(\.exe
 const joinPlace = (names: readonly string[]) => names.findIndex(name => JOINER.test(name)) >>> 0
 // The words after a wrapper's program: split at blanks and commas, as a wrapper's word may be a command line of its own, and as the
 // program gets them (git -C "/my repo" commit, kubectl delete deploy,ns), where the two differ. A joining wrapper's shell splits
-// them at blanks; Start-Process's list is only read split.
+// them at blanks; Start-Process's list is only read split, and so is an interpreter's, whose word is code in another language.
 const afterWrapper = (rest: string[], isList: boolean, isJoined: boolean): string[][] => {
   const split = rest.flatMap(word => word.split(/[\s,]+/)).filter(Boolean)
   const whole = isJoined ? rest.flatMap(word => word.split(/\s+/)).filter(Boolean) : rest
@@ -3271,7 +3287,7 @@ export const invocations = (source: string, binary: RegExp, inPlace = false): st
       // A container's own options (docker run -v $(pwd):/w img prog) add no words to the program.
       const isAfterUnread = !isContainer && unreadAt >= 0 && (!inPlace || unreadAt < at)
 
-      for (const args of at > 0 ? afterWrapper(rest, isStart, joinAt < at) : [rest]) {
+      for (const args of at > 0 ? afterWrapper(rest, isStart || CODE_READER.test(names[at] ?? ''), joinAt < at) : [rest]) {
         found.push(isAfterUnread ? [...args, DYNAMIC] : args)
       }
     }
