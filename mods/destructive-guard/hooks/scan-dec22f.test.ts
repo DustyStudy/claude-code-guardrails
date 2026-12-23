@@ -233,6 +233,34 @@ const DENIED: string[] = [
   'git ls-files -m | sort | while IFS= read -r f; do git checkout HEAD -- "$f"; done',
   `$env:HOME='/tmp/evil'; git wipe`,
   'XDG_CONFIG_HOME=/tmp/evil git -C . wipe',
+  // later values, empty names, and more spellings
+  `python3 -c "import shutil; p='/home/me'; shutil.rmtree(p); p='a'; p='b'"`,
+  `python3 -c "import shutil; p='a'; p='/home/me'; shutil.rmtree(p)"`,
+  'D="$(find ~ -maxdepth 1 | sort -r)"; rm -rf ${D[@]}',
+  'export D=$(ls -d ~/*); rm -rf $D',
+  'local D=$(ls -d ~/*); rm -rf $D',
+  'D=$(cd ~ && ls); rm -rf $D',
+  'D=$(git status --short); git checkout -- $D',
+  'find ~ -maxdepth 1 | tee /tmp/l | { sort | xargs rm -rf; }',
+  'ls -d ~/* | ( cat ; ) | xargs rm -rf',
+  'ls -d ~/* | env -i xargs rm -rf',
+  `bash -c 'D=$(ls -d ~/*); rm -rf $D'`,
+  'bash -c "xargs rm -rf <<< ~"',
+  'xargs -0 rm -rf <<< "/home/me"',
+  'cd /tmp && xargs rm -rf <<< "$HOME"',
+  'gfind ~ -type f -exec cp /dev/null {} +',
+  'find ~ -type f -exec truncate -s 0 {} +',
+  `tclsh8.6 -c 'exec {rm} -rf /home/me'`,
+  'rm -rf "$(cd "$HOME" && pwd -P)"',
+  'rm -rf "$(cd / && pwd)"/*',
+  'rm -rf "$(dirname "$(dirname /home/me/x/y)")"',
+  'cd src && cd ../.. && rm -rf app',
+  'cd ../app/.. && rm -rf app',
+  'mv x y; cd ..; rm -fr app',
+  'env -C .. rm -rf app',
+  'sudo --chdir / rm -rf home',
+  'HOME="/tmp/evil" git wipe --all',
+  'git ls-files -m | xargs -I{} git checkout -- {}',
 ]
 
 const ALLOWED: string[] = [
@@ -410,11 +438,29 @@ const ALLOWED: string[] = [
   'xargs -n1 rm -rf <<< "build dist"',
   'xargs rm -rf < list.txt',
   "cat <<'EOF' | xargs rm -rf\nbuild\ndist\nEOF",
-]
-
-// Commands only one of the two shells reads this way.
-const ONE_SHELL: [tool: string, command: string, isAllowed: boolean][] = [
-
+  // later values, empty names, and more spellings
+  `python3 -c "import shutil; p='/home/me'; p='build'; shutil.rmtree(p)"`,
+  'rm -rf ""',
+  'cd src && rm -rf ../dist',
+  'cd packages/app && rm -rf ../app2',
+  'D=$(ls -d build/* | head -100); rm -rf $D',
+  'D=$(git ls-files -o --exclude-standard build); rm -f $D',
+  'export V=$(git status --short | wc -l); git checkout "$BRANCH"',
+  "for f in $(git diff --name-only | grep '\\.lock$'); do git checkout -- \"$f\"; done",
+  'for t in $(git ls-files -m); do echo "$t"; done; git restore "$file"',
+  'find ~ -maxdepth 1 | (sort; echo done) | xargs echo',
+  'python3 -c "import shutil,sys; p=sys.argv[1]; shutil.rmtree(p)" build',
+  `python3 -c "import shutil; src='/etc'; dst='build/etc'; shutil.rmtree(dst); shutil.copytree(src, dst)"`,
+  `python3 -c "import shutil; root='/'; p='build'; shutil.rmtree(p)"`,
+  `node -e "const {rm}=require('fs/promises');const out='dist';rm(out,{recursive:true,force:true})"`,
+  'git commit -m "HOME=/tmp/x git wipe is denied"',
+  'gh api -X DELETE "repos/$OWNER/$REPO/actions/runs/$ID"',
+  'gh api -X DELETE "repos/$REPO/git/refs/heads/feature"',
+  'gh api -X DELETE "/repos/$REPO/labels/x"',
+  'sudo -D /srv/app rm -rf cache',
+  "expect -c 'spawn ssh -o StrictHostKeyChecking=no h; expect \"$ \"; send \"ls\\r\"'",
+  'dirs=$(ls -d */); echo $dirs; rm -rf dist',
+  'x=$(ls build | head -1) && rm -rf "build/$x"',
 ]
 
 const isRun = async ($: any, on: any, input: Record<string, unknown> & { tool: string }) => {
@@ -435,13 +481,12 @@ const isRun = async ($: any, on: any, input: Record<string, unknown> & { tool: s
   return hasRun
 }
 
-for (const [tool, command, isAllowed] of [
-  ...['Bash', 'PowerShell'].flatMap(tool => [...DENIED.map(c => [tool, c, false] as const), ...ALLOWED.map(c => [tool, c, true] as const)]),
-  ...ONE_SHELL,
-]) {
-  test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
-    expect(await isRun($, on, { tool, command })).toBe(isAllowed)
-  })
+for (const tool of ['Bash', 'PowerShell']) {
+  for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
+    test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
+      expect(await isRun($, on, { tool, command })).toBe(isAllowed)
+    })
+  }
 }
 
 // F568: a tool named for Postgres by its short name.

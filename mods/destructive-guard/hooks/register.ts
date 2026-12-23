@@ -1601,7 +1601,7 @@ const ungrouped = (command: string) => {
   let text = command
 
   for (let i = 0; i < 3 && /[({]/.test(text); i++) {
-    text = text.replace(/(?<=(?:^|[|;&\n])\s*)(?:\{(?=\s)|\()|;?\s\}(?=\s*\|)|\)(?=\s*\|)/g, bracket => ' '.repeat(bracket.length))
+    text = text.replace(/(?<=(?:^|[|;&\n])\s*)(?:\{(?=\s)|\()|;?\s\}(?=\s*\|)|(?:;\s{0,20})?\)(?=\s*\|)/g, bracket => ' '.repeat(bracket.length))
   }
 
   return text
@@ -2025,11 +2025,16 @@ const withNamedValues = (code: string) => {
 
   return found.length > 0 ? swapped(code, 0) : code
 }
-const codeDeleteRefusal = (command: string, cwd: Cwd, isUnquoted: boolean): string | undefined => {
+// `read`: the statements already read this way, as one code comes in several readings.
+const codeDeleteRefusal = (command: string, cwd: Cwd, isUnquoted: boolean, read: Set<string>): string | undefined => {
   for (const statement of [...command.split(/[;\n]/), ...callsOverLines(command)]) {
-    if (!isCodeDeleteCall(statement)) {
+    const key = `${isUnquoted}${statement}`
+
+    if (read.has(key) || !isCodeDeleteCall(statement)) {
       continue
     }
+
+    read.add(key)
 
     if (CODE_PLACE.test(CLIMBS_OUT.test(statement) ? statement : statement.replace(JOINED_PLACE, 'x'))) {
       return `this deletes a root, home, working or parent folder from code: a recursive delete there cannot be undone. Name the folder you mean, ${USER}`
@@ -2312,9 +2317,9 @@ const withKeptLists = (command: string) => {
 // echo "$(ls -d ~/*)" | prints what the listing does.
 const ECHOED_LIST = new RegExp(String.raw`(?<![\w-])(?:echo|printf)(?:\s+-\w+)*(?:\s+["']%s[^"'\s]{0,9}["'])?\s+"?(?:\$\(|\x60)\s*(${KEPT_LIST}[^()\x60\n;&]{0,500})[)\x60]"?(?=\s*\|)`, 'gi')
 // What xargs reads from a here-string, a heredoc or a process substitution, as the pipe it stands for.
-const INTO_HEAD = String.raw`(?<=^|[;&|(\n])([^;&|(\n<]*)`
-const XARGS_WORD = new RegExp(String.raw`${INTO_HEAD}(?:<<<[ \t]*((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+)|<[ \t]+<\(([^()\n]{0,1000})\))`, 'g')
-const XARGS_HEREDOC = new RegExp(String.raw`${INTO_HEAD}<<(?!<)`, 'g')
+// Its call starts at a separator, or at a quote (bash -c "xargs rm <<< ~").
+const XARGS_WORDS = [String.raw`(?<=^|[;&|(\n])([^;&|(\n<]*)`, String.raw`(?<=["'])([^;&|(\n<"']*)`].map(head => new RegExp(String.raw`${head}(?:<<<[ \t]*((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+)|<[ \t]+<\(([^()\n]{0,1000})\))`, 'g'))
+const XARGS_HEREDOC = /(?<=^|[;&|(\n])([^;&|(\n<]*)<<(?!<)/g
 const pipesIntoXargs = (command: string) => {
   if (!/xargs/i.test(command) || !command.includes('<')) {
     return []
@@ -2324,7 +2329,7 @@ const pipesIntoXargs = (command: string) => {
 
   // shortcut: the first 200 of them.
   return [
-    ...[...command.matchAll(XARGS_WORD)].flatMap(([, head = '', word, list]) => (isXargs(head) ? [`${word === undefined ? list : `echo ${word}`} | ${head}`] : [])),
+    ...XARGS_WORDS.flatMap(find => [...command.matchAll(find)]).flatMap(([, head = '', word, list]) => (isXargs(head) ? [`${word === undefined ? list : `echo ${word}`} | ${head}`] : [])),
     ...heredocs(command).bodies.flatMap(({ opener, text }) =>
       /xargs/i.test(opener) ? [...opener.matchAll(XARGS_HEREDOC)].flatMap(([, head = '']) => (isXargs(head) ? [`echo ${text.replace(/[\s;&|<>()\x60'"\\]+/g, ' ')} | ${head}`] : [])) : [],
     ),
@@ -3429,8 +3434,10 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // As the command holds it, and as each interpreter gets it, its shell quoting gone (python3 -c "shutil.rmtree(\"/home/me\")").
+  const read = new Set<string>()
+
   for (const code of new Set([command, ...codes, ...codes.map(withNamedValues)])) {
-    const inCode = codeDeleteRefusal(code, cwd, code !== command)
+    const inCode = codeDeleteRefusal(code, cwd, code !== command, read)
 
     if (inCode !== undefined) {
       return ['code-delete', inCode]
