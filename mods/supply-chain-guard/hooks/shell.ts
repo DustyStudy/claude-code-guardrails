@@ -957,6 +957,15 @@ type State = {
   isEvaluated: boolean
   // runsVariable: some reading of the line so far runs a variable or string as code (eval "$c", $c, bash -c "$c").
   runsVariable: boolean
+  // runsText: one of them runs a variable's own text, not only as arithmetic; runsWords: one that bash splits or takes as an
+  // array ($c, "${a[@]}"), where a line break is a blank.
+  runsText: boolean
+  runsWords: boolean
+  // isFilled: the line reads input into a variable (FILLS). strings: the line's strings and those of each reading in it that sets a
+  // variable, read as command lines at the line's end if it runs one; texts: every input that may be such a variable's text.
+  isFilled: boolean
+  strings: Set<string>
+  texts: Set<string>
   // isShown: the line is heredoc code whose printed text is only shown (isShownCode), so its print(r['a']) names no program.
   isShown: boolean
 }
@@ -3063,6 +3072,26 @@ const endsQuoted = (body: string) => {
   return quote !== ''
 }
 
+// Input kept in a variable: read, mapfile and readarray, and an assignment from a substitution with a heredoc in it.
+const FILLS = /(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])|=["']?(?:\$\(|`)[^\n`]{0,200}?<<(?!<)/
+const SETS_BY_NAME = /(?<![\w.-])(?:read|mapfile|readarray|printf[ \t]+-v)(?![\w.-])/
+// Whether a call keeps the input it is given (git commit -F - <<EOF, cat > notes.md <<EOF): that heredoc is no variable's text.
+const keepsInput = (kept: readonly string[], raw: readonly string[]) =>
+  /^(.*[\\/])?(git|gh|glab)(\.exe)?$/i.test(kept[0] ?? '') || (/^(.*[\\/])?cat$/.test(kept[0] ?? '') && raw.some(word => /^1?>>?(?!\/dev\/|&)/.test(word)))
+// What a line's own delimiters are: each character of IFS (IFS=_; c=prog_x; $c), and the first of read's and mapfile's -d.
+const QUOTED_VALUE = String.raw`(\$?'[^']*'|\$?"[^"]*"|\\[^\n]|[^\s;&|'"\\]*)`
+const IFS_SET = new RegExp(String.raw`(?<![\w$])IFS=${QUOTED_VALUE}`, 'g')
+const DELIMITER = new RegExp(String.raw`(?<![\w.-])(?:read|mapfile|readarray)[ \t](?:[^\n;&|<]{0,200}?[ \t])??-[a-zA-Z]{0,20}d[ \t]*${QUOTED_VALUE}`, 'g')
+const splitsOf = (source: string): RegExp | undefined => {
+  const values = [
+    ...(source.includes('IFS=') ? source.matchAll(IFS_SET) : []),
+    ...[...(source.includes('-') ? source.matchAll(DELIMITER) : [])].map(([whole, value = '']) => [whole, /^\$?["']/.test(value) ? value : value.slice(0, 2)]),
+  ].map(([, value = '']) => (value.startsWith("$'") ? decode(value.slice(2, -1)) : unquoted(value.replace(/^\$(?=")|^\\/, ''))))
+  const found = values.join('').replace(/\s/g, '')
+
+  return found === '' ? undefined : new RegExp(`[${found.replace(/[\]\\^-]/g, '\\$&')}]`, 'g')
+}
+
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
 const read = (source: string, depth: number, state: State): string[][] => {
   // A line of cmd's own only: what it hands on to another program is not.
@@ -3384,6 +3413,9 @@ const read = (source: string, depth: number, state: State): string[][] => {
   // PS4/PROMPT_COMMAND; WScript.Shell, Shell.Application and Win32_Process run a string they are given.
   const isRunAsCode = EVAL_TEXT.test(source) || (source.includes('[[') && /\s-(eq|ne|lt|le|gt|ge)\s/.test(source))
   const strings = new Set<string>()
+  const splits = splitsOf(source)
+
+  state.isFilled ||= FILLS.test(source)
 
   for (const [shell, isAnsi, isExact] of readings) {
     state.isAnsi = isAnsi
@@ -3953,17 +3985,48 @@ const read = (source: string, depth: number, state: State): string[][] => {
       const isVariable = (word: string) => /\$[\w{@*!#?$-]/.test(word)
       const lastVariable = kept.findLastIndex(isVariable)
 
-      evaluates ||=
-        isRunAsCode ||
+      const runs =
         isNamed ||
         isVariable(kept[0] ?? '') ||
         // An eval or iex with a variable anywhere after it; the last variable is found once, so many iex words stay linear.
-        kept.some((word, k) => k < lastVariable && /^(eval|iex|invoke-expression)$/i.test(word)) ||
-        (WRAPPER_NAME.test(kept[0] ?? '') && kept.slice(1).some(isVariable))
+        kept.some((word, k) => k < lastVariable && /^(eval|iex|invoke-expression)$/i.test(word))
+      const isWrapping = WRAPPER_NAME.test(kept[0] ?? '') && lastVariable > 0
+
+      evaluates ||= isRunAsCode || runs || isWrapping
+
+      if (runs || isWrapping) {
+        // Of a wrapper's words, the program (sudo $c) and those of a shell or the like it runs (sudo bash -c "$c"), not another
+        // program's (sudo cp "$f" x), ssh's host or a trap's text, which is read as a line of its own.
+        const at = runs ? 0 : programAt(kept)
+        const program = kept[at] ?? ''
+        const host = /^(.*[\\/])?ssh(\.exe)?$/i.test(program) ? kept.slice(at + 1).findIndex(word => !word.startsWith('-')) + 1 : 0
+
+        state.runsText ||= runs || isVariable(program) || (WRAPPER_NAME.test(program) && program !== 'trap' && lastVariable > at + host)
+        state.runsWords ||= raw.some(word => /^\$[\w{]|\$[@*]|[[{][@*]/.test(word))
+      }
 
       for (const word of words) {
         if (/\s/.test(word) || ASSIGNMENT.test(word)) {
-          strings.add(word.replace(ASSIGNMENT, '').replace(/^\d*<<</, ''))
+          const string = word.replace(ASSIGNMENT, '').replace(/^\d*<<</, '')
+
+          strings.add(string)
+
+          if (!state.isEvaluated && ASSIGNMENT.test(word)) {
+            state.strings.add(string)
+          }
+        }
+      }
+
+      // The input read into a variable (read -r c <<EOF, while read ...; done <<EOF, x=$(tee log <<EOF ...)), and what a command
+      // prints into a pipe or a < <( ). One with no blank is a command line only where the line splits it.
+      // shortcut: a line that is one wildcard is taken for a path in a list (infra/*/prod), not a program; drop it if that bites.
+      if (state.isFilled && !state.isEvaluated && readerAt < 0 && !keepsInput(kept, raw)) {
+        const isSent = isPiped || /^\d*<$/.test(before?.raw.at(-1) ?? '')
+
+        for (const one of [...stdinOf(commands[i]), (isSent ? printed(kept) : undefined) ?? '']) {
+          if (/\S\s+\S/.test(one) || splits !== undefined) {
+            state.texts.add(one.split('\n').filter(line => /\S\s+\S/.test(line) || !/[*?[]/.test(line)).join('\n').trim())
+          }
         }
       }
     }
@@ -3979,21 +4042,27 @@ const read = (source: string, depth: number, state: State): string[][] => {
 
   // A reading inside this line that runs a variable (bash <<< 'eval "$c"') may run any string the line holds, however it was set
   // (read -r c <<< '...', printf -v c ...): this reading's strings, at any depth (bash -c "read ...; bash <<< ..."), are read as
-  // command lines too.
+  // command lines too. The line itself, read last, takes those of every reading in it that sets a variable: one read before the
+  // variable was run (trap '$c' EXIT; eval "read -r c <<< '...'") passed over its own.
   state.runsVariable ||= evaluates
+
+  if (!state.isEvaluated && (depth === 0 || SETS_BY_NAME.test(source))) {
+    strings.forEach(one => state.strings.add(one))
+  }
 
   if ((evaluates || state.runsVariable) && !state.isEvaluated) {
     state.isEvaluated = true
 
-    // IFS set in the line splits the value too (IFS=_; c=prog_x; $c).
-    const ifs = [...source.matchAll(/(?<![\w$])IFS=('[^']*'|"[^"]*"|[^\s;&|'"]*)/g)].map(([, value = '']) => unquoted(value)).join('').replace(/\s/g, '')
-    const splits = ifs === '' ? undefined : new RegExp(`[${ifs.replace(/[\]\\^-]/g, '\\$&')}]`, 'g')
-
-    for (const one of strings) {
+    for (const one of depth > 0 ? strings : new Set([...state.strings, ...(state.runsText ? state.texts : [])])) {
       nested(one)
 
       if (splits !== undefined) {
         nested(one.replace(splits, ' '))
+      }
+
+      // mapfile and read -a make a word of each line, and an unquoted $c splits there: one command, not one a line.
+      if (state.runsWords && /\S\s*\n\s*\S/.test(one)) {
+        nested(one.trim().replace(/\s+/g, ' '))
       }
     }
 
@@ -4059,7 +4128,7 @@ const commandsOf = (source: string): string[][] => {
       last = {
         source,
         isTyped,
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, isShown: isShownCode(source) })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), isShown: isShownCode(source) })),
       }
     } catch (error) {
       last = { source, isTyped, why: error instanceof Unreadable ? error.message : 'the command could not be read' }
@@ -4111,6 +4180,7 @@ export const inUnknownFolder = (input: ShellInput): boolean => {
   )
 }
 
+const WORKSPACE = /\$\{workspace(?:Folder|Root)\}/gi
 const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
 
 /**
@@ -4168,16 +4238,25 @@ export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launch
     throw new Unreadable('a launch configuration that is not plain strings cannot be read')
   }
 
-  const assignments = Object.entries(env as Record<string, string>).map(([key, value]) => `${key}=${shellWord(value)} `)
-  const line = `${assignments.join('')}${[runtimeExecutable, ...(runtimeArgs as string[])].map(shellWord).join(' ')}`
-  const quoted = cwd === undefined || cwd === '' ? line : `cd ${shellWord(cwd)} && ${line}`
+  // ${workspaceFolder} is the project's folder: . for the cwd, and the way back to it from there for the rest.
+  const folder = (cwd ?? '').replace(WORKSPACE, '.')
+  const steps = folder.split(/[\\/]+/).filter(step => step !== '' && step !== '.')
+  const isBelow = !/^(?:[\\/~$%]|[A-Za-z]:)/.test(folder) && !steps.includes('..')
+  const placed = (word: string) => {
+    if (!isBelow && word.search(WORKSPACE) >= 0 && /\.\.(?![.\w])/.test(word)) {
+      throw new Unreadable('a launch configuration with a path up from its project cannot be read from another folder')
+    }
+
+    return isBelow ? word.replace(WORKSPACE, () => steps.map(() => '..').join('/') || '.') : word
+  }
+  const values = Object.entries(env as Record<string, string>).map(([key, value]) => [key, placed(value)] as const)
+  const words = [runtimeExecutable, ...(runtimeArgs as string[])].map(placed)
+  const line = `${values.map(([key, value]) => `${key}=${shellWord(value)} `).join('')}${words.map(shellWord).join(' ')}`
+  const quoted = folder === '' ? line : `cd ${shellWord(folder)} && ${line}`
   // Where the app starts it through cmd.exe (a .cmd such as npm), the words are joined as they are and cmd reads the line, with
   // the config's env in %NAME%: that reading is given too, on a line of its own, so an argument holding & | ^ is not hidden in a
   // quote.
-  const joined = Object.entries(env as Record<string, string>).reduce(
-    (text, [key, value]) => text.replace(new RegExp(`%${key}%`, 'gi'), () => value),
-    [runtimeExecutable, ...(runtimeArgs as string[])].join(' '),
-  )
+  const joined = values.reduce((text, [key, value]) => text.replace(new RegExp(`%${key}%`, 'gi'), () => value), words.join(' '))
 
   return `${quoted}\ncmd /c ${joined}`
 }
