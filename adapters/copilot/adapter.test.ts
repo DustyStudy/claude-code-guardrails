@@ -216,6 +216,10 @@ test('arguments that leave open which text is written are denied', async () => {
     claude('Edit', { ...edit, command: 'create', file_text: 'x' }),
     claude('Edit', { ...edit, command: 'insert', insert_line: 0 }),
     pre('edit', { ...edit, file_text: 'x' }),
+    // No path, or one that is no string.
+    pre('create', { file_text: 'x' }),
+    pre('create', { path: ['.claude/settings.json'], file_text: 'x' }),
+    pre('view', { path: ['a.ts'] }),
     // No text, or a command nobody knows.
     pre('create', { path: 'new.ts' }),
     pre('create', { path: 'new.ts', file_text: null }),

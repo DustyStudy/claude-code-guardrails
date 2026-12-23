@@ -44,7 +44,8 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
   // GitHub's docs give apply_patch the name Edit in Claude-compatible mode: other arguments must not hide its patch.
   if (called !== 'Read' && (input.input !== undefined || input.patch !== undefined)) throw new Error('an edit call that holds a patch')
   const file = fileOf(input)
-  if (file !== undefined) input.file_path = file
+  if (file === undefined) throw new Error('a file call without a path')
+  input.file_path = file
   for (const [from, to] of TEXTS) {
     if (input[from] === undefined) continue
     if (input[to] !== undefined && input[to] !== input[from]) throw new Error(`${from} and ${to} hold different text`)
@@ -60,7 +61,7 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
   // not taken for new text, and one the insert completes is still found. The edit names the shortest text beside the insert
   // that the file holds once (CRLF read as LF, as the mods do); without one the insert is a Write of the whole file it leaves.
   const { new_string: text, insert_line: line } = input
-  if (file === undefined || typeof text !== 'string' || !Number.isInteger(line)) throw new Error('insert needs path, insert_line and new_str')
+  if (typeof text !== 'string' || !Number.isInteger(line)) throw new Error('insert needs insert_line and new_str')
   const target = resolve(cwd, file)
   const info = statSync(target)
   if (!info.isFile() || info.size > MAX_INSERT) throw new Error(`${file} is not a file of at most 1 MiB: use edit instead of insert`)
