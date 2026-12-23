@@ -21,6 +21,12 @@ for (const [name, command] of [
   ['many quoted targets', '$a,"$b'.repeat(10_000)],
   ['many flags before a variable', `aws s3 rm s3://b/ ${'--quiet $R '.repeat(5_000)}`],
   ['a long module flag', `uvx -${'m'.repeat(60_000)}`],
+  ['a long run of dashes', `echo ${'-'.repeat(60_000)}`],
+  ['one lookup many times', `& $x; ${'gcm a '.repeat(10_000)}`],
+  ['many blanks in code', `python -c "aws ${' '.repeat(60_000)}"`],
+  ['many signed pairs', `curl --aws-sigv4 x ${'-u "$K:$S" '.repeat(5_000)}`],
+  ['many cmdlet parameters', `New-SSMAssociation ${Array.from({ length: 5_000 }, (_, i) => `-N $a${i}`).join(' ')}`],
+  ['many pager names', "X_PAGER='".repeat(6_000)],
 ] as const) {
   test(`${name} near 64 KB are read quickly`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
