@@ -12,6 +12,6 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   if (message.method === 'resources/read' || message.method === 'prompts/get') send({ jsonrpc: '2.0', id: message.id, result: {} })
   if (message.method === 'tools/call') {
     if (message.params.name === 'create_garbled') process.stdout.write('this is not json\n')
-    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `ran ${message.params.name}` }] } })
+    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: message.params.name === 'get_separator' ? 'a\u2028b' : `ran ${message.params.name}` }] } })
   }
 })

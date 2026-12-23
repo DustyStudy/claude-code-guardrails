@@ -11,7 +11,7 @@
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
-import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
 import { programPath } from '../../engine/host.ts'
 import { check } from '../core.ts'
 
@@ -61,8 +61,11 @@ const sessionId = `mcp-proxy-${session ?? `${process.ppid}-${clientStart()}`}`
 // Methods that carry no text a model asked for: the handshake, the lists a client fetches by itself, and the state of a call
 // that was checked when it was made.
 const UNCHECKED = /^(?:initialize|ping|server\/discover|logging\/setLevel|completion\/complete|(?:tools|prompts|resources|resources\/templates)\/list|resources\/unsubscribe|subscriptions\/listen|tasks\/(?:get|result|list|cancel|update)|notifications\/.*)$/
-const toClient =(message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`)
-const toServer = (line: string) => child.stdin.write(`${line}\n`)
+// Only a newline ends a message, but many readers (Node's readline, Python's splitlines) end a line at these too: passed on as they
+// are, a text could hold a whole call that such a server takes for a message of its own. In JSON a raw \r is only a blank.
+const oneLine = (json: string) => json.replace(/\r/g, ' ').replace(/[\u0085\u2028\u2029]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+const toClient = (message: unknown) => process.stdout.write(`${oneLine(JSON.stringify(message))}\n`)
+const toServer = (line: string) => child.stdin.write(`${oneLine(line)}\n`)
 const rpcError = (id: unknown, code: number, message: string) => toClient({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 
 // Decides what one client line becomes. Anything that is not one well-formed JSON-RPC object never reaches the server.
@@ -105,18 +108,36 @@ async function fromClient(line: string): Promise<void> {
   toClient({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', content: [{ type: 'text', text: verdict.reason }], isError: true } })
 }
 
+const onLines = (stream: Readable, onLine: (line: string) => void, onEnd = () => {}) => {
+  // The pieces of a line not ended yet, joined once: a long message comes in many.
+  let parts: string[] = []
+  stream.setEncoding('utf8').on('data', (chunk: string) => {
+    const [first, ...more] = chunk.split('\n')
+    parts.push(first)
+    for (const piece of more) {
+      onLine(parts.join(''))
+      parts = [piece]
+    }
+  }).on('end', () => {
+    onLine(parts.join(''))
+    onEnd()
+  })
+}
+
 // One at a time, so a checked call never lets a later message overtake it.
 let queue = Promise.resolve()
-createInterface({ input: process.stdin, crlfDelay: Infinity })
-  .on('line', line => { queue = queue.then(() => fromClient(line)).catch(error => process.stderr.write(`mcp-proxy: ${error}\n`)) })
-  .on('close', () => { queue.then(() => child.stdin.end()) })
+onLines(
+  process.stdin,
+  line => { queue = queue.then(() => fromClient(line)).catch(error => { process.stderr.write(`mcp-proxy: ${error}\n`) }) },
+  () => { queue.then(() => child.stdin.end()) },
+)
 
 // The server's own output passes through, but only well-formed lines: the client must never see a broken frame.
-createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
+onLines(child.stdout, line => {
   if (!line.trim()) return
   try {
     JSON.parse(line)
-    process.stdout.write(`${line}\n`)
+    process.stdout.write(`${oneLine(line)}\n`)
   } catch {
     process.stderr.write(`mcp-proxy: dropped a malformed line from ${server}\n`)
   }

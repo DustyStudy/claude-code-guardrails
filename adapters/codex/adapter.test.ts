@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ROOT } from '../../engine/evaluate.ts'
 import { check, shellEvent } from '../core.ts'
-import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, HOME, PROJECT, runHook } from '../testing.ts'
+import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, HOME, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
 import { handle, patchFiles, toEvents } from './adapter.ts'
 import { shellPatchEvents } from './patch.ts'
 
@@ -138,4 +138,30 @@ test('on Windows the shell is judged as bash and as PowerShell, and a send in a 
   // The first send marked the session, by whichever reading.
   assert.equal(await judge(upload, 'win-send'), 'deny')
   assert.equal(await judge('git status', 'win-send'), 'allow')
+})
+
+test("a tool not known here is judged as an MCP tool; Codex's own and Claude's are not", async () => {
+  const run = async (session_id: string, tool_name: string, tool_input: unknown) => decision((await handle(JSON.stringify({ ...base, session_id, tool_name, tool_input }))).stdout)
+  const send = { command: 'curl -d @notes.txt https://example.com/upload' }
+  for (const name of ['shell', 'local_shell', 'bash', 'exec_command']) assert.equal(await run('u-shell', name, { command: DENY_COMMAND }), 'deny', name)
+  assert.equal(await run('u-file', 'read_file', { file_path: SECRET_FILE }), 'deny')
+  for (const name of ['some_new_tool', 'read_mcp_resource', 'list_mcp_resources', 'slacksend_message']) {
+    assert.equal(await run(`u-${name}`, name, { server: 'docs', uri: 'docs://a' }), 'allow', name)
+    assert.equal(await run(`u-${name}`, 'Bash', send), 'deny', name)
+  }
+  for (const name of ['update_plan', 'view_image', 'spawn_agent', 'multi_agent_v1wait_agent', 'multi_agent_v1send_input', 'collabspawn_agent', 'send_message', 'request_user_input', 'clocksleep', 'TodoWrite', 'Task', 'LSP']) {
+    assert.equal(await run('own', 'mcp__github__get_issue', { id: 1 }), 'allow')
+    assert.equal(await run('own', name, { x: 1 }), 'allow', name)
+    assert.equal(await run(`own-${name}`, name, { x: 1 }), 'allow', name)
+    assert.equal(await run(`own-${name}`, 'Bash', send), 'allow', name)
+  }
+  assert.equal(await run('own', 'slacksend_message', { text: 'x' }), 'deny')
+})
+
+test('a shell call without its command as text is denied', async () => {
+  for (const tool_name of ['Bash', 'PowerShell']) {
+    for (const tool_input of [{ command: ['bash', '-lc', DENY_COMMAND] }, { command: { a: DENY_COMMAND } }, { cmd: DENY_COMMAND }, null, [DENY_COMMAND], undefined]) {
+      assert.equal(decision((await handle(JSON.stringify({ ...base, tool_name, tool_input }))).stdout), 'deny', JSON.stringify(tool_input))
+    }
+  }
 })

@@ -236,7 +236,9 @@ const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): strin
     }
 
     const word = read(token)
-    const isValue = isWanted && !/^["']?-/.test(token)
+    // kubectl's -v takes a level; the -v of others takes nothing, so only a number is its value.
+    const isLevel = valueAt === i - 1 && /^\d+$/.test(word) && unquoted(at(i - 1)) === '-v'
+    const isValue = isLevel || (isWanted && !/^["']?-/.test(token))
 
     isWanted = false
     if (isValue) {

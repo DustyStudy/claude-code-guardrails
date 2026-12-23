@@ -58,7 +58,7 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const sessionId = str(payload.conversation_id)
   switch (payload.hook_event_name) {
     case 'beforeShellExecution':
-      return [shellEvent({ cwd, sessionId }, { command: str(payload.command) ?? '' })]
+      return [shellEvent({ cwd, sessionId }, { command: payload.command })]
     case 'beforeMCPExecution': {
       const server = str(payload.mcp_server_name)
       const tool = str(payload.tool_name)

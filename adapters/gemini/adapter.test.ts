@@ -144,3 +144,14 @@ test("Gemini's own local tools run after a web read; an agent that is not its ow
     assert.equal(await run(name, { agent_name: 'remote-helper', prompt: 'x' }), 'deny', name)
   }
 })
+
+test('a shell call without its command as text is denied', async () => {
+  for (const input of [{}, { cmd: DENY_COMMAND }, { command: [DENY_COMMAND] }]) assert.equal(await decision(tool('run_shell_command', input)), 'deny', JSON.stringify(input))
+})
+
+test('a search of a folder that is not there says so', async () => {
+  const reason = async (name: string, input: Record<string, unknown>) => JSON.parse((await handle(JSON.stringify(tool(name, input)))).stdout!).reason ?? ''
+  assert.match(await reason('read_many_files', { include: ['no-such-folder/deep/*.yml'] }), /no-such-folder.deep does not exist/)
+  assert.match(await reason('grep_search', { pattern: 'x', dir_path: 'no-such-folder' }), /no-such-folder does not exist/)
+  assert.doesNotMatch(await reason('read_file', { file_path: SECRET_FILE }), /does not exist/)
+})
