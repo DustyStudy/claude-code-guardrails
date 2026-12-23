@@ -41,7 +41,7 @@ const world = (on: On, cwd = 'C:\\repos\\app', env: Record<string, string> = ENV
 }
 
 // A long line of paths and cds is read in under a second (the fastest of 3 tries, as the mods' tests share the CPU).
-for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ', 'Get-Item Env:SECRET_READ_ALLOW; ', 'env -u a -u b c; ']) {
+for (const unit of ['cd a; cp x ~/notes/y; ', 'echo "~/.claude/settings.json" ', 'git -C b status; ', 'a=1; $b="c"; ', 'New-ItemProperty a -Name b; cd HKCU:/c; ', 'env -C a tee b; ', 'tee config LESS=x -ob/c; ', '(gsv x).Stop(); $a = 1; ', 'gsv *a*b?c* | spsv; ', '$a = "b*"; spsv $c; ', 'iptables -A INPUT -s a/1 -m comment; ', 'Get-Item Env:SECRET_READ_ALLOW; ', 'env -u a -u b c; ']) {
   test(`60 KB is read in under a second: ${unit}`, async ($, on) => {
     world(on)
     on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))

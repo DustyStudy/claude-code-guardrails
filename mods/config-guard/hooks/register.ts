@@ -551,13 +551,20 @@ const findTargets = (args: readonly string[]) => {
 
   return !isChange ? [] : end === 0 ? [['.']] : [end < 0 ? from : from.slice(0, end)]
 }
+// A folder's contents, not the folder: x/., x/*, x/.
+const POURED = /[\\/](\.|[^\\/]*\*)?$/
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
   removers.some(args => paths(args.join(' '), cwd, home).some(path => takesFolder(path) || isAbove(path, guarded))) ||
-  // A copy of a file named config into ~/.aws.
+  // A copy of a file named config into ~/.aws, or of all a folder holds (cp -r x/. ~/.aws/).
   placers.some(args => {
-    const all = args.map(word => fold(resolve(word, cwd, home)))
+    const isAws = (word: string) => {
+      const path = fold(resolve(word, cwd, home))
 
-    return all.some(path => guarded.homeFiles.includes(`${path}/config`) && !path.endsWith('/git')) && all.some(path => path.endsWith('/config'))
+      return guarded.homeFiles.includes(`${path}/config`) && !path.endsWith('/git')
+    }
+    const isTarget = args.some(word => /^(-t|--target-directory)$/.test(word)) || !isAws(args.find(word => !word.startsWith('-')) ?? '')
+
+    return args.some(isAws) && args.some(word => fold(resolve(word, cwd, home)).endsWith('/config') || (isTarget && POURED.test(word) && !isAws(word)))
   }) ||
   placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(unglued(args), cwd, home))
 

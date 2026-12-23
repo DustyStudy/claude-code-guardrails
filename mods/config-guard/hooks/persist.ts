@@ -82,10 +82,16 @@ const STARTUP_LINK = /(start menu[\\/]+programs[\\/]+startup|shell:(common )?sta
 
 const SCHTASKS = bin('schtasks')
 const AT = bin('at|batch')
+// batch reads its job from stdin, so it needs no argument; a project's own ./batch script is not it.
+const BATCH = /^((\/usr)?\/bin\/)?batch$/i
 const CRONTAB = bin('crontab')
+const SYSTEMD_RUN = bin('systemd-run')
+// systemd-run's timer, path and socket options, shortened as getopt allows (--on-cal), but not a wrapped tool's --on-error or --timeout.
+const RUN_LATER = /^--(on-([abstu]|c[al])|timer(-|=|$)|(path|socket)-p)/i
 const TASK_CMDLET = bin('register-scheduledtask|set-scheduledtask|enable-scheduledtask|register-scheduledjob|new-jobtrigger')
 const SERVICE_NEW = bin('new-service')
 const SC = bin('sc')
+const WMIC = bin('wmic')
 const SYSTEMCTL = bin('systemctl')
 const LAUNCHCTL = bin('launchctl')
 const UPDATE_RC = bin('update-rc\\.d|chkconfig|rc-update')
@@ -125,11 +131,28 @@ const STOP_METHOD = /\.(stop|kill|pause|stopservice|terminate|changestartmode)\s
 const namesGuard = (part: string) => {
   const rest = part.replace(/\b(get|write|new)-eventlog\b/gi, '')
 
-  return SECURITY_WORD.test(rest) || SECURITY_PROCESS.test(rest)
+  return SECURITY_WORD.test(rest) || SECURITY_PROCESS.test(rest) || hasSecurityWord(part)
 }
+// A word of a statement that is a security service, or a wildcard over one; a * alone (select *) names none.
+const hasSecurityWord = (part: string) => [...new Set(part.split(/[\s"',;:|(){}=]+/))].some(word => /[a-z]/i.test(word) && isSecurity(word))
 // A service named in a string literal kept for a later stop: the whole name, or a wildcard over one.
 const namesSecurity = (part: string) =>
   [...part.matchAll(/["']([^"']{1,80})["']/g)].some(match => isSecurity(match[1] ?? '') || (/\*/.test(match[1] ?? '') && SECURITY_WORD.test(match[1] ?? '')))
+const variables = (part: string) => (part.match(/\$\w+/g) ?? []).map(name => name.toLowerCase())
+// A security service kept in a variable that a later statement stops: $s = Get-Service WinDefend; $s | Stop-Service.
+const stopsKept = (parts: string[]) => {
+  const kept = new Set<string>()
+
+  return parts.some(part => {
+    if (STOP_WORD.test(part) && variables(part).some(name => kept.has(name))) return true
+
+    const name = /^\s*(\$\w+)\s*=/.exec(part)?.[1]
+
+    if (name !== undefined && (SECURITY_WORD.test(part) || hasSecurityWord(part))) kept.add(name.toLowerCase())
+
+    return false
+  })
+}
 const SECURITY_WORD = /windefend|defend(er)?\b|\*defend|\bsense\b|wdnissvc|msmpeng|mssense|sysmon|event ?log|mpssvc|wscsvc|securityhealth|windows (security|firewall)|security center/i
 // A process filter or image name (taskkill /fi "imagename eq sysmon64.exe", pkill -f sysmon) that names a security agent.
 const SECURITY_PROCESS = /\b(sysmon\d*|msmpeng|mssense|nissrv|securityhealthservice|csfalconservice|falcond|sentinelagent|elastic-agent|wazuh-agent|osqueryd|auditd|wdavdaemon)(\.exe)?\b/i
@@ -140,14 +163,69 @@ const PIPED_STOP = bin('stop-service|spsv|set-service|suspend-service|remove-ser
 const KILLER = bin('stop-service|spsv|pkill|killall|taskkill|stop-process|spps')
 const SERVICE_MANAGER = bin('set-service|net|net1|sc|systemctl|service|launchctl|svcadm|rc-service')
 const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|config|-startuptype|-st|-status|start=)$/
-// Services and agents that protect or record the host.
-const SECURITY_SERVICE =
-  /^(windefend|sense|wdnissvc|wdboot|wdfilter|securityhealthservice|wscsvc|mpssvc|eventlog|sysmon\d*|auditd|apparmor|firewalld|ufw|iptables|nftables|falcon-sensor|falcond|csagent|cbdefense|carbonblack|sentinelagent|sentinelone|cylancesvc|elastic-agent|wazuh-agent|ossec|osqueryd|clamav-daemon|clamd|mdatp|wdavdaemon|msmpeng|mssense|nissrv|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$/i
+// Services and agents that protect or record the host, by service and by process name. SECURITY_PROCESS holds those that are no
+// common word, to be found inside a longer string.
+const SECURITY_NAMES =
+  'windefend sense wdnissvc wdboot wdfilter securityhealthservice wscsvc mpssvc eventlog sysmon sysmon64 sysmon64a auditd apparmor firewalld ufw iptables nftables falcon-sensor falcond csfalconservice csagent cbdefense carbonblack sentinelagent sentinelone cylancesvc elastic-agent wazuh-agent ossec osqueryd clamav-daemon clamd mdatp wdavdaemon msmpeng mssense nissrv com.crowdstrike.falcond com.microsoft.wdav'.split(' ')
+const SECURITY_SERVICE = new RegExp(String.raw`^(${SECURITY_NAMES.map(name => name.replace(/\./g, '\\.')).join('|')}|sysmon\d*|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$`, 'i')
 
 // The same services by the display names net stop and Stop-Service -DisplayName take.
 const SECURITY_DISPLAY = /^((windows|microsoft) defender\b.*|windows (event log|firewall|security service)|security center|crowdstrike falcon.*|sysmon\d*)$/i
+const DISPLAY_NAMES = [
+  'windows defender firewall',
+  'windows defender antivirus service',
+  'windows defender advanced threat protection service',
+  'microsoft defender antivirus service',
+  'windows event log',
+  'windows security service',
+  'security center',
+  'crowdstrike falcon sensor service',
+]
 
-const isSecurity = (word: string) => SECURITY_DISPLAY.test(word.replace(/^["']|["']$/g, '')) || SECURITY_SERVICE.test(word.replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '').replace(/^(system|gui\/\d+)\//, ''))
+// A wildcard's pieces: *, ?, [..] and single characters. Past the last ] no [ opens one, so none is looked for there.
+const piecesOf = (glob: string) => {
+  const end = glob.lastIndexOf(']') + 1
+
+  return [...(glob.slice(0, end).match(/\[[^\]]+\]|[^]/g) ?? []), ...glob.slice(end)]
+}
+// Whether a wildcard spells a name, [..] being any one character. A miss goes back to the last star alone, so many stars cost no more.
+const spells = (pieces: readonly string[], name: string) => {
+  let at = 0
+  let star = -1
+  let from = 0
+
+  for (let i = 0; i < name.length; ) {
+    const piece = pieces[at]
+
+    if (piece === '*') {
+      star = at++
+      from = i
+    } else if (piece !== undefined && (piece === '?' || piece.length > 1 || piece === name[i])) {
+      at++
+      i++
+    } else if (star >= 0) {
+      at = star + 1
+      i = ++from
+    } else {
+      return false
+    }
+  }
+
+  return at === pieces.length || (at === pieces.length - 1 && pieces[at] === '*')
+}
+const isSecurity = (written: string) => {
+  const word = written.replace(/^["']|["']$/g, '')
+  const name = word.replace(/^.*[\\/]/, '').replace(/^(system|gui\/\d+)\//, '')
+
+  if (SECURITY_DISPLAY.test(word) || SECURITY_SERVICE.test(name)) return true
+
+  // A folder's every file (LaunchAgents/*) names no service, and app* or fire* is somebody's app or browser, not AppArmor.
+  if (!/[*?[]/.test(name) || (name !== word && !/[a-z]/i.test(name)) || /^\W*(app|fire)\W*$/i.test(name)) return false
+
+  const pieces = piecesOf(name.toLowerCase().replace(/\.(exe|service)$/, '').replace(/\*+/g, '*'))
+
+  return SECURITY_NAMES.some(one => spells(pieces, one)) || DISPLAY_NAMES.some(one => spells(pieces, one))
+}
 const lower = (args: string[]) => args.map(arg => arg.toLowerCase())
 // A Windows switch written /x or -x.
 const has = (args: string[], ...names: string[]) => lower(args).some(arg => names.some(name => arg === `/${name}` || arg === `-${name}`))
@@ -172,6 +250,40 @@ const follows = (parts: string[], isActor: (part: string) => boolean, isNamed: (
     return false
   })
 }
+
+// An iptables rule that lets anyone in: ACCEPT on INPUT, with nothing that narrows who or what.
+const opensInput = (written: string[]) => {
+  // -AINPUT and --jump=ACCEPT are -A INPUT and --jump ACCEPT.
+  const args = written.flatMap(arg => {
+    const glued = /^(-[AIPRj]|--(?:append|insert|replace|policy|jump|state|ctstate)(?==))=?(.+)$/.exec(arg)
+
+    return glued ? [glued[1] ?? '', glued[2] ?? ''] : [arg]
+  })
+  const has = (option: RegExp) => args.some(arg => option.test(arg))
+
+  if (has(/^(-P|--policy)$/) && has(/^accept$/i)) return true
+  if (!has(/^(-I|-A|-R|--insert|--append|--replace)$/) || !has(/^input$/i) || !has(/^accept$/i)) return false
+
+  // -m state --state NEW, or any state but one that is not NEW, is every new connection.
+  const state = args.findIndex(arg => /^--(ct)?state$/.test(arg))
+  const isAnyState = state >= 0 && (args[state - 1] === '!') !== /new/i.test(args[state + 1] ?? '')
+
+  return !args.some((arg, i) => {
+    if (args[i - 1] === '--comment') return false
+
+    const value = args[i + 1] ?? ''
+    const isNot = args[i - 1] === '!'
+
+    if (/^(-s|--source)$/.test(arg)) return !isNot && !value.split(',').some(isWide)
+    if (/^(-p|--protocol)$/.test(arg)) return !isNot && !/^(all|ip|0+)$/i.test(value)
+    if (/^(-i|--in-interface)$/.test(arg)) return value !== '+'
+    if (/^(-m|--match)$/.test(arg)) return /^(state|conntrack)$/i.test(value) ? !isAnyState : !/^(comment|limit|hashlimit|statistic)$/i.test(value)
+
+    return /^--dports?$/.test(arg)
+  })
+}
+// Most of the internet: 0.0.0.0/0 and its halves, a mask below /8, ::/0 and 2000::/3.
+const isWide = (source: string) => (source.includes(':') ? /\/0*[0-3]$/ : /\/0*([0-7]|(?!255\.)\d{1,3}(\.\d{1,3}){3})$/).test(source)
 
 /** What a line does to keep a program running or to blind the host, or undefined. Throws Unreadable as invocations does. */
 export const persistenceOf = (text: string): string | undefined => {
@@ -209,6 +321,9 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(SCHTASKS).some(args => has(args, 'create', 'change')) ||
     calls(TASK_CMDLET).length > 0 ||
     calls(AT).some(args => args.length > 0 && !has(args, 'l')) ||
+    calls(BATCH).some(args => !has(args, 'l')) ||
+    calls(SYSTEMD_RUN).some(args => args.some(arg => RUN_LATER.test(arg)) || /(^| )--ti[a-z-]*[= ]on[a-z]+=/i.test(args.join(' '))) ||
+    calls(WMIC).some(args => lower(args).includes('job') && lower(args).includes('create')) ||
     // crontab -l (and -u user) only lists; with no file it installs what the pipe brings.
     calls(CRONTAB).some(args => !lower(args).includes('-l') || !lower(args).every((arg, i, all) => arg === '-l' || arg === '-u' || all[i - 1] === '-u'))
   ) {
@@ -217,6 +332,8 @@ export const persistenceOf = (text: string): string | undefined => {
 
   if (
     calls(SERVICE_NEW).length > 0 ||
+    // wmic's service is Win32_Service.
+    calls(WMIC).some(args => lower(args).includes('service') && lower(args).some(arg => /^(create|change)$/.test(arg))) ||
     calls(SC).some(args => /^(create|config|failure|sdset|description)$/i.test(args.find(arg => !arg.startsWith('\\\\')) ?? '')) ||
     calls(SYSTEMCTL).some(args => lower(args).some(arg => /^(enable|reenable|link|edit|preset|preset-all|add-wants|add-requires|set-default|revert)$/.test(arg))) ||
     calls(LAUNCHCTL).some(args => /^(load|bootstrap|submit|enable|kickstart)$/i.test(args.find(arg => !arg.startsWith('-')) ?? '')) ||
@@ -264,13 +381,7 @@ export const persistenceOf = (text: string): string | undefined => {
     // iptables -F, -X or a policy of ACCEPT, and nft flush ruleset: every rule gone.
     calls(bin('iptables|ip6tables|iptables-legacy|ip6tables-legacy|iptables-nft')).some(
       args =>
-        args.some(arg => /^(-F|--flush|-X|--delete-chain)$/.test(arg)) ||
-        (args.some(arg => /^(-P|--policy)$/.test(arg)) && args.some(arg => /^accept$/i.test(arg))) ||
-        // An ACCEPT rule on INPUT that names no source, protocol, port or interface: open to everyone.
-        (args.some(arg => /^(-I|-A|--insert|--append)$/.test(arg)) &&
-          args.some(arg => /^input$/i.test(arg)) &&
-          args.some(arg => /^accept$/i.test(arg)) &&
-          !args.some(arg => /^(-s|--source|-p|--protocol|--dport|--dports|-i|--in-interface|-m|--match)$/.test(arg))),
+        args.some(arg => /^(-F|--flush|-X|--delete-chain)$/.test(arg)) || opensInput(args),
     ) ||
     calls(bin('nft')).some(args => /\bflush\s+(ruleset|table|chain)\b|\bdelete\s+(table|chain)\b/i.test(args.join(' ')))
   ) {
@@ -282,7 +393,8 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(LOG_CMDLET).length > 0 ||
     /\bClearLog\s*\(|EventLog\]::Delete|\[System\.Diagnostics\.EventLog\][^\n]{0,80}\.Clear\(/i.test(text) ||
     calls(AUDITPOL).some(args => has(args, 'clear', 'remove', 'set', 'restore')) ||
-    calls(AUDITCTL).some(args => args.includes('-D') || args.some((arg, i) => arg === '-e' && args[i + 1] === '0')) ||
+    // Behind other short options, and with the value glued on, as getopt reads them: -D, -e 0, -e0, -ce0.
+    calls(AUDITCTL).some(args => args.some((arg, i) => /^-[hicslvt]*D/.test(arg) || /^-[hicslvt]*e0$/.test(arg) || (/^-[hicslvt]*e$/.test(arg) && args[i + 1] === '0'))) ||
     calls(FSUTIL).some(args => /^usn$/i.test(args[0] ?? '') && /^deletejournal$/i.test(args[1] ?? '')) ||
     calls(bin('journalctl')).some(args => args.some(arg => /^--vacuum-/.test(arg))) ||
     // Sysmon uninstalled, or a minifilter (Sysmon's, Defender's) unloaded from the kernel.
@@ -301,12 +413,14 @@ export const persistenceOf = (text: string): string | undefined => {
   }
 
   if (
-    calls(KILLER).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name))) ||
+    // A wildcard inside a filter too: taskkill /fi "imagename eq MsMp*".
+    calls(KILLER).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name) || (/\s\S*[*?]/.test(name) && hasSecurityWord(name)))) ||
+    calls(WMIC).some(args => lower(args).some(arg => /^(stopservice|pauseservice|changestartmode|terminate|delete)$/.test(arg)) && namesGuard(args.join(' '))) ||
     // kill -9 $(pidof falcond), kill $(pgrep sysmon).
     (/\bkill\b/.test(text) && calls(bin('pidof|pgrep')).some(names => names.some(name => isSecurity(name) || SECURITY_PROCESS.test(name)))) ||
     // Piped in or named by a wildcard: Get-Service WinDefend | Stop-Service, Stop-Service -Name Win*Defend.
     (calls(PIPED_STOP).length > 0 &&
-      follows(parts, part => STOP_WORD.test(part), part => SECURITY_WORD.test(part), namesSecurity)) ||
+      (follows(parts, part => STOP_WORD.test(part), part => SECURITY_WORD.test(part) || hasSecurityWord(part), namesSecurity) || stopsKept(parts))) ||
     (STOP_METHOD.test(text) &&
       (calls(GETS_RUNNING).length > 0 || /ServiceController|Diagnostics\.Process/i.test(text)) &&
       follows(parts, part => STOP_METHOD.test(part), namesGuard, namesGuard)) ||
