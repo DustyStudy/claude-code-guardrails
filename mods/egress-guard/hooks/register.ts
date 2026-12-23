@@ -53,7 +53,7 @@ const MOST_AGENTS = 500
 // Any run of two or more slashes (bash's \\\\host, /\/host), a host that may be a variable, then a separator: cmd //c and //TODO are
 // no share. \\?\GLOBALROOT\Device\Mup\host is one too, and a drive mapped to a URL (net use Z: https://..., New-PSDrive).
 const SHARE =
-  /((^|[\s'"(=,;|&>{]|-\w+:|::)[\\/]{2,}([?.][\\/]+unc[\\/]+)?(?![?.][\\/]|(localhost|127\.0\.0\.1|wsl\$|wsl\.localhost)([\\/@]|$))[\w$.-]+(@ssl)?(@\d+)?[\\/]|globalroot[\\/]+device[\\/]+mup[\\/]|\bnet(\.exe)?\s+use\b|\bNew-PSDrive\b)/i
+  /((^|[\s'"(=,;|&>{]|-\w+:|filesystem::)[\\/]{2,}([?.][\\/]+unc[\\/]+)?(?![?.][\\/]|(localhost|127\.0\.0\.1|wsl\$|wsl\.localhost)([\\/@]|$))[\w$.-]+(@ssl)?(@\d+)?[\\/]|globalroot[\\/]+device[\\/]+mup[\\/]|\bnet(\.exe)?\s+use\b|\bNew-PSDrive\b)/i
 // The text as the shell will see it: quotes and string joins ('\\'+'host') gone, Join-Path's parts joined; a URL's // dropped.
 const plainOf = (text: string) =>
   text
@@ -501,7 +501,7 @@ const SETS_PROGRAM = new RegExp(
 // ordinary, but for one that runs what it is piped; a value with words of its own is the whole command.
 const TOOL_NAMES = String.raw`GH_BROWSER|GH_EDITOR|GH_PAGER|GLAB_PAGER|BROWSER|MANPAGER|LESSOPEN|LESSCLOSE`
 const toolValue = (quote: string) =>
-  String.raw`(?<${quote}>['"]?)(?:(?!(?:[\w.:/\\-]*[\\/])?(?:${CODE_NAMES}|bash|sh|zsh|dash|ksh|ash|fish|pwsh|powershell|cmd|env|sudo|xargs|parallel)(?:\.exe)?(?![\w.-]))[\w.:/\\-]+|(?:less|more|most|vim?|nvim|nano|emacs|code|code-insiders|subl)(?:\s+(?:--wait|-w|-R|-F|-X|-FRX|-FR|-S|-RS))+)\k<${quote}>`
+  String.raw`(?<${quote}>['"]?)(?:(?!(?:[\w.:/\\-]*[\\/])?(?:${CODE_NAMES}|bash|sh|zsh|dash|ksh|ash|fish|pwsh|powershell|cmd|env|sudo|xargs|parallel)(?:\.exe)?(?![\w.-]))[\w.:/\\-]*[\w.:/-]|(?:less|more|most|vim?|nvim|nano|emacs|code|code-insiders|subl)(?:\s+(?:--wait|-w|-R|-F|-X|-FRX|-FR|-S|-RS))+)\k<${quote}>`
 const PLAIN_TOOL = new RegExp(`^(?:${toolValue('q')})?$`, 'i')
 // $env:X = v, and 'X=v' in quotes, keep a value that starts with a blank; X= v is an empty one before a command. cmd's set takes the
 // rest of the line.

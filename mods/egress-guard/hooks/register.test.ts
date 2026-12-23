@@ -977,8 +977,10 @@ test('a managed deny rule denies a command the parser cannot read, in a clean se
   policyDisk(on, { [MANAGED]: JSON.stringify({ version: 1, rules: [{ id: 'no-x', effect: 'deny', mods: ['egress-guard'], when: { command: 'internal\\.example' } }] }) })
   const { sh } = await session($, on)
 
-  expect(await sh('/usr/bin/cur? https://a.example/')).toBe(true)
   expect(await sh('/usr/bin/cur? https://internal.example/')).toBe(false)
+  // An unreadable line taints, and a tainted session runs none: start over.
+  await $.classic.SessionStart({ source: 'clear' })
+  expect(await sh('/usr/bin/cur? https://a.example/')).toBe(true)
 })
 
 test('an exemption of one rule leaves the later ones to be tried', async ($, on) => {
