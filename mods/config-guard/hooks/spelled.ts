@@ -24,6 +24,9 @@ const DEEPEST_STRING = 4
 const POWERSHELL = /^(.*[\\/])?(pwsh|powershell|iex|invoke-expression)(\.exe)?$/i
 const POSIX_SHELL = /^(.*[\\/])?(bash|sh|zsh|dash|ksh|fish|cmd|wsl|eval|ssh|su|xargs|parallel|watch|source|trap)(\.exe)?$/i
 const MESSAGE = /^(-a?m|--message|--body|--title)$/
+// Whether a command is git's or gh's, whose message is prose, by its first word; undefined for one that only stands before it.
+const LEAD = /^(\w+\+?=[\s\S]*|-.*|[{}!&]|sudo|time|nohup|command|builtin|if|then|else|elif|while|until|do)$/
+export const messenger = (word: string) => (LEAD.test(word) ? undefined : /^(.*[\\/])?(git|gh)(\.exe)?$/i.test(word))
 // A variable that names home stays as it is; any other is empty as far as a glued piece of a path goes (sett${x}ings.json).
 const HOME = /^(env:)?(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH)$/i
 const VARIABLE: Record<Shell, RegExp> = { bash: /\$(\w+|[@*#?$!-])/y, powershell: /\$((?:\w+:)?\w+|[$?^])/y }
@@ -34,6 +37,10 @@ const TAG = /<<(-?)[ \t]*((?:[^\s;&|()<>'"\\]|\\[^\n]|'[^'\n]*'|"[^"\n]*")+)/y
 const [FROM, TO] = ['\uE000', '\uE001']
 // Around the number of a heredoc body, until it is known whether a shell reads the line's text.
 const BODY = '\uE002'
+// An unquoted { , and } of a bash word, until its brace lists are written out.
+const [OPEN, COMMA, CLOSE] = ['\uE003', '\uE004', '\uE005']
+const BRACE: Record<string, string> = { '{': OPEN, ',': COMMA, '}': CLOSE }
+const PLAIN_BRACE: Record<string, string> = { [OPEN]: '{', [COMMA]: ',', [CLOSE]: '}' }
 const BODIES = new RegExp(`${BODY}(\\d+)${BODY}`, 'g')
 const MARK = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // PowerShell's $( ) is an expression; bash runs what it prints.
@@ -47,6 +54,53 @@ const ansi = (text: string) =>
       return hex !== undefined ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : octal !== undefined ? String.fromCharCode(parseInt(octal, 8) & 0xff) : kept === undefined ? '' : /[nrtv]/.test(kept) ? ' ' : /[abef]/i.test(kept) ? '' : /[\\'"?]/.test(kept) ? kept : all
     })
     .split('\0')[0] ?? '')
+
+// The words a bash word with brace lists stands for: x{a,b{c,d}} is xa xbc xbd. {b..e} is any one character, {1..9} its two ends.
+const MOST_LISTED = 1024
+const listed = (word: string): string[] => {
+  if (!word.includes(OPEN)) return [word.replace(/[\uE003-\uE005]/g, mark => PLAIN_BRACE[mark] ?? '')]
+
+  const pieces = word.match(/[\uE003-\uE005]|[^\uE003-\uE005]+/g) ?? []
+  let at = 0
+  let size = 0
+  const joined = (lefts: string[], rights: string[]) => {
+    const all = lefts.length * rights.length > MOST_LISTED ? [] : [...new Set(lefts.flatMap(left => rights.map(right => left + right)))]
+
+    size += all.reduce((sum, one) => sum + one.length, 0)
+
+    if (all.length === 0 || size > LONGEST * 16) throw new Unreadable('a brace list stands for more words than the guard reads')
+
+    return all
+  }
+  // One list, from after its { to its } (depth 0: the word itself).
+  const read = (depth: number): string[] => {
+    if (depth > DEEPEST) throw new Unreadable('the command nests too deeply to read')
+
+    const parts: string[][] = []
+    let words = ['']
+
+    while (at < pieces.length) {
+      const piece = pieces[at++] ?? ''
+
+      if (piece === OPEN) words = joined(words, read(depth + 1))
+      else if (depth > 0 && piece === COMMA) {
+        parts.push(words)
+        words = ['']
+      } else if (depth > 0 && piece === CLOSE) {
+        if (parts.length > 0) return [...new Set([...parts, words].flat())]
+
+        const [, first, last] = /^([A-Za-z]|-?\d+)\.\.([A-Za-z]|-?\d+)(?:\.\.-?\d+)?$/.exec(words[0] ?? '') ?? []
+
+        return first === undefined || last === undefined ? words.map(one => `{${one}}`) : /\d/.test(first) ? [first, last] : ['?']
+      } else words = joined(words, [PLAIN_BRACE[piece] ?? piece])
+    }
+
+    // One never closed is no list.
+    return depth === 0 ? words : [...parts, words].reduce((lefts, rights, i) => joined(lefts, i === 0 ? rights : rights.map(one => `,${one}`)), ['{'])
+  }
+
+  return read(0)
+}
 
 // A variable glued to other text in one part of a path adds nothing to it; one that is the whole part stays named.
 const settled = (word: string, shell: Shell) =>
@@ -71,7 +125,7 @@ const quoted = (word: string, wasQuoted: boolean) => {
 /** `source` as `shell` reads it. Throws Unreadable for one nested too deeply. */
 export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
   // PowerShell takes the typographic quotes as quotes.
-  const text = (shell === 'powershell' ? source.replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201E]/g, '"') : source).replace(/[\uE000-\uE002]/g, '?')
+  const text = (shell === 'powershell' ? source.replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201E]/g, '"') : source).replace(/[\uE000-\uE005]/g, '?')
   const targets: string[] = []
   const openers = new Set<number>()
   const nested: string[] = []
@@ -191,6 +245,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     let isOpen = false
     let wasQuoted = false
     let isTarget = false
+    let isGit: boolean | undefined
     let parens = 0
 
     const add = (piece: string, end: number) => {
@@ -201,16 +256,20 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     const endWord = () => {
       if (!isOpen) return
 
-      const value = settled(word, shell)
+      for (const [i, one] of listed(word).entries()) {
+        const value = settled(one, shell)
 
-      if (isTarget) targets.push(value)
-      out += quoted(value, wasQuoted)
+        if (isTarget) targets.push(value)
+        out += `${i === 0 ? '' : ' '}${quoted(value, wasQuoted)}`
 
-      if (POSIX_SHELL.test(value)) inner.add('bash')
-      if (POWERSHELL.test(value)) inner.add('powershell')
-      if (/\s/.test(value) && !MESSAGE.test(previous) && !/^--(message|body|title)=/.test(value)) scripts.push(value)
+        if (POSIX_SHELL.test(value)) inner.add('bash')
+        if (POWERSHELL.test(value)) inner.add('powershell')
+        if (/\s/.test(value) && !(isGit && (MESSAGE.test(previous) || /^--(message|body|title)=/.test(value)))) scripts.push(value)
 
-      previous = value
+        isGit ??= messenger(value)
+        previous = value
+      }
+
       word = ''
       isOpen = false
       wasQuoted = false
@@ -339,19 +398,21 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         }
       } else if (/\s/.test(char)) {
         endWord()
+        if (char === '\n') isGit = undefined
         out += char
         at++
       } else if (/[;|&()<>]/.test(char) || (isPs && /[{}]/.test(char))) {
         const wasTarget = isTarget && !isOpen
 
         endWord()
+        if (!/[<>]/.test(char)) isGit = undefined
         parens += char === '(' ? 1 : char === ')' ? -1 : 0
         parens = Math.max(0, parens)
         isTarget = char === '>' || (wasTarget && /[&|]/.test(char))
         out += char
         at++
       } else {
-        add(char, at + 1)
+        add(isPs ? char : (BRACE[char] ?? char), at + 1)
       }
     }
 
