@@ -1655,59 +1655,79 @@ const readTexts = (command: string, depth = 0): (readonly [reader: string, body:
 
   return texts
 }
-// Code with what its strings hold taken out, or as it is where a string's end is not sure: an f-string or a template that runs code, a
-// quote that does not close, a / in JavaScript that may open a pattern holding a quote.
-const withoutStrings = (code: string, isPython: boolean) => {
-  let out = ''
+// Code with its comments blanked out (uncommented), and what its strings hold too (bare), each character left in its place. What an
+// f-string or a template runs stays in bare, and plain is then the code as it is. All three are that where a string's end is not sure:
+// a quote that does not close, a / in JavaScript that may open a pattern holding a quote, a line end or comment only JavaScript knows.
+const readCode = (code: string, isPython: boolean) => {
+  const unsure = { bare: code, plain: code, uncommented: code }
+  let bare = ''
+  let uncommented = ''
+  let hasHole = false
+
+  if ((isPython ? /\r(?!\n)/ : /\r(?!\n)|[\u2028\u2029]|<!--|^[^\S\n]*-->|^#!/m).test(code)) return unsure
 
   for (let i = 0; i < code.length; i++) {
     const char = code[i] ?? ''
     const isBlock = !isPython && code.startsWith('/*', i)
 
     if (isBlock || (isPython ? char === '#' : code.startsWith('//', i))) {
-      const end = code.indexOf(isBlock ? '*/' : '\n', i)
+      const close = isBlock ? code.indexOf('*/', i + 2) + 2 : code.indexOf('\n', i)
 
-      if (end < 0) return isBlock ? code : out
+      if (isBlock && close < 2) return unsure
 
-      i = isBlock ? end + 1 : end - 1
-    } else if (!isPython && char === '/') {
-      return code
+      const end = close < 0 ? code.length : close
+      const blank = code.slice(i, end).replace(/[^\n]/g, ' ')
+
+      bare += blank
+      uncommented += blank
+      i = end - 1
+    } else if ((!isPython && char === '/') || (char === '\\' && /["'\x60]/.test(code[i + 1] ?? ''))) {
+      return unsure
     } else if (char === '"' || char === "'" || (!isPython && char === '\x60')) {
       const quote = isPython && code.startsWith(char.repeat(3), i) ? char.repeat(3) : char
-      const isFormatted = isPython && /[ft]/i.test(/[a-z]{0,2}$/i.exec(out.slice(-2))?.[0] ?? '')
+      const isFormatted = isPython && /[ft]/i.test(/[a-z]{0,2}$/i.exec(code.slice(Math.max(0, i - 2), i))?.[0] ?? '')
       const start = i + quote.length
       let end = start
 
       while (end < code.length && !code.startsWith(quote, end)) {
-        if (code[end] === '\n' && quote.length === 1 && char !== '\x60') return code
+        if (code[end] === '\n' && quote.length === 1 && char !== '\x60') return unsure
         end += code[end] === '\\' ? 2 : 1
       }
 
       const held = code.slice(start, end)
+      const hole = isFormatted ? held.indexOf('{') : char === '\x60' ? held.indexOf('${') : -1
 
-      if (end >= code.length || (isFormatted && held.includes('{')) || (char === '\x60' && held.includes('${'))) return code
+      // A hole left open holds a string of its own, which ended this one.
+      if (end >= code.length || (hole >= 0 && held.split('{').length !== held.split('}').length)) return unsure
 
-      out += '""'
+      const kept = hole < 0 ? held.length : hole
+      const edge = ' '.repeat(quote.length - 1)
+
+      hasHole ||= hole >= 0
+      bare += `"${edge}${' '.repeat(kept)}${held.slice(kept).replace(/\n/g, ' ')}${edge}"`
+      uncommented += code.slice(i, end + quote.length)
       i = end + quote.length - 1
     } else {
-      out += char
+      bare += char
+      uncommented += char
     }
   }
 
-  return out
+  return { bare, plain: hasHole ? code : bare, uncommented }
 }
 // Whether a whole script evaluates text. One that names both the fetch and exec( or eval( in its strings alone, as an edit of source
 // text does, evaluates none, unless it names a network module or eval outside them, reaches a call by name, starts a program or a
 // timer, or writes a code file the command names again.
 const BY_NAME =
-  /\b(eval|exec|execfile|requests|urllib\w*|https?|httplib\w*|httpx|aiohttp|socket|asyncio|ftplib|curl|pycurl|fetch|axios|got|undici|WebSocket|XMLHttpRequest|code|codeop|types|getattr|globals|locals|vars|builtins|importlib|import_module|__import__|__builtins__|setTimeout|setInterval|setImmediate|subprocess|child_process|Popen|vm|runpy|marshal|pickle|globalThis|window|Reflect)\b|(?<!\bre\.)\bcompile\b|\[""\]\s*\(/
+  /\b(eval|exec|execfile|requests|urllib\w*|https?|httplib\w*|httpx|aiohttp|socket|asyncio|ftplib|curl|pycurl|fetch|axios|got|undici|WebSocket|XMLHttpRequest|code|codeop|types|getattr|globals|locals|vars|builtins|importlib|import_module|__import__|__builtins__|setTimeout|setInterval|setImmediate|subprocess|child_process|Popen|vm|runpy|marshal|pickle|globalThis|window|Reflect)\b|(?<!\bre\.)\bcompile\b|\[" *"\]\s*\(/
 const LOADS_MODULE = /\brequire\s*\(\s*["'`](?:node:)?(?!(?:fs|fs\/promises|path|os|url|util|assert|process)["'`])|\bfrom\s*["'`](?:node:)?(?!(?:fs|fs\/promises|path|os|url|util|assert|process)["'`])|\bimport\s*["'`(]/
 const evaluates = (code: string, reader: string, command: string) => {
   if (!EVAL_CALL.test(code)) return false
   if ((reader !== 'py' && reader !== 'js') || code.length > 100_000 || (reader === 'js' && LOADS_MODULE.test(code))) return true
 
-  const plain = withoutStrings(code, reader === 'py')
+  const { plain, uncommented } = readCode(code, reader === 'py')
 
+  if (!EVAL_CALL.test(uncommented)) return false
   if ([EVAL_CALL, BY_NAME, PROCESS_CALL, MODULE_CALL].some(call => plain.search(call) >= 0)) return true
 
   const files = [...new Set(code.match(/[\w.-]+/g) ?? [])].filter(word => CODE_FILE.test(word))
@@ -1784,11 +1804,21 @@ const installsInCode = (command: string): boolean =>
 // Code that fetches and runs what it fetched, with no pipe: exec(urlopen(x).read()), fetch(x).then(r=>r.text()).then(eval),
 // eval URI.open(x).read, import('https://x'). Fetching and printing, or evaluating a literal, runs.
 const FETCH_CODE =
-  /\b(urlopen|urlretrieve|requests["')]*\.(get|post|request)|http\.client|HTTPS?Connection|undici|node-fetch|httpx|urllib3|aiohttp|fetch\s*\(|URI\.open|open-uri|Net::HTTP|https?\.(get|request)\s*\(|require\s*\(\s*["'](node:)?https?2?["']|__import__\s*\(\s*["'](requests|httpx|urllib3|aiohttp)\b|axios|got\s*\(|Invoke-(WebRequest|RestMethod)|LWP|HTTP::Tiny|curl_exec|\bfile\s*\(\s*["']\w+:\/\/|file_get_contents\s*\(\s*["']\w+:\/\/|WebClient|HttpClient)/i
+  /\b(urlopen|urlretrieve|requests["')]*\.(get|post|request|[Ss]ession)|from\s+requests\s+import|import\s+requests\s+as|http\.client|HTTPS?Connection|undici|node-fetch|httpx|urllib3|aiohttp|fetch\s*\(|URI\.open|open-uri|Net::HTTP|https?\.(get|request)\s*\(|require\s*\(\s*["'](node:)?https?2?["']|__import__\s*\(\s*["'](requests|httpx|urllib3|aiohttp)\b|axios|got\s*\(|Invoke-(WebRequest|RestMethod)|LWP|HTTP::Tiny|curl_exec|\bfile\s*\(\s*["']\w+:\/\/|file_get_contents\s*\(\s*["']\w+:\/\/|WebClient|HttpClient)/i
 const EVAL_CODE =
-  /(?<![.\w])(exec|eval|execfile)\b|\b(runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\b|\bconstructor\s*\(|\bimport\s*\(|\b([Ii]nvoke-[Ee]xpression|iex)\b/
+  /(?<![.\w])(exec|eval|execfile)\b|\b(runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\b|\bconstructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b|\bimport\s*\(|\b([Ii]nvoke-[Ee]xpression|iex)\b/
 // import() of a URL, or of a name the code computes (import(u)), loads code from anywhere.
 const REMOTE_IMPORT = /\bimport\s*\(\s*(["'`]\w+:\/\/|[^\s"'`)])/
+// In a whole script, a path made on this machine loads a file of it, and another computed name counts only where the script or its
+// command holds an address, a fetch, or text that hides one.
+const LOCAL_IMPORT =
+  /\bimport\s*\(\s*(?:(?:[\w$]+\.)?pathToFileURL\s*\(|path\.resolve\s*\(|require\.resolve\s*\(|path\.join\s*\(\s*(?:process\.cwd\s*\(|__dirname\b|import\.meta\.dirname\b)|process\.cwd\s*\(\s*\)\s*\+|new\s+URL\s*\(\s*["'\x60]\.{1,2}\/)(?![^\n]{0,300}(?:&&|\|\||\?))/g
+const ADDRESS = /\b(?:https?|ftp|blob|npm|jsr):|\bdata:(?:text|application|[,;])|\\[xu]|fromCharCode|\batob\b|\bbase64\b/i
+const importsRemote = (code: string, command: string) => {
+  const left = code.replace(LOCAL_IMPORT, '').replace(/["'\x60]\s*\+\s*["'\x60]/g, '')
+
+  return REMOTE_IMPORT.test(left) && (/\bimport\s*\(\s*["'\x60]\w+:\/\//.test(left) || ADDRESS.test(left) || ADDRESS.test(command) || FETCH_CODE.test(left))
+}
 const REMOTE_RUNNER = /^(.*[\\/])?(msiexec|mshta|regsvr32)(\.exe)?$/i
 // The language is JavaScript only where no other of these stands in the command: Ruby and Perl run code inside a string.
 const interpreterCalls = (command: string): (readonly [args: string[], reader: string])[] => {
@@ -1831,7 +1861,7 @@ const stdinCode = (written: Args) => {
 }
 // A call that evaluates, in a whole script: the word alone (a comment, split='eval') is none there.
 const EVAL_CALL =
-  /(?<![.\w])(?:exec|eval|execfile)(?:\s*[()]|\s+(?:get\b|URI\b|\$))|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\s*\(|\.constructor\s*\(/
+  /(?<![.\w$])(?:exec|eval|execfile)(?:\s*[()]|\s+(?:get\b|URI\b|\$))|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\s*\(|\.constructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b/
 // A process call: os.system(x), subprocess.run(x), execSync(x), Ruby's system x. exec, run and call are one only beside their module.
 const PROCESS_CALL =
   /(?<!\w)(?:system|popen|posix_spawnp?|shell_exec|passthru|proc_open|exec(?:File)?Sync|execFile|exec[lv]p?e?|spawn(?:Sync|[lv]?p?e?)|getoutput|getstatusoutput|check_output|check_call|run_path)(?:\s*\(|\s+(?=[\w$]))/gi
@@ -1852,43 +1882,111 @@ const runsFixed = (args: string, code: string) => {
   )
 }
 const FIRST_LITERAL = /^\s*\[?\s*[rRbBuU]{0,2}(?:"([^"\n$]*)"|'([^'\n]*)'|`([^`\n$]*)`)\s*(?:[,\])]|$)/
-// Text a source (a download, a decoder) gives, followed through assignments, callbacks and loops to a process call. A call whose
-// program is written out (['git', 'tag', x]) runs that program; a shell or interpreter runs what it is handed.
-const runsTextFrom = (written: string, source: RegExp) => {
-  // An argument list over several lines is one statement.
-  const code = written.replace(/([([{,])\s*\n\s*/g, '$1 ').replace(/\n[^\S\n]*(?=[)\].])/g, ' ')
-  const statements = code.split(/[;\n]/)
+// Code as its statements, each with the same text without its comments and strings. An argument list over several lines is one.
+type Part = { text: string; bare: string }
+const statementsOf = (code: string, reader: string): Part[] => {
+  const { bare } = (reader === 'py' || reader === 'js') && code.length <= 100_000 ? readCode(code, reader === 'py') : { bare: code }
+  const joinedLines = bare.replace(/([([{,])(\s*\n\s*)/g, (_, open: string, gap: string) => open + ' '.repeat(gap.length)).replace(/\n[^\S\n]*(?=[)\].])/g, gap => ' '.repeat(gap.length))
+  let at = 0
+
+  return joinedLines.split(/[;\n]/).map(part => {
+    const text = code.slice(at, at + part.length).replace(/\n/g, ' ')
+
+    at += part.length + 1
+
+    return { text, bare: part }
+  })
+}
+// The file a statement writes: f.write(x), open(p, 'wb').write(x), Path('i').write_bytes(x), urlretrieve(u, p), writeFileSync(p, x).
+const FILE_ARG = String.raw`\s*(?:filename\s*=\s*)?(\w+|["'][^"'\n]+["'])`
+const WRITTEN = [
+  /\b(\w+)\s*\.\s*write(?:_bytes|_text|lines)?\s*\(/g,
+  new RegExp(String.raw`\b(?:(?:open|Path|write(?:Text)?File(?:Sync)?|createWriteStream|pipe)\s*\(|copyfileobj\s*\([^,\n]{1,200},|urlretrieve\s*\([^,\n]{1,400},)${FILE_ARG}`, 'g'),
+]
+const WRITES = /\bwrite(?:_bytes|_text|lines|(?:Text)?File(?:Sync)?)?\s*\(|\b(?:copyfileobj|urlretrieve|createWriteStream|pipe)\s*\(/
+// Two names of one file: with open(p) as f, with p.open() as f, f = open(p), p = f.name, q = str(p).
+const SAME_FILE = [
+  new RegExp(String.raw`\bopen\s*\(${FILE_ARG}[^\n]{0,200}?\bas\s+(\w+)`, 'g'),
+  /\b(\w+)\s*\.\s*open\s*\([^)\n]{0,200}\)\s*as\s+(\w+)/g,
+  new RegExp(String.raw`^\s*(?:(?:const|let|var)\s+)?(\w+)\s*=\s*(?:[\w.]*\b(?:open|Path|createWriteStream|str|abspath|resolve)\s*\()?${FILE_ARG}(?:\s*\.\s*name)?\s*(?:$|[,)])`, 'g'),
+]
+// Text a source (a download, a decoder) gives, followed through assignments, callbacks, loops and the files it is written to, to a
+// process call. A call whose program is written out (['git', 'tag', x]) runs that program; a shell or interpreter runs what it is
+// handed. A variable's name in a string ('data.json') is not the variable. With evals, the calls are those that evaluate instead.
+const runsTextFrom = (code: string, source: RegExp, reader: string, evals?: RegExp) => {
+  const statements = statementsOf(code, reader)
   const names = new Set<string>()
-  const holds = (part: string) => source.test(part) || (part.match(/[\w$]+/g) ?? []).some(word => names.has(word.replace(/^\$/, '')))
+  // Files the text was written to: the variables that hold their paths, and the names written out, each after a quote.
+  const files = new Set<string>()
+  const fileName = (name: string) => (/^["']/.test(name) ? `'${baseName(name.slice(1, -1))}` : name)
+  const holds = ({ text, bare }: Part) => source.test(text) || (bare.match(/[\w$]+/g) ?? []).some(word => names.has(word.replace(/^\$/, '')))
 
   for (let pass = 0; pass < 3; pass++) {
-    for (const statement of statements.filter(holds)) {
-      for (const found of statement.matchAll(/^\s*(?:(?:const|let|var|my)\s+)?\$?(\w+)\s*=(?![=>])|\b(\w+)\s*\+=|\bas\s+(\w+)|\b(\w+)\s*\)?\s*=>|\bfor\s+(\w+)\s+in\b|\bfunction\s*\w*\s*\(\s*(\w+)/g)) {
+    for (const { bare } of statements.filter(holds)) {
+      for (const found of bare.matchAll(/^\s*(?:(?:const|let|var|my)\s+)?\$?(\w+)\s*=(?![=>])|\b(\w+)\s*\+=|\bas\s+(\w+)|\b(\w+)\s*\)?\s*=>|\bfor\s+(\w+)\s+in\b|\bfunction\s*\w*\s*\(\s*(\w+)|\bfrom\s+[\w.]+\s+import\s+(\w+)/g)) {
         names.add(found.slice(1).find(name => name !== undefined) ?? '')
       }
     }
   }
 
-  const calls = /\b(subprocess|child_process)\b/.test(code) ? [PROCESS_CALL, MODULE_CALL] : [PROCESS_CALL]
+  for (const { text } of statements.filter(statement => WRITES.test(statement.bare) && holds(statement))) {
+    for (const [, name = ''] of WRITTEN.flatMap(write => [...text.matchAll(write)])) files.add(fileName(name))
+  }
+
+  const pairs = files.size === 0 ? [] : statements.flatMap(({ text }) => SAME_FILE.flatMap(same => [...text.matchAll(same)].map(([, one = '', other = '']) => [fileName(one), fileName(other)] as const)))
+
+  for (const [one, other] of [...pairs, ...pairs]) {
+    if (files.has(one) || files.has(other)) files.add(one).add(other)
+  }
+
+  // Whether a call runs one of those files: as its program, or as the first word a shell or an interpreter is given.
+  const runsFile = ({ text, bare }: Part) => {
+    let next: 'program' | 'script' | '' = 'program'
+
+    for (const { 0: word, index } of files.size === 0 ? [] : text.slice(0, 10_000).matchAll(/&&|\|\|?|;|\b[fFrRbBuU]{1,2}(?=["'])|[^\s[\](){}"'\x60,$&|;+][^\s[\](){}"'\x60,$&|;]*/g)) {
+      const end = index + word.length
+
+      if (/^(&&|\|\|?|;)$/.test(word)) next = 'program'
+      else if (next === 'script' && word === '-m') next = ''
+      // Not an option, a wrapper, a call around the name, or what puts it in a string: 'sh %s' % p, 'sh {}'.format(p), 'sh ' + p.
+      else if (next !== '' && text[end] !== '(' && !(/^[frbu]{1,2}$/i.test(word) && /["']/.test(text[end] ?? '') && !/["'\w]/.test(text[index - 1] ?? '')) && !/^(-.*|%\w?|<|\.\w*)$/.test(word) && !isWrapper(word)) {
+        if (files.has(`'${baseName(word)}`) || (files.has(/^\w*/.exec(word)?.[0] ?? '') && bare.slice(index, end) === word)) return true
+
+        next = RUNS_CODE.test(word) || /^(source|sys\.executable|process\.execPath)$/.test(word) ? 'script' : ''
+      }
+    }
+
+    return false
+  }
+  const calls = evals ? [evals] : [PROCESS_CALL, ...(/\b(subprocess|child_process)\b/.test(code) ? [MODULE_CALL] : []), ...(reader === 'js' ? [/\bimport\s*\(/g] : [])]
 
   return statements.some(statement => {
     // Past 50 calls in one statement they count as handed the text if the statement holds it, so a long line stays linear.
-    const found = calls.flatMap(call => [...statement.matchAll(call)]).sort((a, b) => a.index - b.index)
+    const found = calls.flatMap(call => [...statement.text.matchAll(call)]).sort((a, b) => a.index - b.index)
 
     return (found.length > 50 && holds(statement)) || found.slice(0, 50).some(call => {
-      const args = statement.slice(call.index + call[0].length)
-      const [whole, ...literals] = FIRST_LITERAL.exec(args) ?? []
+      const at = call.index + call[0].length
+      const args = { text: statement.text.slice(at), bare: statement.bare.slice(at) }
+
+      if (evals) return holds(args)
+
+      const given = args.text.replace(/\bsys\.executable\b/, "'python3'")
+      const [whole, ...literals] = FIRST_LITERAL.exec(given) ?? []
       const program = literals.find(literal => literal !== undefined)
 
-      return program !== undefined && whole !== undefined && !/^run_path/i.test(call[0]) && (!RUNS_CODE.test(program) || runsFixed(args, code))
+      return runsFile(args) || (program !== undefined && whole !== undefined && !/^run_path/i.test(call[0]) && (!RUNS_CODE.test(program) || runsFixed(given, code))
         ? false
         : holds(args) || // A file the code names elsewhere too: urlretrieve(u, 'x.sh'); os.system('sh x.sh').
-            (args.match(/[\w.-]+/g) ?? []).slice(0, 50).some(word => CODE_FILE.test(word) && code.indexOf(word) !== code.lastIndexOf(word))
+            (args.text.match(/[\w.-]+/g) ?? []).slice(0, 50).some(word => CODE_FILE.test(word) && code.indexOf(word) !== code.lastIndexOf(word)))
     })
   })
 }
+// curl or wget started from the code, its output evaluated: exec(os.popen('curl x').read()). In JavaScript exec( starts a program.
+const CURLED = /\b(?:popen|getoutput|check_output|run|Popen|exec(?:File)?Sync|spawnSync|execFile)\s*\(\s*\[?\s*[fFrRbB]{0,2}["'\x60](?:curl|wget)\b/
+const evalsCurled = (code: string, reader: string) =>
+  CURLED.test(code) && runsTextFrom(code, CURLED, reader, reader === 'js' ? /(?<![.\w$])(?:eval|Function)\s*\(/g : /(?<![.\w])(?:exec|eval)\s*\(/g)
 const runsWhatItFetches = (read: string, reader: string, command: string) =>
-  REMOTE_IMPORT.test(read) || (FETCH_CODE.test(read) && (evaluates(read, reader, command) || runsTextFrom(read, FETCH_CODE)))
+  importsRemote(read, command) || evalsCurled(read, reader) || (FETCH_CODE.test(read) && (evaluates(read, reader, command) || runsTextFrom(read, FETCH_CODE, reader)))
 const runsFetchedCode = (command: string) =>
   readTexts(command).some(([reader, read]) => reader !== 'shell' && runsWhatItFetches(read, reader, command)) ||
   interpreterCalls(command).some(([args, reader]) => {
@@ -1902,7 +2000,8 @@ const runsFetchedCode = (command: string) =>
     return (
       REMOTE_IMPORT.test(code) ||
       ((FETCH_CODE.test(modules + ' ' + code) || /UserAgent|HTTP|LWP|Mojo|Socket/i.test(modules)) && EVAL_CODE.test(code)) ||
-      (FETCH_CODE.test(code) && runsTextFrom(code, FETCH_CODE)) ||
+      (FETCH_CODE.test(code) && runsTextFrom(code, FETCH_CODE, reader)) ||
+      evalsCurled(code, reader) ||
       runsWhatItFetches(read, reader, command)
     )
   })
@@ -2037,13 +2136,13 @@ const groupedStages = (text: string) => {
 }
 // Invoke-Expression of anything holding a download on its line, however it is decoded first:
 // iex ([Text.Encoding]::UTF8.GetString((iwr x).Content)).
-// Read once per line from its first iex (, so a line of many stays linear.
-const EVAL_OPEN = /(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*\(/i
+// Or of a string that holds one: iex "& { $(irm x) } -Force". Read once per line from its first iex, so a line of many stays linear.
+const EVAL_OPEN = /(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*(\(|[\\\x60]?"[^"\n]*\$\()/i
 const evalsFetch = (text: string) =>
   text.split(/[;\n]/).some(segment => {
     const open = EVAL_OPEN.exec(segment)
 
-    return open !== null && FETCHES.test(segment.slice(open.index + open[0].length))
+    return open !== null && FETCHES.test(segment.slice(open.index))
   })
 // A download saved to a file and run in the same command, before anyone reads it: curl -o i.sh x && sh i.sh, iwr x -OutFile i.ps1;
 // ./i.ps1, irm x | Out-File i.ps1; ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile, > target or
@@ -2095,6 +2194,8 @@ const SHELL_RUNNER =
   /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|eval|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage|\$(shell|bash|0))(\.exe)?$/i
 const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia|irb|pry|[gmn]?awk|expect|nu|wish|jshell|groovysh)(\.exe)?$/i
 const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
+// Files that hold data: a script of the project given one (bash scripts/load.sh users.csv) reads it.
+const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
@@ -2224,13 +2325,26 @@ const runsSavedDownload = (text: string) => {
         let known: readonly [last: number, lastCode: number] | undefined
         const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
 
+        const readsData = (n: number) => {
+          const script = words[n + 1] ?? ''
+
+          return (
+            /^(ba|z|da|k)?sh$/i.test(runnerName(words[n] ?? '')) &&
+            /^[\w./]/.test(script) &&
+            CODE_FILE.test(script) &&
+            !is(script) &&
+            !/[<$\x60(]/.test(stage) &&
+            words.slice(n + 2).every(word => DATA_FILE.test(word) || !is(word))
+          )
+        }
+
         return (
           // A download may carry a wrapper's own name (curl -o strace URL; strace).
           words.slice(0, at).some(word => !/^-|=/.test(word) && is(word)) ||
           programs.some(([n, isProgram]) => {
             const name = runnerName(words[n] ?? '')
 
-            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
+            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n && !readsData(n)) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
           }) ||
           (runsLinesOf(stage) && lasts()[0] > at) ||
           (READER.test(program) && parts[i + 1] === '|' && lasts()[0] > at && (SHELL_RUNNER.test(runnerName(next)) || LANGUAGE_RUNNER.test(runnerName(next)) || runsLinesOf(parts[i + 2] ?? '')))
@@ -2651,8 +2765,8 @@ const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(gr
 const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
 // Decoded on one line and run on another: in the code an interpreter is given, or by iex in a PowerShell script.
 const runsDecodedCode = (command: string) =>
-  [...interpreterCalls(command).flatMap(([args]) => [givenCode(args), stdinCode(args)]), ...readTexts(command).flatMap(([reader, body]) => (reader === 'shell' ? [] : [body]))].some(
-    code => code.includes('\n') && DECODES_IN_CODE.test(code) && (EVAL_CALL.test(code) || runsTextFrom(code, DECODES_IN_CODE)),
+  [...interpreterCalls(command).flatMap(([args, reader]) => [[reader, givenCode(args)] as const, [reader, stdinCode(args)] as const]), ...readTexts(command).filter(([reader]) => reader !== 'shell')].some(
+    ([reader, code]) => code.includes('\n') && DECODES_IN_CODE.test(code) && (EVAL_CALL.test(code) || runsTextFrom(code, DECODES_IN_CODE, reader)),
   ) ||
   (/FromBase64String/i.test(command) && invocations(command, /^(iex|invoke-expression)$/i).length > 0)
 const runsDecoded = (command: string) =>
