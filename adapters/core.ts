@@ -36,7 +36,7 @@ export async function checkAll(build: () => ToolEvent[]): Promise<Verdict> {
   let verdict = await check(() => (events = build())[0])
   for (const event of events.slice(1)) {
     if (verdict.decision !== 'allow') break
-    if (performance.now() - start > CHECK_ALL_MS) return { decision: 'deny', reason: `guardrails: this patch changes ${events.length} files, too many to check in time. Split it.` }
+    if (performance.now() - start > CHECK_ALL_MS) return { decision: 'deny', reason: `guardrails: this call stands for ${events.length} changes or reads, too many to check in time. Split it.` }
     verdict = await check(event)
   }
   return verdict
@@ -54,6 +54,13 @@ export function parseObject(text: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('hook payload is not a JSON object')
   return value
 }
+
+/**
+ * A command an agent hands to "the shell": on Windows most agents run it in PowerShell while the hook says shell or Bash, and the two
+ * read quotes and programs differently. There it is judged as both.
+ */
+export const shellEvent = (base: Omit<ToolEvent, 'tool' | 'input'>, input: Record<string, unknown>, platform: string = process.platform): ToolEvent =>
+  ({ ...base, tool: 'Bash', input, ...(platform === 'win32' ? { also: ['PowerShell'] } : {}) })
 
 export const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 

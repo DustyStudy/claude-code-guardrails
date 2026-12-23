@@ -20,7 +20,7 @@ const FORMAT = [
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
   // The other private key files, as tf-lint has them: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age; and Google's OAuth client secret.
   /---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----/,
-  /\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}/,
+  /\bPrivate-Lines:\s*\d+[^\S\n]*\n\s*[A-Za-z0-9+/]{20,}/,
   /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/,
   /\bGOCSPX-[A-Za-z0-9_-]{24,}/,
   // user:password@host in a connection string or URL; the user may be empty (redis://:password@host). The password may hold '

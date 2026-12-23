@@ -5,12 +5,13 @@
 // How the hook is added to each agent: wrap.ts.
 import { spawnSync } from 'node:child_process'
 import { programPath } from '../../engine/host.ts'
-import { check } from '../core.ts'
+import { check, shellEvent } from '../core.ts'
 import { UNHOOKING_ENV, withHook } from './wrap.ts'
 
 async function main(args: string[]): Promise<number> {
   if (args[0] === '--command' && args.length === 2) {
-    const verdict = await check({ tool: 'Bash', input: { command: args[1] }, cwd: process.cwd() })
+    // An agent wrote the command, after reading what is not known here: it sends only to the repository's remotes and EGRESS_GUARD_ALLOW.
+    const verdict = await check(shellEvent({ cwd: process.cwd(), isResumed: true }, { command: args[1] }))
     if (verdict.decision === 'allow') return 0
     process.stderr.write(`${verdict.reason}\n`)
     return 2

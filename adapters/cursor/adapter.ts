@@ -1,14 +1,20 @@
-// Cursor agent hooks: beforeShellExecution, beforeMCPExecution, beforeReadFile, and preToolUse for file writes and deletes.
+// Cursor agent hooks: beforeShellExecution, beforeMCPExecution, beforeReadFile, and preToolUse for every other tool.
 // Docs: https://cursor.com/docs/hooks (read Dec 2026; it redirected to the same page under docs.grok.com/build/agents-window/hooks).
 // Payload: common hook_event_name, conversation_id, workspace_roots; shell adds command, cwd; MCP adds tool_name, tool_input,
 // mcp_server_name; read adds file_path; preToolUse adds tool_name, tool_input (its fields for a write are not documented: file_path or
 // path, content or contents, old_string with new_string, or a list of edits are read, and a change with none of them is denied). Deny: stdout {"permission":"deny","user_message","agent_message"} (exit 2 also blocks).
 // Cursor fails open on a crash or timeout unless the hook entry sets "failClosed": true, so the install snippet sets it.
 import { resolve } from 'node:path'
-import { args, checkAll, edited, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, edited, fileOf, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-// The preToolUse tools that change a file. Shell, MCP and reads have events of their own above.
+// The preToolUse tools that change a file.
 const WRITES = ['Write', 'StrReplace', 'Edit', 'MultiEdit', 'Delete']
+// Shell and MCP calls have events of their own above: judged here too, a send would mark the session and then be denied there.
+const ELSEWHERE = /^(?:Shell$|MCP:)/
+// Cursor's tools that Claude Code has under the same name or this one.
+const NAMES: Record<string, string> = { Bash: 'Bash', PowerShell: 'PowerShell', Grep: 'Grep', Glob: 'Glob', WebFetch: 'WebFetch', WebSearch: 'WebSearch', FetchMcpResource: 'ReadMcpResourceTool', ListMcpResources: 'ListMcpResourcesTool' }
+// Cursor's own tools that bring in no text from outside the project and send none out: passed on by name.
+const HARMLESS = new Set(['Task', 'TodoRead', 'TodoWrite', 'ReadLints', 'SemanticSearch', 'AskQuestion', 'SwitchMode', 'CreatePlan', 'Await'])
 
 // What a MultiEdit leaves of the file, as one edit of it: its edits apply in order, each to what the last one wrote.
 const multiEdit = (file_path: string, cwd: string, edits: Record<string, unknown>[]): Pick<ToolEvent, 'tool' | 'input'> => {
@@ -46,7 +52,7 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const sessionId = str(payload.conversation_id)
   switch (payload.hook_event_name) {
     case 'beforeShellExecution':
-      return [{ tool: 'Bash', input: { command: str(payload.command) ?? '' }, cwd, sessionId }]
+      return [shellEvent({ cwd, sessionId }, { command: str(payload.command) ?? '' })]
     case 'beforeMCPExecution': {
       const server = str(payload.mcp_server_name)
       const tool = str(payload.tool_name)
@@ -59,8 +65,12 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
       const tool = str(payload.tool_name)
       if (!tool) throw new Error('preToolUse without tool_name')
       const input = args(payload.tool_input)
-      if (!WRITES.includes(tool)) return [{ tool, input, cwd, sessionId }]
-      return changeOf(tool, input, cwd).map(change => ({ ...change, cwd, sessionId }))
+      if (WRITES.includes(tool)) return changeOf(tool, input, cwd).map(change => ({ ...change, cwd, sessionId }))
+      if (tool === 'Read') return [{ tool, input: { file_path: fileOf(input) ?? '' }, cwd, sessionId }]
+      if (tool === 'Glob') return [{ tool, input: { ...input, path: input.path ?? input.target_directory }, cwd, sessionId }]
+      if (ELSEWHERE.test(tool) || HARMLESS.has(tool) || tool.startsWith('mcp__')) return [{ tool, input, cwd, sessionId }]
+      // A tool not known here may bring in or send anything, so it is judged as an MCP server's: its paths are read and its answer is untrusted.
+      return [{ tool: Object.hasOwn(NAMES, tool) ? NAMES[tool] : `mcp__cursor__${tool}`, input, cwd, sessionId }]
     }
     default:
       // Registered only for the events above; anything else is a misconfiguration, and a deny says so.

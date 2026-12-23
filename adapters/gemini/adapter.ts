@@ -1,17 +1,18 @@
 // Gemini CLI BeforeTool hook.
 // Docs: https://geminicli.com/docs/hooks/reference/, https://geminicli.com/docs/tools/file-system/ and, for web_fetch {prompt},
 // google_web_search {query} and the .env files, https://github.com/google-gemini/gemini-cli/tree/main/docs (read Dec 2026).
-// Payload: session_id, cwd, hook_event_name, tool_name, tool_input, optional mcp_context. Tools: run_shell_command {command},
-// read_file {file_path}, write_file {file_path, content}, replace {file_path, ...}; MCP tools are mcp_<server>_<tool>.
+// Payload: session_id, cwd, hook_event_name, tool_name, tool_input, optional mcp_context. Tools: run_shell_command {command, dir_path},
+// read_file {file_path}, write_file {file_path, content}, replace {file_path, ...}, grep_search {pattern, dir_path, include_pattern},
+// glob {pattern, dir_path}; dir_path was directory, and include_pattern include, in older versions. MCP tools are mcp_<server>_<tool>.
 // Deny: exit 0 with stdout {"decision":"deny","reason"}. Gemini lets the call run when a hook exits non-zero (other than 2)
 // or prints non-JSON, so this always prints a decision.
 import { dirname, join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { liveEnv } from '../../engine/evaluate.ts'
-import { args, checkAll, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { run_shell_command: 'Bash', read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', glob: 'Glob', google_web_search: 'WebSearch' }
+const NAMES: Record<string, string> = { read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', glob: 'Glob', google_web_search: 'WebSearch' }
 // Gemini's own tools that bring in no text from outside the project and send none out: passed on by name.
 const HARMLESS = new Set(['list_directory', 'write_todos', 'save_memory', 'ask_user', 'enter_plan_mode', 'exit_plan_mode', 'activate_skill', 'get_internal_docs', 'cli_help', 'update_topic', 'complete_task'])
 
@@ -41,6 +42,13 @@ const envOf = (cwd: string): Record<string, string> => {
   return env
 }
 
+// The folder a call names, relative to the project. One that cannot be read is a throw: which folder it runs in is not known.
+const folderOf = (input: Record<string, unknown>): string | undefined => {
+  const named = [input.dir_path, input.directory].filter(dir => dir !== undefined && dir !== null && dir !== '')
+  if (named.some(dir => typeof dir !== 'string' || dir !== named[0])) throw new Error('dir_path is not one folder')
+  return named[0] as string | undefined
+}
+
 export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const tool = str(payload.tool_name)
   if (!tool) throw new Error('BeforeTool payload without tool_name')
@@ -49,6 +57,12 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const base = { cwd, sessionId: str(payload.session_id), env: envOf(cwd) }
   // How many matches a replace changes, by the name Claude's Edit has for it.
   if (tool === 'replace' && (input.allow_multiple === true || Number(input.expected_replacements) > 1)) input.replace_all = true
+  // Only what Gemini reads is passed on: a cwd of the model's own making would place the command elsewhere.
+  if (tool === 'run_shell_command') return [shellEvent(base, { command: input.command, cwd: folderOf(input) })]
+  if (tool === 'grep_search' || tool === 'glob') {
+    const glob = [input.include_pattern, input.include].filter(Boolean).join(' ')
+    return [{ ...base, tool: NAMES[tool], input: { ...input, path: folderOf(input) ?? input.path, ...(glob ? { glob } : {}) } }]
+  }
   if (Object.hasOwn(NAMES, tool)) return [{ ...base, tool: NAMES[tool], input }]
   if (HARMLESS.has(tool)) return [{ ...base, tool, input }]
   if (tool === 'web_fetch') {
@@ -59,7 +73,11 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   if (tool === 'read_many_files') {
     const files = [input.include, input.paths].flat().filter(file => typeof file === 'string')
     if (files.length === 0) throw new Error('read_many_files with no files this adapter can read')
-    return files.map(file_path => ({ ...base, tool: 'Read', input: { file_path } }))
+    // A pattern is also read as a search's, which lists the folders it falls in.
+    return files.flatMap(file_path => [
+      { ...base, tool: 'Read', input: { file_path } },
+      ...(/[*?[{]/.test(file_path) ? [{ ...base, tool: 'Grep', input: { pattern: '.', glob: file_path } }] : []),
+    ])
   }
   if (tool.startsWith('mcp_')) {
     // A server name can hold an underscore, so mcp_context's server name wins over splitting at the first one.

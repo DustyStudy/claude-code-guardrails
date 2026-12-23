@@ -4,8 +4,9 @@
 // Payload: sessionId, timestamp, cwd, toolName, toolArgs (a JSON string in practice, an object in some examples: both are read).
 // In Claude-compatible mode (event PreToolUse) it is tool_name / tool_input with Claude's tool names (create is Write; edit and
 // str_replace_editor are Edit) and still Copilot's own arguments, so both modes are mapped the same way.
-// Tools: bash, powershell, view, create, edit, str_replace_editor, glob, grep, web_fetch. MCP tool naming in the payload is not
-// documented: "server/tool" and "server(tool)" are both mapped to mcp__server__tool.
+// Tools: bash, powershell, view, create, edit, str_replace_editor, glob, grep (rg with some models), web_fetch, web_search, and
+// write_bash and write_powershell, which type into a shell started before. MCP tool naming in the payload is not documented:
+// "server/tool", "server(tool)" and "server-tool" are all mapped to mcp__server__tool.
 // GitHub's docs do not list the arguments. These are from the tool schemas in the published @github/copilot 1.0.60 package
 // (app.js and sdk/index.d.ts on unpkg.com, read Dec 2026; later releases ship a binary, so newer schemas were not read):
 //   create: path, file_text. edit: path, old_str, new_str. Arguments outside the schema are ignored.
@@ -16,11 +17,16 @@
 // Deny: stdout {"permissionDecision":"deny","permissionDecisionReason"} on one line; exit 2 also denies. Copilot denies when a
 // preToolUse hook crashes but lets the call through on a timeout, so keep the hook's timeoutSec well above the engine's run time.
 import { readFileSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { patchFiles } from '../codex/adapter.ts'
-import { args, checkAll, fileOf, obj, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { patchEvents } from '../codex/patch.ts'
+import { args, checkAll, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch' }
+const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', rg: 'Grep', web_fetch: 'WebFetch', web_search: 'WebSearch' }
+// Tools that type into a shell started before, and the shell.
+const TYPES: Record<string, string> = { write_bash: 'Bash', write_powershell: 'PowerShell' }
+// Copilot's own tools that bring in no text from outside the project and send none out: passed on by name.
+const HARMLESS = new Set(['report_intent', 'ask_user', 'task', 'read_agent', 'list_agents', 'read_bash', 'stop_bash', 'list_bash', 'read_powershell', 'stop_powershell', 'list_powershell', 'update_todo', 'sql', 'skill', 'store_memory', 'fetch_copilot_cli_documentation', 'exit_plan_mode', 'task_complete'])
 const COMMANDS: Record<string, string> = { view: 'Read', create: 'Write', str_replace: 'Edit', edit: 'Edit', insert: 'insert' }
 // Copilot's names for the text a call writes, and the ones the mods read.
 const TEXTS = [['file_text', 'content'], ['old_str', 'old_string'], ['new_str', 'new_string']]
@@ -78,16 +84,35 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
   return { tool: 'Write', input: { file_path: file, content: before.slice(0, at) + added + before.slice(at) } }
 }
 
+// The MCP name of a tool that is none of Copilot's known ones. A server's tool is <server>-<tool>, and either half may hold a hyphen:
+// a server of the user's own configuration decides where to cut, and without one the last hyphen does, since a read verb
+// (get, list) taken from the server's half would let a send pass as a read. Any other name is a tool not known here, which may
+// bring in or send anything.
+function mcpName(tool: string): string {
+  let servers = ['github-mcp-server']
+  try {
+    servers = servers.concat(Object.keys(obj(parseObject(textOf(join(process.env.COPILOT_HOME ?? join(homedir(), '.copilot'), 'mcp-config.json')) ?? '{}').mcpServers)))
+  } catch {
+    // Not readable: cut at the last hyphen.
+  }
+  const server = servers.filter(name => name !== '' && tool.startsWith(`${name}-`)).sort((a, b) => b.length - a.length)[0]
+  const at = server?.length ?? tool.lastIndexOf('-')
+  return at > 0 ? `mcp__${tool.slice(0, at).replace(/_{2,}/g, '_')}__${tool.slice(at + 1)}` : `mcp__copilot__${tool}`
+}
+
 // apply_patch hands over the patch itself as toolArgs (captured from CLI 1.0.88, not in GitHub's docs), or an object holding it:
 // one event for each file it touches.
 export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
-  if (payload.toolName !== 'apply_patch' && payload.tool_name !== 'apply_patch') return [toEvent(payload)]
+  if (payload.toolName !== 'apply_patch' && payload.tool_name !== 'apply_patch') {
+    const event = toEvent(payload)
+    // rg takes one path or a list of them: each is a search.
+    const paths = event.tool === 'Grep' || event.tool === 'Glob' ? [event.input.paths ?? []].flat() : []
+    return paths.length === 0 ? [event] : [...paths, ...(event.input.path === undefined ? [] : [event.input.path])].map(path => ({ ...event, input: { ...event.input, path } }))
+  }
   const raw = payload.toolArgs ?? payload.tool_input
   const content = typeof raw === 'string' && !raw.trimStart().startsWith('{') ? raw : Object.values(args(raw)).filter(value => typeof value === 'string').join('\n')
-  const files = patchFiles(content)
-  if (files.length === 0) throw new Error('apply_patch with no file headers')
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
-  return files.map(file_path => ({ ...base, tool: 'Write', input: { file_path, content } }))
+  return patchEvents(content, base)
 }
 
 export function toEvent(payload: Record<string, unknown>): ToolEvent {
@@ -98,7 +123,16 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
   const mcp = /^([\w.-]+)(?:\/([\w.-]+)|\(([\w.-]+)\))$/.exec(tool)
   if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${mcp[2] ?? mcp[3]}`, input }
-  const name = NAMES[tool] ?? tool
+  if (Object.hasOwn(TYPES, tool)) {
+    if (input.input !== undefined && typeof input.input !== 'string') throw new Error(`${tool} with an input that is no text`)
+    // {enter} is the key; the ones that only move or erase would stand between the letters of a word.
+    // shortcut: read as run in the project's folder, whatever folder an earlier command in that shell went to; the mods' rule for an
+    // unknown folder (tab_id) denies nearly every command, and the plain answers (y) a prompt waits for.
+    const command = String(input.input ?? '').replace(/\{enter\}/gi, '\n').replace(/\{(?:up|down|left|right|backspace)\}/gi, '')
+    return { ...base, tool: TYPES[tool], input: { command } }
+  }
+  // Claude's own names (the PreToolUse mode) start with a capital or mcp__.
+  const name = Object.hasOwn(NAMES, tool) ? NAMES[tool] : HARMLESS.has(tool) || /^(?:[A-Z]|mcp__)/.test(tool) ? tool : mcpName(tool)
   return { ...base, ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
 }
 

@@ -5,8 +5,8 @@
 // "apply_patch" with {command: <patch>}; MCP tools are mcp__<server>__<tool> with their arguments.
 // Deny: stdout {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason"}}.
 // Codex fails open when a hook crashes, times out or exits non-zero without a reason, so this always prints a decision.
-import { args, checkAll, parseObject, str, type HookResult, type ToolEvent } from '../core.ts'
-import { patchEvents, patchFiles } from './patch.ts'
+import { args, checkAll, parseObject, shellEvent, str, type HookResult, type ToolEvent } from '../core.ts'
+import { patchEvents, patchFiles, shellPatchEvents } from './patch.ts'
 
 export { patchFiles }
 
@@ -16,7 +16,8 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const input = args(payload.tool_input)
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.session_id) }
   if (tool === 'apply_patch') return patchEvents(str(input.command) ?? '', base)
-  // Bash and mcp__<server>__<tool> are already the names the mods use.
+  if (tool === 'Bash') return [shellEvent(base, input), ...shellPatchEvents(str(input.command) ?? '', base)]
+  // PowerShell (Claude's, behind adapters/ci) and mcp__<server>__<tool> are already names the mods use.
   return [{ ...base, tool, input }]
 }
 

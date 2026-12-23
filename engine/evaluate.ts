@@ -18,7 +18,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NotAFile, programPath, readRegular } from './host.ts'
 import { newSession, stateDir, withSession, type Session, type State } from './session.ts'
 
-export type ToolEvent = { tool: string; input: Record<string, unknown>; cwd: string; sessionId?: string; env?: Record<string, string> }
+export type ToolEvent = {
+  tool: string
+  input: Record<string, unknown>
+  cwd: string
+  sessionId?: string
+  env?: Record<string, string>
+  /** Other tool names the same call is judged under (a shell not known to be bash or PowerShell): every one must allow it. */
+  also?: string[]
+  /** What came before this call is not known, so a session with no record starts as one that read untrusted content. */
+  isResumed?: boolean
+}
 // warnings: text a mod adds to an allowed call for the agent to read (tf-lint's findings); never a deny.
 export type Verdict = { decision: 'deny' | 'allow'; reason?: string; mod?: string; warnings?: string[] }
 
@@ -54,6 +64,7 @@ const MAX_READ = 4 * 1024 * 1024
 // Far above a settings file anyone wrote; every guard decision waits for it.
 const MAX_SETTINGS = 1024 * 1024
 const BUDGET_MS = 10_000
+const SHIP_URL = 'GUARDRAILS_LOG_SHIP_URL'
 // A decision log line being shipped keeps the process alive, and the agent waiting, for at most this long.
 const FETCH_MS = 3_000
 
@@ -128,6 +139,14 @@ export async function repoSettings(cwd: string, source?: string): Promise<Record
 }
 
 const kindOf = (s: { isFile(): boolean; isDirectory(): boolean }) => (s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other')
+
+// A repository's ship URL is refused only while it is the one in force: an agent that does not load .claude/settings.json keeps the
+// user's own, and naming the variable there must not stop the user's log lines.
+const inForce = (layer: Record<string, unknown>, env: Record<string, string>): Record<string, unknown> => {
+  if (layer.env === null || typeof layer.env !== 'object') return layer
+  const isStale = ([name, value]: [string, unknown]) => name.toUpperCase() === SHIP_URL && String(value) !== env[SHIP_URL]
+  return { ...layer, env: Object.fromEntries(Object.entries(layer.env).filter(entry => !isStale(entry))) }
+}
 
 // The repository's settings layers, read once for each call: every guard decision asks for them.
 type Judged = ToolEvent & { layers: Record<string, Record<string, unknown>> }
@@ -275,11 +294,24 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   const env = event.env ?? (process.env as Record<string, string>)
   let layers: Judged['layers']
   try {
-    layers = { project: await repoSettings(event.cwd, 'project'), local: await repoSettings(event.cwd, 'local') }
+    layers = { project: inForce(await repoSettings(event.cwd, 'project'), env), local: inForce(await repoSettings(event.cwd, 'local'), env) }
   } catch (error) {
     return { decision: 'deny', reason: `engine: this repository's settings cannot be checked (${error instanceof Error ? error.message : String(error)}).` }
   }
-  const judge = (session: Session) => judged({ ...event, layers }, dir, known, mods, env, session)
+  const judge = async (session: Session): Promise<Verdict> => {
+    const before = { state: [...session.state], started: [...session.started] }
+    let verdict = await judged({ ...event, layers }, dir, known, mods, env, session)
+    for (const tool of event.also ?? []) {
+      if (verdict.decision === 'deny') break
+      // From the session as it was: a send marks it, and would then deny itself under the second name. What either marks is kept.
+      const own: Session = { state: new Map(before.state), started: new Set(before.started) }
+      const second = await judged({ ...event, tool, layers }, dir, known, mods, env, own)
+      for (const [key, entry] of own.state) if (entry.version > (session.state.get(key)?.version ?? 0)) session.state.set(key, entry)
+      const warnings = [...new Set([...(verdict.warnings ?? []), ...(second.warnings ?? [])])]
+      verdict = second.decision === 'allow' && warnings.length > 0 ? { ...second, warnings } : second
+    }
+    return verdict
+  }
   // A call with a sessionId continues that session, in this process or a later one; a call without one is a session of its own.
   if (!event.sessionId) return judge(newSession())
   try {
@@ -305,7 +337,7 @@ const judged = async (event: Judged, dir: string, known: string[], mods: string[
     // A mod with no tool.call hook (config-pin) only slows the call: what it says at a start is not shown to anyone here.
     if (!session.started.has(mod) && (await load(root)).some(hook => hook.event === 'tool.call')) {
       session.started.add(mod)
-      const start = { source: 'startup', cwd: event.cwd, session_id: event.sessionId ?? 'engine' }
+      const start = { source: event.isResumed ? 'resume' : 'startup', cwd: event.cwd, session_id: event.sessionId ?? 'engine' }
       await dispatch(mod, root, 'classic.SessionStart', start, event, env, session.state).catch(() => undefined)
     }
     const verdict = await runMod(mod, root, event, env, session.state)

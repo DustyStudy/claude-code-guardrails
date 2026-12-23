@@ -97,3 +97,35 @@ test('a replace of every match is judged with every match replaced', async () =>
   assert.equal(await replace({ expected_replacements: 2 }), 'deny')
   assert.equal(await replace({ old_string: 'exact=true', new_string: 'exact=false' }), 'allow')
 })
+
+test('a command is judged in the folder dir_path names', async () => {
+  const write = "printf '{}' > settings.json"
+  for (const input of [{ command: write, dir_path: '.gemini' }, { command: write, directory: '.gemini' }, { command: write, dir_path: './.claude' }, { command: write, dir_path: join(PROJECT, '.gemini') }]) {
+    assert.equal(await decision(tool('run_shell_command', input)), 'deny', JSON.stringify(input))
+  }
+  // Gemini takes no cwd or tab_id, so one the model adds moves nothing.
+  assert.equal(await decision(tool('run_shell_command', { command: "printf '{}' > .gemini/settings.json", cwd: '/tmp', tab_id: '1' })), 'deny')
+  for (const dir_path of [['.gemini'], 1, { a: 1 }]) assert.equal(await decision(tool('run_shell_command', { command: 'ls', dir_path })), 'deny')
+  assert.equal(await decision(tool('run_shell_command', { command: 'ls', dir_path: 'src', directory: 'lib' })), 'deny')
+  for (const dir_path of ['src', '', undefined, null]) assert.equal(await decision(tool('run_shell_command', { command: write, dir_path })), 'allow', String(dir_path))
+})
+
+test('a search is judged by the folder and files it reads', async () => {
+  const folder = mkdtempSync(join(PROJECT, 'search-'))
+  mkdirSync(join(folder, 'config'))
+  mkdirSync(join(folder, 'src'))
+  writeFileSync(join(folder, 'config', SECRET_FILE), 'X=1\n')
+  writeFileSync(join(folder, 'src', 'a.ts'), 'x\n')
+  const search = (name: string, input: Record<string, unknown>) => decision({ ...tool(name, input), session_id: folder, cwd: folder })
+  assert.equal(await search('grep_search', { pattern: '.', dir_path: 'config' }), 'deny')
+  assert.equal(await search('grep_search', { pattern: '.', dir_path: 'config', include_pattern: '.env*' }), 'deny')
+  assert.equal(await search('grep_search', { pattern: '.', include: 'config/.env' }), 'deny')
+  assert.equal(await search('read_many_files', { include: ['config/.env'] }), 'deny')
+  assert.equal(await search('read_many_files', { include: ['config/.env*'] }), 'deny')
+  assert.equal(await search('read_many_files', { include: ['config/*'] }), 'deny')
+  assert.equal(await search('grep_search', { pattern: '.', dir_path: ['config'] }), 'deny')
+  assert.equal(await search('grep_search', { pattern: 'x', dir_path: 'src', include_pattern: '*.ts' }), 'allow')
+  assert.equal(await search('grep_search', { pattern: 'x', dir_path: 'src' }), 'allow')
+  assert.equal(await search('glob', { pattern: '**/*.ts', dir_path: 'src' }), 'allow')
+  assert.equal(await search('read_many_files', { include: ['src/*.ts', 'src/**/*.ts'] }), 'allow')
+})

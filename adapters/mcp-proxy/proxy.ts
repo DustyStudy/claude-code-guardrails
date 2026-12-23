@@ -1,13 +1,15 @@
 // A stdio MCP proxy that runs every tools/call through the guardrails engine before the real server sees it.
-//   node adapters/mcp-proxy/proxy.ts [--name <server>] -- <real server command> [args...]
+//   node adapters/mcp-proxy/proxy.ts [--name <server>] [--session <id>] -- <real server command> [args...]
 // The call is checked as tool mcp__<server>__<tool>, the name Claude Code gives it, so the mods' MCP rules apply unchanged.
 // <server> defaults to the command's file name without extension.
+// A read of a resource or a prompt is checked as Claude Code's ReadMcpResourceTool, and so is a method not known here.
+// Proxies with the same --session are one session to the guards; the default is one for each client process that starts them.
 // Framing follows the stdio transport: one JSON-RPC message per line, no embedded newlines, no batches.
 // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
 // A denied call gets a tool execution error (result.isError), which the model sees and can act on:
 // https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { createInterface } from 'node:readline'
 import { programPath } from '../../engine/host.ts'
@@ -17,10 +19,12 @@ const split = process.argv.indexOf('--')
 const own = split === -1 ? [] : process.argv.slice(2, split)
 const [command, ...commandArgs] = split === -1 ? [] : process.argv.slice(split + 1)
 const nameAt = own.indexOf('--name')
+const sessionAt = own.indexOf('--session')
+const session = sessionAt === -1 ? undefined : own[sessionAt + 1]
 const server = nameAt === -1 ? basename(command ?? '', extname(command ?? '')) : own[nameAt + 1]
 
-if (!command || !server || !/^[\w.-]+$/.test(server)) {
-  process.stderr.write('usage: node adapters/mcp-proxy/proxy.ts [--name <server>] -- <server command> [args...]\n')
+if (!command || !server || !/^[\w.-]+$/.test(server) || (sessionAt !== -1 && !session)) {
+  process.stderr.write('usage: node adapters/mcp-proxy/proxy.ts [--name <server>] [--session <id>] -- <server command> [args...]\n')
   process.exit(2)
 }
 
@@ -43,8 +47,20 @@ child.on('error', failed)
 // 'close' comes after the server's stdout is drained; the empty write flushes what the proxy still has queued for the client.
 child.on('close', (code, signal) => process.stdout.write('', () => process.exit(code ?? (signal ? 1 : 0))))
 
-// One engine session per proxy run, so state a mod keeps across calls (egress-guard's taint) carries from call to call.
-const sessionId = `mcp-proxy-${randomUUID()}`
+// One engine session for all proxies of one client, so what one server's text did to the session (egress-guard's taint) holds for a
+// send through another. When that process started tells it from an earlier one with its number; only Linux says so in a file.
+// shortcut: elsewhere a reused process number continues an old, stricter session; pass --session if users trip on it.
+const clientStart = () => {
+  try {
+    return readFileSync(`/proc/${process.ppid}/stat`, 'utf8').split(') ').at(-1)?.split(' ')[19] ?? ''
+  } catch {
+    return ''
+  }
+}
+const sessionId = `mcp-proxy-${session ?? `${process.ppid}-${clientStart()}`}`
+// Methods that carry no text a model asked for: the handshake, the lists a client fetches by itself, and the state of a call
+// that was checked when it was made.
+const UNCHECKED = /^(?:initialize|ping|server\/discover|logging\/setLevel|completion\/complete|(?:tools|prompts|resources|resources\/templates)\/list|resources\/unsubscribe|subscriptions\/listen|tasks\/(?:get|result|list|cancel|update)|notifications\/.*)$/
 const toClient =(message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const toServer = (line: string) => child.stdin.write(`${line}\n`)
 const rpcError = (id: unknown, code: number, message: string) => toClient({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
@@ -61,9 +77,20 @@ async function fromClient(line: string): Promise<void> {
   if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') {
     return rpcError(null, -32600, 'mcp-proxy: not a single JSON-RPC 2.0 message (batches are not forwarded).')
   }
-  if (message.method !== 'tools/call') return void toServer(line)
+  // An answer to the server's own request has no method.
+  if (message.method === undefined || (typeof message.method === 'string' && UNCHECKED.test(message.method))) return void toServer(line)
 
   const params = message.params
+  if (message.method !== 'tools/call') {
+    const uri = (params as Record<string, unknown> | undefined)?.uri
+    if (typeof message.method !== 'string' || (message.method.startsWith('resources/') && typeof uri !== 'string')) {
+      return rpcError(message.id, -32602, 'mcp-proxy: a request without a method or a uri that can be read was not forwarded.')
+    }
+    const verdict = await check({ tool: 'ReadMcpResourceTool', input: { server, uri }, cwd: process.cwd(), sessionId })
+    if (verdict.decision === 'allow') return void toServer(line)
+    return message.id === undefined ? undefined : rpcError(message.id, -32000, verdict.reason ?? 'guardrails denied this call.')
+  }
+
   const tool = params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>).name : undefined
   if (typeof tool !== 'string' || !tool) return rpcError(message.id, -32602, 'mcp-proxy: tools/call without a tool name was not forwarded.')
   const input = (params as Record<string, unknown>).arguments ?? {}

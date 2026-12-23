@@ -1,13 +1,22 @@
 // Reads an apply_patch envelope the way Codex applies it (codex-rs/apply-patch: parser.rs, lib.rs, seek_sequence.rs), so a guard sees
 // the file a patch makes and not the patch: a config line with a + in front, or a new value with no key, matches no rule.
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { edited, textOf, type ToolEvent } from '../core.ts'
 
 // Codex trims a header line before it reads it, so one behind any white space counts, and only a newline ends it.
 const HEADER = /^[\s\u0085]*\*\*\* (Add File|Update File|Delete File|Move to): ([\s\S]+)$/
 
+// Without the white space at its ends, as Rust's trim() takes it: JavaScript's leaves U+0085, so a guard would judge another file.
+const strip = (text: string): string => {
+  let [from, to] = [0, text.length]
+  while (from < to && /[\s\u0085]/.test(text[from])) from++
+  while (to > from && /[\s\u0085]/.test(text[to - 1])) to--
+  return text.slice(from, to)
+}
+
 /** The files an envelope touches ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x"). */
-export const patchFiles = (patch: string): string[] => patch.split('\n').flatMap(line => HEADER.exec(line)?.[2]?.trim() || [])
+export const patchFiles = (patch: string): string[] => patch.split('\n').flatMap(line => strip(HEADER.exec(line)?.[2] ?? '') || [])
 
 // after: the "@@ text" line a hunk is looked for below. atEnd: "*** End of File" closed it.
 type Hunk = { after?: string; old: string[]; put: string[]; atEnd: boolean }
@@ -23,12 +32,12 @@ const sectionsOf = (patch: string): Section[] => {
     const [, kind, name = ''] = (now?.kind === 'Update File' && !line.startsWith('***') ? null : HEADER.exec(line)) ?? []
 
     if (kind === 'Move to' && now?.kind === 'Update File') {
-      now.to = name.trim()
+      now.to = strip(name)
     } else if (kind !== undefined && kind !== 'Move to') {
-      found.push({ kind, file: name.trim(), lines: [], hunks: [] })
+      found.push({ kind, file: strip(name), lines: [], hunks: [] })
     } else if (now === undefined) {
       continue
-    } else if (line.trim() === '*** End Patch') {
+    } else if (strip(line) === '*** End Patch') {
       break
     } else if (now.kind === 'Add File' && line.startsWith('+')) {
       now.lines.push(line.slice(1))
@@ -41,7 +50,7 @@ const sectionsOf = (patch: string): Section[] => {
       if (now.hunks.length === 0) now.hunks.push({ old: [], put: [], atEnd: false })
       const hunk = now.hunks.at(-1)!
 
-      if (line.trim() === '*** End of File') hunk.atEnd = true
+      if (strip(line) === '*** End of File') hunk.atEnd = true
       else if (line === '' || line.startsWith(' ')) (hunk.old.push(line.slice(1)), hunk.put.push(line.slice(1)))
       else if (line.startsWith('-')) hunk.old.push(line.slice(1))
       else if (line.startsWith('+')) hunk.put.push(line.slice(1))
@@ -107,6 +116,18 @@ const applied = (before: string, { file, hunks }: Section): string => {
   for (; copied < lines.length; copied++) out.push(lines[copied] ?? '')
 
   return [...out, ...added, ''].join('\n')
+}
+
+// apply_patch as a program of the command, or of one quoted in it (bash -lc "apply_patch ..."), and the folder changes before it.
+const PATCH_CALL = /(?:^|[\n;&|("'])\s*(?:[^\s;&|("']*[\\/])?apply_?patch\b/
+const FOLDER = /(?:^|[\n;&|("'])\s*(?:cd|chdir|pushd|sl|set-location)\s+(?:"([^"\n]*)"|'([^'\n]*)'|([^\s;&|"']+))/gi
+
+/** The events of a patch typed into the shell, which Codex applies itself, as the apply_patch tool does, in place of running it. */
+export const shellPatchEvents = (command: string, base: Pick<ToolEvent, 'cwd' | 'sessionId'>): ToolEvent[] => {
+  const call = PATCH_CALL.exec(command)
+  if (!call || patchFiles(command).length === 0) return []
+  const cwd = [...command.slice(0, call.index).matchAll(FOLDER)].reduce((dir, [, a, b, c]) => resolve(dir, (a ?? b ?? c ?? '').replace(/^~(?=[\\/]|$)/, homedir())), base.cwd)
+  return patchEvents(command.slice(Math.max(0, command.indexOf('*** Begin Patch'))), { ...base, cwd })
 }
 
 /**
