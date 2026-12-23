@@ -255,6 +255,8 @@ const STEPS = prefixOf('--steps')
 const USER_DATA = prefixOf('--user-data')
 // An SSM Automation runbook named for what it destroys or turns off (AWS-TerminateEC2Instance, AWSConfigRemediation-DeleteIAMRole).
 const RUNBOOK = /Delete|Terminate|Disable|Remove|Detach|Revoke|Deregister|Disassociate|Purge/i
+// One as an entry's Name in a batch of associations; an AssociationName is a label.
+const BATCH_RUNBOOK = new RegExp(String.raw`(?<!\w)Name["']?\s*[=:]\s*["']?[\w.:/-]{0,200}?(${RUNBOOK.source})`, 'i')
 // An option's value, written after it or joined with =.
 const valueOf = (option: RegExp, value: RegExp) => (args: readonly string[]) =>
   args.some((arg, i) => {
@@ -362,6 +364,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ...['create-association', 'update-association'].map(
     operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--name'), RUNBOOK)(args)] as const,
   ),
+  ['ssm create-association-batch', has(BATCH_RUNBOOK)],
   ...['register-task-with-maintenance-window', 'update-maintenance-window-task'].map(
     operation => [`ssm ${operation}`, (args: readonly string[]) => valueOf(prefixOf('--task-arn'), RUNBOOK)(args)] as const,
   ),
@@ -496,6 +499,7 @@ const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[],
   ],
   ['Start-SSMAutomationExecution|Start-SSMChangeRequestExecution', 'a destroying SSM runbook', has(RUNBOOK)],
   ['(New|Update)-SSMAssociation', 'a destroying SSM runbook', namesRunbook(/^-N/i)],
+  ['New-SSMAssociationFromBatch', 'a destroying SSM runbook', (_, command) => BATCH_RUNBOOK.test(command)],
   ['Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenanceWindowTask', 'a destroying SSM runbook', namesRunbook(/^-TaskA/i)],
   [
     '(New|Update)-SSMDocument',
@@ -579,7 +583,12 @@ const isFilled = (args: readonly string[]): boolean => {
 // shortcut: an option's own unread value (--instance-ids $ID) and s3's paths (s3 rm $URL --dryrun) keep the dry run, though an
 // unquoted one may split into more words.
 const NO_DRY_RUN = '--no-dry-run'
-const canTakeBack = (args: readonly string[], dryRun: string, valued: ReadonlySet<string>): boolean => {
+// Put in `valued` when the command is one plain aws call, its words written out: a ; & or | inside a word is then the word's own
+// (--query 'a[].b | [0]'), and no remote shell or wrapper reads it again. What follows the call may hold no quote or escape.
+const ONE_CALL = 'one call'
+const PLAIN_CALL = /^\s*(?:\w+=[\w./:@-]*[ \t]+)*aws(?:[ \t]+(?:[^\s;&|"'`$()<>\\]|"[^"$`\\]*"|'[^']*')+)+(?:[ \t]*[;&|<>\n][^"'`$\\]*)?$/
+// `own` is the call's words up to a separator.
+const canTakeBack = (args: readonly string[], own: readonly string[], dryRun: string, valued: ReadonlySet<string>): boolean => {
   const takes = (option: string | undefined) => option !== undefined && option !== dryRun && !NO_VALUE.test(option)
   let option: string | undefined
 
@@ -591,7 +600,11 @@ const canTakeBack = (args: readonly string[], dryRun: string, valued: ReadonlySe
     return false
   }
 
-  if (args.includes(DYNAMIC) && (valued.has(dryRun) || !args.some(word => valued.has(word)))) {
+  // xargs' input after an option that takes a value (--dry-run --instance-ids), or in place of that value ({}), is the value.
+  const [last = '', before] = own.filter(word => word !== DYNAMIC).reverse()
+  const isFedValue = last.startsWith('-') ? takes(last) : /^\W{1,3}$/.test(last) && before?.startsWith('-') && takes(before)
+
+  if (args.includes(DYNAMIC) && (valued.has(dryRun) || !(isFedValue || args.some(word => valued.has(word))))) {
     return true
   }
 
@@ -621,8 +634,8 @@ const mutation = (written: readonly string[], valued: ReadonlySet<string>, readi
   }
 
   // What only prints is read up to the end of the call's own words: past find's ; or +, parallel's ::: or a remote shell's
-  // ; & | or #, a flag is another command's.
-  const end = args.findIndex(word => /[;&|]|^(\+|#.*|:::.*)$/.test(word))
+  // ; & | > or #, a flag is another command's.
+  const end = args.findIndex(word => /^(\+|#.*|:::.*)$/.test(word) || (!valued.has(ONE_CALL) && /[;&|]|[<>]$/.test(word)))
   const own = end < 0 ? args : args.slice(0, end)
   const isSkeleton = !inCode && own.includes('--generate-cli-skeleton')
   // A $( ), ` ` or PowerShell ( ) stood among the arguments: the shell can put any word there, the operation or an option.
@@ -652,7 +665,7 @@ const mutation = (written: readonly string[], valued: ReadonlySet<string>, readi
     const service = args[serviceAt] ?? ''
     const dryRun = DRY_RUN.get(service)
     // --no-dry-run after --dry-run takes it back, and the CLI takes it by any unambiguous prefix (--no-dry, --no-d).
-    const isDryRun = !inCode && dryRun !== undefined && own.includes(dryRun) && !args.some(arg => arg.startsWith('--no-d')) && !canTakeBack(args, dryRun, valued)
+    const isDryRun = !inCode && dryRun !== undefined && own.includes(dryRun) && !args.some(arg => arg.startsWith('--no-d')) && !canTakeBack(args, own, dryRun, valued)
 
     let isWritten = false
 
@@ -886,6 +899,10 @@ const denied = (written: string, depth = 0): string | undefined => {
     valued.add(NO_DRY_RUN)
   }
 
+  if (PLAIN_CALL.test(command)) {
+    valued.add(ONE_CALL)
+  }
+
   // Read as written, and again with each substitution marked (a nested command line comes from a marked one): the second reading
   // only adds denies, since a mark can part a word (PowerShell's delete`-role).
   const mark = (text: string) => (depth > 0 ? text : markUnquoted(text).replace(/`([^`\n]*)`/g, `${MARK}\`$1\``).replace(/\$?\(/g, `${MARK}$&`))
@@ -1073,7 +1090,7 @@ const RUN_COMMAND =
 const STDIN_FED = 'R|psql|mysql|mariadb|sqlite3|duckdb|gdb|lldb|ed|dc|octave|gnuplot|guile|racket|sbcl|clisp|ecl|erl|iex|ghci|scala|jshell|xonsh|elvish|osh|ysh|oil|ion'
 const FED = new RegExp(r`^(.*[\\/])?(${STDIN_FED})(\.exe)?$`, 'i')
 const UV = /^(.*[\\/])?uv(\.exe)?$/i
-const STDIN = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/
+const STDIN = /^(-|\/+dev\/+(stdin|fd\/+\d+)|\/+proc\/+[^/]+\/+fd\/+\d+)$/
 const isFed = (command: string) =>
   /\||<</.test(command) &&
   (invocations(command, FED).length > 0 || invocations(command, UV).some(args => args.includes('run') && args.some(word => STDIN.test(word))))
@@ -1330,8 +1347,9 @@ const CLIENT_WRITES: readonly (readonly [RegExp, RegExp])[] = [
     /organizations(?![a-z])/i,
     /^((accept|cancel|decline)-handshake|(attach|detach)-policy|close-account|move-account|leave-organization|put-resource-policy|(de)?register-delegated-administrator|(enable|disable)-(aws-service-access|policy-type)|enable-all-features|(invite|remove)-account-(to|from)-organization)$/,
   ],
-  [/sso-?admin/i, /^((attach|detach|provision|put)-[a-z-]{0,80}permission-set|put-application-[a-z-]{1,80})$/],
+  [/sso-?admin/i, /^((attach|detach|provision|put)-[\w-]{0,80}permission-set|put-application-[\w-]{1,80})$/],
 ]
+const CLIENT_WRITES_FLAT = new Map(CLIENT_WRITES.map(([, operations]) => [operations, new RegExp(operations.source.replace(/-/g, ''), 'i')]))
 
 // The first name in code that is a denied operation in an SDK's spelling (delete_role, deleteRole, DeleteRoleCommand), or with
 // `dotnet` in one case only (deleteroleasync). An SSM Automation step's Api (DeleteRole) is spelled the same way.
@@ -1345,7 +1363,7 @@ function deniedIdentifier(command: string, dotnet = false): string | undefined {
 
     if (
       (operation.includes('-') && [...DENIED].some(([service, operations]) => isDenied(service, operations))) ||
-      clientWrites.some(operations => operations.test(operation)) ||
+      clientWrites.some(operations => operations.test(operation) || (dotnet && CLIENT_WRITES_FLAT.get(operations)?.test(flat))) ||
       (dotnet && DENIED_FLAT.some(operations => operations.test(flat)))
     ) {
       return identifier
@@ -1383,9 +1401,16 @@ const callInCode = (codes: readonly string[]): string | undefined => {
       const isCut = code.length > from + 4096 || words.length > start + MOST
       const isOperationRead = (slice: readonly string[]) =>
         slice.filter((word, i) => !word.startsWith('-') && (!(slice[i - 1] ?? '').startsWith('-') || NO_VALUE.test(slice[i - 1] ?? ''))).length > 1
+      // A service and its operation written first, so what is cut off is an argument (a long --user-data or --payload).
+      const [service = '', operation = ''] = slices[0] ?? []
+      const isNamed =
+        /^[a-z][a-z\d-]*$/.test(service) &&
+        /^[a-z][a-z\d-]*$/.test(operation) &&
+        !GUARDED.has(operation) &&
+        (GUARDED.has(service) || /-|^(invoke|deploy|package|publish|query|scan|wait)$/.test(operation))
       // The first word or two may be no part of the call: argv[0] (execvp('aws', ['x', 'iam', ...]), sys.argv = ['x', ...]),
       // run_module's '__main__', or a variable (['aws', d, 'iam', ...]).
-      const call = slices.map(slice => mutation(slice, new Set(), 'code')).find(Boolean) ?? (isCut && !slices.every(isOperationRead) ? TOO_LONG : undefined)
+      const call = slices.map(slice => mutation(slice, new Set(), 'code')).find(Boolean) ?? (isCut && !isNamed && !slices.every(isOperationRead) ? TOO_LONG : undefined)
 
       if (call !== undefined) {
         return `aws ${call}`
@@ -1565,16 +1590,54 @@ const isSignedRead = (args: readonly string[]) => {
     )
   )
 }
-// awscurl as the package, module or image a runner starts: uvx awscurl, pipx run awscurl==0.36, python -m awscurl.awscurl.
-const AWSCURL_PACKAGE = /^(-\w{0,8}m)?(.*[\\/])?awscurl(\.awscurl|\.__main__)?(\.exe)?([=<>~!@:[].*)?$/i
+// awscurl as the program a runner starts, not an image, folder or service of that name (docker inspect awscurl, uvx ruff check
+// awscurl): the package after uvx or run (pipx run awscurl==0.36, nix run nixpkgs#awscurl), python's module or its installed script.
+const UVX = /^(.*[\\/])?uvx(\.exe)?$/i
+const AWSCURL_PACKAGE = /^(.*[\\/#])?awscurl(\.exe)?([=<>~!@:[].*)?$/i
+const AWSCURL_SCRIPT = /(^|[\\/])(bin|scripts)[\\/]awscurl(\.exe)?$/i
+const AWSCURL_MODULE = /^awscurl(\.awscurl|\.__main__)?$/
+// The words after the program that starts at `from` or later, when `name` matches it. It is the first word that is no option and no
+// option's value; a word after an option may be either, so it is read as both, but for the options that name a package to install.
+const afterProgram = (args: readonly string[], from: number, name: RegExp): readonly string[] | undefined => {
+  for (let i = from; i < args.length; i++) {
+    const word = args[i] ?? ''
+    const before = i > from ? (args[i - 1] ?? '') : ''
+    const isAfterOption = /^-[^=]*$/.test(before) && before !== '--'
+
+    if (word.startsWith('-') || (isAfterOption && /^(-w|--with.*|--from|--spec)$/.test(before))) {
+      continue
+    }
+
+    if (name.test(word)) {
+      return args.slice(i + 1)
+    }
+
+    if (!isAfterOption) {
+      return undefined
+    }
+  }
+
+  return undefined
+}
+const awscurlAfter = (args: readonly string[]): readonly string[] | undefined => {
+  const run = args.findIndex(word => /^(run|exec)$/.test(word))
+  // Only the first -m is python's own: python -m pytest -m awscurl.
+  const at = args.findIndex(word => /^-\w*m/.test(word))
+  const module = [(args[at] ?? '').replace(/^-\w*?m/, ''), ...args.slice(at + 1)].filter((word, i) => i > 0 || word !== '')
+  const [name = '', ...rest] = module[0] === 'runpy' ? module.slice(1) : module
+
+  return (
+    (at >= 0 && AWSCURL_MODULE.test(name) ? rest : undefined) ??
+    (run < 0 ? undefined : afterProgram(args, run + 1, AWSCURL_PACKAGE)) ??
+    afterProgram(args, 0, AWSCURL_SCRIPT)
+  )
+}
 const signedRequest = (command: string): string | undefined => {
   const signed = [
     ...invocations(command, AWSCURL).map(args => ['awscurl', ...args]),
-    ...invocations(command, RUNNER).flatMap(args => {
-      const at = args.findIndex(word => AWSCURL_PACKAGE.test(word))
-
-      return at < 0 ? [] : [['awscurl', ...args.slice(at + 1)]]
-    }),
+    ...[...invocations(command, UVX).map(args => afterProgram(args, 0, AWSCURL_PACKAGE)), ...invocations(command, RUNNER).map(awscurlAfter)].flatMap(args =>
+      args === undefined ? [] : [['awscurl', ...args]],
+    ),
     ...invocations(command, CURL)
       .filter(
         args =>
@@ -1594,7 +1657,7 @@ const ASK_USER = "needs the user's explicit confirmation. Give them the exact co
 // PowerShell's assignment to a target the parser takes for the program ($h["a"] = aws ..., $a, $b = aws ...), which is dropped so
 // that what it runs is read. A plain variable's the parser reads itself, and a quoted value is a string, not a command.
 const TARGET =
-  /(^|[;{}(\n|&"'])([ \t]*(?:\[[\w.]{1,60}\])?\$(?:[\w:.$]|\{[^}\n]{0,100}\}|\[[^\]\n]{0,100}\]|"[^"\n]{0,100}"|'[^'\n]{0,100}'|,[ \t]*){1,60}[ \t]*)(?:[-+*/%]|\?\?)?=(?![=~]|[ \t]*["'@])[ \t]*/g
+  /(^|[;{}(\n|&"'])([ \t]*(?:\[[\w.]{1,60}\])?\$(?:[\w:.$\]]|\{[^}\n]{0,100}\}|\[[^\]\n]{0,100}\]|"[^"\n]{0,100}"|'[^'\n]{0,100}'|,[ \t]*){1,60}[ \t]*)(?:[-+*/%]|\?\?)?=(?![=~]|[ \t]*["'@])[ \t]*/g
 const PLAIN_TARGET = /^\s*(\[[\w.]+\])?\$[\w:.{}[\]]*\s*$/
 const withoutTargets = (command: string) => command.replace(TARGET, (all, before: string, target: string) => (PLAIN_TARGET.test(target) ? all : `${before} `))
 
@@ -1702,11 +1765,20 @@ const commandLines = (input: unknown): { lines: string[]; code: string[]; isDeep
 // id) is only read for command lines. Input too large to read is denied: more than MOST_LINES different command lines on any
 // server (a text search for aws there would miss a\ws and python -m awscli), or on an AWS server more than 8 levels; elsewhere
 // a command line stands in the first levels, which are read.
-// The SDKs' names of services the CLI spells another way.
+// The SDKs' names of services the CLI spells another way (JavaScript's and .NET's too).
+// shortcut: a list, so an operation of a service named another way runs; add the name when one is seen.
 const CLI_SERVICES: Readonly<Record<string, readonly string[]>> = {
   s3: ['s3api', 's3control'],
   config: ['configservice'],
   cloudwatchlogs: ['logs'],
+  cognitoidentityserviceprovider: ['cognito-idp'],
+  cognitoidentityprovider: ['cognito-idp'],
+  elasticsearchservice: ['es'],
+  elasticfilesystem: ['efs'],
+  identitymanagement: ['iam'],
+  identitymanagementservice: ['iam'],
+  keymanagementservice: ['kms'],
+  simplesystemsmanagement: ['ssm'],
 }
 const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): [rule: string, reason: string] | undefined => {
   const isAws = /(?<![a-z])(aws|amazon)/i.test(server)
@@ -1754,7 +1826,15 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
   const written = strings.find(([key]) => /^(service|svc|client)(_?name)?$/i.test(key))?.[1]
   // An action alone (iam:DeleteRole) may be one a policy simulation is asked about: it is read only beside a service.
   const operation = strings.find(([key]) => /^(op|operation|api|method|action|command|cmd|verb)(_?name)?$/i.test(key))?.[1]
-  const guarded = (spelled: string) => [...GUARDED, ...Object.keys(CLI_SERVICES)].find(one => one.replace(/-/g, '') === spelled.toLowerCase().replace(/[\s_-]/g, ''))
+  // Past the maker's name in front and the client class's end (aws-iam, IAMClient).
+  const guarded = (spelled: string) => {
+    const bare = spelled
+      .toLowerCase()
+      .replace(/[\s_-]/g, '')
+      .replace(/^(aws|amazon)|client$/g, '')
+
+    return [...GUARDED, ...Object.keys(CLI_SERVICES)].find(one => one.replace(/-/g, '') === bare)
+  }
   const service = (written === undefined ? undefined : guarded(written)) ?? written?.toLowerCase()
   // Read with the input's parameters as its options: what they do decides some denies (GroupNames ['all'], BackupRetentionPeriod 0).
   const judged = (name: string, operation: string) =>
