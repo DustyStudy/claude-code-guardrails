@@ -79,7 +79,7 @@ const spend = (words: number) => {
 // a word may take that word as its value (npm --foo bar install x), so the word after it is read too, for as many such options as
 // there are. `flag` names the options known to take no value; npm's parser gives even those a true or false.
 const heads = (args: Args, valued: RegExp, flag = NEVER): [string, string[]][] => {
-  spend(200 + args.length)
+  spend(500 + args.length)
   const { words, at } = parse(args, valued)
   const found: [string, string[]][] = []
 
