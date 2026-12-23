@@ -318,6 +318,8 @@ const PACKAGE = /^(-p|--package)$/
 const DEFAULT_REGISTRY = /^["']?https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|npm\.pkg\.github\.com)\/?["']?$/i
 const setsNoLock = (rest: Args) =>
   rest.some(arg => new RegExp(String.raw`npmRegistryServer["']?\s*[:=]\s*["']?(?!https:\/\/${JS_HOST})\S`, 'i').test(arg)) ||
+  // yarn config set packageExtensions '{...}' --json, or 'packageExtensions["a@*"].dependencies.b' <spec>: read as .yarnrc.yml is.
+  rest.some((arg, i) => /^packageExtensions(?![\w-])/i.test(arg) && extendsFromElsewhere(normalized(`packageExtensions: ${rest.slice(i + 1).join(' ')}`))) ||
   rest.some((arg, i) => {
     // pnpm reads scriptShell as script-shell and npm script_shell: the key is compared lowercased, with - and _ gone.
     const [, written, value = rest[i + 1]] = /^(?!-)([^=]+)(?:=(.*))?$/.exec(arg) ?? []
