@@ -2238,6 +2238,10 @@ const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|p
 const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
 // Files that hold data: a script of the project given one (bash scripts/load.sh users.csv) reads it.
 const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
+// It is the project's own only where the command cannot have written it: before it stand only these, and nothing is redirected but
+// into a data file, a descriptor or /dev/null.
+const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|gh|cd|mkdir|set|echo|printf|ls|cat|head|tail|wc|grep|jq|test|true|sleep)(\.exe)?$/i
+const HARMLESS_REDIRECT = /[\d&]?>>?\s*(?:&\d|\/dev\/null|[\w./-]+\.(?:txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md))(?=[\s;&|)]|$)/gi
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
@@ -2337,6 +2341,7 @@ const runsSavedDownload = (text: string) => {
   let isUnpacked = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
+  let mayHaveWritten = /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
   for (let i = 0; i < parts.length; i += 2) {
@@ -2375,7 +2380,9 @@ const runsSavedDownload = (text: string) => {
             /^[\w./]/.test(script) &&
             CODE_FILE.test(script) &&
             !is(script) &&
-            !/[<$\x60(]/.test(stage) &&
+            !mayHaveWritten &&
+            text.indexOf(baseName(script)) === text.lastIndexOf(baseName(script)) &&
+            !/[<$]/.test(stage) &&
             // BASH_ENV=env.txt bash run.sh
             !words.slice(0, n).some(word => word.includes('=')) &&
             words.slice(n + 2).every(word => DATA_FILE.test(word) || !is(word))
@@ -2406,6 +2413,8 @@ const runsSavedDownload = (text: string) => {
         return true
       }
     }
+
+    mayHaveWritten ||= words.length > 0 && !WRITES_NO_SCRIPT.test(program)
 
     // One moved, copied or read into another name is saved under that name too.
     if (saved.size > 0 && (COPIES.test(program) || (READER.test(program) && stage.includes('>'))) && after.some(isSaved)) {
@@ -2719,9 +2728,14 @@ const CODE_TEXT = /(?<![\w.-])(?:(?:python|pypy)w?[\d.]*|py|node|deno|bun|perl|r
 // bash <(printf %s "$x"), source <(echo "$x"), eval "$(echo "$x")".
 const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:(?:${SHELL}|source|\.)(?:\s+-\S+)*\s+<\(|eval\s+["']?\$\()\s*(?:echo|printf)\s(?<printed>[^)\n]*)`, 'gi')
 const SCRIPT_BLOCK = /(?:\[(?:[\w.]*\.)?scriptblock\]::create|\.invokescript|\.newscriptblock)\s*\(/i
+// The && and || inside bash's [[ ]] join tests, not commands. Only where [[ starts a command, on one line and with no substitution in it.
+const DOUBLE_TEST =
+  /((?:^|[;\n&|{(])[ \t]*(?:(?:if|elif|while|until|then|do|else|!)[ \t]+){0,3}\[\[[ \t])((?:"[^"\x60(]*"|'[^']*'|[^"'\\\x60;\n()]){0,500}?)(?=[ \t]\]\](?:[\s;&|)]|$))/g
+const withPlainTests = (text: string) =>
+  text.includes('[[') ? text.replace(DOUBLE_TEST, (_, open: string, tests: string) => open + tests.replace(/"[^"]*"|'[^']*'|&&|\|\|/g, part => (/^[&|]/.test(part) ? '-a' : part))) : text
 const runsFetchedVariable = (command: string) => {
   // PowerShell reads a name in any case.
-  const text = command
+  const text = withPlainTests(command)
     .replace(/[\\\x60]\r?\n/g, ' ')
     .replace(/\$(\{?)(?:global|script|local|private|using|variable):(?=\w)/gi, '$$$1')
     .replace(/\[[\w.]+\][ \t]*(?=\$\w+\s*=)/g, '')

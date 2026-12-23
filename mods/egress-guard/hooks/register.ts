@@ -274,6 +274,42 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   // A tunnel that opens this machine to outside readers.
   [bin('tailscale'), verbs('funnel|serve')],
 ]
+const CLOUD_COPY = /^(cp|mv|sync|rsync|copy|copyto|move|moveto|bisync|mirror|c|s|sc)$/
+// Their options whose value is the next word. Another's is read as a path, which only denies more.
+const COPY_VALUED = /^--(region|profile|endpoint-url|output|exclude|include|acl|sse|storage-class|cache-control|content-(type|encoding|disposition|language)|metadata-directive|expires|project|account)$/
+const COPY_FLAG = /^--(recursive|delete|quiet|only-show-errors|no-progress|dry-?run|size-only|exact-timestamps|(no-)?follow-symlinks)$/
+// s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter (r:b; C:\x is a drive).
+const REMOTE_PATH = /^[^\s\\/:]{2,}:|^[a-z]:(?![\\/])/i
+/** Whether one of these cloud calls copies from a bucket and another, different one sends to one. */
+const bringsAndSends = (calls: string[][]) => {
+  // The parser reads "s3://$B/x" as one word and again split at its variable: one call, taken as first read.
+  const distinct = new Map<string, string[]>()
+
+  for (const args of calls) {
+    const key = args.join('\x01').replace(VARIABLE, '\x01').replace(/\x01+/g, '\x01')
+
+    distinct.has(key) || distinct.set(key, args)
+  }
+
+  const ways = [...distinct.values()].map(args => {
+    const words = args.filter((arg, i) => arg === '-' || !(arg.startsWith('-') || COPY_VALUED.test(args[i - 1] ?? '')))
+    const paths = words.slice(words.findIndex(word => CLOUD_COPY.test(word)) + 1)
+    const first = paths.findIndex(word => REMOTE_PATH.test(word))
+    const isLocalLast = !REMOTE_PATH.test(paths.at(-1) ?? ':') && !isFilled(paths.at(-1) ?? '')
+
+    // A call that is no copy (sqs send-message) sends.
+    if (paths.length === words.length) return { brings: false, sends: true }
+
+    // What stands before the bucket's path may be the value of an option not known here: such a call may do both.
+    const isUnsure = first > 0 && paths.slice(0, first).every(word => /^--/.test(args[args.indexOf(word) - 1] ?? '') && !COPY_FLAG.test(args[args.indexOf(word) - 1] ?? ''))
+
+    return first < 0
+      ? { brings: paths.some(isFilled), sends: !isLocalLast }
+      : { brings: (first === 0 || isUnsure) && paths.slice(first).some(word => !REMOTE_PATH.test(word)), sends: first > 0 || paths.every(word => REMOTE_PATH.test(word)) }
+  })
+
+  return ways.some((one, i) => one.brings && ways.some((other, k) => k !== i && other.sends))
+}
 // A bucket's file printed: whoever writes there wrote the text.
 const READS_CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('gsutil'), verbs('cat')],
@@ -1526,10 +1562,47 @@ const makesRepository = (command: string, sinks: Sink[]) => {
   )
 }
 
+type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean }
+const HTTP_WORD = new RegExp(`(?<![\\w.-])(?:${HTTP_PROGRAMS.join('|')})(?![\\w:-])`, 'gi')
+const VARIABLE = /\$(?:(\w+)|\{(\w+)[^{}]*\})/g
+/**
+ * Whether these are all one call the line writes once, some with the function's or script's arguments put in and the others with their
+ * variables left: $1, or a name whose every value here is written text. Any other variable ($TOKEN, x=$(cat f)) may hold what was read.
+ */
+const isOneCall = (command: string, calls: HttpCall[]) => {
+  if ((plainOf(command).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source)(?![\w-])/.test(command)) {
+    return false
+  }
+
+  const isWritten = (name: string) => {
+    const values = [...command.matchAll(new RegExp(`(?<![\\w$-])${name}\\+?=(\\S*)`, 'g'))].map(([, value = '']) => value)
+
+    return /^\d$/.test(name) || (values.length > 0 && values.every(value => !/\$\(|\x60|[<>]\(/.test(value) && [...value.matchAll(VARIABLE)].every(([, bare, braced]) => /^\d$/.test(bare ?? braced ?? ''))))
+  }
+  const plain = calls.filter(call => !call.isSend).map(call => `${call.program}\x01${call.args.join('\x01')}`)
+
+  return calls
+    .filter(call => call.isSend)
+    .every(({ program, args }) => {
+      const line = args.join('\x01')
+
+      if (line.length > MOST_TYPED || isFilled(line.replace(VARIABLE, 'x')) || httpSink(program, args.map(arg => arg.replace(VARIABLE, 'x'))).isSend || ![...line.matchAll(VARIABLE)].every(([, bare, braced]) => isWritten(bare ?? braced ?? ''))) {
+        return false
+      }
+
+      const pieces = `${program}\x01${line}`.replace(VARIABLE, '\x02').split('\x02')
+
+      // The written pieces, in order, in a call with the values put in.
+      return plain.some(one => one.startsWith(pieces[0] ?? '') && one.endsWith(pieces.at(-1) ?? '') && pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(one.indexOf(piece, at))), 0) >= 0)
+    })
+}
+
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const result: Scan = { sinks: [], sources: [], feeds: [], typed: [] }
   // Command lines another program runs from its own arguments (git rebase -x '...'), read like this one at the end.
   const nested = new Set<string>()
+
+  const calls: HttpCall[] = []
 
   for (const program of HTTP_PROGRAMS) {
     for (const args of invocations(command, bin(program), true)) {
@@ -1538,6 +1611,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
       const { sink, isSend, isPlain, isHere } = httpSink(program, args)
 
+      calls.push({ program, args, sink, isSend })
       result.sources.push(`a download by ${program}`)
 
       if (isSend) {
@@ -1865,11 +1939,12 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   // gcloud prints a command's help wherever --help stands.
   const isHelp = (program: RegExp, args: string[]) => program.test('gcloud') && !args.includes('storage') && asksOnly(args, /^--help$/)
-  const isUpload =
-    CLOUD.some(([program, verb]) => invocations(command, program, true).some(args => verb.test(verbText(args)) && !isHelp(program, args))) ||
-    FLAG_SENDS.some(([program, flag]) => invocations(command, program, true).some(args => flag.test(args.join(' '))))
+  const cloudCalls = CLOUD.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)) && !isHelp(program, args)))
+  const isUpload = cloudCalls.length > 0 || FLAG_SENDS.some(([program, flag]) => invocations(command, program, true).some(args => flag.test(args.join(' '))))
 
   isUpload && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
+  // A copy from a bucket beside another call that sends is a second one, so the first taints it; two uploads are not.
+  bringsAndSends(cloudCalls) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
 
   // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
   const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))
@@ -1953,6 +2028,14 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
       result.feeds.push(...inner.feeds)
       result.typed.push(...inner.typed)
     }
+  }
+
+  // One download in a function or a written script, read as written and with the arguments it is run with, is no download and a send.
+  const filled = calls.filter(call => call.isSend)
+
+  if (filled.length > 0 && filled.length < calls.length && result.sinks.every(sink => filled.some(call => call.sink === sink)) && isOneCall(command, calls)) {
+    result.sinks.splice(1)
+    result.feeds = result.feeds.filter(feed => !calls.some(call => feed === `a download by ${call.program}`))
   }
 
   // A send that reads back taints the session like a download, and taints a second send in the same command

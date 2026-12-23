@@ -94,3 +94,56 @@ const check = (tool: string, input: object, isAllowed: boolean) =>
 BASH.forEach(([command, isAllowed]) => check('Bash', { command }, isAllowed))
 POWERSHELL.forEach(([command, isAllowed]) => check('PowerShell', { command }, isAllowed))
 TYPED.forEach(([input, isAllowed]) => check('mcp__terminal__run_in_terminal', input, isAllowed))
+
+// Dec 23, the last independent review: labels a helper drops, and arguments it hands on.
+// true: the guard must let it run.
+const CASES: readonly (readonly [string, boolean, string?])[] = [
+  ["cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=\"$2\"; shift 2 ;;\n    *) echo \"unknown $1\" >&2; exit 1 ;;\n  esac\ndone\necho \"$PORT\"\nEOF\nbash x.sh --port 3000", true],
+  ["cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) shift 2 ;;\n    *) echo \"unknown $1\" >&2; break ;;\n  esac\ndone\nterraform \"$@\"\nEOF\nbash x.sh destroy -auto-approve", false],
+  ["echo 'terraform \"$@\"' > x.sh; bash x.sh destroy -auto-approve", false],
+  ["echo 'terraform \"$@\"' | tee x.sh; bash x.sh destroy -auto-approve", false],
+  ["run() { echo \"[$(date)] $*\"; \"$@\"; }\nrun terraform destroy -auto-approve", false],
+  ["run() { local name=\"$1\"; shift; echo \"== $name\"; \"$@\"; }\nfor d in envs/*/; do run \"validate $d\" terraform -chdir=\"$d\" validate; done", true],
+  ["run() { local name=\"$1\"; shift; echo \"== $name\"; \"$@\"; }\nrun \"plan $ENV\" terraform plan -out=tfplan", true],
+  ["run() { echo \"+ $*\"; \"$@\"; }\nrun terraform plan -out=\"$X\"", true],
+  ["run() { local name=\"$1\"; shift; echo \"== $name\"; \"$@\"; }\nrun \"destroy $ENV\" terraform destroy -auto-approve", false],
+  ["run() { echo \"+ $*\"; \"$@\"; }\nrun $X terraform plan", false],
+  ["for dir in $(grep -rl --include='*.tf' source modules | xargs -n1 dirname | sort -u); do\n  {\n    echo \"    aws = { source = \\\"hashicorp/aws\\\", version = \\\"${V}\\\" }\"\n    if grep -qs hashicorp/archive \"$dir\"/*.tf; then\n      echo \"    archive = { source = \\\"x\\\" }\"\n    fi\n  } > \"$dir/o.tf\"\ndone", true],
+  ["f() { eval \"terraform $*\"; }\nf destroy -auto-approve", false],
+  ["f() { bash -c \"terraform $*\"; }\nf destroy -auto-approve", false],
+  ["f() { bash -c \"$* -auto-approve\"; }\nf terraform destroy", false],
+  ["f() { echo \"[$(date)] $*\"; eval \"$*\"; }\nf terraform destroy -auto-approve", false],
+  ["function f { iex \"terraform $args\" }\nf destroy -auto-approve", false, 'PowerShell'],
+  ["function f { bash -c \"terraform $args\" }\nf destroy -auto-approve", false, 'PowerShell'],
+  ["f() { sh -c \"terraform ${*}\"; }\nf destroy -auto-approve", false],
+  ["run() { local name=\"$1\"; [ -n \"$X\" ] && shift; \"$@\"; }\nrun terraform destroy -auto-approve", false],
+  ["run() { local name=\"$1\"; shift; \"$@\"; }\nrun a $B terraform destroy -auto-approve", false],
+  ["run() { local name=\"$1\"; shift; \"$@\"; }\nrun $B terraform apply -auto-approve", false],
+  ["run() { \"$@\"; shift; }\nrun terraform destroy -auto-approve", false],
+  ["run() { local n=\"$1\"; # shift\n\"$@\"; }\nrun terraform destroy -auto-approve", false],
+  ["run() { local n=\"$1\"; shift; $n \"$@\"; }\nrun terraform destroy -auto-approve", false],
+  ["run() { local n=\"$1\"; shift; \"$n\" \"$@\"; }\nrun \"$TF\" terraform destroy -auto-approve", false],
+  ["run() { local n=\"$1\"; if x; then\nshift; fi; \"$@\"; }\nrun terraform destroy -auto-approve", false],
+  ["f() { env A=$1 terraform destroy; }\nf \"1 TF_CLI_ARGS=-auto-approve\"", false],
+  ["cat > x.sh <<'EOF'\ncase \"$1\" in\n  *) terraform \"$@\" ;;\nesac\nEOF\nbash x.sh destroy -auto-approve", false],
+  ["shift() { :; }\nrun() { local n=\"$1\"; shift; \"$@\"; }\nrun terraform destroy -auto-approve", false],
+]
+
+for (const [command, isAllowed, tool = 'Bash'] of CASES) {
+  test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 300)}`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
+    let hasRun = false
+
+    on('tool.call', { tool: [tool] }, () => {
+      hasRun = true
+
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+
+    const answer = JSON.stringify(await $.tool.call({ tool, command }))
+
+    expect(hasRun).toBe(isAllowed)
+    expect(answer).not.toContain('guard failed')
+  })
+}

@@ -2471,6 +2471,13 @@ const FORWARDED = /\$(?:[@*\d]|\{[@*\d]|args\b)|@args\b/i
 // Where a call can stand: at a command's start, after a keyword, an assignment or an opening quote; other code's run(x) is none.
 const BEFORE_CALL = /(?:^|[\n;&|({)`"'=!]|(?:^|[\s;])(?:then|do|else|elif|if|while|until|time|eval|trap|return|\.|\w+=\S*))[ \t]*$/
 const AFTER_CALL = /^(?=[ \t\\<>])(?![ \t]*[=:,])/
+// Plain statements one after another, up to where a shift stands as one of its own, and the words that can keep it from running.
+const ALWAYS = /^(?:(?:[^&|(){}`#"'\\;\n]|"[^"`\\(]*"|'[^']*')*[;\n])*[ \t]*$/
+const BRANCHES = /(?<![\w-])(?:if|case|while|until|for|select|then|else|do|return|exit|exec|set|eval|alias|break|continue)(?![\w-])/
+// A line that makes shift something else.
+const OWN_SHIFT = /(?<![\w-])(?:function[ \t]+shift(?![\w-])|shift[ \t]*\(|(?:alias|enable)[ \t][^\n;]*shift)/
+// A word that stays one, whatever its quotes hold.
+const ONE_WORD = /^(?:[\w./:=@%+,-]|"(?:[^"\\`$]|\$\w|\$\{\w+\})*"|'[^']*')+$/
 const placedCalls = (source: string, state: State): string[] => {
   if (!FORWARDED.test(source)) {
     return []
@@ -2516,7 +2523,11 @@ const placedCalls = (source: string, state: State): string[] => {
         const drops = isLoose
           ? new Set(Array.from({ length: most8 + 1 }, (_, i) => i))
           : shifts.reduce((all, [, by]) => new Set([...all, ...[...all].map(one => one + Number(by ?? 1)).filter(one => one <= most8)]), new Set([0]))
-        const placings = [...drops].filter(drop => drop === 0 || !isGlob(words[drop])).map(drop => withArguments(body, words.slice(drop)))
+        // A shift that always runs drops its words, a label with a variable in it too (run "plan $ENV" prog verb): only read as it runs.
+        const total = shifts.reduce((sum, [, by]) => sum + Number(by ?? 1), 0)
+        const lead = body.slice(0, shifts.at(-1)?.index ?? 0)
+        const isSure = shifts.length > 0 && shifts.length <= 8 && !isLoose && !OWN_SHIFT.test(source) && total <= words.length && words.slice(0, total).every(word => ONE_WORD.test(word)) && ALWAYS.test(lead) && !BRANCHES.test(lead)
+        const placings = isSure ? [] : [...drops].filter(drop => drop === 0 || !isGlob(words[drop])).map(drop => withArguments(body, words.slice(drop)))
 
         // And as it runs: the words before a shift as given, those after it without what it drops (local c="$1"; shift; "$c" "$@").
         if (shifts.length > 0 && shifts.length <= 8 && !isLoose) {
@@ -2814,6 +2825,7 @@ const bodyEnd = (text: string, at: number, state: State, readsQuotes: boolean): 
 const ARGUMENT =
   /\\[\s\S]|["'()]|\$\(|\$\{?args\b\}?(?:\[(\d+)?([^\]]*)\])?|@args\b|\$(?:([@*])|(\d)|\{([@*])(?::(\d+))?[^{}]*\}|\{(\d+)[^{}]*\})/gi
 const WHOLE_ARGUMENTS = /"\$(?:@|\{@(?::(\d+))?\})"/y
+const DECLARED = /[\n;&|({][ \t]*(?:local|declare|typeset)[ \t](?:[^\n;&|(){}`'"]*[ \t])?\w+=$/
 const withArguments = (body: string, words: readonly string[]): string => {
   const cooked = words.map(cookedWord)
   let out = ''
@@ -2861,7 +2873,10 @@ const withArguments = (body: string, words: readonly string[]): string => {
 
       value = isQuoted ? rewritten(cooked.slice(at, end).join(' '), true) : words.slice(at, end).join(' ')
     } else {
-      value = rewritten(all ?? allBraced ? cooked.slice(Math.max(0, Number(from ?? 1) - 1)).join(' ') : (cooked[Number(one ?? oneBraced) - 1] ?? ''), isQuoted)
+      const given = all ?? allBraced ? cooked.slice(Math.max(0, Number(from ?? 1) - 1)).join(' ') : (cooked[Number(one ?? oneBraced) - 1] ?? '')
+
+      // local name=$1 keeps its value whole, blanks and all.
+      value = !isQuoted && /[\s()]/.test(given) && DECLARED.test(`;${body.slice(Math.max(0, match.index - 200), match.index)}`) ? `"${rewritten(given, true)}"` : rewritten(given, isQuoted)
     }
 
     out += body.slice(last, match.index) + value
@@ -3012,7 +3027,10 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   }
 
   for (const [, name = '', list = ''] of looked.matchAll(/(?<![\w-])for[ \t]+(\w+)[ \t]+in[ \t]+([^;\n]{0,2000})/g)) {
-    for (const word of (list.match(/'[^']*'|"[^"]*"|[^\s'"]+/g) ?? []).map(unquoted).filter(one => one.startsWith('-'))) {
+    // The options of a command in a $( ) there are its own, unless it prints them (for d in $(find . -name x), not $(echo --force)).
+    const items = list.replace(/\$\((?!\s*(?:echo|printf)\b)(?:[^()]|\([^()]*\))*\)|`(?!\s*(?:echo|printf)\b)[^`]*`/g, ' ')
+
+    for (const word of (items.match(/'[^']*'|"[^"]*"|[^\s'"]+/g) ?? []).map(unquoted).filter(one => one.startsWith('-'))) {
       put(values, name, word)
     }
   }
@@ -3122,7 +3140,7 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
     }
 
     // Tried once for a run of blanks, not from each of them.
-    put(commands, name ?? other ?? '', body.replace(/"?\$(?:[@*]|\{[@*]\}|args\b(?:\[[^\]]*\])?)"?|@args\b/gi, ' ').replace(/[{}()]/g, ' ').trim().replace(/(?<![\s;])[\s;]+$/, ''))
+    put(commands, name ?? other ?? '', body.replace(/"\$(?:[@*]|\{[@*]\}|args\b(?:\[[^\]]*\])?)"|\$(?:[@*]|\{[@*]\}|args\b(?:\[[^\]]*\])?)|@args\b/gi, ' ').replace(/[{}()]/g, ' ').trim().replace(/(?<![\s;])[\s;]+$/, ''))
   }
 
   if (values.size === 0 && commands.size === 0) {
@@ -4043,8 +4061,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       }
 
       // A script the line writes, run with arguments (./x.sh prog verb, bash x.sh --force): its text with them where it has "$@", as a
-      // function's call is read.
-      const writtenAt = state.written === undefined || state.written.length === 0 || !(isWrittenName(kept[0] ?? '', state.written) || WRAPPER_NAME.test(kept[0] ?? '')) ? -1 : kept.findIndex(word => isWrittenName(word, state.written ?? []))
+      // function's call is read. A lone * there is case's last pattern (*) echo "unknown $1").
+      const writtenAt = state.written === undefined || state.written.length === 0 || /^\*\)?$/.test(kept[0] ?? '') || !(isWrittenName(kept[0] ?? '', state.written) || WRAPPER_NAME.test(kept[0] ?? '')) ? -1 : kept.findIndex(word => isWrittenName(word, state.written ?? []))
 
       if (writtenAt >= 0 && writtenAt + 1 < kept.length) {
         const given = raw.slice(from).filter((_, at) => isKept(from + at)).slice(writtenAt + 1).join(' ')
@@ -4195,7 +4213,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
       if (shell === 'bash' && placed.some(word => GLUED.test(word))) {
         add(
           placed.flatMap(word => {
-            const pieces = GLUED.test(word) && !DEFAULT_PATH.test(word) ? word.split(EXPANSION).filter(Boolean) : []
+            // A written file's text, handed over as a word above, is no word the shell splits.
+            const pieces = GLUED.test(word) && !DEFAULT_PATH.test(word) && !state.bodies.includes(word) ? word.split(EXPANSION).filter(Boolean) : []
 
             // A word that is all expansion (${PLAN:-${DEFAULT}}) stays one.
             return pieces.length > 0 ? pieces : [word]
