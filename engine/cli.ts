@@ -13,6 +13,8 @@ const withEnv = (event: any) => (event !== null && typeof event === 'object' && 
 
 try {
   let text = ''
+  // Not chunk by chunk: a character cut in two would name another path than the agent's.
+  process.stdin.setEncoding('utf8')
   for await (const chunk of process.stdin) text += chunk
   const mods = process.argv.includes('--mods') ? process.argv[process.argv.indexOf('--mods') + 1]?.split(',').filter(Boolean) : undefined
   const verdict = await evaluate(withEnv(JSON.parse(text)), mods ? { mods } : undefined)

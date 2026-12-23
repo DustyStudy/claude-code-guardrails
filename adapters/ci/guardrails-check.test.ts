@@ -33,6 +33,16 @@ test('refuses a claude flag that would drop the hook or load the repository sett
   assert.equal(withHook(['claude', '-p', 'document the --settings flag']).at(-1), 'document the --settings flag')
 })
 
+test('a prompt read as a flag that starts servers, plugins or agents is refused; the same flag set by the workflow is not', () => {
+  for (const flag of ['--mcp-config', '--plugin-dir', '--plugin-url', '--agents']) {
+    for (const argv of [['-p', `${flag}=./x.json`], ['-p', flag, '--output-format', 'json'], ['-p', flag, './x.json'], ['--print', '--model', 'opus', `${flag}=x`], [`${flag}=x`, '-p'], [flag, '-p', 'x'], [flag, './x.json']]) {
+      assert.throws(() => withHook(['claude', ...argv]), /before -p/, argv.join(' '))
+    }
+    assert.deepEqual(withHook(['claude', flag, 'ci.json', '-p', 'fix it']).slice(6), [flag, 'ci.json', '-p', 'fix it'])
+  }
+  assert.equal(withHook(['claude', '-p', '--output-format', 'json', 'document --mcp-config']).at(-1), 'document --mcp-config')
+})
+
 test('adds a PreToolUse hook to codex exec through -c', () => {
   const argv = withHook(['/usr/bin/codex', 'exec', 'fix the build'])
   assert.deepEqual([argv[0], argv[1], argv[2], argv[4], argv[5]], ['/usr/bin/codex', 'exec', '-c', '--dangerously-bypass-hook-trust', 'fix the build'])

@@ -44,6 +44,8 @@ export async function checkAll(build: () => ToolEvent[]): Promise<Verdict> {
 
 export async function readStdin(): Promise<string> {
   let text = ''
+  // Not chunk by chunk: a character cut in two would name another path than the agent's.
+  process.stdin.setEncoding('utf8')
   for await (const chunk of process.stdin) text += chunk
   return text
 }

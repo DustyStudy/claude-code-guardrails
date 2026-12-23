@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -43,6 +44,28 @@ test('a check that finishes answers as before', () => {
   const { status, stdout } = hook('', 20_000)
   assert.equal(status, 0)
   assert.equal(stdout, '')
+})
+
+test('a payload cut inside a character is read as the agent sent it, by the hooks and the engine CLI', async () => {
+  // Every character past ASCII arrives in pieces.
+  const sent = async (args: string[], payload: string) => {
+    const child = spawn(process.execPath, args)
+    let out = ''
+    child.stdout.setEncoding('utf8').on('data', text => (out += text))
+    await once(child, 'spawn')
+    for (const byte of Buffer.from(payload)) {
+      child.stdin.write(Buffer.from([byte]))
+      if (byte > 127) await new Promise(done => setTimeout(done, 100))
+    }
+    child.stdin.end()
+    await once(child, 'close')
+    return out
+  }
+  const file = join(mkdtempSync(join(HOME, 'hook-')), 'hook.ts')
+  writeFileSync(file, `import { run } from ${JSON.stringify(pathToFileURL(join(ROOT, 'adapters', 'core.ts')).href)}\nrun(async stdin => ({ stdout: stdin, exitCode: 0 }))\n`)
+  assert.equal(await sent([file], '"C:/Users/Jos\u00e9/\u{1f600}"'), '"C:/Users/Jos\u00e9/\u{1f600}"')
+  // The engine's error quotes what it read.
+  assert.match(await sent([join(ROOT, 'engine', 'cli.ts')], 'Jos\u00e9'), /Jos\u00e9/)
 })
 
 test('an edit made of two texts turns the first into the second, wherever its lines also stand', () => {
