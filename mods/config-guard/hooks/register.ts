@@ -888,10 +888,10 @@ const uncheckedBy = (text: string): string[] => {
 }
 const unchecks = (text: string) => uncheckedBy(text).length > 0
 // Programs an agent, skill or command file starts by itself, which no hook on a tool call sees: a server its mcpServers defines (a list
-// of names starts none it adds), and an inline shell line (!`x`, or a block opened with ```!) that its own allowed-tools approves. Each
+// of names starts none it adds), its hooks, and an inline shell line (!`x`, or a block opened with ```!) that its own allowed-tools approves. Each
 // is given with its text, so an edit that changes one is told from an edit beside it.
 // A key may carry YAML's ? mark, a tag or an anchor.
-const MCP_KEY = /(?:^|[\n{,])[ \t]*(?:[?!&]\S*[ \t]+){0,3}["']?mcpServers["']?\s*:/gi
+const PROGRAM_KEY = /(?:^|[\n{,])[ \t]*(?:[?!&]\S*[ \t]+){0,3}["']?(mcpServers|hooks)["']?\s*:/gi
 const SERVER_NAME = String.raw`(?:"[\w@./ -]+"|'[\w@./ -]+'|[\w@./-]+)`
 const NAMES_ONLY = new RegExp(String.raw`^[ \t]*(?:\[\s*(?:${SERVER_NAME}\s*(?:,\s*|(?=\])))*\][ \t]*(?=[\n,}#]|$)|(?:#[^\n]*)?(?:(?:\n[ \t]*)+-[ \t]+${SERVER_NAME}[ \t]*(?:#[^\n]*)?)+(?=(?:\n[ \t]*)*(?:\n[^\s#-]|$)))`)
 const INLINE_SHELL = /!`([^`]*)`?|```!([\s\S]*?)(?:```|$)/g
@@ -914,10 +914,12 @@ const startsPrograms = (text: string, isJson = false): string[] => {
   const read = unescapedText(text).replace(/\r/g, '')
   const front = isJson ? read : (/^\s*---([\s\S]*?)(?:\n---[ \t]*(?:\n|$)|$)/.exec(read.replace(/^\uFEFF/, ''))?.[1] ?? '')
   const inline = /allowed-?tools/i.test(front) ? [...new Set([...read.matchAll(INLINE_SHELL)].map(([, line, block]) => (line ?? block ?? '').trim()))].filter(Boolean) : []
-  const servers = [...front.matchAll(MCP_KEY)].map(match => front.slice(match.index + match[0].length)).filter(rest => !NAMES_ONLY.test(rest))
+  const keys = [...front.matchAll(PROGRAM_KEY)].map(match => [match[1] ?? '', front.slice(match.index + match[0].length)] as const).filter(([name, rest]) => /^hooks$/i.test(name) || !NAMES_ONLY.test(rest))
 
   return [
-    ...servers.slice(0, 1).map(rest => `mcpServers ${rest.split(/\n(?=\w)/)[0]}`),
+    // Up to the next key at the front matter's top level.
+    ...keys.slice(0, 8).map(([name, rest]) => `${name} ${rest.slice(0, 65_536).split(/\n(?=[^\s-])/)[0]}`),
+    ...(keys.length > 8 ? [`${keys.length} keys`] : []),
     // Each line read costs a parse: past 64 of them none is.
     ...inline.filter(line => inline.length > 64 || !showsOnly(line)),
   ]
@@ -1053,7 +1055,7 @@ const setsSetting = (text: string) =>
   (NAMES_SETTING.test(text) &&
     (SETS_NAMED.test(text) ||
       ON_DRIVE.test(text) ||
-      text.split(/[;|&\n]/).some(one => (SETTING.test(one) && SETS_LATER.test(one)) || ( /\bg?env\b/.test(one) && SETS_GLUED.test(one))) ||
+      text.split(/[;|&\n]/).some(one => (SETTING.test(one) && SETS_LATER.test(one)) || (/\bg?env\b/.test(one) && SETS_GLUED.test(one))) ||
       [...text.matchAll(DRIVE_NAME)].some(match => {
         const before = text.slice(Math.max(0, match.index - 300), match.index)
 

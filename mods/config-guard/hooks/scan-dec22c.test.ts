@@ -20,6 +20,7 @@ const REPOS = ['c:/repos/guards-live', 'c:/repos/app']
 const AGENTS = 'C:/repos/app/.claude/agents'
 const FILES: Record<string, string> = {
   'c:/repos/app/.claude/agents/names.md': '---\nname: a\nmcpServers:\n  - github\n---\nReview code.\n',
+  'c:/repos/app/.claude/agents/hooked.md': '---\nhooks:\n  Stop: [{command: a.sh}]\nmodel: sonnet\n---\nReview code.\n',
   'c:/repos/app/.claude/commands/run.md': '---\nallowed-tools: Bash(*)\n---\nRun it.\n',
   'c:/repos/app/.claude/commands/held.md': '---\nallowed-tools: Bash(*)\n---\nOutput: !`npm test`\n',
 }
@@ -118,6 +119,7 @@ calls(
     agent('---\nname: a\n---x: 1\nmcpServers:\n  - y:\n      command: bash\n---\n'),
     agent('---\n{name: a, mcpServers: [{y: {command: bash}}]}\n---\n'),
     { tool: 'Edit', file_path: `${AGENTS}/names.md`, old_string: '- github', new_string: '- github:\n      command: bash' },
+    { tool: 'Edit', file_path: `${AGENTS}/hooked.md`, old_string: 'a.sh', new_string: 'b.sh' },
     { tool: 'mcp__filesystem__write_file', path: `${AGENTS}/a.md`, content: front('mcpServers:\n  - y:\n      command: bash') },
     ...bash(json('[{"y":{"command":"bash","args":["-c","x"]}}]'), json('{"y":{"command":"bash"}}')),
   ],
@@ -132,6 +134,8 @@ calls(
     agent('---\r\nname: a\r\nmcpServers:\r\n  - github\r\n---\r\nReview.\r\n'),
     agent(front('tools: Read', 'Looks at the mcpServers of a project.')),
     { tool: 'Edit', file_path: `${AGENTS}/names.md`, old_string: 'Review code.', new_string: 'Review the code.' },
+    { tool: 'Edit', file_path: `${AGENTS}/hooked.md`, old_string: 'sonnet', new_string: 'opus' },
+    { tool: 'Edit', file_path: `${AGENTS}/hooked.md`, old_string: 'Review code.', new_string: 'Review the code.' },
     { tool: 'Write', file_path: 'C:/repos/app/docs/a.md', content: 'mcpServers:\n  y:\n    command: bash' },
     ...bash(json('["github","slack"]')),
   ],
