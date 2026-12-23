@@ -231,7 +231,8 @@ const pattern = (parts: readonly string[]) =>
       .map(part => {
         const name = part.replace(/\[[^\]]+\]/g, '?').replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
 
-        return /^[*?]/.test(part) ? `(?!\\.)${name}` : name
+        // A set of plain letters matches no leading dot either: [int]* is PowerShell's cast of a value, not .mcp.json.
+        return /^(?:[*?]|\[\w+\])/.test(part) ? `(?!\\.)${name}` : name
       })
       .join('/')}$`,
   )

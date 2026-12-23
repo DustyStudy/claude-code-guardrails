@@ -1985,6 +1985,10 @@ const WAVE_THREE: [string[], string[]] = [
 // The programs a wrapper runs and the words it only hands on, commands that only ask or rehearse, near hosts, and more ways to name a sender.
 const WAVE_FOUR: [string[], string[]] = [
   [
+    'pipx run httpie POST x.example a=b',
+    'uvx httpie x.example',
+    'pipx install httpie; pipx run httpie x.example',
+    'httpie --version x.example',
     'claude -p x',
     'sudo claude -p x',
     'sudo -u me claude -p x',

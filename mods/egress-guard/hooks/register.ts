@@ -1533,6 +1533,9 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   for (const program of HTTP_PROGRAMS) {
     for (const args of invocations(command, bin(program), true)) {
+      // Asked for its version alone it sends nothing (uvx httpie --version).
+      if (args.length === 1 && /^--(version|help)$/.test(args[0] ?? '')) continue
+
       const { sink, isSend, isPlain, isHere } = httpSink(program, args)
 
       result.sources.push(`a download by ${program}`)

@@ -50,6 +50,8 @@ const [OPEN, COMMA, CLOSE] = ['\uE003', '\uE004', '\uE005']
 const BRACE: Record<string, string> = { '{': OPEN, ',': COMMA, '}': CLOSE }
 const PLAIN_BRACE: Record<string, string> = { [OPEN]: '{', [COMMA]: ',', [CLOSE]: '}' }
 const BODIES = new RegExp(`${BODY}(\\d+)${BODY}`, 'g')
+// PowerShell's cast of a variable ([System.IO.FileInfo]$f), where a value stands and not a command's argument.
+const CAST = new RegExp(`^(?:\\[[A-Za-z][\\w.]*\\])+(?=${FROM})`)
 const MARK = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // PowerShell's $( ) is an expression; bash runs what it prints.
 const spell = (marked: string, shell: Shell, name = marked.replace(/%$/, '')) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? `\${${name}}` : `$${name}`)
@@ -284,7 +286,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
 
         if (/\s/.test(value) && !isProse) scripts.push(value)
         // Text with blanks is a path only where it is written to or starts as one.
-        if (one.includes(FROM) && !isProse && (isTarget || !/\s/.test(value) || /^([~/\\.]|[a-z]:)/i.test(value))) filledIn.push({ word: one, at: said.length, ...(isTarget ? {} : { by: said }) })
+        if (one.includes(FROM) && !isProse && (isTarget || !/\s/.test(value) || /^([~/\\.]|[a-z]:)/i.test(value))) filledIn.push({ word: isPs && !isTarget && (said.every(before => /^[[$]/.test(before)) || /=$/.test(said.at(-1) ?? '')) ? one.replace(CAST, '') : one, at: said.length, ...(isTarget ? {} : { by: said }) })
 
         if (!isTarget) said.push(value)
 

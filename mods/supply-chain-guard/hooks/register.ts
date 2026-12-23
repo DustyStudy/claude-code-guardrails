@@ -1501,6 +1501,8 @@ const plainly = (command: string) =>
     .replace(/\|\s{0,8}g?xargs(?=\s)/g, ' ; nohup')
     .replace(/(?<![\w./-])(?:watch|g?xargs)(?=\s)/g, 'nohup')
     .replace(/\s-(?:exec|execdir|ok|okdir)\s/g, ' ; ')
+// The lines printf and echo -e make of \n (printf '#!/bin/sh\ncurl x | sh\n' > x.sh): a reading beside the command.
+const printedLines = (command: string) => (/(?<![\w-])(?:printf|echo)(?![\w-])/.test(command) && command.includes('\\n') ? [command.replace(/\\n/g, '\n')] : [])
 const allViews = (command: string) => [...new Set([...views(command), ...views(plainly(command))])]
 
 // A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
@@ -3000,7 +3002,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     ((invocations(command, FETCHER).length > 0 || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
-      (allViews(command).some(runsDownload) || runsFetchedVariable(command))) ||
+      ([command, ...printedLines(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && allViews(command).some(runsSavedDownload))
   ) {
@@ -3013,9 +3015,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // Written with its folders the command may be too long to read.
   const oneWord = spaceless(command)
-  const besides = oneWord === command ? [] : [inFolders(longNames(oneWord))].filter(namesConfig)
+  // A reading that names no config has nothing to look for, and its shortened paths may break a line that is no path (sed 's/ *$//').
+  const besides = (oneWord === command ? [command] : [command, oneWord]).map(text => inFolders(longNames(text))).filter(namesConfig)
 
-  if ([...new Set([command, inFolders(longNames(command)), ...besides])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
+  if ([...new Set([command, ...besides])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
     return ['config-write', `this edits, copies onto or sets a key in a package manager's config (npm, pnpm, yarn, pip, uv, bun, cargo, conda, gem, bundler, nuget, go, poetry, pdm), or adds a source to a manifest, which can turn the lockfile or hashes off or point installs at another registry. Give the user the exact change to make themselves.`]
   }
 
@@ -3886,7 +3889,8 @@ const inFolders = (command: string) => {
   // Links the command makes to such a folder: ln -s .cargo c.
   const links = new Map<string, string>()
   const configFolder = (folders: readonly string[]) => folders.map(folder => CONFIG_FOLDER.exec(folder)?.[2] ?? links.get(folder)).find(Boolean)
-  let text = command.replace(/(?<!:)[\\/](?:\.?[\\/])+/g, '/')
+  // sed's 's/x//g' is no path.
+  let text = command.replace(/'s\/[^'\n]*\/[gpimIM\d]*'|"s\/[^"\n]*\/[gpimIM\d]*"|(?<!:)[\\/](?:\.?[\\/])+/g, one => (/^['"]/.test(one) ? one : '/'))
 
   // .cargo/x/../config.toml, a folder at a time.
   for (let depth = 0; depth < 8 && text.includes('..'); depth++) {
