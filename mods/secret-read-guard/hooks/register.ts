@@ -2835,7 +2835,11 @@ const readParts = (command: string) => {
     // sudo -E echo, nohup echo: the lister a wrapper runs.
   ].flatMap(stages => stages.flatMap(programsOf).filter(isLister))
   const listers = listersIn(statements, substitutedIn(command))
-  const walkers = grouped === command ? listers : listersIn(statementsOf(grouped), substitutedIn(grouped))
+  // $(find . -type f | wc -l) is a number, not names.
+  const walkers = listersIn(
+    statementsOf(grouped),
+    substitutedIn(grouped).filter(stages => !stages.some(([program]) => nameOf(program) === 'wc')),
+  )
   // A search from above the home folder: gci -Recurse C:\ | sls x.
   const listedSearches = listers
     .filter(
@@ -3881,9 +3885,8 @@ const remounted = (command: string) => {
     ...[...command.matchAll(DRIVE)].map(([, name = '', word = '']) => [name, word.replace(/["']/g, '')] as const),
     ...invocations(command, bin('New-PSDrive|ndr|mount')).map(args => {
       const plain = args.filter((arg, i) => !arg.startsWith('-') && !/^-\w+$/.test(args[i - 1] ?? ''))
-      const [name, , root] = [optionOf(args, /^-n\w*$/i), '', optionOf(args, /^-r\w*$/i)]
 
-      return [name ?? plain[0] ?? '', root ?? plain.at(-1) ?? ''] as const
+      return [optionOf(args, /^-n\w*$/i) ?? plain[0] ?? '', optionOf(args, /^-r\w*$/i) ?? plain.at(-1) ?? ''] as const
     }),
   ].slice(0, MAX_MOUNTS)
   const isFolder = (path: string) => /^[~$%.]|[\\/]/.test(path)
