@@ -653,6 +653,7 @@ test('hostile: the short options and variables that name a folder are seen, and 
     'sudo -n curl -s -D headers.txt https://example.com/',
     'sudo -u bob curl -s -D headers.txt https://example.com/',
     'npm start /data',
+    'ls $CI_WORKING_DIR',
     "cut -d$'\\t' -f1 a.tsv",
     'tar xzf a.tgz 2>&1',
   ]) {

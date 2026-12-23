@@ -84,7 +84,7 @@ const OWN_IDENTITY = new RegExp(
 const OWN_FOLDER = new RegExp(
   [
     String.raw`(?:^|[\s;&|({"'])(?:cd|pushd|popd|chdir|set-location|sl|push-location)(?=[\s\\/,]|\.\.|$)`,
-    String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree|_WORKING_DIR|-(?:exec|ok)dir\b`,
+    String.raw`\s-C\b|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|worktree|(?:TG|TERRAGRUNT)_WORKING_DIR|-(?:exec|ok)dir\b`,
     String.raw`(?:^|[\s;&|({"'])start\s+(?:"[^"]*"\s+)?(?:/\w+\s+)*/d(?:[\s"'.\\]|[a-z]:|$)`,
   ].join('|'),
   'i',
