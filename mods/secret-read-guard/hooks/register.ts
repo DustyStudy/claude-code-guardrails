@@ -829,7 +829,7 @@ const tarSplit = (args: readonly string[]) => args.flatMap(arg => TAR_GLUED.exec
 // GNU tar takes an --exclude for the names after it: one behind the first folder leaves nothing of it out.
 const beforeNames = (args: readonly string[]) => {
   const at = args.findIndex(
-    (arg, i) => i > 0 && !arg.startsWith('-') && !(i === 1 ? /^-?[A-Za-z]*[fC]$/ : /^-[A-Za-z]*[fCTXbgIKNVHLF]$/).test(args[i - 1] ?? '') && !/^--(exclude|exclude-from|file|dir\w*|files-from|transform|xform|owner|group|mode|mtime|newer|format|use-compress-program)$/.test(args[i - 1] ?? ''),
+    (arg, i) => i > 0 && !arg.startsWith('-') && !(i === 1 ? /^(-?[A-Za-z]*[fC]|[A-Za-z]*[fC][A-Za-z]*)$/ : /^-[A-Za-z]*[fCTXbgIKNVHLF]$/).test(args[i - 1] ?? '') && !/^--(exclude|exclude-from|file|dir\w*|files-from|transform|xform|owner|group|mode|mtime|newer|format|use-compress-program)$/.test(args[i - 1] ?? ''),
   )
 
   return at < 0 ? args : args.slice(0, at)
@@ -1231,7 +1231,7 @@ const processText = (code: string) => {
 // process.env[k] where the code gives k only written names that hold no credential (for (const k of ['HOME', 'PATH']), k = 'PATH') reads
 // those: the index is read as one of them. Every other place k stands in must be one that prints it. delete process.env[k] prints nothing.
 const NAME_LITERAL = String.raw`["'\x60](\w+)["'\x60]`
-const NAME_LIST = String.raw`["'\x60]\w+["'\x60](?:\s*,\s*["'\x60]\w+["'\x60])*\s*,?\s*`
+const NAME_LIST = String.raw`["'\x60]\w+["'\x60](?:\s*,\s*["'\x60]\w+["'\x60])*(?:\s*,)?\s*`
 const VAR_INDEX = /(?<=\b(?:env|environb?|ENV))(\[|\.get\(|\.fetch\()\s*([a-z_]\w*)\s*(?=[\]),])|(?<=\bgetenvb?)(\()\s*([a-z_]\w*)\s*(?=[),])/gi
 const MAX_INDEXES = 8
 const namedIndexes = (code: string) => {
@@ -1248,7 +1248,7 @@ const namedIndexes = (code: string) => {
     const rest = text
       .replace(new RegExp(String.raw`\bfor\s*\(\s*(?:const|let|var)\s+${name}\s+of\s+\[\s*${NAME_LIST}\]\s*\)|\bfor\s+${name}\s+in\s+(?:\[\s*${NAME_LIST}\]|\(\s*${NAME_LIST}\))\s*:`, 'g'), keep)
       .replace(new RegExp(String.raw`\[\s*${NAME_LIST}\]\.forEach\(\s*\(?${name}\)?\s*=>`, 'g'), keep)
-      .replace(new RegExp(String.raw`(^|[;\n])\s*(?:(?:const|let|var)\s+)?${name}\s*=\s*${NAME_LITERAL}\s*(?=;|\n|$)`, 'g'), found => `;${keep(found)}`)
+      .replace(new RegExp(String.raw`(^|[;\n])[^\S\n]*(?:(?:const|let|var)\s+)?${name}\s*=\s*${NAME_LITERAL}\s*(?=;|\n|$)`, 'g'), found => `;${keep(found)}`)
       .replace(VAR_INDEX, (found, _open, one?: string, _call?: string, other?: string) => ((one ?? other) === name ? ' ' : found))
       .replace(new RegExp(String.raw`\b(?:print|console\.log|puts)[ \t(]+${name}\s*(?=[,)])`, 'g'), ' ')
 
@@ -1645,7 +1645,8 @@ const shows = ([program = '', ...args]: readonly string[]): boolean => {
   if (name === 'ssh') {
     const host = args.findIndex((arg, i) => !arg.startsWith('-') && !/^-[bcDEeFIiJLlmOopQRSWw]$/.test(args[i - 1] ?? ''))
 
-    return host >= 0 && args.length > host + 1 && isShown(args.slice(host + 1))
+    // One level is read: an ssh behind an ssh is taken to show it.
+    return host >= 0 && args.length > host + 1 && (args.slice(host + 1).some(arg => nameOf(arg) === 'ssh') || isShown(args.slice(host + 1).flatMap(arg => arg.split(/\s+/))))
   }
 
   const code = /^i?py/.test(name)
@@ -2754,7 +2755,7 @@ const handsSecret = ([program = '', ...args]: readonly string[], isScript: boole
   // A $NAME in single quotes is the filter's own, but not in a script the outer shell filled in: bash -c "jq --arg t '$TOKEN'".
   const holds = (word = '') => holdsSecret((isScript ? word : word.replace(QUOTED, part => (part.startsWith("'") ? '' : part))).replace(/\\\\/g, '').replace(/[\\\x60]\$/g, ''))
 
-  if (editsInPlace(nameOf(program), args)) {
+  if (editsInPlace(nameOf(program), args) && !writesStderr([program, ...args])) {
     return false
   }
 
@@ -2836,8 +2837,9 @@ const printsHanded = (written: string, isScript: boolean) => {
     return false
   }
 
-  // A continued line is one line, and "jq" is jq.
-  const text = ungrouped(written.replace(/[\\\x60]\r?\n/g, ' ').replace(/(["'])([\w./:-]+)\1/g, '$2'))
+  // A continued line is one line, "jq" is jq, and x="$(jq ...)" is x=$(jq ...).
+  const bare = written.replace(/(\b\w+=)"(\$\([^()"]*(?:"[^"]*"[^()"]*)*\))"/g, '$1$2')
+  const text = ungrouped(bare.replace(/[\\\x60]\r?\n/g, ' ').replace(/(["'])([\w./:-]+)\1/g, '$2'))
   const wordsOf = (stage: string) => stage.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s"'\\]|["'])+/g) ?? []
   const isPrinted = (stages: readonly string[], isKept: boolean) => {
     // $body = jq ... keeps it.
@@ -2884,8 +2886,8 @@ const printsHanded = (written: string, isScript: boolean) => {
       const program = wordsOf(group.stage.slice(0, 300)).find(word => !/^\w+=/.test(word)) ?? (group.stage.length > 300 ? 'cat' : '')
 
       // x=$(jq ...); echo "$x" prints it too.
-      const [, name = ''] = (found === '$(' && /^\s*(?:(?:export|local|declare)\s+)?(\w+)=$/.exec(group.stage.slice(0, 300))) || []
-      const isEchoed = name !== '' && (shown ??= shownVars(written)).has(name)
+      const [, name = ''] = (found === '$(' && /^\s*(?:(?:export|local|declare|readonly|typeset)\s+)?(\w+)=$/.exec(group.stage.slice(0, 300))) || []
+      const isEchoed = name !== '' && (shown ??= shownVars(bare)).has(name)
 
       open.push({ stage: '', stages: [], isKept: group.isKept || (!isEchoed && group.stage.trim() !== '' && !WRITER.test(nameOf(program)) && !printsInput(program)) })
       group.stage += found
@@ -3420,15 +3422,16 @@ const readParts = (command: string) => {
       invocations(command, bin('git')).some(args => takesNames(args) && gitShown([...args, HANDED]).includes(HANDED)) ||
       runners.some(args => isInlineCode(['node', ...args]) && takesNames(args)))
   // find . -name .env | while read f, mapfile -t a < <(find . -name .env) and tar -T <(find . -name .env): judged where a program that
-  // prints the files is handed the names. A find for folders alone hands on none.
-  const isFolders = ([program, ...args]: readonly string[]) => nameOf(program) === 'find' && args[args.indexOf('-type') + 1] === 'd' && args.includes('-type') && !args.some(arg => /^(-o|-or|,|!|-not)$/.test(arg))
+  // prints or sends the files is handed the names. A find for folders alone hands on none, unless it names a credential's (.aws).
+  const isFolders = ([program, ...args]: readonly string[]) => nameOf(program) === 'find' && args[args.indexOf('-type') + 1] === 'd' && args.includes('-type') && !args.some(arg => /^(-o|-or|,|!|-not)$/.test(arg) || SECRET_DIR.test(`/${arg}`))
   const taken = [
     ...[...statements, ...piped].filter(stages => stages.some(readsNames) && !isDatesOnly),
     ...(fedBy.length > 0 && statements.flat().some(readsNames) ? fedBy.flatMap(([, body = '']) => statementsOf(body)) : []),
   ]
     .flatMap(stages => stages.flatMap(programsOf).filter(isLister))
     .filter(words => !isFolders(words))
-  const takenListers = taken.length > 0 && (statements.flat().some(archivesNames) || isHandedOn()) ? taken : []
+  const isSentOn = () => SENDERS.some(([program, files]) => invocations(command, program).some(args => takesNames(files(args))))
+  const takenListers = taken.length > 0 && (statements.flat().some(archivesNames) || isHandedOn() || isSentOn()) ? taken : []
   const opens = opener()
   const opensNames = (stage: readonly string[]) => {
     const run = stage.findIndex(word => /^(xargs|parallel)$/.test(nameOf(word)))
@@ -3584,7 +3587,7 @@ const dropLoneStrings = (command: string) => {
 const ENV_WORDS = String.raw`(["'][^"'\n]{0,200}["'](?:[ \t]*,[ \t]*["'][^"'\n]{0,200}["']){0,15})`
 const ITEM_READER = '(gc|get-content|gi|get-item|gci|get-childitem|dir|ls|cat|type)'
 const IN_BRACKETS = new RegExp(String.raw`(?<![\w-])${ITEM_READER}([ \t]+(?:-\w+[ \t]+)?)@?\([ \t]*${ENV_WORDS}[ \t]*\)`, 'gi')
-const PIPED_WORDS = new RegExp(String.raw`(?:@?\([ \t]*)?${ENV_WORDS}[ \t]*\)?[ \t]*\|[ \t]*${ITEM_READER}(?![\w-])`, 'gi')
+const PIPED_WORDS = new RegExp(String.raw`(?:@?\([ \t]*)?${ENV_WORDS}[ \t]*(?:\)[ \t]*)?\|[ \t]*${ITEM_READER}(?![\w-])`, 'gi')
 const envLists = (command: string, tool: string) =>
   (tool === 'PowerShell' || tool === TERMINAL) && /["']env:/i.test(command) ? command.replace(IN_BRACKETS, '$1$2$3').replace(PIPED_WORDS, '$2 $1') : command
 const NAMED_DUMP = /(?:^|[\s;&|({])\$?(\w+)[ \t]*=[ \t]*["']?(env|printenv|export|declare|typeset|set)["']?(?=[\s;&|)]|$)/g
@@ -3879,8 +3882,8 @@ const OPERATOR = /^(&&|\|\|?&?|;;?|[&()\n])$/
 const ANSI_C = /\$'((?:\\[\s\S]|[^'\\])*)'/g
 const ESCAPE: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' }
 const ansiC = (body: string) =>
-  // $'\x{263a}' is a sign. An ASCII letter written so, and an \x with no digits, still make the guard throw, which denies.
-  body.replace(/\\x\{0*([1-9a-fA-F][\da-fA-F]{2,5})\}/g, (_, code: string) => String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff))).replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
+  // \x{22e} is a dot to bash, the last byte. The shared parser does not read that form, so it must keep making the guard throw, which denies.
+  body.replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
     /^[xuU]/.test(code)
       ? String.fromCodePoint(Math.min(parseInt(code.slice(1), 16), 0x10ffff))
       : /^[0-7]/.test(code)

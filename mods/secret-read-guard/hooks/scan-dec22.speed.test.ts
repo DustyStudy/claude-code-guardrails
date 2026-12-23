@@ -138,6 +138,12 @@ for (const big of [
   `jq '${'""'.repeat(30_000)}#env'`,
   'docker cp a b:/c '.repeat(3_500),
   'azcopy copy https://a/b?c d '.repeat(2_000),
+  // Runs of blanks in the fifth batch's patterns, and an ssh behind an ssh.
+  `'env:a'${' '.repeat(60_000)}x`,
+  `node -e "process.env[k];['a'${' '.repeat(60_000)}"`,
+  `node -e "process.env[k];${'\n'.repeat(60_000)}k"`,
+  `echo $A_TOKEN | ${'ssh h '.repeat(10_000)}cat`,
+  'x="$(jq "a" "b")";'.repeat(3_000),
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
@@ -146,7 +152,7 @@ for (const big of [
     on('fs.list', () => ({ value: [] }))
     on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
     const began = Date.now()
-    const ran = await $.tool.call({ tool: 'Bash', command: big })
+    const ran = await $.tool.call({ tool: big.includes("'env:") ? 'PowerShell' : 'Bash', command: big })
 
     expect(Date.now() - began).toBeLessThan(5_000)
     expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
