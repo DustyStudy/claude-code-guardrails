@@ -75,6 +75,14 @@ const four = async ($: Parameters<Parameters<typeof test>[1]>[0], on: On, sessio
   return files.get(FILE(session)) ?? ''
 }
 
+test('hostile: a chain that starts at something other than a hash is broken, whatever its own hash says', async () => {
+  for (const prev of ['\\u001b[8m', 'x', '', 'A'.repeat(64)]) {
+    const line = await rehash(`{"n":0,"prev_hash":"${prev}"}`)
+    expect(await verifyLog(`${line}\n`)).toMatchObject({ ok: false, line: 1, problem: 'prev_hash is not a hash', start: GENESIS })
+  }
+  expect(await verifyLog(`${await rehash(`{"n":0,"prev_hash":"${'a'.repeat(64)}"}`)}\n`)).toMatchObject({ ok: true, start: 'a'.repeat(64) })
+})
+
 test('each line chains to the one before it, from GENESIS, and the chain verifies', async ($, on) => {
   const text = await four($, on, 'chain-a')
   const lines = text.trimEnd().split('\n').map(line => JSON.parse(line) as Record<string, string>)

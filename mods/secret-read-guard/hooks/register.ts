@@ -1,4 +1,4 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { settle } from './policy'
@@ -31,7 +31,8 @@ const norm = (path: string, lower = true) => {
     .replace(/^\/\/(?:[?.]\/unc\/)?[^/?.][^/]*\/([a-z])\$(?=\/|$)/i, '$1:')
     .replace(/^\/\/[?.]\//, '')
     .replace(/^\/([a-z])(\/|$)/i, '$1:/')
-  const plain = lower ? slashed.toLowerCase() : slashed
+  // A case-insensitive Mac volume compares names by Unicode case folding: it opens .\u00dfh and .aw\u017f as .ssh and .aws.
+  const plain = lower ? slashed.toLowerCase().replace(/[\u00df\u017f\ufb00-\ufb06]/g, char => (char === '\u00df' ? 'ss' : char.normalize('NFKC'))) : slashed
 
   for (const [i, raw] of plain.split('/').entries()) {
     const part = raw === '.' || raw === '..' ? raw : i === 0 ? raw : raw.replace(/:[\s\S]*$/, '').replace(/(?<![. ])[. ]+$/, '')
@@ -57,7 +58,10 @@ const HOME_VAR =
 
 // moved: the folder a cd in the command leads to. globs: the wildcards already judged in this command.
 // asked: the folders a wildcard or a recursive search was tried in, each with its path as written. files: their names, once
-// listed. cased: each resolved path as written, for the listing: a case-sensitive disk has no folder by the lower-case name.
+// listed. maybe: words that may name a folder or a file. cased: each resolved path as written, for the listing: a case-sensitive
+// disk has no folder by the lower-case name.
+// spelled: every resolved path as written, two spellings of one path both kept.
+// links: the paths that lead through a link to a credential file, once looked up.
 type World = {
   cwd: string
   home: string
@@ -65,13 +69,18 @@ type World = {
   moved?: boolean
   globs: Map<string, boolean>
   asked: Map<string, string>
+  maybe: Map<string, string>
   cased: Map<string, string>
+  spelled?: Set<string>
+  links?: ReadonlySet<string>
   files?: ReadonlyMap<string, readonly string[]>
+  // isListing: the words are a lister's own patterns (git ls-files '*.sh'): the folder they fall in may not be there.
+  isListing?: boolean
 }
 
 // \\?\Volume{guid}\x and \\?\GLOBALROOT\Device\HarddiskVolume3\x name a drive by another name: read as the home folder's.
 const VOLUME = /^[\\/]{2}[?.][\\/](?:volume[^\\/]*|globalroot[\\/]device[\\/][^\\/]+)(?=[\\/]|$)/i
-const resolve = (path: string, { cwd, home, cased }: World) => {
+const resolve = (path: string, { cwd, home, cased, spelled }: World) => {
   // C:.env is .env in drive C's current folder: read as a name in this one.
   const expanded = path
     .replace(HOME_VAR, home)
@@ -81,6 +90,7 @@ const resolve = (path: string, { cwd, home, cased }: World) => {
   const found = norm(whole)
 
   cased.set(found, norm(whole, false))
+  spelled?.add(norm(whole, false))
 
   return found
 }
@@ -88,10 +98,10 @@ const resolve = (path: string, { cwd, home, cased }: World) => {
 // Files whose content is a credential, as normalised paths. Each team keeps its own exceptions in SECRET_READ_ALLOW.
 const SECRET_FILE = new RegExp(
   [
-    // .env, .env.local, .env-prod, .envrc and prod.env; not .environment.md. The lookahead keeps it to the file's name, so a
+    // .env, .env.local, .env-prod, .envrc, .envrc.local and prod.env; not .environment.md. The lookahead keeps it to the file's name, so a
     // long folder name full of ".env" is read once.
     // An editor's backup (.env~, #.env#) holds the same.
-    String.raw`(^|/)(?=[^/]*$)[^/]*\.env(rc|[._-][^/]*)?[~#]?$`,
+    String.raw`(^|/)(?=[^/]*$)[^/]*\.env(rc)?([._-][^/]*)?[~#]?$`,
     // Every variable of a process, as a file: /proc/self/environ, /proc/self/task/1/environ.
     String.raw`^/proc/.+/environ$`,
     String.raw`/\.aws/(credentials|(sso|cli|login)/cache/[^/]+)$`,
@@ -101,6 +111,8 @@ const SECRET_FILE = new RegExp(
     String.raw`\.tfstate$`,
     String.raw`\.tfvars(\.json)?$`,
     String.raw`(^|/)(\.npmrc|\.netrc|_netrc|\.pypirc|\.pgpass|\.git-credentials|\.terraformrc|terraform\.rc|credentials\.tfrc\.json|\.vault-token)$`,
+    // Poetry's, MySQL's and Hugging Face's logins. The user's .yarnrc.yml is in isNamed: a project's is committed.
+    String.raw`/pypoetry/auth\.toml$|(^|/)\.my\.cnf$|/huggingface/(token|stored_tokens)$`,
     String.raw`/\.docker/config\.json$`,
     // kubeconfigs under any name, and the exec plugins' token caches.
     String.raw`/\.kube/.`,
@@ -128,6 +140,8 @@ const SECRET_FILE = new RegExp(
     // Dec 16 review, pass 5: sops' age keys, podman's and helm's registry logins, an OAuth client's secret, Copilot, Gemini and
     // Firebase CLI tokens, NuGet, pip, Composer, fly and Stripe CLI configs.
     String.raw`/sops/age/keys\.txt$|/containers/auth\.json$|/helm/registry/config\.json$|(^|/)client_secret[^/]*\.json$`,
+    // The same secret and the user's refresh token as Google's quickstarts name them; a contract's ABI (Token.sol/Token.json) is not one.
+    String.raw`(^|/)credentials\.json$|(^|/)(?<!\.sol/|/abis?/|^abis?/)token\.json$`,
     String.raw`/github-copilot/(apps|hosts)\.json$|/\.gemini/oauth_creds\.json$|/configstore/firebase-tools\.json$`,
     String.raw`/nuget/nuget\.config$|/\.?pip/pip\.(conf|ini)$|/\.?composer/auth\.json$|/\.fly/config\.yml$|/stripe/config\.toml$`,
     // Dec 17: what credential stealers take. Browsers' saved passwords, cookies and the key that opens them (Local State), in
@@ -163,13 +177,24 @@ const HOME_DIRS = [
     .map(dir => `/${dir}`),
   '/appdata/roaming/github cli',
 ]
+// Browser profiles under the home folder, which can have any name, and the folders of Windows' stored credentials: a copy of one
+// holds logins the guard no longer knows by their path. The files beside a profile (profiles.ini) hold none.
+const PROFILE = String.raw`(/(?!.*\.(ini|json|txt|log)$)[^/]+)?`
+const PROFILE_DIR = new RegExp(
+  [
+    String.raw`^/(\.mozilla/firefox|\.thunderbird|(appdata/(roaming|local)|library/application support)/(mozilla/)?(firefox|thunderbird)(/profiles)?)${PROFILE}$`,
+    String.raw`^/library/thunderbird(/profiles)?${PROFILE}$`,
+    String.raw`^/(appdata/(roaming|local)|\.config|library/application support)/(google/chrome( beta| dev| sxs)?|google-chrome(-beta|-unstable)?|chromium|microsoft/edge( beta| dev| canary)?|microsoft-edge(-beta|-dev)?|bravesoftware/brave-browser|vivaldi|yandex/yandexbrowser|opera software)(/user data)?${PROFILE}(/network)?$`,
+    String.raw`^/appdata/(roaming|local)/microsoft/(protect|credentials|vault)$`,
+  ].join('|'),
+)
 
 // The folders a reused terminal tab is read as being in.
 const TAB_DIRS = ['', '/.ssh', '/.aws/sso/cache', '/.aws/cli/cache', '/.aws/login/cache', '/.kube']
 
 // What a wildcard is tried against. Under the home folder:
 const HOME_NAMES = [
-  ...'.netrc _netrc .npmrc .pypirc .pgpass .git-credentials .terraformrc .vault-token .claude.json .databrickscfg .s3cfg .boto'.split(' '),
+  ...'.yarnrc.yml .my.cnf .netrc _netrc .npmrc .pypirc .pgpass .git-credentials .terraformrc .vault-token .claude.json .databrickscfg .s3cfg .boto'.split(' '),
   ...'.bash_history .zsh_history .sh_history .ash_history .psql_history .mysql_history .python_history .node_repl_history .sqlite_history .rediscli_history .irb_history .pry_history .zhistory .histfile .history'.split(' '),
 ]
 const GCLOUD = ['credentials.db', 'access_tokens.db', 'application_default_credentials.json', 'legacy_credentials/*', 'legacy_credentials/*/**']
@@ -241,6 +266,20 @@ const HOME_FILES = [
   '.zsh_sessions/*',
   'appdata/roaming/nushell/history.txt',
   '.config/nushell/history.txt',
+  '.config/pypoetry/auth.toml',
+  'appdata/roaming/pypoetry/auth.toml',
+  'library/application support/pypoetry/auth.toml',
+  '.cache/huggingface/token',
+  // One file of each browser, so that the folders above its profiles count too.
+  '.mozilla/firefox/*/logins.json',
+  '.thunderbird/*/logins.json',
+  'appdata/roaming/mozilla/firefox/profiles/*/logins.json',
+  'appdata/roaming/thunderbird/profiles/*/logins.json',
+  'library/application support/firefox/profiles/*/logins.json',
+  'library/keychains/*',
+  ...['google/chrome', 'microsoft/edge', 'bravesoftware/brave-browser', 'vivaldi', 'yandex/yandexbrowser'].map(dir => `appdata/local/${dir}/user data/local state`),
+  ...['google/chrome', 'microsoft edge', 'bravesoftware/brave-browser', 'chromium'].map(dir => `library/application support/${dir}/local state`),
+  ...['google-chrome', 'chromium', 'microsoft-edge', 'bravesoftware/brave-browser', 'vivaldi'].map(dir => `.config/${dir}/local state`),
 ]
 // In any folder. Names a common wildcard would take in whole (*.json and terraform.tfvars.json, service-account.json) are
 // left out: `cat *.json` is ordinary work.
@@ -261,11 +300,78 @@ const globSource = (glob: string) =>
     .replace(/\0/g, '.*')
     .replace(/\?/g, '[^/]')
 
-const isSecretFile = (path: string, world: World) =>
-  (SECRET_FILE.test(path) || isSecretName(path.slice(path.lastIndexOf('/') + 1))) && !NOT_SECRET.test(path) && !world.allow.some(one => one.test(path))
+// out/*/token.json may be a contract's ABI (Token.sol/Token.json): takesListed() asks for the folders it takes in, and namesUnder()
+// passes over the ones that are.
+const TOKEN_IN_ANY = /[*?\]]\/token\.json$/
+const ABI_FILE = /(\.sol|(^|\/)abis?)\/token\.json$/i
+// The file's own name is a credential's.
+const isNamed = (path: string, world: World) =>
+  !(TOKEN_IN_ANY.test(path) && !path.startsWith(NOWHERE)) &&
+  (SECRET_FILE.test(path) || isSecretName(path.slice(path.lastIndexOf('/') + 1)) || (path.endsWith('/.yarnrc.yml') && path === `${norm(world.home)}/.yarnrc.yml`)) &&
+  !NOT_SECRET.test(path)
+// The names a backup was made from: credentials.bak, prod.tfvars~, server.key.old.2, x.tfstate-2024-12-01, vim's .credentials.swp
+// and emacs' #credentials#. No file name is longer than 255.
+const BACKUP = /(?:~|[._-](?:bak|backup|old|orig|save|sw[a-p])|[._-]\d[\d._-]*)$/
+const unbacked = (path: string) => {
+  const at = path.lastIndexOf('/') + 1
+  let name = path.slice(at)
+  const found: string[] = []
 
+  if (name.length > 255) {
+    return found
+  }
+  if (/^#.+#$/.test(name)) {
+    name = name.slice(1, -1)
+    found.push(name)
+  }
+
+  for (let round = 0; round < 3 && BACKUP.test(name); round++) {
+    const isSwap = /\.sw[a-p]$/.test(name)
+
+    name = name.replace(BACKUP, '')
+    found.push(name, ...(isSwap ? [name.replace(/^\./, '')] : []))
+  }
+
+  return found.map(one => path.slice(0, at) + one)
+}
+const isSecretFile = (path: string, world: World) =>
+  (isNamed(path, world) || unbacked(path).some(one => isNamed(one, world))) && !world.allow.some(one => one.test(path))
+
+// A wildcard with each [set] in it written as ?, one character of a name. A set is read as bash and ripgrep read it: a ] that comes
+// first is a member, and so is what a [:class:] holds. Undefined where a line of [ would be walked over and over.
+const withoutSets = (glob: string): string | undefined => {
+  let steps = 64 * glob.length + 4096
+  const endOf = (from: number) => {
+    let at = from + (/[!^]/.test(glob[from + 1] ?? '') ? 2 : 1)
+
+    for (const first = at; at < glob.length && glob[at] !== '/' && steps > 0; at++, steps--) {
+      if (glob[at] === ']' && at > first) {
+        return at
+      }
+
+      // A class's name is short: [:alnum:], [.hyphen-minus.].
+      const close = glob[at] === '[' && /[:=.]/.test(glob[at + 1] ?? '') ? glob.slice(at + 2, at + 34).indexOf(`${glob[at + 1]}]`) : -1
+
+      at += close < 0 ? 0 : close + 3
+    }
+
+    // [] with nothing after it is a set of none to PowerShell's reading, as it was here.
+    return glob[from + 1] === ']' ? from + 1 : -1
+  }
+  let found = ''
+
+  for (let at = 0; at < glob.length; at++) {
+    const end = glob[at] === '[' ? endOf(at) : -1
+
+    found += end < 0 ? glob[at] : '?'
+    at = Math.max(at, end)
+  }
+
+  return steps > 0 ? found : undefined
+}
 // A wildcard as tokens: a character, ? (one character of a name; a [set] is read as one), * (any run of them) or ** (any run).
-const tokensOf = (glob: string) => (glob.match(/\*\*+|\[[^\]/]*\]|[\s\S]/g) ?? []).map(one => (one.startsWith('**') ? '**' : one.length > 1 ? '?' : one))
+const tokensOf = (glob: string) =>
+  ((glob.includes('[') ? withoutSets(glob) : undefined) ?? glob).match(/\*\*+|[\s\S]/g)?.map(one => (one.startsWith('**') ? '**' : one)) ?? []
 // A * in a listed credential name stands for one character or more: `~/.ssh/*` is tried against a key, not the bare folder.
 const listedTokens = (glob: string) => tokensOf(glob).flatMap(one => (one === '*' ? ['?', '*'] : [one]))
 const takes = (token: string | undefined, char: string) => token === char || token === '**' || ((token === '?' || token === '*') && char !== '/')
@@ -355,30 +461,33 @@ const takesSecret = (path: string, world: World) => {
 }
 
 // cat * and cat prod* write no credential name: they are tried against the files the folder holds, once the guard has listed it.
-// shortcut: a wildcard in a folder's name (cat */prod*) is not listed; walk the folders if one is seen in use.
+// A wildcard in a folder's name (cat */prod*, envs/*/*) asks for every folder it takes in: namesUnder lists them. One whose last
+// name writes a dot (src/*/*.ts) was tried against the credential names above.
 const takesListed = (path: string, world: World) => {
   const at = path.lastIndexOf('/')
   const dir = path.slice(0, at) || '/'
 
-  if (isWild(dir)) {
+  if (path.startsWith(NOWHERE) || (isWild(dir) && !/^[^.?[*]*\*[^.?[]*$|^token\.json$/.test(path.slice(at + 1)))) {
     return false
   }
 
   const written = world.cased.get(path) ?? path
 
-  world.asked.set(dir, written.slice(0, written.lastIndexOf('/')) || '/')
+  ;(world.isListing ? world.maybe : world.asked).set(dir, written.slice(0, written.lastIndexOf('/')) || '/')
 
   const name = tokensOf(path.slice(at + 1))
+  // A file from a folder a wildcard took in is judged by its name, under a folder of no name of its own.
+  const under = dir.replace(/[*?[\]]/g, 'x')
 
   return (world.files?.get(dir) ?? []).some(
     // A dot file counts in every shell: bash's * takes one under dotglob. The name is judged first: the match is the costly part.
-    file => isSecretFile(`${dir}/${file.toLowerCase()}`, world) && witness(name, [...file.toLowerCase()]) !== undefined,
+    file => (isSecretFile(`${under}/${file.toLowerCase()}`, world) || world.links?.has(`${dir}/${file.toLowerCase()}`)) && witness(name, [...file.toLowerCase()]) !== undefined,
   )
 }
 
 // Whether a resolved path names a credential file, a folder of them, or a wildcard that takes one in.
 const isSecret = (path: string, world: World) => {
-  if (isSecretFile(path, world) || SECRET_DIR.test(path)) {
+  if (isSecretFile(path, world) || SECRET_DIR.test(path) || world.links?.has(path)) {
     return true
   }
   // Once per path, not once per folder: a long command names many paths.
@@ -386,7 +495,7 @@ const isSecret = (path: string, world: World) => {
 
   // A folder under the home folder that holds one of its credential files at any depth (~/.aws/cli, ~/.gnupg, gcloud's
   // legacy_credentials): a recursive search or copy of it reads the file.
-  if (HOME_DIRS.some(dir => path === home + dir) || (path.startsWith(`${home}/`) && HOME_FILES.some(file => `${home}/${file}`.startsWith(`${path}/`)))) {
+  if (HOME_DIRS.some(dir => path === home + dir) || (path.startsWith(`${home}/`) && PROFILE_DIR.test(path.slice(home.length))) || (path.startsWith(`${home}/`) && HOME_FILES.some(file => `${home}/${file}`.startsWith(`${path}/`)))) {
     return true
   }
 
@@ -394,19 +503,37 @@ const isSecret = (path: string, world: World) => {
     return false
   }
 
-  const known = world.globs.get(path) ?? (path.length > MAX_GLOB || world.globs.size >= MAX_GLOBS || takesSecret(path, world) || takesListed(path, world))
+  // A lister's pattern is kept apart: the same words of a program that reads files must still ask for the folder.
+  const key = world.isListing ? `\0${path}` : path
+  const known = world.globs.get(key) ?? (path.length > MAX_GLOB || world.globs.size >= MAX_GLOBS || takesSecret(path, world) || takesListed(path, world))
 
-  world.globs.set(path, known)
+  world.globs.set(key, known)
 
   return known
 }
 
 // The paths one word of a command names: -Path:x, --file=x and if=x name x, a,b and {a,b} name two.
-// a.{b,c} is a.b and a.c; one level, which is how a pair of files is written.
+// a.{b,c} is a.b and a.c, and lists may nest or stand side by side. {a} is a to ripgrep; ${NAME} is a variable. Past MAX_BRACED
+// words the answer is a credential file's name.
+const MAX_BRACED = 256
 const braced = (word: string) => {
-  const found = /\{([^{},]*,[^{}]*)\}/.exec(word)
+  const words = [word]
 
-  return found === null ? [word] : (found[1] ?? '').split(',').map(one => word.slice(0, found.index) + one + word.slice(found.index + found[0].length))
+  for (let i = 0; i < words.length; ) {
+    const one = words[i] ?? ''
+    const found = /\{([^{},]*,[^{}]*)\}|(?<!\$)\{([^{},]*)\}/.exec(one)
+
+    if (found === null) {
+      i++
+    } else {
+      words.splice(i, 1, ...(found[1] ?? found[2] ?? '').split(',').map(part => one.slice(0, found.index) + part + one.slice(found.index + found[0].length)))
+    }
+    if (words.length > MAX_BRACED) {
+      return ['.env']
+    }
+  }
+
+  return words
 }
 
 // An 8.3 short name (ENV~1, AWS~1, TERRAF~1.TFS) opens the long name it was cut from, its leading dot dropped: it is read as a
@@ -429,13 +556,44 @@ const SEQUENCE = /\{[^{}.]*(?:\.\.[^{}.]*)+\}/g
 // host:.env (scp, rsync) and proj:.env (a PowerShell drive) name .env after the colon, which norm() reads as a stream name and
 // drops: the part after it is read as a path too.
 const REMOTE_NAME = /^[^\\/:]{2,}:(?![:\\/])(.+)$/
+// Variables that hold a credential file's path, read as the file each names unless it is set, and ones that hold a folder's. The
+// folder may be elsewhere, so the word is read as written too.
+const PATH_VARS = new Map(
+  Object.entries({
+    kubeconfig: '.kube/config',
+    google_application_credentials: '.config/gcloud/application_default_credentials.json',
+    aws_shared_credentials_file: '.aws/credentials',
+    aws_web_identity_token_file: '.aws/credentials',
+    netrc: '.netrc',
+    pgpassfile: '.pgpass',
+    npm_config_userconfig: '.npmrc',
+    appdata: 'AppData/Roaming',
+    localappdata: 'AppData/Local',
+    xdg_config_home: '.config',
+    docker_config: '.docker',
+    cloudsdk_config: '.config/gcloud',
+    gnupghome: '.gnupg',
+  }),
+)
+const PATH_VAR_NAMES = [...PATH_VARS.keys()].join('|')
+const PATH_VAR = new RegExp(
+  String.raw`^(?:\$\{(?:env:)?(${PATH_VAR_NAMES})(?:[^}\w][^}]*)?\}|\$(?:env:)?(${PATH_VAR_NAMES})(?!\w)|%(${PATH_VAR_NAMES})%)`,
+  'i',
+)
+const pathVar = (word: string, { home }: World) => {
+  const found = PATH_VAR.exec(word)
+
+  return found === null ? [] : [`${home}/${PATH_VARS.get((found[1] ?? found[2] ?? found[3] ?? '').toLowerCase())}${word.slice(found[0].length)}`]
+}
+// A set is one character, read before the word is split: it may hold a comma or a :. One with a comma is read as written too.
 const pathsOf = (word: string, world: World) =>
-  braced(word.replace(/["']/g, '').replace(SEQUENCE, '*').replace(HOME_VAR, world.home))
+  (word.includes('[') ? [...(word.includes(',') ? [word] : []), withoutSets(word) ?? '.env'] : [word])
+    .flatMap(one => braced(one.replace(/["']/g, '').replace(SEQUENCE, '*').replace(HOME_VAR, world.home)))
     .flatMap(one => one.split(','))
     .flatMap(one => [one, ...(REMOTE_NAME.exec(one)?.slice(1) ?? [])])
-    .map(one =>
-      one.replace(/^--?[\w-]+[=:](?![\\/])/, '').replace(/^\w+=/, '').replace(PROVIDER, '').replace(HOME_VAR, world.home).replace(/[{}]/g, ''),
-    )
+    .map(one => one.replace(/^--?[\w-]+[=:](?![\\/])/, '').replace(/^\w+=/, '').replace(PROVIDER, '').replace(HOME_VAR, world.home))
+    .flatMap(one => [one, ...pathVar(one, world)])
+    .map(one => one.replace(/[{}]/g, ''))
     .filter(Boolean)
     .map(one => unshortened(resolve(one, world), world))
 
@@ -464,34 +622,112 @@ const secretIn = (words: readonly string[], world: World) => {
 // no parser fixes that: for it, keep the files out of the account Claude runs as.
 const READER = bin(
   'cat|tac|nl|rev|type|gc|Get-Content|head|tail|less|more|bat|batcat|base64|base32|basenc|uuencode|xxd|od|hd|hexdump|strings|Format-Hex|fhx|certutil|cut|paste|fold|fmt|pr|expand|column|iconv|zcat|sort|uniq|shuf|diff|sdiff|cmp|comm|join|fc|ex|dd|Import-Csv|ipcsv|most|look|pg|ul|unexpand|tsort|ptx|' +
+    'ed|red|pv|zless|zmore|bzcat|bzless|bzmore|xzcat|xzless|xzmore|lzcat|lzless|zstdcat|zstdless|lz4cat|' +
     // GNU's tools as Homebrew and MacPorts name them (gcat, ghead, gzcat, gdiff).
     'g(?:cat|tac|nl|head|tail|base64|base32|basenc|od|cut|paste|fold|fmt|pr|expand|unexpand|tsort|ptx|sort|uniq|shuf|comm|join|dd|zcat|strings|diff|sdiff|cmp)',
 )
-const GREP = bin('g?grep|g?egrep|rg')
+const RG = bin('rg')
+const GREP = bin('g?grep|g?egrep|(?:bz|xz|lz|zstd|z)[ef]?grep|pcre2?grep')
 // Their first plain argument is a pattern or script, not a file: `rg "\.tfvars" docs` searches for the name.
 // perl and ruby are here for -pe and -ne, which print the files after the code.
-const PATTERN_FIRST = bin('g?fgrep|ag|ack|ugrep|ug|awk|gawk|mawk|nawk|original-awk|goawk|jq|perl|ruby')
+const PATTERN_FIRST = bin('g?fgrep|ag|ack|ugrep|ug|awk|gawk|mawk|nawk|original-awk|goawk|jq|gojq|jaq|perl|ruby')
 // Their options are whole words (-CaseSensitive), so no letter in one is a short flag.
 const PS_PATTERN_FIRST = bin('findstr|Select-String|sls')
-// An edit in place prints nothing.
 const EDITOR = bin('sed|gsed|yq')
-const isInPlace = (args: readonly string[]) => args.some(arg => /^(-i|--in-place)/.test(arg))
-// yq v4 takes the file alone (yq ~/.kube/config): one plain word is the file, unless it reads as an expression (.a.b, .env).
-// shortcut: `yq .env` alone is read as an expression; the guard does not ask the disk which it is.
-const yqFile = (args: readonly string[]) => {
+const SED = bin('sed|gsed')
+// An edit in place prints nothing. -i after -- is a file, after -e a script, and yq's -i=false is no edit in place.
+const isInPlace = (args: readonly string[]) => {
+  const options = args.slice(0, args.includes('--') ? args.indexOf('--') : undefined)
+
+  return options.some((arg, i) => /^(-i|--in-place)/.test(arg) && !/^-[nErsz]*[efl]$/.test(options[i - 1] ?? '')) && !options.some(arg => /^-i=(0|f|false)$/i.test(arg))
+}
+// sed -i.bak leaves the file as it was under the name the suffix makes (a * in it is the file's own name): each file and its copy.
+// BSD's sed takes the suffix as the next word.
+const sedBackups = (args: readonly string[]) => {
+  const at = args.findIndex((arg, i) => /^(-[nErsuz]*i|--in-place)/.test(arg) && !/^-[nErsz]*[efl]$/.test(args[i - 1] ?? ''))
+  const next = args[at] === '-i' && /^\.\w/.test(args[at + 1] ?? '') ? args[at + 1] : undefined
+  const suffix = next ?? /^(?:-[nErsuz]*i|--in-place=)([\s\S]+)$/.exec(args[at] ?? '')?.[1]
+
+  return suffix === undefined
+    ? []
+    : operands(args.filter((_, i) => i !== at && (next === undefined || i !== at + 1)))
+        .filter(arg => !arg.startsWith('-'))
+        .map(file => {
+          const from = file.search(/[^\\/]*$/)
+          const name = suffix.includes('*') ? suffix.replaceAll('*', () => file.slice(from)) : file.slice(from) + suffix
+
+          return [file, name.includes('/') ? name : file.slice(0, from) + name]
+        })
+}
+// The scripts on a sed's line: its -e and --expression values, or else its first word; BSD's -i takes a suffix as a word before it.
+const sedScripts = (args: readonly string[]) => {
+  const given = args.flatMap((arg, i) => {
+    const glued = /^(?:-[nErsz]*e|--e\w*=)([\s\S]+)$/.exec(arg)?.[1]
+
+    return glued !== undefined ? [glued] : /^(-[nErsz]*e|--e\w*)$/.test(arg) ? [args[i + 1] ?? ''] : []
+  })
   const plain = args.filter(arg => !arg.startsWith('-'))
 
-  return plain.length === 1 && !/^\.[^\\/]*$/.test(plain[0] ?? '') ? plain : []
+  return given.length > 0 ? given : plain.slice(0, /^(\.[\w.]*)?$/.test(plain[0] ?? '') ? 2 : 1)
+}
+// One command of a sed script at a time, so that text inside an address, an s or y command or an a, i or c line is no command. The
+// file an r, R, w or W, or an s command's w flag, names runs to the line's end.
+const SED_COMMAND =
+  /\/(?:\\[\s\S]|[^\\/\n])*\/|\\([^\n\\])(?:\\[\s\S]|(?!\1)[^\\\n])*\1|[sy]([^\n\\])(?:\\[\s\S]|(?!\2)[^\\])*\2(?:\\[\s\S]|(?!\2)[^\\])*\2[\dgpiIeMm]*(?:(w)[^\n]*)?|[aic](?=[ \t\\])(?:\\\n|[^\n])*|([rRwW])[ \t]*([^\n]*)|[\s\S]/g
+// A longer script counts as one that writes: a delimiter that never closes is looked for from each place it stands.
+const MAX_SED = 8192
+const sedFiles = (args: readonly string[]) => {
+  const scripts = sedScripts(args)
+
+  if (scripts.some(script => script.length > MAX_SED)) {
+    return { isWriting: true, reads: [] }
+  }
+
+  const commands = scripts.flatMap(script => [...script.matchAll(SED_COMMAND)])
+
+  return {
+    isWriting: commands.some(([, , , flag, command]) => flag !== undefined || /^w$/i.test(command ?? '')),
+    // GNU sed's name runs to the line's end; BSD's r .env;p too, but a ; or } may end it elsewhere.
+    reads: commands.flatMap(([, , , , command, file = '']) => (/^r$/i.test(command ?? '') ? [file.trim(), file.replace(/[;}][\s\S]*$/, '').trim()] : [])).filter(Boolean),
+  }
+}
+// The files an awk program opens by name: the strings of one that calls getline or sets ARGV, and the values handed to it by -v.
+const awkFiles = (args: readonly string[]) =>
+  args.some(arg => /\bgetline\b|\bARGV\b/.test(arg))
+    ? args.flatMap(arg => [...[...arg.matchAll(/"((?:\\[\s\S]|[^"\\])*)"/g)].flatMap(([, text = '']) => text.split(/\s+/)), ...(/^(?:-v)?\w+=([\s\S]*)$/.exec(arg)?.slice(1) ?? [])])
+    : []
+// The databases a sqlite3 line opens, and the files its dot commands and ATTACH name; its SQL is no file.
+const sqliteFiles = (args: readonly string[]) =>
+  args.flatMap(arg =>
+    /^\s*(\.(open|read|restore|import)|attach)\s/i.test(arg)
+      ? arg.split(/[\s'";]+/).slice(1)
+      : arg.startsWith('-') || (/\s/.test(arg) && /^\s*(\.|--|\/\*|(select|insert|update|delete|replace|create|drop|alter|pragma|with|vacuum|explain|begin|analyze|reindex)\b)/i.test(arg))
+        ? []
+        : [arg],
+  )
+// jq's and yq's -C and -e take no value, as grep's do: every word but the first plain one is a file, whatever operands() makes of it.
+const filterFiles = (args: readonly string[]) => {
+  const first = args.findIndex(arg => !arg.startsWith('-'))
+
+  return args.filter((arg, i) => i !== first && !arg.startsWith('-'))
+}
+// yq v4 takes the file alone (yq ~/.kube/config): one plain word is the file, unless it reads as an expression (.a.b). One that is
+// a credential file's name (.env) is the file too, as yq opens it when it is there, but not where yq is handed its input.
+const yqFile = (args: readonly string[], isFed: boolean) => {
+  const plain = args.filter(arg => !arg.startsWith('-'))
+  const [only = ''] = plain
+
+  return plain.length === 1 && (!/^\.[^\\/]*$/.test(only) || (!isFed && SECRET_FILE.test(only) && !NOT_SECRET.test(only))) ? plain : []
 }
 // By case: grep's -a, -b, -c and -F take no value, and one read as taking it let the file pass for the pattern. -T and -E take one
 // only in rg, so they are left out.
-// -d recurse and --directories=recurse are -r spelled out.
+// -d recurse and --directories=recurse are -r spelled out, and GNU takes any prefix of a long option. A number may end a cluster (-rnA2).
 const isRecursive = (args: readonly string[]) =>
   args.some(
     (arg, i) =>
-      (/^-[a-zA-Z]+$/.test(arg) && /[rR]/.test(arg)) ||
-      /^(--(dereference-)?recursive|-drecurse|--directories=recurse)$/.test(arg) ||
-      (/^(-d|--directories)$/.test(arg) && args[i + 1] === 'recurse'),
+      (/^-[a-zA-Z0-9]+$/.test(arg) && /[rR]/.test(arg)) ||
+      /^(--rec\w*|--der[\w-]*|--dir\w*=rec\w*)$/.test(arg) ||
+      (/^(-[a-zA-Z0-9]*d|--dir\w*)$/.test(arg) && /^rec/.test(args[i + 1] ?? '')),
   )
 const isValueFlag = (arg: string) =>
   /^(-[ABCmtgf]|--(after-context|before-context|context|max-count|type|type-not|glob|iglob|file))$/.test(arg) || /^-((literal)?path|context)$/i.test(arg)
@@ -500,22 +736,41 @@ const operands = (args: readonly string[], hasShortFlags = true) => {
   const flagged = args.findIndex(arg => (hasShortFlags && /^(-[a-zA-Z]*[ef]|--regexp|--file)$/.test(arg)) || /^-patt\w*$/i.test(arg))
   // The value of -A 2, -t md or -g '*.tf' is not the pattern; -g's stays, since it names files.
   const first = args.findIndex((arg, i) => !arg.startsWith('-') && !isValueFlag(args[i - 1] ?? ''))
+  const dashes = args.indexOf('--')
+
+  // grep -- -c .env: the word after -- is the pattern, whatever it looks like, so the first plain word is a file.
+  if (flagged < 0 && dashes >= 0 && first > dashes && args[dashes + 1]?.startsWith('-')) {
+    return args
+  }
 
   // Glued on (-eKEY, --file=x) the pattern is no word of its own, so every bare word is a file.
-  return hasShortFlags && args.some(arg => /^(--(regexp|file)=|-[a-zA-Z]*[ef][^-])/.test(arg))
+  // GNU takes any prefix (--regex=x), sed has --expression=, gawk --source=, and PowerShell -Pattern:x.
+  return args.some(arg => /^-patt\w*:./i.test(arg) || (hasShortFlags && /^(--(reg\w*|fil\w*|exp\w*|sou\w*)=|-[a-zA-Z]*[ef][^-])/.test(arg)))
     ? args
     : args.filter((_, i) => i !== (flagged >= 0 ? flagged + 1 : first))
 }
 
 // The one read of a credential file that runs: its variable names, without the values.
 const NAMES_PATTERN = /^\^(\[A-Za-z_\]\[A-Za-z0-9_\]\*|\\w\+)( \*)?=$/
-const isNamesOnly = (args: readonly string[]) =>
+// grep's options that take the next word, alone or ending a cluster, and rg's own: a -c or -l after one is its value, and one after
+// -- is a pattern or a file.
+const VALUED =
+  /^(-[a-zA-Z0-9]*[efmABCDd]|-[gt]|--(reg\w*|file|lab\w*|max-\w+|after-\w+|before-\w+|context|inc\w*|exc[\w-]*|binary-\w+|dev\w*|dir\w*|group-\w+|i?glob|type(-\w+)?|encoding|engine|sortr?|replace|threads|colors|pre(-glob)?|ignore-file|path-separator|(dfa|regex)-size-limit|field-[\w-]+|hostname-bin|hyperlink-format))$/
+const isNamesOnly = (words: readonly string[], isRg = false) => {
+  const args = words
+    .slice(0, words.includes('--') ? words.indexOf('--') : undefined)
+    .filter((_, i, all) => !VALUED.test(all[i - 1] ?? '') && !(isRg && /^-[a-zA-Z0-9]*[EjMTr]$/.test(all[i - 1] ?? '')))
+
+  return printsNames(args) || (args.length === words.length && printsVariables(args))
+}
+const printsNames = (args: readonly string[]) =>
   // -q, -c and -l answer whether or where, and print no line of the file. Before them in a cluster only flags that take no
   // value: in -esecret the c is part of the pattern.
-  args.some(arg => /^(-[hHiInsvwxEFPz]*[qcl][a-zA-BD-Z]*|--quiet|--count|--files-with-matches)$/.test(arg)) ||
-  (args.some(arg => /^-[EPh]*o[EPh]*$/.test(arg)) &&
-    args.filter(arg => arg.startsWith('-')).every(arg => /^-[oEPh]+$/.test(arg)) &&
-    NAMES_PATTERN.test(args.find(arg => !arg.startsWith('-')) ?? ''))
+  args.some(arg => /^(-[hHiInsvwxEFPz]*[qcl][a-zA-BD-Z]*|--quiet|--count|--files-with-matches)$/.test(arg))
+const printsVariables = (args: readonly string[]) =>
+  args.some(arg => /^-[EPh]*o[EPh]*$/.test(arg)) &&
+  args.filter(arg => arg.startsWith('-')).every(arg => /^-[oEPh]+$/.test(arg)) &&
+  NAMES_PATTERN.test(args.find(arg => !arg.startsWith('-')) ?? '')
 
 // A copy, move or link out of a credential file leaves the content where a later read finds it.
 const COPIER = bin('cp|copy|Copy-Item|cpi|mv|move|Move-Item|mi|ren|Rename-Item|rni|ln|install|rsync|scp|xcopy|Compress-Archive')
@@ -568,7 +823,19 @@ const linked = (args: readonly string[]) => {
 }
 // tar -czf out.tgz src (or tar czf, or --create --file=out.tgz): a create; - or no file is stdout.
 // -r and -u add to an archive as -c makes one.
-const tarred = (args: readonly string[]) => {
+// -cf- and -cfout.tar are -cf - and -cf out.tar.
+const TAR_GLUED = /^(-(?:(?![CTXbgIKNVHLF\d_])\w)*?f)([\s\S]*[^A-Za-z][\s\S]*)$/
+const tarSplit = (args: readonly string[]) => args.flatMap(arg => TAR_GLUED.exec(arg)?.slice(1) ?? [arg])
+// GNU tar takes an --exclude for the names after it: one behind the first folder leaves nothing of it out.
+const beforeNames = (args: readonly string[]) => {
+  const at = args.findIndex(
+    (arg, i) => i > 0 && !arg.startsWith('-') && !(i === 1 ? /^(-?[A-Za-z]*[fC]|[A-Za-z]*[fC][A-Za-z]*)$/ : /^-[A-Za-z]*[fCTXbgIKNVHLF]$/).test(args[i - 1] ?? '') && !/^--(exclude|exclude-from|file|dir\w*|files-from|transform|xform|owner|group|mode|mtime|newer|format|use-compress-program)$/.test(args[i - 1] ?? ''),
+  )
+
+  return at < 0 ? args : args.slice(0, at)
+}
+const tarred = (written: readonly string[]) => {
+  const args = tarSplit(written)
   const isFlags = (arg: string, i: number) => arg.startsWith('-') || i === 0
 
   if (!args.some((arg, i) => isFlags(arg, i) && (/^-?[A-Za-z]+$/.test(arg) ? /[cru]/.test(arg) : /^--(create|append|update)$/.test(arg)))) {
@@ -578,7 +845,25 @@ const tarred = (args: readonly string[]) => {
   const at = args.findIndex((arg, i) => isFlags(arg, i) && /^(-?[A-Za-z]*f|--file)$/.test(arg))
   const file = args.find(arg => arg.startsWith('--file='))?.slice(7) ?? (at < 0 ? '-' : (args[at + 1] ?? '-'))
 
-  return [...args.filter((arg, i) => !isFlags(arg, i) && (at < 0 || i !== at + 1)), file]
+  // The names after -C dir (-Cdir, --directory=dir) are read in that folder, and a second -C in the first's.
+  // shortcut: a chain of folders over 256 characters starts again, raise it if a real path is longer
+  const inDirs: string[] = []
+  let dir = ''
+
+  args.forEach((arg, i) => {
+    const before = args[i - 1] ?? ''
+    const isNext = /^(-[A-Za-z]*C|--dir\w*)$/.test(before) || (i === 1 && /^[A-Za-z]*C$/.test(before))
+    const moved = isNext ? arg : /^(?:-[A-Za-z]*C|--dir\w*=)([\s\S]+)$/.exec(arg)?.[1]
+
+    if (moved !== undefined) {
+      dir = dir === '' || isAbsolute(moved.replace(HOME_VAR, '/')) || dir.length > 256 ? moved : `${dir}/${moved}`
+      inDirs.push(dir)
+    } else if (dir !== '' && !isFlags(arg, i) && (at < 0 || i !== at + 1) && !isAbsolute(arg)) {
+      inDirs.push(`${dir}/${arg}`)
+    }
+  })
+
+  return [...args.filter((arg, i) => !isFlags(arg, i) && (at < 0 || i !== at + 1)), ...inDirs, file]
 }
 // tar -xOf x.tgz .env (or xOf, --extract --to-stdout, or --to-command=cat) prints the members it names.
 const untarred = (args: readonly string[]) => {
@@ -599,9 +884,12 @@ const members = (words: readonly string[], archives = words) => [
 // git show rev:.env, cat-file -p :.env, and diff, blame, archive, format-patch --stdout or log -p naming one print its content,
 // now or as it was. rev-parse rev:.env names the blob for a cat-file to print.
 // diff-tree, diff-index and annotate print as diff and blame do.
-// fast-export HEAD -- .env prints the committed blob.
+// fast-export HEAD -- .env prints the committed blob. interpret-trailers and merge-file print a file, and hash-object -w stores one
+// as a blob for cat-file to print.
+const storesBlob = (args: readonly string[]) => says(args, / hash-object /) && args.some(arg => /^-[a-z]*w/.test(arg))
 const gitShown = (args: readonly string[]) =>
-  says(args, / (show|cat-file|diff|diff-tree|diff-index|diff-files|range-diff|blame|annotate|archive|rev-parse|fast-export) /) ||
+  says(args, / (show|cat-file|diff|diff-tree|diff-index|diff-files|range-diff|blame|annotate|archive|rev-parse|fast-export|interpret-trailers|merge-file) /) ||
+  storesBlob(args) ||
   (says(args, / format-patch /) && args.includes('--stdout')) ||
   (says(args, / (log|whatchanged) /) &&
     args.some(arg => /^(-p|-u|-c|-m|-U\d*|--cc|--dd|--remerge-diff|--unified(=\d+)?|--patch(-with-\w+)?|--word-diff(=\S*)?|--color-words(=\S*)?|-L\S*)$/.test(arg)))
@@ -630,20 +918,67 @@ const grepped = (args: readonly string[]) => {
 
   return at < 0 ? operands(args) : [...operands(args.slice(0, at)), ...args.slice(at + 1)]
 }
-const copiedOut = (args: readonly string[], world: World) => {
-  const flag = args.findIndex(arg => /^(-dest\w*|-t|--target-directory)$/i.test(arg))
-  const words = args.filter((arg, i) => !/^-[\w-]+$/.test(arg) && (flag < 0 || i !== flag + 1))
-  const to = flag >= 0 ? args[flag + 1] : (words.find(arg => /^-dest\w*:/i.test(arg)) ?? words.at(-1))
-  const from = secretIn(words.filter(word => word !== to), world)
-  // .env to .env.bak, or state to its backup, stays guarded where it lands. Into a guarded folder (~/.config, ~/.ssh) only if its
-  // name is guarded there too: ~/.aws/credentials copied into ~/.config is ~/.config/credentials, which is not.
-  const name = from?.slice(from.lastIndexOf('/') + 1)
-  const isKept =
-    to !== undefined &&
-    secretIn([to], world) !== undefined &&
-    (pathsOf(to, world).some(path => isSecretFile(path, world)) || (!isWild(name ?? '') && secretIn([`${to.replace(/[\\/]+$/, '')}/${name}`], world) !== undefined))
+// How a copier's line may name its target, each a line copiedOut() reads. cp's, mv's and ln's -T takes no value, nor does rsync's and
+// scp's -t; -t/tmp, -rt /tmp and --target=/tmp name the target as -t /tmp does; the value of an option at the end (-S .bak) is no
+// target; one name alone is copied to its own name in the current folder.
+const copyLines = (args: readonly string[]) => {
+  const plain = args.filter(arg => arg !== '-T')
+  const isValued = (arg = '') => /^(-S|--(suffix|exclude|include|filter|rsh))$/.test(arg) || /^-(exc|inc|fil|cre)\w*$/i.test(arg)
+  let end = args.length
 
-  return from !== undefined && !isKept ? from : undefined
+  while (end > 2 && isValued(args[end - 2])) {
+    end -= 2
+  }
+
+  return [args, ...(plain.length < args.length ? [plain] : []), ...(end < args.length ? [args.slice(0, end)] : [])]
+}
+const TARGET_FLAG = /^(-[abdfiHlLnPpRrsTuvxZDC]*t|--t[\w-]*=?)(?!-)([\s\S]*)$/
+const targeted = (args: readonly string[]) =>
+  args.flatMap(arg => {
+    const [, flag, dir = ''] = /^-(lit\w*|path)$/i.test(arg) ? [] : (TARGET_FLAG.exec(arg) ?? [])
+
+    return flag === undefined ? [arg] : dir === '' ? ['-t'] : ['-t', dir]
+  })
+// host:path, rsync://host and \\host\share, but not $env:TEMP, a provider's path or \\?\C:\x.
+const isRemote = (word = '') => /^(\\\\|\/\/)[^\\/]|^[^\\/:]{2,}:/.test(word)
+const isElsewhere = (word: string) => isRemote(word.replace(PROVIDER, '')) && !/^(\$\{?env:|[\\/]{2}[?.][\\/])/i.test(word)
+const copiedOut = (args: readonly string[], world: World) => {
+  const flag = args.findIndex(arg => /^(-(des|new)\w*|-t|--target-directory)$/i.test(arg))
+  const plain = args.flatMap((arg, i) => (!/^-[\w-]+$/.test(arg) && (flag < 0 || i !== flag + 1) ? [i] : []))
+  // By its place: the last word may be the source's name again.
+  const at = flag >= 0 ? flag + 1 : (plain.find(i => /^-(des|new)\w*:/i.test(args[i] ?? '')) ?? plain.at(-1) ?? -1)
+  const to = args[at]
+  // Where paths have no drive letters, h: is a host.
+  const isSent = isElsewhere((to ?? '').replace(/^-\w+:/, '')) || (world.cwd.startsWith('/') && /^[a-z]:/i.test(to ?? '')) || args.some(arg => /^-tos\w*(:|$)/i.test(arg))
+  // Not under a backup's name (x.tfstate.bak): the other mods know a credential file by its own.
+  const isBackup = (path: string) => isSecretFile(path, world) && !isNamed(path, world)
+  const targets = to === undefined || secretIn([to], world) === undefined ? undefined : pathsOf(to, world)
+  const isInFile = targets?.some(path => isSecretFile(path, world))
+  // .env to .env.bak, or state to its backup, stays guarded where it lands. Only if its name is guarded in the target too, which
+  // may be a folder (~/.config, d.env): ~/.aws/credentials copied into ~/.config is ~/.config/credentials, which is not.
+  const isKept = (from: string) => {
+    const under = `${(to ?? '').replace(/[\\/]+$/, '')}/${from.slice(from.lastIndexOf('/') + 1)}`
+
+    return (
+      !isSent &&
+      targets !== undefined &&
+      (isBackup(from) || !targets.some(isBackup)) &&
+      (isWild(from.slice(from.lastIndexOf('/') + 1))
+        ? isInFile && pathsOf(under, world).some(path => isSecretFile(path, world))
+        : (isSecretFile(from, world) || !isInFile) && secretIn([under], world) !== undefined)
+    )
+  }
+
+  // Every source is judged: the first may stay guarded where the second does not.
+  for (const word of plain.filter(i => i !== at).map(i => args[i] ?? '')) {
+    const out = secretIn([word], world) === undefined ? undefined : pathsOf(word, world).find(path => isSecret(path, world) && !isKept(path))
+
+    if (out !== undefined) {
+      return out
+    }
+  }
+
+  return undefined
 }
 
 // A file read by code handed to an interpreter: [IO.File]::ReadAllText, open(), readFileSync, require(), python -m json.tool.
@@ -652,9 +987,24 @@ const copiedOut = (args: readonly string[], world: World) => {
 // require('dotenv').config({ path: '.env.test' }) loads it into the environment and prints nothing.
 // WebClient's UploadFile sends one.
 const READ_CALL =
-  /ReadAll(Text|Bytes|Lines)|UploadFile|ReadLines|OpenText|OpenRead|StreamReader|ReadToEnd|readFileSync|readFile\b|readTextFile|Bun\.file\(|createReadStream|\bopen\(|read_text|read_bytes|file_get_contents|(File|IO)\.read|\[(system\.)?io\.file(info)?\]::(copy|move|replace|open)|(?<![\w-])-m\s*(json|base64)\b|dotenv_values|dotenv\.parse/i
+  /ReadAll(Text|Bytes|Lines)|UploadFile|ReadLines|OpenText|OpenRead|StreamReader|ReadToEnd|readFileSync|readFile\b|readTextFile|Bun\.file\(|createReadStream|\bopen\(|read_text|read_bytes|file_get_contents|(File|IO)\.read|\[(system\.)?io\.file(info)?\]::(copy|move|replace|open)|(?<![\w-])-m\s*(json|base64)\b|dotenv_values|dotenv\.parse|(?:\[|new-object\s+)[\w.]*filestream/i
 // A file read by a config or data loader, read in interpreter code only: configparser's .read('~/.aws/credentials'), toml.load.
 const CODE_READ_CALL = /\.read\(|\.load\(|configparser/i
+// The same in Python's, PHP's, Perl's, Ruby's and Node's other calls; code fed by a heredoc counts too.
+const CODE_FILE_CALL =
+  /\b(?:linecache|fileinput)\b|\b(?:file|fopen|readfile|zipfile|parse_ini_file|show_source|highlight_file|openSync|sysopen|loadtxt|genfromtxt|fromfile|read_(?:csv|table|fwf|json))\(|\b(?:file|io)\.(?:foreach|binread|new|readlines)\b|\bopen\s+(?:my\s+)?[\w$*{}]+\s*,|@ARGV\s*=/i
+const INCLUDED = /\b(?:include|require)(?:_once)?[\s(]+["']([^"'\n]+)/g
+// shutil.copy('.env', 'x'), fs.renameSync('.env', 'x'), copy(".env", "x"): a copy, read as cp's. One whose first argument is no string
+// (shutil.copy(name, 'x')) may take any file the code names.
+const COPY_CALL =
+  /(\b(?:shutil|os|fileutils|file|io|fs\w*|promises)\.|\)\.)?\b(copy(?:file\w*|2|tree|_stream)?|cp(?:Sync|_r)?|mv|move|rename(?:s|Sync)?|link(?:Sync)?|symlink(?:Sync)?|ln(?:_s)?|(?<=\bos\.)replace)[\s(]+(?:\\*["'\x60]([^"'\x60\n\\]*)\\*["'\x60]\s*,\s*(?:\\*["'\x60]([^"'\x60\n\\]*)\\*["'\x60])?)?/gi
+const codeCopies = (codes: readonly string[]) =>
+  codes.flatMap(code => [...code.matchAll(COPY_CALL)].flatMap(([, , , from, to]) => (from === undefined ? [] : [[from, to || 'copy']])))
+const copiesUnnamed = (code: string) => [...code.matchAll(COPY_CALL)].some(([, owner, , from]) => owner !== undefined && from === undefined)
+// open(os.environ['KUBECONFIG']): the file a variable names.
+const OPENS_NAMED = new RegExp(String.raw`\b(?:open|path|read\w*|load\w*|file_get_contents)\(\s*(?:\w+\.)?(?:environ(?:\.get)?|getenv|env|ENV)\s*[.[(]\s*\\*["']?(${PATH_VAR_NAMES})\\*["']?\s*[\])]?\s*[,)]`, 'gi')
+// cmd /c type %KUBECONFIG%: the shared parser marks a word that is all variable as unread, so it is taken from the text.
+const TYPES_NAMED = new RegExp(String.raw`(?:^|[;&|(\n"']|\/[ck][ \t])[ \t]*(?:type|cat|more|gc|get-content|findstr[ \t]+[^\s;&|]+)[ \t]+["']?%(${PATH_VAR_NAMES})%(?=["'\s;&|)]|$)`, 'gi')
 const REQUIRED = /\brequire\(\s*['"`]([^'"`]+)/g
 // dotenv's loaders hand back the file's values, .env by default: dotenv_values(), dotenv.parse, console.log(require('dotenv').config()).
 // Any code that loads dotenv's config and prints or takes its values is read as printing it (reviewer: const d = require('dotenv')).
@@ -671,11 +1021,27 @@ const isEscape = (part: string) => part.startsWith('\\')
 // What can stand before the program: an assignment, a keyword, a plain wrapper or a shell with its -c.
 const SKIPPED =
   /^(\w+=.*|!|if|then|else|elif|do|while|until|sudo|doas|command|exec|time|nohup|winpty|cmd|\/[ck]|(ba|z|da|k)?sh|pwsh|powershell|-c|-[a-z]+c|-l|--(norc|noprofile|login)|\/[dqsuaev](:\w+)?|-command|-noprofile)(\.exe)?$/i
+// A redirection of standard output (>, 1>, &>, >&2, >|; not 2>, nor >&1) with its target, or an operator.
+const SENT_OR_OPERATOR = /(?<![\d<>])[1&]?>(?!&\s*1(?!\d))[>|]?&?(?:[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s|;&<>"'()\x60])+)?|\|\||&&|\|&?|[;\n]|(?<![<>])&(?!>)/g
+// env >&2 | wc -l, env > e.txt | wc -l: the program after the pipe gets nothing of a stage whose output went elsewhere, so that
+// pipe is read as the end of the statement.
+const cutPipes = (text: string) => {
+  let isSent = false
+
+  return text.replace(SENT_OR_OPERATOR, found => {
+    const isCut = isSent && /^\|&?$/.test(found)
+
+    isSent = found.includes('>')
+
+    return isCut ? ';' : isSent ? ' ' : found
+  })
+}
 /** The command as statements, each a pipeline of stages, each the words of one call. A quoted argument is read as a command too. */
 // The same text is read for several checks: each is split once. Nothing changes what it hands back.
 const STATEMENTS = new Map<string, string[][][]>()
-const statementsOf = (command: string, depth = 0): string[][][] => {
-  const known = depth === 0 ? STATEMENTS.get(command) : undefined
+const statementsOf = (command: string, depth = 0, isCut = false): string[][][] => {
+  const key = isCut ? `\0${command}` : command
+  const known = depth === 0 ? STATEMENTS.get(key) : undefined
 
   if (known !== undefined) {
     return known
@@ -690,11 +1056,11 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
           .map(quoted => quoted.slice(1, -1))
           // A substitution inside double quotes still runs.
           .filter(text => /\s|\$\(|`/.test(text))
-          .flatMap(text => statementsOf(text, depth + 1))
+          .flatMap(text => statementsOf(text, depth + 1, isCut))
       : []
   // Operators inside quotes are text; a redirection is no word of the call.
-  const text = command
-    .replace(QUOTED, quoted => (isEscape(quoted) ? quoted : quoted.replace(/[;|&\n(){}`<>]/g, ' ')))
+  const bare = command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : quoted.replace(/[;|&\n(){}`<>]/g, ' ')))
+  const text = (isCut ? cutPipes(bare) : bare)
     .replace(/(?<!\d)\d*>&\d|(?<!\d)\d*>>?\s*[^\s|;&]+/g, ' ')
     // export { a, b } is a line of JavaScript, or an error to bash: the brace is export's argument, so it is no bare export.
     .replace(/(?<![\w-])export[ \t]+\{(?=\s)/g, 'export \u0001')
@@ -712,37 +1078,105 @@ const statementsOf = (command: string, depth = 0): string[][][] => {
   const found = [...own.filter(stages => stages.length > 0), ...inner]
 
   if (depth === 0) {
-    STATEMENTS.set(command, found)
+    STATEMENTS.set(key, found)
   }
 
   return found
 }
+const cutStatementsOf = (command: string) => (command.includes('>') && command.includes('|') ? statementsOf(command, 0, true) : [])
 
 const nameOf = (program = '') => program.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase()
 
 // Programs that hand file names on to the next one: find -exec, ls | xargs, Get-ChildItem | Get-Content.
 // PowerShell readers that take piped items as files to open.
 const PIPE_READER = /^(get-content|gc|select-string|sls|copy-item|cpi)$/
-const LISTER = /^(find|fd|ls|dir|gci|get-childitem|get-item|gi|resolve-path|echo|printf|write-output)$/
-// env:X however it is written: -Path:env:X, Environment::X, Microsoft.PowerShell.Core\Environment::X.
-const envDrive = (arg: string) => arg.replace(/^(-\w+:)?(?:[\w.]+\\)?environment::/i, 'env:').replace(/^-\w+:(?=env:)/i, '')
-// Every environment variable at once. One by name (printenv PATH, $env:PATH) runs.
-const dumpsEnv = ([program, ...args]: readonly string[]) => {
+const LISTER = /^(find|fd|fdfind|ls|dir|gci|get-childitem|get-item|gi|resolve-path|echo|printf|write-output)$/
+const isLister = ([program, ...args]: readonly string[]) => {
   const name = nameOf(program)
 
+  return LISTER.test(name) || (name === 'git' && args.includes('ls-files')) || (name === 'rg' && args.includes('--files'))
+}
+// What takes the names of files from its input: a loop's read, mapfile, parallel, and the archivers told to (tar -T -, zip -@, cpio -o).
+const NAME_READER = /^(read|mapfile|readarray|parallel)$/
+const ARCHIVER = bin('(bsd|g)?tar|zip|cpio|rsync')
+const archivesNames = ([program = '', ...args]: readonly string[]) => {
+  if (!ARCHIVER.test(program)) {
+    return false
+  }
+
+  const name = nameOf(program)
+  const isFed = args.some(arg => /^(--files-from=)?(-|<|\/dev\/stdin)$/.test(arg))
+
   return (
+    (/^(bsd|g)?tar$/.test(name) && ((isFed && args.some((arg, i) => /^--files-from(=|$)/.test(arg) || (/^-?[A-Za-z]*T[A-Za-z]*$/.test(arg) && (i === 0 || arg.startsWith('-'))))) || args.some(arg => /^-[A-Za-z]*T-$/.test(arg)))) ||
+    (name === 'zip' && args.some(arg => /^-[A-Za-z]*@$/.test(arg))) ||
+    (name === 'cpio' && args.some(arg => /^(-?[A-Za-z]*[op][A-Za-z]*|--create|--pass-through)$/.test(arg))) ||
+    (name === 'rsync' && isFed && args.some(arg => /^--files-from(=|$)/.test(arg)))
+  )
+}
+// env:X however it is written: -Path:env:X, Environment::X, Microsoft.PowerShell.Core\Environment::X.
+const envDrive = (arg: string) => arg.replace(/^(-\w+:)?(?:[\w.]+\\)?environment::/i, 'env:').replace(/^-\w+:(?=env:)/i, '')
+// PowerShell reads env:PATH,env:X as two paths.
+const envPaths = (args: readonly string[]) => args.flatMap(arg => arg.split(',')).map(envDrive)
+// The variables a session or service manager's call prints: those it names, none for all of them. tmux takes any prefix of a command.
+const managedEnv = (name: string, args: readonly string[]) => {
+  const shows = name === 'tmux' ? /^show(-e\w*|env)$/ : name === 'systemctl' ? /^show-environment$/ : name === 'pm2' ? /^(env|jlist|prettylist)$/ : /^getenv$/
+  const at = /^(tmux|systemctl|pm2|launchctl)$/.test(name) ? args.findIndex(arg => shows.test(arg)) : -1
+
+  return at < 0 || (name === 'pm2' && args[at + 1] === '--help') ? undefined : name === 'pm2' ? [] : args.slice(at + 1).filter((arg, i, all) => !arg.startsWith('-') && all[i - 1] !== '-t')
+}
+// The registry keys that keep the user's and the machine's variables (setx), by any root and with a wildcard in any part:
+// HKCU:\Env*, HKU\<SID>\Environment, Registry::HKEY_USERS\*\Environment.
+const MACHINE_KEY = ['system', '*', 'control', 'session manager', 'environment']
+const isEnvKey = (arg: string) =>
+  /(hkcu|hkey_current_user|session manager)[\\/:]*environment[\\/]*$/i.test(arg) ||
+  arg.split(',').some(one => {
+    const [root = '', ...parts] = one
+      .toLowerCase()
+      .replace(/^-\w+:/, '')
+      .replace(/^(?:[\w.]+\\)?registry::/, '')
+      .replace(/^\\\\[^\\/]+[\\/]+/, '')
+      .split(/[\\/:]+/)
+      .filter(Boolean)
+      .reduce<string[]>((found, part) => {
+        // Added to in place: a long path has thousands of parts.
+        if (part !== '..' && part !== '.') {
+          found.push(part)
+        } else if (part === '..' && found.length > 1) {
+          found.pop()
+        }
+
+        return found
+      }, [])
+    const key = /^(hkcu|hkey_current_user)$/.test(root) ? ['environment'] : /^(hku|hkey_users)$/.test(root) ? ['*', 'environment'] : /^(hklm|hkey_local_machine)$/.test(root) ? MACHINE_KEY : []
+
+    return key.length > 0 && parts.length === key.length && parts.every((part, i) => key[i] === '*' || part.length > MAX_GLOB || witness(tokensOf(part), [...(key[i] ?? '')]) !== undefined)
+  })
+// The user's whole hive: gci HKCU:\ prints each key's values, the Environment key's among them, and reg query HKCU /s and reg export all.
+const HIVE_ROOT = /^(?:-\w+:)?(?:[\w.]+\\)?(?:registry::)?(?:(?:hkcu|hkey_current_user):?|(?:hku|hkey_users)(:?[\\/]+[^\\/]+)?:?)[\\/]*$/i
+const dumpsHive = (name: string, args: readonly string[]) =>
+  name === 'reg'
+    ? args.some(arg => HIVE_ROOT.test(arg)) && (/^export$/i.test(args[0] ?? '') || (args.some(arg => /^\/s$/i.test(arg)) && !args.some(arg => /^\/k$/i.test(arg))))
+    : /^(gci|get-childitem|dir|ls)$/.test(name) && args.some(arg => HIVE_ROOT.test(arg) && (!/^[^\\/]*hk(?:u|ey_users):?[\\/]*$/i.test(arg) || args.some(one => /^-r/i.test(one))))
+// Every environment variable at once. One by name (printenv PATH, $env:PATH) runs.
+const dumpsEnv = ([program, ...given]: readonly string[]) => {
+  const name = nameOf(program)
+  // xargs printenv < /dev/null: what is read from a file is no argument.
+  const args = given.filter((arg, i) => !/^\d*<(?![<(])/.test(arg) && !/^\d*<$/.test(given[i - 1] ?? ''))
+
+  return (
+    managedEnv(name, args)?.length === 0 ||
     // cmd's `set AWS` prints every variable that starts AWS.
     (name === 'set' && (args.length === 0 || (args.length === 1 && /^\w+$/.test(args[0] ?? '')))) ||
     // env -u PATH prints all but PATH; -C dir prints them all from dir.
     (/^(env|printenv|export|declare|typeset)$/.test(name) &&
       args.every((arg, i) => arg.startsWith('-') || (name === 'env' && (/^\w+=/.test(arg) || /^(-u|--unset|-C|--chdir)$/.test(args[i - 1] ?? ''))))) ||
     (/^(gci|ls|dir|get-childitem|get-item|gi|get-content|gc|type|cat)$/.test(name) &&
-      args
-        .map(envDrive)
-        .some(arg => /^env:[\\/]?$/i.test(arg) || (/^env:[\\/]?\S*$/i.test(arg) && arg.includes('*')))) ||
+      envPaths(args).some(arg => /^env:[\\/]?$/i.test(arg) || /^env:\S*[*?[]\S*$/i.test(arg))) ||
     // npm run env is npm's own dump; the user's variables in the registry (setx) are the same values.
     (/^(npm|pnpm|yarn)$/.test(name) && /^run(-script)?$/.test(args[0] ?? '') && args[1] === 'env') ||
-    (/^(reg|get-itemproperty|gp|get-item|gi|get-childitem|gci)$/.test(name) && args.some(arg => /(hkcu|hkey_current_user|session manager)[\\/:]*environment[\\/]*$/i.test(arg))) ||
+    (/^(reg|get-itemproperty|gp|get-item|gi|get-childitem|gci|dir|ls)$/.test(name) && args.some(isEnvKey)) ||
+    dumpsHive(name, args) ||
     // BSD ps e prints each process's environment; ps -e is every process. PowerShell's ps is Get-Process, whose names hold
     // letters outside this set. The value of -u alex or -G wheel is a name, not a modifier.
     (name === 'ps' &&
@@ -760,20 +1194,96 @@ const LONE_STRING = /(^|[;{}\n]|&&|\|\|)([ \t]*)(["'])\w+\3(?=[ \t]*(?:$|[;{}\r\
 // line's end carries the call onto the next line: docker exec app,<newline>'env' runs docker exec app env in Windows PowerShell 5.1.
 const CAPTURES =
   /(?<!\|)\|(?!\|)|(?<!&)&(?!&)|[>=,]|(?:^|[\s;{}])\.(?=[\s$(])|(?<![\w-])-(?:[opeiw]v|\w*variable)(?![\w-])|\((?<!\b(?:if|elseif|switch|while|for|foreach)[ \t]*\()/i
+// jq's env and $ENV anywhere in a filter: [env], {a:$ENV}, env[]. Not a field (.env), a key ({env: 1}, {name, env}), a path, a name in
+// text, or yq's env(NAME).
+const PLAIN_STRING = /"(?:\\[^(]|[^"\\])*"/g
+// A comment runs to the line's end. One after a string that holds code is left: its # may stand in the string.
+const FILTER_COMMENT = /^((?:[^"#\n\r]|"")*)#[^\n\r]*/gm
+const FILTER_ENV = /(?:(?<![\w.$/\\"'-])(?<!\{(?:[^{}[\]()]{0,200},)?\s{0,9})env|\$ENV)\b(?!\s*[:(/]|\.\w|\s*\[\s*["\w$.])/
 // Code handed to an interpreter that prints every variable. One by name (os.environ['X'], process.env.X) runs.
-const ENV_CODE: readonly (readonly [RegExp, RegExp])[] = [
-  // environ by any name (from os import environ, import os as o; o.environ); the import's own word is no use of it.
-  [bin('python|python3|py'), /(?<!import[ \t]+)\benvironb?\b(?!\s*\[|\.get\()/],
-  [bin('node|deno|bun'), /process\.env(?![\w.[])|process\s*\[\s*['"`]?env['"`]?\s*\](?!\s*[.[])|Deno\.env\.toObject/],
-  [bin('ruby'), /\bENV\b(?!\s*\[|\.fetch)/],
-  [bin('perl'), /%ENV/],
+// An index lets the code run only when it is a string: os.environ[n] and process.env[k] may name any variable. One the code sets, or
+// only tests (bool(os.environ.get(k)), !process.env[k]), prints none.
+// \CI\ is "\"CI\"" as PowerShell reads it, where a backslash does not keep the quote.
+const NAME_TEXT = String.raw`\s*(?:b?\\*["'\x60][^"'\x60\\\n]*\\*["'\x60]|\\+\w*\\+)\s*`
+const NAMED_INDEX = String.raw`\s*\[(?:${NAME_TEXT}\]|[^\]\n]{0,100}\]\s*=(?!=))`
+// Node's process by the names code gives it: require('node:process'), const p = process, const { env: e } = process.
+const PROCESS = /\brequire\(\s*\\*["'\x60](?:node:)?process\\*["'\x60]\s*\)/g
+const ENV_RENAMED = /\{(?:[^{}]{0,100},)?\s*env\s*:\s*(\w+)\s*(?:,[^{}]{0,100})?\}\s*=\s*process\b(?!\s*[.?[(])/g
+const PROCESS_RENAMED = /\b(\w+)\s*=\s*process\b(?!\s*[.?[(])|\bimport\s+(?:\*\s+as\s+)?(\w+)\s+from\s+["'](?:node:)?process["']/g
+const processText = (code: string) => {
+  const named = new Map<string, string>()
+  const text = code
+    .replace(PROCESS, 'process')
+    .replace(ENV_RENAMED, (_, name: string) => {
+      named.set(name, 'process.env')
+
+      return ''
+    })
+    .replace(PROCESS_RENAMED, (_, name?: string, imported?: string) => {
+      named.set(name ?? imported ?? '', 'process')
+
+      return ''
+    })
+
+  // One pass, each name looked up. A member of that name (x.p) is no use of it.
+  return named.size === 0 ? text : text.replace(/(?<![\w$.])[a-z_]\w*/gi, word => named.get(word) ?? word)
+}
+// process.env[k] where the code gives k only written names that hold no credential (for (const k of ['HOME', 'PATH']), k = 'PATH') reads
+// those: the index is read as one of them. Every other place k stands in must be one that prints it. delete process.env[k] prints nothing.
+const NAME_LITERAL = String.raw`["'\x60](\w+)["'\x60]`
+const NAME_LIST = String.raw`["'\x60]\w+["'\x60](?:\s*,\s*["'\x60]\w+["'\x60])*(?:\s*,)?\s*`
+const VAR_INDEX = /(?<=\b(?:env|environb?|ENV))(\[|\.get\(|\.fetch\()\s*([a-z_]\w*)\s*(?=[\]),])|(?<=\bgetenvb?)(\()\s*([a-z_]\w*)\s*(?=[),])/gi
+const MAX_INDEXES = 8
+const namedIndexes = (code: string) => {
+  let text = code.replace(/\bdelete\s+process\.env\[\w+\]/g, '')
+  const names = new Set([...text.matchAll(VAR_INDEX)].map(([, , one, , other]) => one ?? other ?? ''))
+
+  for (const name of [...names].slice(0, MAX_INDEXES)) {
+    const given: string[] = []
+    const keep = (found: string) => {
+      given.push(...[...found.matchAll(new RegExp(NAME_LITERAL, 'g'))].map(([, one = '']) => one))
+
+      return ' '
+    }
+    const rest = text
+      .replace(new RegExp(String.raw`\bfor\s*\(\s*(?:const|let|var)\s+${name}\s+of\s+\[\s*${NAME_LIST}\]\s*\)|\bfor\s+${name}\s+in\s+(?:\[\s*${NAME_LIST}\]|\(\s*${NAME_LIST}\))\s*:`, 'g'), keep)
+      .replace(new RegExp(String.raw`\[\s*${NAME_LIST}\]\.forEach\(\s*\(?${name}\)?\s*=>`, 'g'), keep)
+      .replace(new RegExp(String.raw`(^|[;\n])[^\S\n]*(?:(?:const|let|var)\s+)?${name}\s*=\s*${NAME_LITERAL}\s*(?=;|\n|$)`, 'g'), found => `;${keep(found)}`)
+      .replace(VAR_INDEX, (found, _open, one?: string, _call?: string, other?: string) => ((one ?? other) === name ? ' ' : found))
+      .replace(new RegExp(String.raw`\b(?:print|console\.log|puts)[ \t(]+${name}\s*(?=[,)])`, 'g'), ' ')
+
+    if (given.length > 0 && !new RegExp(String.raw`(?<!\w)${name}(?!\w)`).test(rest) && !given.some(one => SECRET_ONLY.test(one))) {
+      text = text.replace(VAR_INDEX, (found, open?: string, one?: string, call?: string, other?: string) => ((one ?? other) === name ? `${open ?? call}'PATH'` : found))
+    }
+  }
+
+  return text
+}
+const ENV_CODE: readonly (readonly [RegExp, Pick<RegExp, 'test'>])[] = [
+  // environ by any name (from os import environ, import os as o; o.environ); the import's own word is no use of it, unless it is
+  // given another name there.
+  [
+    bin(String.raw`python[\d.]*t?|py|ipython[\d.]*|pypy[\d.]*`),
+    new RegExp(
+      String.raw`(?<!import[ \t]+)\benvironb?\b(?!${NAMED_INDEX}|\.get\(${NAME_TEXT}[,)]|(?<=\bbool\((?:\w+\.)?environb?)(?:\[|\.get\())|\benvironb?[ \t]+as[ \t]|(?<!\bbool\((?:\w+\.)?)\bgetenvb?\((?!${NAME_TEXT}[,)]|\s*\))`,
+    ),
+  ],
+  [
+    bin('node|nodejs|deno|bun|tsx|ts-node'),
+    new RegExp(
+      String.raw`process\s*\??\.\s*env(?![\w.[])|(?<!!)process\s*\??\.\s*env(?=\[)(?!${NAMED_INDEX})|process\s*(?:\?\.\s*)?\[\s*['"\x60]?env['"\x60]?\s*\](?!\s*[.[])|Deno\.env\.(?:toObject|get\((?!${NAME_TEXT}))`,
+    ),
+  ],
+  [bin(String.raw`j?ruby[\d.]*`), new RegExp(String.raw`\bENV\b(?!${NAMED_INDEX}|\.fetch[\s(]${NAME_TEXT})`)],
+  [bin(String.raw`perl[\d.]*`), /%ENV|\$ENV\{\s*\$/],
   [bin('awk|gawk|mawk|nawk|original-awk|goawk'), /ENVIRON(?!\s*\[\s*")/],
-  [bin('jq|yq'), /^\s*(\$ENV|env)\b(?!\.\w|\s*\[)/],
-  [bin('php'), /getenv\(\s*\)|\$_(ENV|SERVER)(?!\s*\[)/],
+  [bin('jq|yq|gojq|jaq'), { test: arg => /^\s*(\$ENV|env)\b(?!\.\w|\s*\[)/.test(arg) || FILTER_ENV.test(arg.replace(PLAIN_STRING, '""').replace(FILTER_COMMENT, '$1')) }],
+  [bin(String.raw`php[\d.]*`), /getenv\(\s*(?:\)|\$)|\$_(ENV|SERVER)(?!\s*\[)|\$_(?:ENV|SERVER)\s*\[\s*\$/],
 ]
-// shortcut: "names only" is read from the next stage's first words (cut -f1, wc, select Name), not proven; a longer pipeline
-// that puts values back is not followed.
-const NAMES_ONLY = /^(cut (?=.*-d ?=).*-f ?1( |$)|wc( |$)|(select|select-object|%|foreach-object) (-\w+ )*(name|key)$|measure)/i
+// shortcut: "names only" is read from the next stage (cut -d= -f1 alone, wc, select Name), not proven; a longer pipeline that puts
+// values back is not followed, nor is a value of several lines, which cut -d= -f1 without -s prints from its second line on.
+const NAMES_ONLY =
+  /^(cut(?=.* -s?d ?=| --delimiter[= ]=)(?=.* -s?f ?1| --fields[= ]1)( (-s|-z|--zero-terminated|-s?d ?=|-s?f ?1|--only-delimited|--delimiter[= ]=|--fields[= ]1))+$|wc( |$)|(select|select-object|%|foreach-object) (-\w+ )*(name|key)$|measure)/i
 // Runners the statement parser leaves at the front: aws-vault exec p -- env, op run -- env, sops exec-env f env, timeout 5 env,
 // xargs env, and a container's or host's: docker exec app env, kubectl exec pod -- printenv, ssh host env.
 // infisical, chamber, dotenvx, teller, summon and envchain put secrets into the environment of what they run: an env under them
@@ -828,7 +1338,13 @@ const unwrapped = (words: readonly string[]): readonly string[] => {
 // _PASS, _PWD and _PAT (MYSQL_PWD, AZURE_DEVOPS_EXT_PAT) by their underscore, so that $PWD and $OLDPWD run.
 // A name that ends _CREDENTIALS or _CREDS holds a whole one (GOOGLE_CREDENTIALS, AZURE_CREDENTIALS); GOOGLE_APPLICATION_CREDENTIALS
 // is a file's path.
-const SECRET_NAME = String.raw`(?=\w*(?:secret|token|password|passwd|passphrase|connection_?string|api_?key|access_key|_key(?!\w)|_pass(?!\w)|_pwd(?!\w)|_pat(?!\w)|(?<!_application)_credentials?(?!\w)|_creds(?!\w)))\w+(?!\w)`
+// So does one with a key or credentials whole and its encoding (PRIVATE_KEY_PEM, SSH_KEY_B64), not a key's path or id.
+const KEY_WORDS =
+  String.raw`secret|token|password|passwd|passphrase|connection_?string|api_?key|access_key|_key(?!\w)|_pass(?!\w)|_pwd(?!\w)|_pat(?!\w)|(?<!_application)_credentials?(?!\w)|_creds(?!\w)|private_?key(?!_?(?:path|file|id|name|dir)(?!\w))|_(?:key|credentials?)_(?:pem|b(?:ase)?64|json|data|raw|contents?|value)(?!\w)`
+// A url that carries its login (DATABASE_URL, REDIS_URL, a webhook's), a DSN and NPM_AUTH.
+const LOGIN_WORDS = String.raw`(?:database|db|redis|mongo|mongodb|postgres|postgresql|prisma|pg|mysql|mariadb|amqp|rabbitmq|broker)_ur[il]|webhook_url(?!\w)|_dsn(?!\w)|_auth(?!\w)`
+const nameOfWords = (words: string) => String.raw`(?=\w*(?:${words}))\w+(?!\w)`
+const SECRET_NAME = nameOfWords(`${KEY_WORDS}|${LOGIN_WORDS}`)
 // The statement parser blanks a brace inside quotes: "${NPM_TOKEN}" reaches it as "$ NPM_TOKEN ".
 // [Environment]::GetEnvironmentVariable('NAME') too, as a writer's argument or in a string. cmd's %NAME:~0%, %NAME:a=b% and, with
 // delayed expansion, !NAME! print it as %NAME% does.
@@ -1089,16 +1605,19 @@ const printsExpression = (command: string, isPowerShell: boolean) => {
   const text = usedTables(quoted)
 
   return [...text.matchAll(STATEMENT)].some(
-    ([, body = '', next]) => (EXPRESSION_START.test(body) || WRITER_START.test(body)) && yieldsSecret(body, next) && (!next || printsInput(next)),
+    found => (EXPRESSION_START.test(found[1] ?? '') || WRITER_START.test(found[1] ?? '')) && yieldsSecret(found[1] ?? '', found[2]) && (!found[2] || isNextShown(found, found[2])),
   )
 }
 // Code handed to an interpreter that names one: os.environ['GITHUB_TOKEN'], process.env.GITHUB_TOKEN, $ENV{GITHUB_TOKEN}.
-const CODE_RUNNER = bin(String.raw`python[\d.]*|py|ipython[\d.]*|pypy[\d.]*|node|nodejs|tsx|ts-node|deno|bun|ruby|perl|php|awk|gawk|mawk|nawk`)
+const CODE_RUNNER = bin(String.raw`python[\d.]*t?|py|ipython[\d.]*|pypy[\d.]*|node|nodejs|tsx|ts-node|deno|bun|j?ruby[\d.]*|perl[\d.]*|php[\d.]*|awk|gawk|mawk|nawk`)
 // os.environb[b'NAME'] too.
+const CODE_ENV = String.raw`(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?['"]?`
+// A database's url is what inline code connects with: only code that prints it is stopped (node -p, print(...)).
 const NAMED_IN_CODE = new RegExp(
-  String.raw`(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?['"]?${SECRET_NAME}`,
+  String.raw`${CODE_ENV}${nameOfWords(KEY_WORDS)}|(?:\bprint\w*|\bconsole\.\w+|\bputs|\becho|\bp|\.write)\b[^;\n!]{0,200}?${CODE_ENV}${nameOfWords(LOGIN_WORDS)}`,
   'i',
 )
+const NAMED_IN_PRINTED = new RegExp(CODE_ENV + SECRET_NAME, 'i')
 // jq's env.NAME and $ENV.NAME, yq's strenv(NAME) and env(NAME). A field named env (.env.API_KEY) is no variable.
 const FILTER_RUNNER = bin('jq|gojq|yq')
 const NAMED_IN_FILTER = new RegExp(String.raw`(?<![\w.$])(?:\$ENV|env)\s*(?:\.|\[\s*['"]?)\s*${SECRET_NAME}|(?<![\w.])(?:strenv|env)\(\s*['"]?${SECRET_NAME}`, 'i')
@@ -1107,6 +1626,7 @@ const NAMED_IN_FILTER = new RegExp(String.raw`(?<![\w.$])(?:\$ENV|env)\s*(?:\.|\
 // PowerShell's built-in aliases of the printers count as they do: fl, ft, fw, oh, foreach.
 const PRINTS_INPUT = [
   READER,
+  RG,
   GREP,
   PATTERN_FIRST,
   PS_PATTERN_FIRST,
@@ -1114,19 +1634,99 @@ const PRINTS_INPUT = [
   bin(String.raw`tee|tr|xargs|Out-\w+|Format-\w+|f[tlw]|oh|ConvertTo-\w+|Join-String|\w+-Object|select|where|\?|%|foreach|echo|write|Write-\w+`),
 ]
 const printsInput = (program = '') => PRINTS_INPUT.some(prints => prints.test(program))
+// The program after a | prints or sends what it is fed: a printer, code that reads its input (python3 -c, sh -c, or either with no
+// script), openssl base64, a curl whose body is stdin, nc. A script (python3 login.py) and curl -H @- are left to use it.
+// shortcut: any other program is taken to use it, as gh auth login does; add the ones seen to print it.
+const isShown = (stage: readonly string[]) => programsOf(stage).some(shows)
+const shows = ([program = '', ...args]: readonly string[]): boolean => {
+  const name = nameOf(program)
+
+  // ssh h cat: the words after the host are the program.
+  if (name === 'ssh') {
+    const host = args.findIndex((arg, i) => !arg.startsWith('-') && !/^-[bcDEeFIiJLlmOopQRSWw]$/.test(args[i - 1] ?? ''))
+
+    // One level is read: an ssh behind an ssh is taken to show it.
+    return host >= 0 && args.length > host + 1 && (args.slice(host + 1).some(arg => nameOf(arg) === 'ssh') || isShown(args.slice(host + 1).flatMap(arg => arg.split(/\s+/))))
+  }
+
+  const code = /^i?py/.test(name)
+    ? /^-[a-zA-Z]*c|^-m(base64|json)/
+    : SHELL.test(name)
+      ? /^-[a-z]*c$|^\/c$|^-co/i
+      : /^php/.test(name)
+        ? /^-[rRBE]/
+        : /^(-[a-zA-Z0-9]*[epn]|--eval|--print|eval$)/
+
+  return (
+    printsInput(program) ||
+    ((CODE_RUNNER.test(program) || SHELL.test(name)) &&
+      (args.every(arg => arg.startsWith('-')) || args.some((arg, i) => code.test(arg) || (args[i - 1] === '-m' && /^(base64|json)/.test(arg))))) ||
+    (name === 'openssl' && args.some(arg => /^-?(base64|a)$/i.test(arg)) && !args.includes('-out')) ||
+    sendsInput(name, args) ||
+    /^(nc|ncat|netcat|socat|telnet|mail|mailx|sendmail)$/.test(name)
+  )
+}
+// The senders whose body is their input: curl -d @-, wget --post-file=-, gh gist create -, gh issue comment -F -, http, aws s3 cp - s3://b.
+const isStdin = (word: string | undefined) => /^(-|\/dev\/(stdin|fd\/0)|\/proc\/self\/fd\/0)$/.test(word ?? '')
+const sendsInput = (name: string, args: readonly string[]) => {
+  const names = (flag: RegExp) => args.some((arg, i) => (flag.test(args[i - 1] ?? '') && isStdin(arg)) || (arg.includes('=') && flag.test(arg.slice(0, arg.indexOf('='))) && isStdin(arg.slice(arg.indexOf('=') + 1))))
+
+  return (
+    (name === 'curl' && (names(/^(-T|--upload-file)$/) || args.some((arg, i) => /[@<]/.test(arg) && isStdin(arg.replace(/^[^@<]*[@<]/, '')) && !/^(-H|--header)/.test(arg) && !/^(-H|--header)$/.test(args[i - 1] ?? '')))) ||
+    (name === 'wget' && names(/^--(post|body)-file$/)) ||
+    (name === 'gh' && (names(/^(-F|--body-file|--notes-file|--input)$/) || args.includes('-F-') || (says(args, / gist create /) && args.some(isStdin)))) ||
+    (/^(https?|xhs?)$/.test(name) && !args.some(arg => /^(--ignore-stdin|-I)$/.test(arg))) ||
+    (name === 'aws' && says(args, / s3 cp /) && args.some(isStdin))
+  )
+}
+// The words of the stage whose first a match ends with, read from the 300 characters after it.
+const isNextShown = ({ index = 0, input = '', 0: found }: RegExpMatchArray, next: string) => {
+  const end = index + found.length
+
+  return isShown([next, ...(input.slice(end, end + 300).split(/[|;&\n]/, 1)[0] ?? '').split(/\s+/).filter(Boolean)].map(word => word.replace(/["']/g, '')))
+}
 const HERE_VAR = new RegExp(String.raw`<<<\s*(?:${SECRET_VAR.source})`, 'i')
 // What prints its arguments. ConvertTo-SecureString takes one and prints nothing of it.
 const WRITER = /^(echo|printf|write|write-\w+|out-\w+|oh|format-\w+|f[tlw]|convertto-(json|csv|html|xml|yaml)|select-object|select)$/
 // Wrappers the statement parser leaves at the front: nice env, stdbuf -oL env, busybox env, bash -lc env, cmd /d /c set,
 // env echo $X, builtin echo $X. Each program a wrapper may run is read, past its flags, numbers and VAR=x.
-const WRAPS = /^(env|g?nice|ionice|g?stdbuf|busybox|setsid|builtin|unbuffer|taskset|chrt|g?nohup|time|exec|command|sudo|doas|winpty|(ba|z|da|k)?sh|cmd|pwsh|powershell)$/
+const WRAPS = /^(eval|timeout|unshare|setpriv|systemd-run|strace|ltrace|numactl|firejail|env|g?nice|ionice|g?stdbuf|busybox|setsid|builtin|unbuffer|taskset|chrt|g?nohup|time|exec|command|sudo|doas|winpty|(ba|z|da|k)?sh|cmd|pwsh|powershell)$/
 // sudo's and doas's -a (auth style), env's -u and exec's -a take one too.
 const SUDO_VALUE = /^(-[a-zA-Z]*[augCDhpRTUrt]|--(user|group|host|prompt|chdir|chroot|role|type|other-user|close-from|command-timeout|auth-type|unset))$/
+// poetry run env, direnv exec . env, conda run -n x env, flock /tmp/l env, trap env EXIT: what a project's runner or a lock starts.
+const LAUNCHER = /^(poetry|pipenv|pdm|hatch|rye|pixi|bundle|mise|asdf|rbenv|pyenv|npm|pnpm|yarn|direnv|conda|mamba|micromamba)$/
+// script -qc env, nix-shell --run env and nix develop -c env name it after an option: the next word, or for nix the rest.
+const RUN_OPTION: Record<string, RegExp> = { script: /^(-[a-zA-Z]*c|--command)$/, 'nix-shell': /^--(run|command)$/, nix: /^(-c|--command)$/ }
+const launched = (stage: readonly string[]) => {
+  const name = nameOf(stage[0])
+  const option = Object.hasOwn(RUN_OPTION, name) ? RUN_OPTION[name] : undefined
+
+  if (option !== undefined) {
+    const at = stage.findIndex(word => option.test(word))
+
+    return at < 0 ? [] : [unwrapped(stage.slice(at + 1, name === 'nix' ? undefined : at + 2))]
+  }
+
+  // npm run names a script of the project's, which may be called anything. x is mise's and npm's: poetry --directory x run env.
+  const starts = /^(npm|pnpm|yarn)$/.test(name) ? /^(exec|x)$/ : /^(mise|pixi)$/.test(name) ? /^(run|exec|x)$/ : /^(run|exec)$/
+  const from = LAUNCHER.test(name) ? stage.findIndex(word => starts.test(word)) : /^(flock|chroot|trap|watch)$/.test(name) ? 0 : -1
+  const plain = from < 0 ? [] : stage.slice(from + 1).flatMap((word, i) => (/^(-|[\d.]+$)/.test(word) ? [] : [from + 1 + i]))
+
+  return name === 'trap'
+    ? plain.slice(0, 1).map(at => stage.slice(at, at + 1))
+    : // These name a file, a folder or an environment before the program.
+      plain
+        .slice(0, /^(flock|chroot|direnv|\w*conda|mamba|micromamba)$/.test(name) ? 2 : 1)
+        .map(at => unwrapped(stage.slice(at)))
+        .filter(words => !/^--(version|help)$/.test(words[1] ?? ''))
+}
+const MAX_WRAPPED = 32
 const programsOf = (stage: readonly string[]): (readonly string[])[] => {
-  const found = [unwrapped(stage)]
+  const found = [unwrapped(stage), ...launched(stage)]
   // sudo -E env reaches here as -E env (the statement parser drops sudo and doas): a flag at the front is the wrapper's.
   // command -v env and sudo -v only look up or validate.
   const isFlagged = /^-(?!v$)/i.test(stage[0] ?? '')
+  const starts: number[] = []
   let values = 0
 
   if (!WRAPS.test(nameOf(stage[0])) && !isFlagged) {
@@ -1140,7 +1740,7 @@ const programsOf = (stage: readonly string[]): (readonly string[])[] => {
       continue
     }
 
-    found.push(unwrapped(stage.slice(i)))
+    starts.push(i)
 
     // The word after a flag that takes a value (sudo -u root env) is the value: the program is the next one.
     // Four such values at most: a long line of them (-u a -u a ...) is not read word by word.
@@ -1149,9 +1749,18 @@ const programsOf = (stage: readonly string[]): (readonly string[])[] => {
     }
   }
 
-  return found
+  // Of a long chain (eval eval ...) the first programs and the last are read: each one's words run to the end of the stage.
+  return [...found, ...(starts.length > 2 * MAX_WRAPPED ? [...starts.slice(0, MAX_WRAPPED), ...starts.slice(-MAX_WRAPPED)] : starts).map(i => unwrapped(stage.slice(i)))]
 }
-const printsVar = (stages: readonly (readonly string[])[]) =>
+// echo $T | while read x; do echo $x; done: the variables the command's writers print.
+const writtenVars = (statements: readonly (readonly (readonly string[])[])[]) =>
+  new Set(
+    statements
+      .flat()
+      .filter(([program]) => WRITER.test(nameOf(program)))
+      .flatMap(words => words.flatMap(word => [...word.matchAll(/\$\{?(\w+)/g)].map(([, name = '']) => name))),
+  )
+const printsVar = (stages: readonly (readonly string[])[], written: ReadonlySet<string>) =>
   stages.some((stage, i) => programsOf(stage).some(([program = '', ...args]) => {
     const name = nameOf(program)
     const prints =
@@ -1160,43 +1769,54 @@ const printsVar = (stages: readonly (readonly string[])[]) =>
       (WRITER.test(name) && args.some(arg => SECRET_VAR.test(arg))) ||
       (/^(printenv|gci|ls|dir|get-childitem|get-item|gi|get-content|gc|type|cat)$/.test(name) &&
         // -Path:env:NAME names it as -Path env:NAME does.
-        args.map(envDrive).some(arg => SECRET_ONLY.test(arg) && (name === 'printenv' || /^env:/i.test(arg)))) ||
+        envPaths(args).some(arg => SECRET_ONLY.test(arg) && (name === 'printenv' || /^env:/i.test(arg)))) ||
+      managedEnv(name, args)?.some(arg => SECRET_ONLY.test(arg)) ||
       // declare -p NAME prints the one variable, value and all.
       (/^(declare|typeset|local|readonly|export)$/.test(name) && args.some(arg => /^-[a-zA-Z]*p/.test(arg)) && args.some(arg => SECRET_ONLY.test(arg))) ||
       // Get-ItemPropertyValue HKCU:\Environment GITHUB_TOKEN reads one that setx stored.
-      (/^(get-itempropertyvalue|gpv|get-itemproperty|gp)$/.test(name) && args.some(arg => /environment[\\/]*$/i.test(arg)) && args.some(arg => SECRET_ONLY.test(arg))) ||
+      (/^(get-itempropertyvalue|gpv|get-itemproperty|gp)$/.test(name) && args.some(arg => /environment[\\/]*$/i.test(arg) || isEnvKey(arg)) && args.some(arg => SECRET_ONLY.test(arg))) ||
       // cat <<< $GITHUB_TOKEN hands it to a program that prints its input, and Tee-Object or ForEach-Object -InputObject one
       // hands it on to be printed.
+      (HERE_VAR.test(args.join(' ')) && shows([program, ...args])) ||
       (printsInput(program) &&
-        (HERE_VAR.test(args.join(' ')) ||
-          args.some((arg, i) => /^-in(p(u(t(o(b(j(e(c(t)?)?)?)?)?)?)?)?)?(:|$)/i.test(arg) && SECRET_VAR.test(arg.includes(':') ? arg : (args[i + 1] ?? '')))))
+        (args.some((arg, i) => /^-in(p(u(t(o(b(j(e(c(t)?)?)?)?)?)?)?)?)?(:|$)/i.test(arg) && SECRET_VAR.test(arg.includes(':') ? arg : (args[i + 1] ?? '')))))
 
     // Write-Host writes to the screen, whatever follows it.
-    return prints && (i === stages.length - 1 || name === 'write-host' || printsInput(stages[i + 1]?.[0]))
+    if (!prints || i === stages.length - 1 || name === 'write-host') {
+      return prints
+    }
+
+    // gzip hands on what it is fed: the stage after it is asked.
+    const [next = []] = stages.slice(i + 1).filter(([program = '']) => !PACKER.test(program))
+
+    return isShown(next) || (nameOf(next[0]) === 'read' && next.slice(1).some(word => written.has(word)))
   }))
 
 // ${NAME:+text} and ${NAME+text} yield the text or nothing; one whose text holds a $, ` or % may yield a value, and is read as
 // written.
 const ALTERNATE = /\$\{\w+:?\+([^{}$\x60%]*)\}/g
 // curl -v and --trace, wget -d and http -v print the request's headers: a credential used in one is printed with them.
-const isTraced = ([program = '', ...args]: readonly string[]) => {
-  const name = nameOf(program)
-  // httpie's -vv, --offline and --print=H (or B) print the request too.
-  const debugs = (arg: string, i: number) =>
+const tracesCall =
+  (name: string, args: readonly string[]) =>
+  // httpie's -vv, --offline and --print=H (or B) print the request too. Short flags may be grouped (wget -dS, http -fv): the letters
+  // up to the first that takes a value count (wget -Odata and -nd are no -d).
+  (arg: string, i: number) =>
     name === 'curl'
       ? (/^-[a-zA-Z0-9]+$/.test(arg) && arg.includes('v')) || /^--(verbose|trace(-ascii)?(=[\s\S]*)?|libcurl)$/.test(arg)
       : name === 'wget'
-        ? /^(-d|--debug)$/.test(arg)
+        ? /^(-[a-zA-Z0-9]*d|--deb(ug?)?$)/.test(arg) && !/^-[^-d]*[oaeBtOTwQPUlARDIXin]/.test(arg)
         : /^(https?|xhs?)$/.test(name) &&
-          (/^(-v+|--verbose|--offline|--all)$/.test(arg) || (/^(-p|--print)$/.test(args[i - 1] ?? '') ? /[HB]/.test(arg) : /^(-p|--print=)\S*[HB]/.test(arg)))
+          ((/^(-[a-zA-Z0-9]*v|--(verbose|offline|all)$)/.test(arg) && !/^-[^-v]*[psoaAP]/.test(arg)) || (/^(-[a-zA-Z]*p|--print)$/.test(args[i - 1] ?? '') ? /[HB]/.test(arg) : /^(-[^-psoaAP]*p|--print=)\S*[HB]/.test(arg)))
 
+const isTraced = ([program = '', ...args]: readonly string[]) => {
+  const name = nameOf(program)
   // wget prints the url it fetches unless -q, -nv or -o sends its log elsewhere.
   const echoesUrl =
     name === 'wget' &&
     !args.some(arg => /^(-[a-zA-Z]*q[a-zA-Z-]*|--quiet|-nv|--no-verbose|-o\S*|--output-file(=\S*)?)$/.test(arg)) &&
     args.some(arg => /^(https?|ftps?):\/\//i.test(arg) && SECRET_VAR.test(arg))
 
-  return echoesUrl || (args.some(debugs) && args.some(arg => SECRET_VAR.test(arg)))
+  return echoesUrl || (args.some(tracesCall(name, args)) && args.some(arg => SECRET_VAR.test(arg)))
 }
 const SHELL = /^((ba|z|da|k)?sh|pwsh|powershell|cmd)$/
 // A shell that reads its commands from a pipe or a here-string: echo 'cat < .env' | bash, bash <<< '...'.
@@ -1207,7 +1827,18 @@ const FED_SHELL =
 const PS_TRACE = /(?<![\w-])set-psdebug[^;\n|]*?-t\w*(?::|[ \t]+)[12](?!\d)/i
 // Set-Location env: (cd, sl, pushd) makes the environment the current location: a bare listing there prints every variable.
 const ENV_LOCATION = /(?<![\w-])(?:cd|chdir|sl|set-location|pushd|push-location)[ \t]+(?:-\w+[ \t]+)?["']?(?:env:|(?:[\w.]+\\)?environment::)/i
-const XTRACE = /(?<![\w.-])(?:set|bash|sh|zsh|dash|ksh)(?:\.exe)?(?:[ \t]+-[\w-]*)*?[ \t]+(?:-[a-wyzA-Z]*x[a-zA-Z]*|-o[ \t]+xtrace)(?![\w-])/
+// The user's hive as the current location: gp Env* there reads the Environment key.
+const HIVE_LOCATION = /(?<![\w-])(?:cd|chdir|sl|set-location|pushd|push-location)[ \t]+(?:-\w+[ \t]+)?["']?(?:(?:[\w.]+\\)?registry::)?(?:hkcu|hkey_current_user):?[\\/]*["']?(?=[\s;&|)]|$)/i
+// The options before it: a cluster that ends in o (-euo pipefail, +O extglob) takes the next word as its value.
+const SHELL_OPTIONS = String.raw`(?:[ \t]+[-+][\w-]*(?:(?<=[oO])[ \t]+(?!(?:set|bash|sh|zsh|dash|ksh)\b)\w+)?)*?[ \t]+`
+const SET_XTRACE = new RegExp(String.raw`(?<![\w.-])(?:set|bash|sh|zsh|dash|ksh)(?:\.exe)?${SHELL_OPTIONS}(?:-[a-wyzA-Z]*x[a-zA-Z]*|-[a-zA-Z]*o[ \t]+["']?xtrace)(?![\w-])`)
+const SET_VERBOSE = new RegExp(String.raw`(?<![\w-])set${SHELL_OPTIONS}(?:-[a-zA-Z]*v|-[a-zA-Z]*o[ \t]+["']?verbose)(?![\w-])`)
+// shopt -so xtrace and SHELLOPTS=xtrace turn them on too.
+const optionSet = (name: string) =>
+  new RegExp(String.raw`(?<![\w.-])shopt(?=[^\n;&|]{0,40}[ \t]-o?s)(?=[^\n;&|]{0,40}[ \t]-s?o)(?:[ \t]+-[so]{1,2}){1,2}[ \t]+["']?${name}(?![\w-])|\bSHELLOPTS=["']?[\w:]{0,200}(?<![a-z])${name}(?![a-z])`)
+const [SHOPT_XTRACE, SHOPT_VERBOSE] = [optionSet('xtrace'), optionSet('verbose')]
+const XTRACE = { test: (text: string) => SET_XTRACE.test(text) || SHOPT_XTRACE.test(text) }
+const VERBOSE = { test: (text: string) => SET_VERBOSE.test(text) || SHOPT_VERBOSE.test(text) }
 
 // Calls that send a file out: an upload, a request body, a gist, a commit. Each gives the words that name what it sends.
 // @file, name=@file, file://x and fileb://x attach the file's content.
@@ -1242,12 +1873,14 @@ const isTextFlag = (arg = '') => /^(-d|--desc|-f|--filename|-n|--notes|-t|--titl
 const beforeBucket = (args: readonly string[], bucket: RegExp) => {
   const at = args.findIndex(arg => bucket.test(arg))
 
-  return args.slice(0, Math.max(at, 0)).filter((arg, i, all) => !/^(-x|--(ex|in)clude(-\w+)?|--filter(-from)?|--files-from|--config|-h|--header)$/.test(all[i - 1] ?? ''))
+  return args.slice(0, Math.max(at, 0)).filter((arg, i, all) => !/^(-x|--(ex|in)clude(-\w+)?|--filter(-from)?|--files-from|--config|-h|--header|--kubeconfig)$/.test(all[i - 1] ?? ''))
 }
 // rclone's remote:path and azcopy's URL: the words before one are what is sent; an option's value among them (--transfers 4)
 // is read too, which options take one not being known, and is no credential file. A download names the remote first.
 // rclone's on-the-fly remotes (:s3:bucket, :sftp,host=x:) are remotes too.
 const REMOTE = /^(https?:\/\/|[\w-]{2,}:|:[\w-]{2,}[:,])/i
+// A pod or a container and a path in it: app:/x, ns/pod:/x. A drive's path (C:\x) is none.
+const POD = /^(?!\w:[\\/])[^\\/:]+(\/[^\\/:]+)?:/
 const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly string[]])[] = [
   // gist create .env and release upload send their files; issue/pr --body-file and -F, api -F x=@.env and --input send one.
   [
@@ -1257,18 +1890,27 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
     args =>
       [
         ...(says(args, / (gist (create|edit)|release (create|upload)) /) ? args.filter((arg, i) => !/\s/.test(arg) || !(arg.startsWith('-') || isTextFlag(args[i - 1]))) : []),
-        ...fileOf(args, /^(--body-file|-F|--field|--input)([=:]|$)/),
+        ...fileOf(args, /^(--body-file|-[a-zA-Z]*F|--field|--input)([=:]|$)/),
+        // -F.env, -Fbody=@.env
+        ...args.flatMap(arg => /^-[a-zA-Z]*?F([\s\S]+)$/.exec(arg)?.[1] ?? []),
       ]
         .flatMap(attached)
         .flatMap(file => [file, file.replace(/#[\s\S]*$/, '')]),
   ],
+  // A form field may have any name (files[]=@.env), and -T may end a cluster of short options (-sT .env, -sT.env).
   [
     bin('curl'),
-    args => [...args.filter(arg => ATTACHED.test(arg)).flatMap(attached), ...fileOf(args, /^(-T|--upload-file)([=:]|$)/), ...args.filter(arg => /^-T./.test(arg)).map(arg => arg.slice(2))],
+    args => [
+      ...args.filter(arg => ATTACHED.test(arg)).flatMap(attached),
+      ...args.flatMap(arg => /^[^=]*=[@<]([^;]*)/.exec(arg)?.[1] ?? []),
+      ...fileOf(args, /^--data-url\w*$/).flatMap(value => /^[^=@]*@([\s\S]+)$/.exec(value)?.[1] ?? []),
+      ...fileOf(args, /^(-[a-zA-Z0-9#]*T|--upl[a-z-]*)([=:]|$)/),
+      ...args.flatMap(arg => /^-[a-zA-Z0-9#]*?T([\s\S]+)$/.exec(arg)?.[1] ?? []),
+    ],
   ],
   [bin('wget'), args => fileOf(args, /^--(post|body)-file([=:]|$)/)],
-  // -InF is as short as PowerShell takes it.
-  [bin('Invoke-WebRequest|iwr|Invoke-RestMethod|irm'), args => fileOf(args, /^-InF[ile]{0,3}(:|$)/i)],
+  // -InF is as short as PowerShell takes it. Windows PowerShell's curl and wget are Invoke-WebRequest.
+  [bin('Invoke-WebRequest|iwr|Invoke-RestMethod|irm|curl|wget'), args => fileOf(args, /^-InF[ile]{0,3}(:|$)/i)],
   // Send-MailMessage -Attachments .env (-A is as short as it takes), Start-BitsTransfer -TransferType Upload -Source .env.
   [bin('Send-MailMessage'), args => fileOf(args, /^-a\w*(:|$)/i)],
   [bin('Start-BitsTransfer'), args => (args.some(arg => /(^|:)upload$/i.test(arg)) ? args.filter(arg => !arg.startsWith('-')) : [])],
@@ -1287,7 +1929,7 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
   ],
   // gsutil cp .env gs://b and gcloud storage cp send what stands before the bucket.
   [bin('gsutil'), args => (says(args, / (cp|mv|rsync) /) ? beforeBucket(args, /^gs:\/\//i) : [])],
-  [bin('gcloud'), args => (says(args, / storage (cp|mv|rsync) /) ? beforeBucket(args, /^gs:\/\//i) : [])],
+  [bin('gcloud'), args => (says(args, / storage (cp|mv|rsync) /) ? beforeBucket(args, /^gs:\/\//i) : says(args, / compute scp /) ? beforeBucket(args.slice(args.indexOf('scp') + 1), POD) : [])],
   // az storage blob upload -f .env, az storage copy --source .env; az reads any @file argument into the call (--data @.env).
   [
     bin('az'),
@@ -1298,10 +1940,24 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
   ],
   // azcopy copy .env https://..., rclone copy .env remote:b, s5cmd cp .env s3://b.
   [bin('azcopy'), args => (says(args, / (copy|cp|sync) /) ? beforeBucket(args, REMOTE) : [])],
-  [bin('rclone'), args => (says(args, / (copy|copyto|move|moveto|sync) /) ? beforeBucket(args, REMOTE) : [])],
+  [bin('rclone'), args => (says(args, / (copy|copyto|move|moveto|sync|bisync) /) ? beforeBucket(args, REMOTE) : [])],
   [bin('s5cmd'), args => (says(args, / (cp|mv|sync) /) ? beforeBucket(args, /^s3:\/\//i) : [])],
-  // httpie: f@.env uploads the file, f=@.env and f:=@x.json send its content, @.env is the body.
-  [bin('http|https|xh|xhs'), args => args.flatMap(arg => /^[^@=:]*(?::?=)?@(.+)$/.exec(arg)?.[1] ?? []).flatMap(attached)],
+  [bin('s3cmd'), args => (says(args, / (put|sync) /) ? beforeBucket(args, /^s3:\/\//i) : [])],
+  // mc's target is an alias's path, spelled as a local one is: every name but the last is read as sent.
+  [bin('mc|mcli'), args => (says(args, / (cp|mv|put|mirror) /) ? args.filter(arg => !arg.startsWith('-')).slice(0, -1) : [])],
+  // kubectl cp .env ns/pod:/tmp/x, docker cp .env app:/tmp/x, docker compose cp .env web:/tmp/x.
+  [
+    bin('kubectl|oc|docker|podman|nerdctl|docker-compose|podman-compose'),
+    args => {
+      const words = says(args, / cp /) ? args.slice(args.indexOf('cp') + 1) : []
+      const pod = POD
+
+      // "$(kubectl get pod ...):/tmp" is no word here: with no pod among them, every word is read.
+      return beforeBucket(words.some(arg => pod.test(arg)) ? words : [...words, 'pod:'], pod)
+    },
+  ],
+  // httpie: f@.env uploads the file, f=@.env, f:=@x.json, q==@.env and Header:@.env send its content, @.env is the body.
+  [bin('http|https|xh|xhs'), args => args.flatMap(arg => /^[^@=:]*(?:==|:=|=|:)?@(.+)$/.exec(arg)?.[1] ?? []).flatMap(attached)],
   // A message (-m wip, -m "never commit .env") is no path; a quoted path with a space in it is. git rm --cached, status and
   // check-ignore are no send. update-index --add stages a file, and tag -F stores one as a pushed tag's message.
   // -F and --file name a message file for any command that stores one (commit-tree, notes, merge); grep's and log's -F is
@@ -1320,6 +1976,46 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
     ],
   ],
 ]
+// The storage CLIs' copies out of a bucket and their cat, by the command that makes them and the word that names an object.
+const STORES: readonly (readonly [program: RegExp, copy: RegExp, cat: RegExp, object: RegExp])[] = [
+  [bin('aws'), / s3 (cp|mv) /, /(?!)/, /^s3:\/\//i],
+  [bin('gsutil'), / (cp|mv) /, / cat /, /^gs:\/\//i],
+  [bin('gcloud'), / storage (cp|mv) /, / storage cat /, /^gs:\/\//i],
+  [bin('s5cmd'), / (cp|mv) /, / cat /, /^s3:\/\//i],
+  [bin('s3cmd'), / get /, /(?!)/, /^s3:\/\//i],
+  [bin('rclone'), / (copyto|moveto) /, /(?!)/, REMOTE],
+  // rclone cat prints a local file too.
+  [bin('rclone'), /(?!)/, / cat /, /^[^-]/],
+  [bin('mc|mcli'), /(?!)/, / (cat|head) /, /^[^-]/],
+]
+// aws s3api get-object --key x file, az storage blob download -n x -f file and azcopy copy https://.../x file: the object, and the
+// name it is given here, or - where it is printed.
+const optionValue = (args: readonly string[], flag: RegExp) => fileOf(args, flag)[0]?.replace(/^--?[\w-]+=/, '')
+const inFolder = (from: string, to: string) => (/(^|[\\/])\.{0,2}$/.test(to) ? `${to}/${from.slice(from.lastIndexOf('/') + 1)}` : to)
+const NAMED_DOWNLOADS: readonly (readonly [RegExp, (args: readonly string[]) => readonly (string | undefined)[]])[] = [
+  [bin('aws'), args => (says(args, / s3api get-object /) ? [optionValue(args, /^--key(=|$)/), args.slice(args.indexOf('get-object') + 1).filter((arg, i, all) => !arg.startsWith('-') && !takesValue(all[i - 1])).at(-1)] : [])],
+  [bin('az'), args => (says(args, / storage blob download /) ? [optionValue(args, /^(-n|--name)(=|$)/), optionValue(args, /^(-f|--file)(=|$)/)] : says(args, / storage file download /) ? [optionValue(args, /^(-p|--path)(=|$)/), optionValue(args, /^--dest(=|$)/)] : [])],
+  [
+    bin('azcopy'),
+    args => {
+      const at = args.findIndex(arg => /^https?:\/\//i.test(arg))
+
+      return says(args, / (copy|cp) /) && at >= 0 && args[at + 1] !== undefined && !/^(-|https?:)/i.test(args[at + 1] ?? '') ? [(args[at] ?? '').replace(/[?#][\s\S]*$/, '').replace(/^https?:\/\/[^/]*\//i, ''), args[at + 1]] : []
+    },
+  ],
+]
+const objectName = (word: string) => word.replace(/^(\w+:\/\/|[^\\/]*:)/, '')
+// aws s3 cp s3://b/terraform.tfstate s.txt: the object and the name it is given here. An upload names a local file first, and a
+// copy between buckets lands in none of them. One copied into a folder (., conf/) keeps its name.
+const downloaded = (args: readonly string[], object: RegExp): string[][] => {
+  const words = args.filter((arg, i) => arg === '-' || (!arg.startsWith('-') && !takesValue(args[i - 1])))
+  const at = words.findIndex(arg => object.test(arg))
+  const [from = '', to] = words.slice(at)
+
+  return at < 1 || !/^(cp|mv|get|copyto|moveto)$/.test(words[at - 1] ?? '') || to === undefined || object.test(to)
+    ? []
+    : [[objectName(from), inFolder(from, to)]]
+}
 const sendDeny = (file: string) =>
   `this would send ${file} out with the call (an upload, a request body, a gist or a commit), where it is stored beyond your control. If it must go, ask the user to send it.`
 
@@ -1329,7 +2025,8 @@ const aboveHome = (words: readonly string[], world: World) => {
   // c:, c:/users, c:/users/me: a wildcard that takes one of them in (/c/Users/*) is the same search.
   const above = home.split('/').map((_, i, parts) => [...parts.slice(0, i + 1).join('/')])
 
-  return words
+  // A long line repeats its words: each is judged once.
+  return [...new Set(words)]
     .flatMap(word => pathsOf(word, world))
     .find(
       path =>
@@ -1344,17 +2041,25 @@ const aboveHome = (words: readonly string[], world: World) => {
 // shortcut: only the files directly in the folder are listed, not those in its subfolders; walk them if one is seen in use.
 // The working folder by its variable: $PWD, ${PWD}, $pwd, $(pwd), and the same in quotes.
 const PWD = /^["']?(\$\{?pwd\}?|\$\(\s*pwd\s*\)|\$\{?env:pwd\}?)["']?(?=[\\/]|$)/i
-// shortcut: a word is taken for a folder by its spelling (., .., web/, src: no dot in its last name); a folder named x.d archived
-// or listed without -Recurse is not listed. Upgrade to a stat if one is seen in use.
+// A word is taken for a folder by its spelling (., .., web/, src: no dot in its last name). Any other (conf.d, a.txt) may be one: it is
+// marked, and passes when it is no folder on the disk.
 const isFolderLike = (word: string) => /(^|[\\/])\.{0,2}$|[\\/]$/.test(word) || !/\.[^\\/]*$/.test(word)
-const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false) => {
+const MAYBE = '\u0002'
+const asFolder = (word: string) => (isFolderLike(word) ? word : MAYBE + word)
+// isHanded: each name goes to a program that opens it (find docs | xargs cat), a link's too. grep -r and Grep pass over the links they meet.
+const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false, isHanded = false) => {
   // A long command repeats its words (git grep git grep ...): each is resolved once.
-  for (const dir of new Set([...new Set(dirs)].flatMap(word => pathsOf(word.replace(PWD, '.'), world)))) {
+  const pathsIn = (words: readonly string[], asked: World['asked']) => words.flatMap(word => pathsOf(word.replace(PWD, '.'), world).map(path => [path, asked] as const))
+  const words = [...new Set(dirs)]
+  const [maybe, sure] = [words.filter(word => word.startsWith(MAYBE)).map(word => word.slice(1)), words.filter(word => !word.startsWith(MAYBE))]
+
+  // One path spelled both ways (x.d x.d/) is a folder: the last entry counts.
+  for (const [dir, asked] of new Map([...pathsIn(maybe, world.maybe), ...pathsIn(sure, world.asked)])) {
     // A wildcard is tried against the folder's files by isSecret.
     if (!isWild(dir)) {
-      world.asked.set(dir, world.cased.get(dir) ?? dir)
+      asked.set(dir, world.cased.get(dir) ?? dir)
 
-      const file = (world.files?.get(dir) ?? []).find(name => isSecretFile(`${dir}/${name.toLowerCase()}`, world) && !isLeftOut(name))
+      const file = (world.files?.get(dir) ?? []).find(name => (isSecretFile(`${dir}/${name.toLowerCase()}`, world) || (isHanded && world.links?.has(`${dir}/${name.toLowerCase()}`))) && !isLeftOut(name))
 
       if (file !== undefined) {
         return `${dir}/${file}`
@@ -1368,26 +2073,159 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
 // is matched in lower case, against the name in lower case, only where its tool ignores case (PowerShell) or where that takes in
 // more (an include). An exclude of tar, zip, grep, rg and the AWS CLI is matched as written against the name as spelled: they keep
 // .ENV in with --exclude=.env, and leave notes.DEMO.pem out with --exclude='*.DEMO.*'.
+// To a glob a backslash keeps the next character: .e\nv is .env. On Windows it may part folders, so both readings count.
+const unescaped = (glob: string) => (glob.includes('\\') ? [glob, glob.replace(/\\(?=.)/g, '')] : [glob])
 const folded = (isFolded: boolean, glob: string) => tokensOf(isFolded ? glob.toLowerCase() : glob)
-const globsOf = (args: readonly string[], flag: RegExp, isFolded = false) =>
+const globsOf = (args: readonly string[], flag: RegExp, isFolded = false, hasSets = true) =>
   fileOf(args, flag)
     .flatMap(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, '').split(','))
+    .filter(glob => hasSets || !glob.includes('['))
+    .flatMap(glob => (hasSets ? unescaped(glob) : [glob]))
     .map(glob => folded(isFolded, glob))
+// What an exclude leaves out. A [set] in a token list is any character, which would leave out more than the tool does, so one that
+// holds a [ is taken to leave out nothing.
+const excludesOf = (args: readonly string[], flag: RegExp, isFolded = false) => globsOf(args, flag, isFolded, false)
 const matches = (globs: readonly (readonly string[])[], name: string) => globs.some(glob => witness(glob, [...name]) !== undefined)
 const leftOutBy = (includes: readonly (readonly string[])[], excludes: readonly (readonly string[])[], isFolded = false) => (name: string) =>
   matches(excludes, isFolded ? name.toLowerCase() : name) || (includes.length > 0 && !matches(includes, name.toLowerCase()))
+// rg's -g and --iglob, in order. Names are listed in lower case: an include is matched in lower case (it takes in more), an exclude as
+// written (rg's globs are case-sensitive, so !.ENV leaves .env in). An include counts with its escapes taken off too (.e\nv is .env).
+const rgFilters = (args: readonly string[]) =>
+  fileOf(args, /^(-g|--i?glob)([=:]|$)/)
+    .map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, ''))
+    .filter(glob => !/^!.*\[/.test(glob))
+    .flatMap(glob => (glob.startsWith('!') ? [[true, tokensOf(glob.slice(1))] as const] : unescaped(glob.toLowerCase()).map(one => [false, tokensOf(one)] as const)))
+// The last glob that matches a name decides, as in rg.
+const leftOutLast = (filters: ReturnType<typeof rgFilters>) => (name: string) => {
+  const last = [...filters].reverse().find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)
+
+  return last !== undefined ? last[0] : filters.some(([isExclude]) => !isExclude)
+}
+// The folders a lister hands on the files of, and the names its filters leave out. A folder is marked as one that may not be there:
+// a name the guard cannot find on the disk ($dir, Git Bash's /tmp) is passed over.
+type Walk = readonly [folders: readonly string[], isLeftOut: (name: string) => boolean]
+const walked = (folders: readonly string[], isLeftOut: Walk[1]): Walk => [(folders.length > 0 ? folders : ['.']).map(word => MAYBE + word), isLeftOut]
+// find [folder...] [tests]: a side of an -o that asks for a name is judged by that name, one that wants folders hands on no file, and
+// any other takes every file but the names a ! or -not leaves out. \u0003 and \u0004 are find's parentheses.
+const findWalks = (written: readonly string[]): Walk[] => {
+  const args = written.filter((arg, i) => !/^-([HLPD]|O\d)$/.test(arg) && written[i - 1] !== '-D')
+  const from = args.findIndex(arg => /^[-!,\u0003]/.test(arg))
+  const folders = from < 0 ? args : args.slice(0, from)
+
+  // The files of the folder itself are the ones judged, and -mindepth 2 passes over them.
+  if (/^([2-9]|[1-9]\d+)$/.test(args[args.indexOf('-mindepth') + 1] ?? '') && args.includes('-mindepth')) {
+    return []
+  }
+
+  const sides: { isOut: boolean; isDone: boolean; excludes: string[][] }[] = [{ isOut: false, isDone: false, excludes: [] }]
+  // The parentheses open since a negated one, and whether that group holds more than names: ! ( -name x -newer y ) leaves out fewer
+  // than the name does.
+  let negated = 0
+  let isVague = false
+
+  for (let i = Math.max(from, 0); from >= 0 && i < args.length; i++) {
+    const arg = args[i] ?? ''
+    const side = sides[sides.length - 1]!
+    const isNot = negated > 0 || /^(!|-not)$/.test(args[i - 1] ?? '')
+
+    if (arg === '\u0003' || arg === '\u0004') {
+      isVague &&= negated > 0
+      negated = negated > 0 ? negated + (arg === '\u0003' ? 1 : -1) : arg === '\u0003' && isNot ? 1 : 0
+    } else if (/^(-o|-or|,)$/.test(arg)) {
+      if (negated === 0) {
+        sides.push({ isOut: false, isDone: false, excludes: [] })
+      }
+    } else if (/^-(exec|ok|print|fprint|ls|fls|delete)/.test(arg)) {
+      side.isDone = true
+    } else if (side.isDone) {
+      continue
+    } else if (/^-i?(name|path|wholename|regex)$/.test(arg)) {
+      const value = args[++i] ?? ''
+      const root = folders.find(folder => value.startsWith(`${folder}/`))
+      // Of a path's glob, what it asks of a file in the folder itself; none when it names a folder below.
+      const name = /name$/.test(arg) && !arg.includes('whole') ? value : root === undefined ? value.replace(/^(\.|\*+)\//, '') : value.slice(root.length + 1)
+
+      if (!isNot) {
+        side.isOut ||= !/^[*?./\\^$]+$/.test(name) || name === '.*'
+      } else if (!/[[/]/.test(name) && !arg.includes('regex') && !isVague) {
+        side.excludes.push(tokensOf(name))
+      }
+    } else if (negated > 0 && arg.startsWith('-')) {
+      isVague = true
+      side.excludes = []
+    } else if (arg === '-type') {
+      side.isOut ||= !isNot && !/[fl]/.test(args[i + 1] ?? '')
+    }
+  }
+
+  return sides.every(({ isOut }) => isOut) ? [] : [walked(folders, name => sides.every(({ isOut, excludes }) => isOut || matches(excludes, name)))]
+}
+// fd [pattern] [folder...]: a dot file only with -H or -u. Its pattern is a regex anywhere in the name, or with -g a glob; one that is
+// not read takes every name.
+const FD_RUN = /^(?:-[HIuapsigLl0F1]*[xX]|--exec(?:-batch)?(?:=|$))/
+const FD_WIDE = /^(-[a-zA-Z]*[HIu][a-zA-Z]*|--(hidden|no-ignore|unrestricted))$/
+const FD_VALUED = /^(-[edEtSjco]|--(extension|exclude|type|size|threads|color|owner|(max-|min-|exact-)?depth|max-results|changed-\w+|newer|older|format|and|ignore-file|search-path|base-directory))$/
+const fdWalks = (args: readonly string[]): Walk[] => {
+  const [pattern, ...named] = args.filter((arg, i) => !arg.startsWith('-') && !FD_VALUED.test(args[i - 1] ?? ''))
+  const isGlob = args.some(arg => /^(-[a-zA-Z]*g[a-zA-Z]*|--glob)$/.test(arg))
+  const read = pattern === undefined || args.some(arg => /^(-[a-zA-Z]*p[a-zA-Z]*|--full-path)$/.test(arg)) ? [] : isGlob ? [pattern] : regexGlobs(pattern.startsWith('^') ? pattern : `.*${pattern}`)
+  const patterns = (read.length > 0 ? read : ['*']).map(glob => folded(true, glob))
+  const endings = fileOf(args, /^(-e|--extension)(=|$)/).map(value => folded(true, `*.${value.replace(/^--\w+=\.?|^\./, '')}`))
+  const excludes = excludesOf(args, /^(-E|--exclude)(=|$)/)
+  const isHidden = args.some(arg => /^(-[a-zA-Z]*[Hu][a-zA-Z]*|--(hidden|unrestricted))$/.test(arg))
+  const isFolders = args.some((arg, i) => /^(-td|--type=d\w*)$/.test(arg) || (/^(-t|--type)$/.test(arg) && /^d/.test(args[i + 1] ?? '')))
+
+  return isFolders
+    ? []
+    : [
+        walked([...named, ...fileOf(args, /^--(search-path|base-directory)(=|$)/).map(value => value.replace(/^--[\w-]+=/, ''))], name => {
+          const low = name.toLowerCase()
+
+          return (!isHidden && name.startsWith('.')) || matches(excludes, name) || !matches(patterns, low) || (endings.length > 0 && !matches(endings, low))
+        }),
+      ]
+}
+// git [-C dir] ls-files -o [path...]: a path with a wildcard is judged by its words. What .gitignore names is not trusted, as for git grep.
+// shortcut: without -o it lists tracked files alone, so a .env in the folder is taken to be untracked; read the index if one is committed.
+const indexWalks = (args: readonly string[]): Walk[] => {
+  const at = args.indexOf('ls-files')
+
+  if (!args.slice(at + 1).some(arg => /^(-[a-z]*o[a-z]*|--o\w*)$/.test(arg))) {
+    return []
+  }
+
+  const base = args[args.indexOf('-C') + 1]
+  const under = (path: string) => (args.slice(0, Math.max(at, 0)).includes('-C') && base !== undefined ? `${base}/${path}` : path)
+  const named = args.slice(at + 1).filter((arg, i, all) => !arg.startsWith('-') && !/^(-[xX]|--exclude(-from|-per-directory)?)$/.test(all[i - 1] ?? ''))
+  const paths = named.flatMap(arg => pathspec(arg).slice(-1))
+  const excludes = named.filter(arg => pathspec(arg).length === 0 && !arg.includes('[')).map(arg => tokensOf(arg.replace(/^:(\([^)]*\)|[/!^]+)/, '').replace(/^(\*\*|\.)\//, '')))
+  const folders = paths.map(path => (/^\*+$/.test(path) ? '.' : path)).filter(path => !isWild(path))
+
+  return paths.length > 0 && folders.length === 0 ? [] : [walked((folders.length > 0 ? folders : ['.']).map(under), name => matches(excludes, name))]
+}
+// rg --files [folder...]: a dot file only with --hidden or -uu; a type (-t ts) names the files.
+const fileWalks = (args: readonly string[]): Walk[] => {
+  const isLeftOut = leftOutLast(rgFilters(args))
+  const isHidden = args.some(arg => /^(-\.|--hidden|-uuu?|--unrestricted)$/.test(arg)) || args.filter(arg => arg === '-u').length > 1
+
+  return args.some(arg => /^(-t|--type(=|$))/.test(arg))
+    ? []
+    : [walked(args.filter((arg, i) => !arg.startsWith('-') && !isValueFlag(args[i - 1] ?? '')), name => (!isHidden && name.startsWith('.')) || isLeftOut(name))]
+}
 // aws s3 sync . s3://b uploads the folder; its --exclude and --include filters apply in order, the last that matches deciding.
 const uploaded = (args: readonly string[], world: World) => {
-  const sub = args.findIndex(arg => /^(sync|cp|mv)$/.test(arg))
+  const service = args.indexOf('s3')
+  const sub = args.findIndex((arg, i) => i > service && /^(sync|cp|mv)$/.test(arg))
   const bucket = args.findIndex(arg => /^s3:\/\//i.test(arg))
 
-  if (sub < 0 || bucket < sub || args[sub - 1] !== 's3' || (args[sub] !== 'sync' && !args.includes('--recursive'))) {
+  if (service < 0 || bucket < sub || !says(args, / s3 (sync|cp|mv) /) || (args[sub] !== 'sync' && !args.includes('--recursive'))) {
     return undefined
   }
 
-  const filters = args.flatMap((arg, i) =>
-    /^--(exclude|include)(=|$)/.test(arg) ? [[arg.startsWith('--exclude'), folded(arg.startsWith('--include'), (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (args[i + 1] ?? '')).replace(/["']/g, ''))] as const] : [],
-  )
+  const filters = args
+    .flatMap((arg, i) => (/^--(exclude|include)(=|$)/.test(arg) ? [[arg.startsWith('--exclude'), (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (args[i + 1] ?? '')).replace(/["']/g, '')] as const] : []))
+    .filter(([isExclude, glob]) => !isExclude || !glob.includes('['))
+    .map(([isExclude, glob]) => [isExclude, folded(!isExclude, glob)] as const)
   const local = args.slice(sub + 1, bucket).filter((arg, i, all) => (!arg.startsWith('-') || arg === DYNAMIC) && !/^--(exclude|include)$/.test(all[i - 1] ?? ''))
   // A folder that cannot be resolved ($SRC, $(…)) may be the one with the credential: denied.
   const unknown = local.find(arg => /[$`\u0000]/.test(arg.replace(/["']/g, '').replace(PWD, '.').replace(HOME_VAR, '~')))
@@ -1395,32 +2233,109 @@ const uploaded = (args: readonly string[], world: World) => {
   return unknown ?? heldIn(local, world, name => [...filters].reverse().find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)?.[0] === true)
 }
 // gsutil rsync . gs://b, gcloud storage cp -r, azcopy sync and rclone copy upload a folder, as aws s3 sync does: the folders
-// they send. shortcut: one with a filter (-x, --exclude, --include, --filter) is not judged; read its filters as uploaded() does
-// if one is seen in use.
-const FILTERED = /^(-x|--((ex|in)clude|filter|files-from|pattern)[\w-]*)(=|$)/
+// they send, each with what its filters leave out.
 const isRecursiveCopy = (args: readonly string[]) => says(args, / rsync /) || (says(args, / (cp|mv) /) && args.some(arg => /^(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)$/.test(arg)))
-// az storage blob upload-batch -s web, blob sync -s web and storage copy -s web --recursive too.
-const FOLDER_SENDERS = [bin('gsutil|gcloud'), bin('azcopy'), bin('rclone'), bin('az')]
-const folderSends = (command: string) => {
-  const [gs = [], az = [], rc = [], cli = []] = FOLDER_SENDERS.map(program => invocations(command, program))
-  const plain = (args: readonly string[]) => args.filter(arg => !arg.startsWith('-'))
+// gsutil's and gcloud's -x is a regular expression, matched from the name's start. One made of plain names, \. and .* is read as
+// the wildcards it stands for.
+const regexGlobs = (regex: string) =>
+  regex.split('|').flatMap(one => {
+    if (/\?|(^|[^.])\*/.test(one)) {
+      return []
+    }
 
-  return [...gs, ...az, ...rc, ...cli].some(args => args.some(arg => FILTERED.test(arg)))
-    ? []
-    : [
-        ...gs.filter(isRecursiveCopy).map(args => beforeBucket(args, /^gs:\/\//i).filter(arg => !arg.startsWith('-') && !/^(storage|cp|mv|rsync)$/.test(arg))),
-        ...az.filter(args => says(args, / sync /) || args.some(arg => /^--recursive(=true)?$/.test(arg))).map(args => plain(beforeBucket(args, REMOTE)).slice(1)),
-        ...rc.filter(args => says(args, / (copy|move|sync) /)).map(args => plain(beforeBucket(args, REMOTE)).slice(1)),
-        ...cli
-          .filter(args => says(args, / storage ((blob|file) (upload-batch|sync)|copy) /) && (!says(args, / copy /) || args.some(arg => /^(-r|--recursive)$/.test(arg))))
-          .map(args => fileOf(args, /^(-s|--source)([=:]|$)/)),
-      ]
+    const glob = `${one.replace(/^\^/, '').replace(/\$$/, '')}${one.endsWith('$') ? '' : '.*'}`.replace(/\.\*/g, '*').replace(/\\\./g, '\u0001').replace(/\./g, '?').replace(/\u0001/g, '.')
+
+    return /^[\w.*?-]+$/.test(glob) ? [glob] : []
+  })
+type Filter = readonly [isExclude: boolean, glob: string]
+// {a,b} is several globs, and so is azcopy's a;b. An include of **/x is read as taking in x too; an exclude of it leaves x in.
+const filtersOf = (args: readonly string[], flag: RegExp, isExclude: boolean): Filter[] =>
+  fileOf(args, flag)
+    .map(value => value.replace(/^--?[\w-]+[=:]/, '').replace(/["']/g, ''))
+    .flatMap(value => /^\{([^{}]*)\}$/.exec(value)?.[1]?.split(',') ?? (flag.source.includes('pattern') ? value.split(';') : [value]))
+    .map(glob => [isExclude, isExclude ? glob : glob.replace(/^(\*\*)?\//, '')])
+// The first filter that matches a name decides. One this does not read (a file of filters, a [set], a path, --filter beside
+// --include) leaves nothing out: the folder is judged as if it were sent whole.
+const leftOutFirst = (filters: readonly Filter[]) => {
+  const read = filters.filter(([isExclude, glob]) => !isExclude || !glob.includes('[')).map(([isExclude, glob]) => [isExclude, folded(!isExclude, glob)] as const)
+
+  return (name: string) => read.find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)?.[0] === true
+}
+// An include given alone leaves the rest out. Where both are given, a name an include takes is not left out.
+const included = (args: readonly string[], include: RegExp, exclude: RegExp): Filter[] => {
+  const includes = filtersOf(args, include, false)
+
+  return [...includes, ...filtersOf(args, exclude, true), ...(includes.length > 0 ? [[true, '*'] as const] : [])]
+}
+const rcloneFilters = (args: readonly string[]): Filter[] => {
+  const given = included(args, /^--include(=|$)/, /^--exclude(=|$)/)
+  const filters = fileOf(args, /^(-f|--filter)(=|$)/).map(value => /^\s*([-+]) (.*)$/.exec(value.replace(/^--filter=/, '').replace(/["']/g, '')))
+
+  const read = filters.length === 0 ? given : given.length > 0 || filters.includes(null) ? [] : filters.map(found => [found?.[1] === '-', found?.[2] ?? ''] as const)
+
+  // /x is x in the folder itself.
+  return read.map(([isExclude, glob]) => [isExclude, glob.replace(isExclude ? /^\// : /^(\*\*)?\//, '')])
+}
+type FolderSend = readonly [folders: readonly string[], isLeftOut: (name: string) => boolean]
+// az storage blob upload-batch -s web, blob sync -s web and storage copy -s web --recursive too.
+const FOLDER_SENDERS = [bin('gsutil|gcloud'), bin('azcopy'), bin('rclone'), bin('az'), bin('s5cmd'), bin('s3cmd'), bin('kubectl|oc|docker|podman|nerdctl|docker-compose|podman-compose'), bin('gcloud')]
+const folderSends = (command: string): FolderSend[] => {
+  const [gs = [], az = [], rc = [], cli = [], s5 = [], s3 = [], pods = [], machines = []] = FOLDER_SENDERS.map(program => invocations(command, program))
+  const plain = (args: readonly string[]) => args.filter(arg => !arg.startsWith('-'))
+  // A number after an option is the option's value (--transfers 8, --bwlimit 5M), and what stands before the command is no folder.
+  const unnumbered = (args: readonly string[]) => args.filter((arg, i) => !(/^\d[\d.]*[a-z]?$/i.test(arg) && takesValue(args[i - 1])))
+  // shortcut: read so only in a call with a filter. In one without, such a value is taken for a folder that is not there, and
+  // denied; read every call so if that gets in the way.
+  const trimmed = (args: readonly string[]) =>
+    args.some(arg => /^(-x|--((ex|in)clude|filter)[\w-]*)(=|$)/.test(arg))
+      ? unnumbered(args.slice(Math.max(0, args.findIndex(arg => /^(cp|mv|rsync|sync|bisync|copy|copyto|move|moveto)$/.test(arg)))))
+      : args
+  const patterns = (args: readonly string[]) => included(args, /^--(include-)?pattern(=|$)/, /^--exclude-pattern(=|$)/)
+  const toS3 = (args: readonly string[]) => plain(beforeBucket(unnumbered(args.slice(args.findIndex(arg => /^(cp|mv|sync|put)$/.test(arg)) + 1)), /^s3:\/\//i)).map(asFolder)
+
+  // docker cp . app:/x, kubectl cp . pod:/x, gcloud compute scp --recurse . vm:/x. A word that is no folder yet (dist) is passed over.
+  const copied = (args: readonly string[], verb: string) => [plain(beforeBucket(args.slice(args.indexOf(verb) + 1), POD)).map(word => MAYBE + word), () => false] as const
+
+  return [
+    ...pods.filter(args => says(args, / cp /)).map(args => copied(args, 'cp')),
+    ...machines.filter(args => says(args, / compute scp /) && args.includes('--recurse')).map(args => copied(args, 'scp')),
+    ...gs
+      .filter(isRecursiveCopy)
+      .map(
+        args =>
+          [
+            beforeBucket(trimmed(args), /^gs:\/\//i).filter(arg => !arg.startsWith('-') && !/^(storage|cp|mv|rsync)$/.test(arg)),
+            leftOutFirst(says(args, / rsync /) ? fileOf(args, /^(-x|--exclude)(=|$)/).flatMap(value => regexGlobs(value.replace(/^(-x|--exclude)=/, '').replace(/["']/g, ''))).map(glob => [true, glob]) : []),
+          ] as const,
+      ),
+    ...az
+      .filter(args => says(args, / sync /) || args.some(arg => /^--recursive(=true)?$/.test(arg)))
+      .map(args => [plain(beforeBucket(trimmed(args), REMOTE)).slice(1), leftOutFirst(patterns(args))] as const),
+    ...rc
+      .filter(args => says(args, / (copy|copyto|move|moveto|sync|bisync) /))
+      .map(args => [plain(beforeBucket(trimmed(args), REMOTE)).slice(1).map(word => (says(args, / (copyto|moveto) /) ? asFolder(word) : word)), leftOutFirst(rcloneFilters(args))] as const),
+    ...cli
+      .filter(args => says(args, / storage ((blob|file) (upload-batch|sync)|copy) /) && (!says(args, / copy /) || args.some(arg => /^(-r|--recursive)$/.test(arg))))
+      .map(args => [fileOf(args, /^(-s|--source)([=:]|$)/), leftOutFirst(patterns(args))] as const),
+    ...s5.filter(args => says(args, / (cp|mv|sync) /)).map(args => [toS3(args), leftOutFirst(included(args, /^--include(=|$)/, /^--exclude(=|$)/))] as const),
+    // s3cmd's --include only takes back what an --exclude left out.
+    ...s3
+      .filter(args => says(args, / sync /) || (says(args, / put /) && args.some(arg => /^(-r|--recursive)$/.test(arg))))
+      .map(args => [toS3(args), leftOutFirst([...filtersOf(args, /^--include(=|$)/, false), ...filtersOf(args, /^--exclude(=|$)/, true)])] as const),
+  ]
 }
 const searchDeny = (root: string) =>
   `this would search every file under ${root}, the credentials in your home folder among them, and put what matches ${WHERE} Search the project or a folder in it instead.`
 
 // Calls that print a stored credential.
-const says = (args: readonly string[], phrase: RegExp) => phrase.test(` ${args.filter(arg => !arg.startsWith('-')).join(' ')} `)
+// aws s3 --profile prod cp: an option's value may stand between the words of a phrase, so the words are read without it too. An
+// option not known to take none is read as taking one: the words with every value in are read first.
+const takesValue = (option = '') => /^--?[a-zA-Z]/.test(option) && !/[=:]|^(-[qrvy]|--(no-[\w-]+|debug|quiet|verbose|recursive|dry-?run|only-show-errors|progress))$/.test(option)
+const says = (args: readonly string[], phrase: RegExp) => {
+  const read = (words: readonly string[]) => phrase.test(` ${words.filter(arg => !arg.startsWith('-')).join(' ')} `)
+
+  return read(args) || (args.some(takesValue) && read(args.filter((_, i) => !takesValue(args[i - 1]))))
+}
 const composeConfig = (args: readonly string[], isCompose: boolean) =>
   isCompose &&
   /^(config|convert)$/.test(
@@ -1436,18 +2351,47 @@ const isPrefixOf = (arg: string, name: string, min: number) => {
 }
 const isCliInput = (arg: string) => isPrefixOf(arg, '--cli-input-json', 7) || isPrefixOf(arg, '--cli-input-yaml', 7)
 // Where a decryption that names an output still prints it: stdout and the terminal by their device names.
-const isStdout = (file: string) => /^(-|\/dev\/(stdout|stderr|tty|fd\/\d+)|\/proc\/(self|\d+)\/fd\/\d+|con:?|conout\$)$/i.test(file)
+// /dev//stdout and ../../dev/stdout are /dev/stdout. /dev/shm holds files.
+const isStdout = (file: string) => /^(-|con:?|conout\$|\/proc\/.*|\/dev\/(?!null$|shm\/).*)$|(^|\/)dev\/(stdout|stderr|tty|console|pts\/\d+|fd\/\d+)$/.test(norm(file))
 // The files a decryption writes to: -o x, --output x, --output=x and -ox. None, or one of them stdout, prints it.
 const outputsOf = (args: readonly string[], spaced: RegExp, glued: RegExp) =>
-  args.flatMap((arg, i) => (spaced.test(arg) ? [args[i + 1] ?? '-'] : glued.test(arg) ? [arg.replace(/^(--output=|-o)/, '')] : []))
+  args.flatMap((arg, i) => (spaced.test(arg) ? [args[i + 1] ?? '-'] : glued.test(arg) ? [arg.replace(/^(--out(put)?(-file)?=|-o)/, '')] : []))
 const printsTo = (outputs: readonly string[]) => outputs.length === 0 || outputs.some(isStdout)
+// aws/sts/deploy, auth/approle/role/ci/secret-id, pki/issue/web, transit/decrypt/app, auth/approle/login. aws/roles/x, pki/roles/x and
+// transit/encrypt/x print nothing stored, nor does a write to a key-value store (secret/app/creds).
+const VAULT_ISSUES = /^(?!(?:secret|kv)\/)[^=]*(?:\/(?:secret-id|unwrap)$|\/(?:sts|creds|issue|decrypt|datakey\/plaintext|generate\/exported)(?:\/|$)|^\/?auth\/(?:token\/create|[^=]*\/login)(?:-|\/|$))/
+// db-password, data.db-password, stripeKey and databaseUrl name what db_password and stripe_key do. Read so, a name that says it is
+// a public key, or a secret's address or name (db-secret-arn), is none.
+const namesSecret = (word: string) => {
+  const name = word.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-.]/g, '_')
+
+  return name !== word && /^\w+$/.test(name) && !/public|_(arn|ids?|names?|path|file|endpoint|version|expiry|ttl)$/i.test(name) && (SECRET_ONLY.test(name) || SECRET_OUTPUT.test(name))
+}
+// A secret as kubectl names it: secret x, secrets/x, cm,secret, in any case.
+const K8S_SECRET = /(^|,)secrets?([/,.]|$)/i
+// The programs that decrypt or fetch a secret into a file for an editor.
+const EDITS: readonly (readonly [RegExp, (args: readonly string[]) => boolean])[] = [
+  [
+    bin('sops'),
+    args =>
+      !args.some(arg => /^(-e|--encrypt|-r|--rotate|-h|--help|-v|--version)$/.test(arg)) &&
+      !says(args, /^ (encrypt|rotate|updatekeys|groups|publish|keyservice|filestatus|exec-env|set|unset|completion|help) /) &&
+      args.some(arg => !arg.startsWith('-')),
+  ],
+  [bin('kubectl|oc'), args => says(args, / edit /) && args.some(arg => K8S_SECRET.test(arg))],
+  [bin('ansible-vault|pass|gopass|passage'), args => says(args, /^ edit /)],
+  [bin('helm'), args => says(args, / secrets edit /)],
+]
+const SETS_EDITOR = /(?<![\w-])(?:(?:KUBE_|SOPS_)?EDITOR|VISUAL)["']?\s*=/i
+// {{len .Config.Env}} counts a container's variables, and a range that takes what stands before each one's = names them.
+const ENV_NAMES = /(?<![^\s{])len\s+\.Config\.Env(?=[\s}])|(?<![^\s{])range\s+\.Config\.Env(?=[\s}])[^.$\w]*(?:println[^.$\w]*)?index[\s(]+split\s+\.\s+(?:\\*"=\\*"|=)[\s)]+0(?=[\s})])[^.$\w]*end(?=[\s}])/g
 const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean])[] = [
   [
     bin('aws'),
     args =>
       says(
         args,
-        / configure export-credentials | sts (get-session-token|get-federation-token|assume-role\S*|assume-root) | sso get-role-credentials | sso-oidc create-token | ecr(-public)? (get-login-password|get-authorization-token) | codeartifact get-authorization-token | eks get-token | rds generate-db-auth-token | secretsmanager (batch-)?get-secret-value | kms decrypt /,
+        / configure export-credentials | sts (get-session-token|get-federation-token|assume-role\S*|assume-root) | sso get-role-credentials | sso-oidc create-token(-with-iam)? | ecr(-public)? (get-login(-password)?|get-authorization-token) | codeartifact get-authorization-token | eks get-token | rds generate-db-auth-token | secretsmanager (batch-)?get-secret-value | kms decrypt /,
       ) ||
       // Calls that hand back a password or a new key.
       says(
@@ -1460,6 +2404,15 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
         args,
         / ec2 create-key-pair | kms generate-data-key(-pair)? | cognito-identity get-credentials-for-identity | codecommit credential-helper | dsql generate-db-connect(-admin)?-auth-token /,
       ) ||
+      // A device's or a server's private key, an app client's secret, a user's tokens, temporary S3 keys, a new API key.
+      says(
+        args,
+        / iot (create-keys-and-certificate|create-provisioning-claim) | lightsail (create-key-pair|download-default-key-pair|get-instance-access-details) | cognito-idp ((describe|create)-user-pool-client|(admin-)?(initiate-auth|respond-to-auth-challenge)) | s3api create-session | s3control get-data-access | apigateway create-api-key /,
+      ) ||
+      // A function's variables, asked for by name. shortcut: the whole configuration, which holds them too, runs; deny it if one is seen to leak.
+      (says(args, / lambda (get-function(-configuration)?|list-functions) /) && args.some(arg => /environment|variables/i.test(arg))) ||
+      // A Glue connection holds its database's password.
+      (says(args, / glue get-connections? /) && !args.some(arg => isPrefixOf(arg, '--hide-password', 3))) ||
       // The CLI takes an option by any unique prefix (--with-decr, --include-val), and from --cli-input-json or -yaml.
       (says(args, / apigateway get-api-keys? /) && args.some(arg => isPrefixOf(arg, '--include-values', 3) || isCliInput(arg))) ||
       (says(args, / ssm get-parameters?(-by-path|-history)? /) && args.some(arg => isPrefixOf(arg, '--with-decryption', 3) || isCliInput(arg))) ||
@@ -1469,7 +2422,9 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [
     bin(
       'Get-SECSecretValue|Get-STSSessionToken|Get-STSFederationToken|Use-STSRole|Use-STSRoleWithSAML|Use-STSWebIdentityRole|Use-STSRoot|Get-ECRLoginCommand|Get-ECRAuthorizationToken|Get-CAAuthorizationToken|Get-SSORoleCredential|New-SSOOIDCToken|Invoke-KMSDecrypt|' +
-        'New-IAMAccessKey|New-IAMServiceSpecificCredential|Reset-IAMServiceSpecificCredential|New-EC2KeyPair|Get-EC2PasswordData|Get-RSClusterCredential|Get-RSClusterCredentialWithIAM|Get-RSSCredential|New-KMSDataKey|New-KMSDataKeyPair|Get-CGIICredentialForIdentity|Get-LSRelationalDatabaseMasterUserPassword',
+        'New-IAMAccessKey|New-IAMServiceSpecificCredential|Reset-IAMServiceSpecificCredential|New-EC2KeyPair|Get-EC2PasswordData|Get-RSClusterCredential|Get-RSClusterCredentialWithIAM|Get-RSSCredential|New-KMSDataKey|New-KMSDataKeyPair|Get-CGIICredentialForIdentity|Get-LSRelationalDatabaseMasterUserPassword|' +
+        // Azure's storage keys and access token.
+        'Get-AzStorageAccountKey|New-AzStorageAccountKey|Get-AzAccessToken',
     ),
     () => true,
   ],
@@ -1479,16 +2434,28 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
     args => args.some(arg => isPrefixOf(arg, '-withdecryption', 3) && !/:\$?(false|0)$/i.test(arg)) && !args.some(arg => /^\$false$/i.test(arg)),
   ],
   [bin('aws-vault'), args => says(args, /^ export /) || (says(args, /^ exec /) && args.includes('--json'))],
-  // op inject and op document get print what they fill in or fetch unless -o or --out-file writes it to a file.
+  // op inject and op document get print what they fill in or fetch unless -o or --out-file writes it to a file. item get hides a
+  // field's value only in its plain output, and versions before --reveal did not hide one asked for by name.
   [
     bin('op'),
     args =>
       says(args, /^ read /) ||
-      (says(args, /^ item get /) && args.includes('--reveal')) ||
-      (says(args, /^ (inject|document get) /) && !args.some(arg => /^(-o|--out-file|--output)(=|$)/.test(arg))),
+      (says(args, /^ item get /) &&
+        (args.some(arg => /^--(reveal|otp)(=(?!(false|0|f)$)|$)/i.test(arg)) ||
+          fileOf(args, /^--format(=|$)/).some(arg => !/^(--format=)?human-readable$/.test(arg)) ||
+          fileOf(args, /^--fields(=|$)/).some(arg => /pass|secret|token|key|credential|concealed|otp/i.test(arg)))) ||
+      (says(args, /^ (inject|document get) /) && printsTo(outputsOf(args, /^(-o|--out-file|--output)$/, /^(--out-file=|--output=|-o=)./).map(file => file.replace(/^=/, '')))),
   ],
-  // vault login prints the token it gets unless -no-print.
-  [bin('vault'), args => says(args, /^ (read|kv get|print token|token create|token lookup|unwrap) /) || (says(args, /^ login /) && !args.some(arg => /^--?no-print(=true)?$/.test(arg)))],
+  // vault login prints the token it gets unless -no-print. A write to an engine's path that makes or opens a credential prints it, as
+  // the read does; operator init, generate-root and rekey make the root token and the unseal keys.
+  [
+    bin('vault'),
+    args =>
+      says(args, /^ (read|kv get|print token|token create|token lookup|unwrap) /) ||
+      (says(args, /^ login /) && !args.some(arg => /^--?no-print(=true)?$/.test(arg))) ||
+      (says(args, /^ write /) && args.some(arg => VAULT_ISSUES.test(arg))) ||
+      (says(args, /^ operator (init|generate-root|rekey) /) && !args.some(arg => /^--?(status|cancel)$/.test(arg))),
+  ],
   // dump-keychain -d prints every item's password.
   [
     bin('security'),
@@ -1497,10 +2464,17 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       (says(args, /^ dump-keychain /) && args.some(arg => /^-[a-zA-Z]*d/.test(arg))),
   ],
   // Get-Secret x | ConvertFrom-SecureString -AsPlainText prints it as Get-Secret -AsPlainText does.
-  [bin('Get-Secret|ConvertFrom-SecureString'), args => args.some(arg => /^-a(s(p(l(a(i(n(t(e(xt?)?)?)?)?)?)?)?)?)?(:\$?true)?$/i.test(arg))],
-  // bw get password x and bw list items print the vault's values.
+  [bin('Get-Secret|Get-AzKeyVaultSecret|ConvertFrom-SecureString'), args => args.some(arg => /^-a(s(p(l(a(i(n(t(e(xt?)?)?)?)?)?)?)?)?)?(:\$?true)?$/i.test(arg))],
+  // bw get password x and bw list items print the vault's values, export --raw the whole of it, and unlock and login --raw the key
+  // that opens it.
   // A global option may come first (bw --session x get ...); bw get template prints a blank item.
-  [bin('bw'), args => says(args, / (get (?!template )\S|list items )/)],
+  [
+    bin('bw'),
+    args =>
+      says(args, / (get (?!template )\S|list items )/) ||
+      (says(args, / (export|login) /) && args.includes('--raw')) ||
+      (says(args, / unlock /) && !args.some(arg => /^(--check|-h|--help)$/.test(arg))),
+  ],
   // pass show x, pass x and pass grep print the password; -c copies it to the clipboard instead.
   [
     // gopass and passage take pass's commands, gopass some of its own that print nothing stored.
@@ -1532,15 +2506,19 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [bin('netlify|ntl'), args => says(args, / env:(get|list) /)],
   [bin('railway'), args => says(args, / var(iable)?s? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
   [bin('npm|pnpm|yarn'), args => says(args, / config get /) && args.some(arg => /_auth|token|password/i.test(arg))],
-  [bin('glab'), args => (says(args, / auth status /) && args.some(arg => /^(-t|--show-token)$/.test(arg))) || says(args, / config get token /)],
-  [bin('firebase'), args => says(args, / functions:config:get /)],
+  [bin('glab'), args => (says(args, / auth status /) && args.some(arg => /^(-t|--show-token)$/.test(arg))) || says(args, / config get token | variable (get|export) /)],
+  [bin('firebase'), args => says(args, / functions:(config:get|secrets:access) /)],
+  [bin('flyctl|fly'), args => says(args, / auth token /)],
+  // A release's values as they were set, and its rendered Secrets.
+  [bin('helm'), args => says(args, / get (values|manifest|all) /)],
   // doppler secrets prints the values; --only-names and a download to a file do not.
   [
     bin('doppler'),
     args =>
       says(args, /^ secrets /) &&
-      !args.includes('--only-names') &&
-      !(says(args, /^ secrets download /) && !args.includes('--no-file')),
+      !(args.includes('--only-names') && !args.some(arg => arg.startsWith('--only-names='))) &&
+      // By the words as written: an option's value between the two stays denied.
+      !(/ secrets download /.test(` ${args.filter(arg => !arg.startsWith('-')).join(' ')} `) && !args.some(arg => /^--no-file(=(?!(false|0|f)$)|$)/i.test(arg))),
   ],
   [bin('heroku'), args => says(args, / (config|config:get|auth:token) /)],
   // sops -d prints what it decrypts, unless -i or --output writes it to a file; --output /dev/stdout is no file.
@@ -1578,20 +2556,31 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
     bin('terraform|tofu|terragrunt'),
     args =>
       says(args, / state pull /) ||
+      // OpenTofu's -show-sensitive, on plan, apply, show, state show and output, hides nothing.
+      args.some(arg => /^--?show-sensitive(=(?!(false|0|f)$)|$)/i.test(arg)) ||
       (says(args, / output /) && args.some(arg => /^--?(json|raw)(=(?!(false|0)$)[\s\S]*)?$/.test(arg))) ||
       // output NAME prints one output whole, a sensitive one too: one named for a credential (db_password) is taken as one.
-      (says(args, / output /) && args.slice(args.indexOf('output') + 1).some(arg => SECRET_ONLY.test(arg) || SECRET_OUTPUT.test(arg))) ||
+      (says(args, / output /) && args.slice(args.indexOf('output') + 1).some(arg => SECRET_ONLY.test(arg) || SECRET_OUTPUT.test(arg) || namesSecret(arg))) ||
       (says(args, / show /) && args.some(arg => /^--?json(=(?!(false|0)$)[\s\S]*)?$/.test(arg))),
   ],
   // compose config prints the file with the .env values filled in; --services and the like print names only.
-  [bin('docker'), args => composeConfig(args.slice(args.indexOf('compose') + 1), args.includes('compose'))],
-  [bin('docker-compose'), args => composeConfig(args, true)],
+  // inspect --format prints a container's environment where it names it, or the whole of what holds it.
+  // shortcut: a bare docker inspect, which holds it too, runs; deny it if one is seen to leak.
+  [
+    bin('docker|podman|nerdctl'),
+    args =>
+      composeConfig(args.slice(args.indexOf('compose') + 1), args.includes('compose')) ||
+      (says(args, / inspect /) && fileOf(args, /^(-f|--format)(=|$)/).some(arg => /\.Env\b|\.Config\s*[|})]|json\s+\.\s*\}/.test(arg.replace(ENV_NAMES, '')))),
+  ],
+  [bin('docker-compose|podman-compose'), args => composeConfig(args, true)],
   // config config-helper prints an access token; kms decrypt with --plaintext-file - prints the plaintext.
   [
     bin('gcloud'),
     args =>
       says(args, / print-(access|identity)-token | secrets versions access | config config-helper /) ||
-      (says(args, / kms decrypt /) && args.some((arg, i) => (args[i - 1] === '--plaintext-file' && isStdout(arg)) || (arg.startsWith('--plaintext-file=') && isStdout(arg.slice(17))))),
+      // An API key, a database login token, a new Windows password, a Redis password.
+      says(args, / services api-keys get-key-string | sql generate-login-token | compute reset-windows-password | redis instances get-auth-string /) ||
+      (says(args, / kms (asymmetric-)?decrypt /) && args.some((arg, i) => (args[i - 1] === '--plaintext-file' && isStdout(arg)) || (arg.startsWith('--plaintext-file=') && isStdout(arg.slice(17))))),
   ],
   [
     bin('az'),
@@ -1601,7 +2590,11 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       says(args, / keys list | list-keys | (show|list)-connection-strings? | admin-key show | query-key list | (signalr|webpubsub) key list | list-publishing-(credentials|profiles) /) ||
       (says(args, / acr login /) && args.includes('--expose-token')) ||
       // A new service principal's password, a reset credential, Event Grid's keys, IoT's connection strings, a kubeconfig to stdout.
-      says(args, / ad sp create-for-rbac | ad (sp|app) credential reset | eventgrid \S+( \S+)? key list | connection-string show /) ||
+      says(args, / ad sp create-for-rbac | ad (sp|app) credential reset | eventgrid \S+( \S+)? key list | connection-string (show|list) /) ||
+      says(args, / storage account keys renew | containerapp secret show | staticwebapp secrets list /) ||
+      (says(args, / containerapp secret list /) && args.some(arg => /^--show-values(=(?!false$)|$)/i.test(arg))) ||
+      // An app's settings with their values; --query [].name lists the names.
+      (says(args, / (config|staticwebapp) appsettings list /) && !fileOf(args, /^--query(=|$)/).some(arg => /^(--query=)?\[\]\.name$/.test(arg))) ||
       (says(args, / aks get-credentials /) && args.some((arg, i) => /^(-f|--file)$/.test(args[i - 1] ?? '') && arg === '-' || /^--file=-$/.test(arg))),
   ],
   [
@@ -1614,8 +2607,10 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       (says(args, / get /) && args.some(arg => /^--raw(=|$)/.test(arg)) && args.some(arg => /\/secrets([/?]|$)/i.test(arg))) ||
       // A secret among several kinds (get cm,secret), in any case (get Secret), and any output that prints its data
       // (custom-columns=D:.data).
-      (says(args, / get /) &&
-        args.some(arg => /(^|,)secrets?([/,.]|$)/i.test(arg)) &&
+      // label, annotate and patch print the object they change; create makes one from what the command holds.
+      (says(args, / apply view-last-applied /) && args.some(arg => K8S_SECRET.test(arg))) ||
+      (says(args, / (get|label|annotate|patch|edit) /) &&
+        args.some(arg => K8S_SECRET.test(arg)) &&
         args.some(
           (arg, i) =>
             /^--template(=|$)/.test(arg) ||
@@ -1626,7 +2621,7 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   ],
   // python-dotenv's list and get, and dotenv-cli's -p NAME, print the file's values; dotenvx get prints them all, or one.
   [bin('dotenv'), args => says(args, / (list|get) /) || args.includes('-p')],
-  [bin('dotenvx'), args => says(args, / get /) || (says(args, / decrypt /) && args.includes('--stdout'))],
+  [bin('dotenvx'), args => says(args, / (get|keypair) /) || (says(args, / decrypt /) && args.includes('--stdout'))],
   // --show-secrets prints a stack's secrets in the clear; config get prints one decrypted.
   // Its config keys carry a namespace (myproj:dbPassword). env open prints an ESC environment's values decrypted.
   [
@@ -1634,11 +2629,14 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
     args =>
       args.some(arg => /^--show-secrets(=(?!(false|0)$)|$)/.test(arg)) ||
       says(args, / env open /) ||
-      (says(args, / config get /) && args.some(arg => SECRET_ONLY.test(arg.slice(arg.lastIndexOf(':') + 1)))),
+      (says(args, / config get /) &&
+        args.some((arg, i) => {
+          const key = arg.slice(arg.lastIndexOf(':') + 1)
+
+          return SECRET_ONLY.test(key) || (!/^(-s|--stack|-C|--cwd|--config-file)$/.test(args[i - 1] ?? '') && namesSecret(key))
+        })),
   ],
   [bin('esc'), args => says(args, / (env )?open /) || args.some(arg => /^--show-secrets(=(?!(false|0)$)|$)/.test(arg))],
-  // view prints the decrypted file; decrypt only to stdout.
-  [bin('ansible-vault'), args => says(args, / view /) || (says(args, / decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))],
   [bin('age|rage'), args => args.some(arg => /^(-[a-zA-Z]*d[a-zA-Z]*|--decrypt)$/.test(arg)) && printsTo(outputsOf(args, /^(-o|--output)$/, /^(--output=|-o)./))],
   // infisical export and secrets (get) print the values; set and the example file do not.
   [
@@ -1647,15 +2645,20 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
       (says(args, / export /) && printsTo(outputsOf(args, /^--output-file$/, /^--output-file=/).map(file => file.replace(/^--output-file=/, '')))) || says(args, / secrets (?!(set|delete|folders|generate-example-env) )/),
   ],
 ]
+// SDK code that makes the calls the aws entries deny, in Python's spelling or JavaScript's: a secret, a decrypted parameter or
+// ciphertext, a role's or session's keys.
+const SDK_SECRETS = /get_?secret_?value|\bassume_?role\w*\s*\(|get_?(?:session|federation)_?token(?:Command)?\s*\(|\bDecryptCommand\b|\bwith_?decryption["']?\s*[:=]\s*(?:true|!0|1)\b/i
+const fetchesSecret = (code: string) => SDK_SECRETS.test(code) || (/kms/i.test(code) && /\.decrypt\s*\(/.test(code))
 // SDK code that fetches the account's stored keys: boto3's get_credentials(), the JS SDK's fromIni() and its providers.
 const SDK_CREDENTIALS = /\bget_(?:frozen_)?credentials\s*\(|\bfrom(?:Ini|Env|Process|SSO|NodeProviderChain|ContainerMetadata|InstanceMetadata)\s*\(|\bdefaultProvider\s*\(|\.credentials\.(?:secretAccessKey|sessionToken)|SharedIniFileCredentials|SharedCredentials|SharedCredentialProvider|\.secret_(?:access_)?key\b|\.secretAccessKey\b/
 // Output names that hold a key whole though no secret word ends them: private_key_pem, kubeconfig, kube_config_raw, client_key_data.
 const SECRET_OUTPUT = /private_key|kube_?config|client_key|connection_string|credential/i
 // aws ecr get-login-password | docker login --password-stdin hands the token to docker, not the conversation. Only when login
 // is the program's own command and nothing after it can run or redirect (docker run ... sh -c "cat # login --password-stdin"
-// is no login); each stretch is bounded, so a long line is read once and one past the bounds is not let through.
+// is no login), nor redirect the token before the pipe (its errors, 2>/dev/null, it may); each stretch is bounded, so a long line
+// is read once and one past the bounds is not let through.
 const PIPED_LOGIN =
-  /(?:(?<![\w-])aws(?:\.exe)?\s[^|;&\n]{0,200}?\becr(?:-public)?\s+get-login-password|Get-ECRLoginCommand)[^|;&\n]{0,200}?\|\s*(?:(?:docker|podman|nerdctl|finch|oras)(?:\.exe)?|helm(?:\.exe)?\s+registry)\s+login\s[^|;&\n()\x60#]{0,300}?--password-stdin(?![\w-])[^|;&\n()\x60#]{0,300}?(?=\s*(?:$|[;&\n|]))/gi
+  /(?:(?<![\w-])aws(?:\.exe)?\s[^|;&\n<>]{0,200}?\becr(?:-public)?(?:\s+--[\w-]+(?:=|\s+)[^\s|;&()<>\x60]+){0,6}\s+get-login-password|Get-ECRLoginCommand)(?:[^|;&\n<>]|(?<=\s2>?)>){0,200}?\|\s*(?:(?:docker|podman|nerdctl|finch|oras)(?:\.exe)?|helm(?:\.exe)?\s+registry)\s+login\s[^|;&\n()\x60#]{0,300}?--password-stdin(?![\w-])[^|;&\n()\x60#]{0,300}?(?=\s*(?:$|[;&\n|]))/gi
 
 const WHERE = 'into the conversation, where it is sent to the API, saved in transcripts and can end up in a commit or a command.'
 const INSTEAD = String.raw`Ask the user for the one value you need, or read the variable names only: grep -oE '^\w+ *=' <file>, or the file's .example copy.`
@@ -1685,13 +2688,15 @@ const scriptsOf = (command: string) =>
 // cat < .env, cat 0<.env, cat <>.env, $(< key.pem): the file reaches the program without being its argument. A < in quotes
 // is text, but for the one that opens a substitution: "$(<.env)". The script a shell is handed is read the same way:
 // bash -c "cat < .env".
+const REDIRECT = /(?<!<)<(?![<(&])>?\s*((?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s<>|;&()\x60])+)/g
 const REDIRECTED = new Map<string, string[]>()
 const redirectedOf = (command: string) =>
   memo(REDIRECTED, command, () => [
     ...new Set(
       [command, ...scriptsOf(command)].flatMap(text =>
-        [...text.replace(QUOTED, quoted => quoted.replace(/(?<!(?:\$\(|\x60)\s*)</g, ' ')).matchAll(/(?<!<)<(?![<(&])>?\s*([^\s<>|;&()\x60]+)/g)].map(
-          ([, file = '']) => file,
+        [...text.replace(QUOTED, quoted => quoted.replace(/(?<!(?:\$\(|\x60)\s*)</g, ' ')).matchAll(REDIRECT)].flatMap(
+          // The whole word, blanks in quotes and all, and up to the first of them.
+          ([, file = '']) => [file, file.split(/[\s<>|;&()\x60]/, 1)[0] ?? ''],
         ),
       ),
     ),
@@ -1700,21 +2705,28 @@ const redirectedOf = (command: string) =>
 const PRINTS_SECRET_VAR = new Map<string, boolean>()
 const printsSecretVar = (command: string, tool: string) =>
   memo(PRINTS_SECRET_VAR, `${tool}\n${command}`, () => {
-    const isPrinted = ({ groups }: RegExpMatchArray) => groups?.next === undefined || printsInput(groups.next)
+    const isPrinted = (found: RegExpMatchArray) => found.groups?.next === undefined || isNextShown(found, found.groups.next)
     // ${NAME:+set} prints its text, never the value: it is read as that text.
-    const shown = command.replace(ALTERNATE, '$1')
+    const shown = envLists(command, tool).replace(ALTERNATE, '$1')
     const shownScripts = scriptsOf(command).map(script => script.replace(ALTERNATE, '$1'))
     // ${NAME} is read as $NAME as well: to the statement parser its braces end a statement.
-    const shownStatements = [...statementsOf(shown), ...statementsOf(shown.replace(/\$\{([^{}]*)\}/g, '$$$1'))]
+    const shownStatements = [shown, shown.replace(/\$\{([^{}]*)\}/g, '$$$1')].flatMap(text => [...statementsOf(text), ...cutStatementsOf(text)])
+    const written = writtenVars(shownStatements)
 
     return (
-      shownStatements.some(printsVar) ||
+      shownStatements.some(stages => printsVar(stages, written)) ||
       [shown, ...shownScripts].some(text => [...text.matchAll(BARE_VAR)].some(isPrinted)) ||
       [...shown.matchAll(BARE_STRING)].some(found => /\s/.test(found.groups?.text ?? '') && SECRET_VAR.test(found.groups?.text ?? '') && isPrinted(found)) ||
       // \ continues a line in bash, not in PowerShell; the terminal tool's shell may be either.
       [shown, ...shownScripts].some(text => (tool === TERMINAL ? [true, false] : [tool === 'PowerShell']).some(isPowerShell => printsExpression(text, isPowerShell))) ||
-      invocations(command, CODE_RUNNER).some(args => args.some(arg => NAMED_IN_CODE.test(arg))) ||
+      invocations(command, CODE_RUNNER).some(args => {
+        const named = args.some(arg => /^(-p\w*|--print)$/.test(arg)) ? NAMED_IN_PRINTED : NAMED_IN_CODE
+
+        return args.some(arg => named.test(arg))
+      }) ||
       invocations(command, FILTER_RUNNER).some(args => args.some(arg => NAMED_IN_FILTER.test(arg))) ||
+      printsHanded(shown, false) ||
+      shownScripts.some(script => printsHanded(script, true)) ||
       shownStatements.some(stages => stages.some(stage => isTraced(unwrapped(stage)))) ||
       ((XTRACE.test(shown) || PS_TRACE.test(shown)) && SECRET_VAR.test(shown)) ||
       // With env: the current location, gc NAME and gi NAME read the variable.
@@ -1723,27 +2735,226 @@ const printsSecretVar = (command: string, tool: string) =>
     )
   })
 
-// What finding() reads from the text alone, worked out once per command: each folder a cd may lead to is judged with it.
-const PARTS = new Map<string, ReturnType<typeof readParts>>()
-const readParts = (command: string) => {
+// A credential the shell hands a filter (jq --arg t "$TOKEN", awk -v t=$TOKEN) is printed by it where its output is shown: not where that
+// is captured ($(jq ...), $b = jq ...), sent to a file, or piped to a program that uses it (curl -d @-).
+// shortcut: a filter that only compares the value (select(.t == $t)) is read as printing it; send its output to a file if one is seen.
+const VALUE_FILTER = bin('jq|gojq|jaq|yq|[gmn]?awk|original-awk|goawk')
+const STAGE_END = /[$<>]\(|[()]|\|\||&&|\|&?|[;\n\x60]|(?<![<>])&(?!>)/g
+const blanked = (text: string) => text.replace(QUOTED, part => '_'.repeat(part.length))
+// $MAX_TOKENS is a number, and $SECRET_NAME or $TOKEN_FILE names a secret: to a filter they are no credential.
+const PLAIN_NAME = /^(?:max|min|num|total)_\w*tokens?$|_(?:arn|names?|path|file|dir|endpoint|version|expiry|ttl|count|limit)$/i
+const holdsSecret = (text: string) => [...text.matchAll(SECRET_VARS)].some(([found]) => !PLAIN_NAME.test(new RegExp(SECRET_NAME, 'i').exec(found)?.[0] ?? ''))
+// A filter that edits its file in place prints none of it; gawk's BEGIN and END still print to the screen.
+const editsInPlace = (name: string, args: readonly string[]) =>
+  name === 'yq' ? args.some(arg => /^(-i|--in-?place)$/.test(arg)) : name === 'gawk' && args.some((arg, i) => arg === 'inplace' && /^(-i|--include)$/.test(args[i - 1] ?? '')) && !args.some(arg => /\b(BEGIN|END)/.test(arg))
+// jq's debug, stderr and error, and awk's > "/dev/stderr", write to the screen whatever becomes of the output.
+const FILTER_STDERR = /(?<![\w.$"'-])(?:debug|stderr|halt_error|error)\b(?!\s*:)/
+const writesStderr = (words: readonly string[]) =>
+  words.some(word => /^["'][\s\S]*(?<![\w/])\/dev\/(?:stderr|tty|fd\/2)/.test(word) || (!/awk/i.test(nameOf(words[0])) && /^["']/.test(word) && FILTER_STDERR.test(word.slice(1, -1).replace(PLAIN_STRING, '""'))))
+const handsSecret = ([program = '', ...args]: readonly string[], isScript: boolean) => {
+  // A $NAME in single quotes is the filter's own, but not in a script the outer shell filled in: bash -c "jq --arg t '$TOKEN'".
+  const holds = (word = '') => holdsSecret((isScript ? word : word.replace(QUOTED, part => (part.startsWith("'") ? '' : part))).replace(/\\\\/g, '').replace(/[\\\x60]\$/g, ''))
+
+  if (editsInPlace(nameOf(program), args) && !writesStderr([program, ...args])) {
+    return false
+  }
+
+  // The shell fills the program's own text in too: jq -n "{t:\"$TOKEN\"}", awk "BEGIN{print \"$TOKEN\"}".
+  if (args.some(arg => /^["'][\s\S]*[{|]/.test(arg.replace(/\$\{\w+\}/g, '$x')) && holds(arg))) {
+    return true
+  }
+
+  if (/awk/i.test(nameOf(program))) {
+    return args.some(arg => /^(?:-v|--as\w*=)?["']?\w+=/.test(arg) && holds(arg))
+  }
+
+  const from = args.findIndex(arg => /^--(json)?args$/.test(arg))
+
+  return args.some((arg, i) => ((from >= 0 && i > from) || /^--arg(json)?$/.test(args[i - 2] ?? '')) && holds(arg))
+}
+// Whether the stage's output lands in a file: its last > names one, not another stream or the terminal.
+const isStageSent = (stage: string) => {
+  const last = [...blanked(stage).matchAll(/(?<![\d&<>])[1&]?>>?\|?[ \t]*/g)].at(-1)
+  const target = last === undefined ? '&' : stage.slice(last.index + last[0].length)
+
+  return !/^["']?(&|\$\(|\/dev\/(std|tty|fd|pts)|\/proc\/|con(out\$)?:?(?![\w.]))/i.test(target)
+}
+// { jq ...; } > f, ( jq ... ) | curl -d @- and for ...; do jq ...; done > f, as the whole command: each statement in it is read with what
+// stands after the group. One with a group, a redirection or a substitution of its own is left as it is.
+const GROUP = /^(\s*(?:\{\s|\(|(?:for|while)\s[^;&|<>()]*;\s*do\s))([^()<>]*)(\}|\)|\bdone)([ \t]*(?:>>?[ \t]*[^\s|;&<>()]+|\|[^;&|()<>]*)\s*)$/
+const ungrouped = (text: string) => {
+  const [, opener = '', body = '', closer = '', tail = ''] = GROUP.exec(blanked(text)) ?? []
+
+  if (closer === '' || closer !== (opener.trim().startsWith('{') ? '}' : opener.trim().startsWith('(') ? ')' : 'done') || /\$[({]|\x60/.test(body)) {
+    return text
+  }
+
+  const after = text.slice(text.length - tail.length)
+  let from = opener.length
+  const ends = [...body.matchAll(/&&|\|\||[;&\n]/g)].map(({ index, 0: found }) => [opener.length + index, found.length] as const)
+
+  // The text after the group is written once per statement: a long list of them is left as it is.
+  return ends.length > 64
+    ? text
+    : [...ends, [opener.length + body.length, 0] as const]
+        .map(([at, length]) => {
+          const statement = text.slice(from, at)
+
+          from = at + length
+
+          return statement.trim() === '' ? '' : `${statement}${after}`
+        })
+        .join('\n')
+}
+// What a sender prints of the body it is fed: curl --trace-ascii -, http -v or --print=B, and tee's own second screen.
+const showsBody = ([program = '', ...args]: readonly string[]) => {
+  const name = nameOf(program)
+
+  return name === 'curl'
+    ? args.some((arg, i) => /^--trace(-ascii)?=[-%]$/.test(arg) || (/^[-%]$/.test(arg) && /^--trace(-ascii)?$/.test(args[i - 1] ?? '')))
+    : name === 'tee'
+      ? args.some(arg => /^\/dev\/(stderr|tty|fd\/\d)$/.test(arg))
+      : /^(https?|xhs?)$/.test(name) && args.some(tracesCall(name, args))
+}
+// The variables a writer prints to the screen: not into a file (echo "$x" > f) or a sender (echo "$x" | curl -d @-).
+const KEPT = '\u0005'
+const TO_FILE = /(?<![\d&<>])1?>>?[ \t]*(?!["']?(?:&|\$\(|\/dev\/(?:std|tty|fd)))[^\s|;&<>]+/g
+const shownVars = (command: string) => {
+  const blank = blanked(command)
+
+  return writtenVars([
+    statementsOf(command.replace(TO_FILE, (found, at: number) => (blank[at + found.indexOf('>')] === '>' ? KEPT : found))).flatMap(stages =>
+      stages.filter((stage, i) => {
+        const next = unwrapped(stages[i + 1] ?? [])
+
+        return !stage.some(word => word.includes(KEPT)) && (i === stages.length - 1 || (isShown(next) && !sendsInput(nameOf(next[0]), next.slice(1))))
+      }),
+    ),
+  ])
+}
+const printsHanded = (written: string, isScript: boolean) => {
+  if (!/jq|jaq|yq|awk/i.test(written)) {
+    return false
+  }
+
+  // A continued line is one line, "jq" is jq, and x="$(jq ...)" is x=$(jq ...).
+  const bare = written.replace(/(\b\w+=)"(\$\([^()"]*(?:"[^"]*"[^()"]*)*\))"/g, '$1$2')
+  const text = ungrouped(bare.replace(/[\\\x60]\r?\n/g, ' ').replace(/(["'])([\w./:-]+)\1/g, '$2'))
+  const wordsOf = (stage: string) => stage.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s"'\\]|["'])+/g) ?? []
+  const isPrinted = (stages: readonly string[], isKept: boolean) => {
+    // $body = jq ... keeps it.
+    let isShownAfter = !isKept && !/^\s*\$[\w:]+\s*\+?=/.test(stages[0] ?? '')
+
+    return (
+      [...stages].reverse().some((stage, i, all) => {
+        const after = wordsOf(all[i - 1] ?? '').map(word => word.replace(/["']/g, ''))
+        const next = unwrapped(after.slice(after.findIndex(word => !SKIPPED.test(word))))
+
+        // A sender takes the output as its body, which is a use of it, unless it traces the body too; tee /dev/stderr shows it.
+        isShownAfter =
+          !isStageSent(stage) &&
+          ((isShownAfter && (i === 0 || (isShown(next) && !sendsInput(nameOf(next[0]), next.slice(1)) && !/^(out-null|out-file)$/.test(nameOf(next[0]))))) || (i > 0 && !isKept && showsBody(next)))
+
+        const words = wordsOf(stage)
+        const at = words.findIndex(word => VALUE_FILTER.test(word.replace(/["']/g, '')))
+
+        return at >= 0 && (isShownAfter || writesStderr(words.slice(at))) && handsSecret(words.slice(at), isScript)
+      })
+    )
+  }
+  // The groups still open, the innermost last: the text of the stage being read, the ones before it, and whether something keeps
+  // what the group prints.
+  const open: { stage: string; stages: string[]; isKept: boolean }[] = [{ stage: '', stages: [], isKept: false }]
+  let shown: ReadonlySet<string> | undefined
+  let isFound = false
+  let from = 0
+  const end = (group: (typeof open)[number]) => {
+    isFound ||= isPrinted([...group.stages, group.stage], group.isKept)
+    group.stages = []
+    group.stage = ''
+  }
+
+  for (const { 0: found, index } of [...blanked(text).matchAll(STAGE_END), { 0: '', index: text.length }]) {
+    const group = open[open.length - 1]!
+
+    group.stage += text.slice(from, index)
+    from = index + found.length
+
+    if (found.endsWith('(')) {
+      // echo $(jq ...) and cat <(jq ...) print it again. A program is looked for in the stage's first 300 characters, so that a
+      // long line of groups is read once; one further on is taken to print.
+      const program = wordsOf(group.stage.slice(0, 300)).find(word => !/^\w+=/.test(word)) ?? (group.stage.length > 300 ? 'cat' : '')
+
+      // x=$(jq ...); echo "$x" prints it too.
+      const [, name = ''] = (found === '$(' && /^\s*(?:(?:export|local|declare|readonly|typeset)\s+)?(\w+)=$/.exec(group.stage.slice(0, 300))) || []
+      const isEchoed = name !== '' && (shown ??= shownVars(bare)).has(name)
+
+      open.push({ stage: '', stages: [], isKept: group.isKept || (!isEchoed && group.stage.trim() !== '' && !WRITER.test(nameOf(program)) && !printsInput(program)) })
+      group.stage += found
+    } else if (found === ')' && open.length > 1) {
+      end(group)
+      open.pop()
+    } else if (/^\|&?$/.test(found)) {
+      group.stages.push(group.stage)
+      group.stage = ''
+    } else {
+      end(group)
+    }
+  }
+
+  return isFound || open.some(group => isPrinted([...group.stages, group.stage], group.isKept))
+}
+
+// What writes to a stream that > leaves on the screen. $NAME as bash's program ends up in its error message.
+const WRITES_ELSEWHERE = /(?<![\w-])write-(?:warning|error|verbose|debug|progress)(?![\w-])|stderr|console\.(?:error|warn|trace)|^\s*["']?\$(?!\{?env:)|(?:^|[;{(\n])\s*throw(?![\w-])/i
+// T=\"$T\" outside a string: a pair of escaped quotes with no > or # between them is text to bash, and a string or none of the > to
+// PowerShell.
+const ESCAPED_PAIR = /(?<!\\)\\"[^"'>#\x60\\\n]*\\"/g
+// Whether the shell reads a > of standard output in the command: not one in a comment or in quotes. Where an escape, a backtick, a curly
+// quote or an odd one leaves it unsure, none.
+const isSentToFile = (written: string) => {
+  const command = written.replace(ESCAPED_PAIR, '_')
+
+  return (
+    !/["']/.test(command.replace(QUOTED, '')) &&
+    !(command.match(QUOTED) ?? []).some(part => /^\\[\s"'>#&|\\]/.test(part)) &&
+    !/[\x60‘-„]/.test(command) &&
+    /(?<![\d&<])1?>/.test(command.replace(QUOTED, part => part.replace(/[>#]/g, '_')).replace(/#[^\n]*/g, ''))
+  )
+}
+
+// The files the command's readers name, and the calls they were read from.
+const readersOf = (command: string) => {
   // rg x C:\Users, grep -r x /c/Users: a search of whole folders.
   // ag, ack and pt search recursively by default, ugrep with -r.
-  const searches = [...invocations(command, bin('rg|ag|ack|pt')), ...invocations(command, bin('g?grep|g?egrep|g?fgrep|ugrep|ug')).filter(isRecursive)]
+  const searches = [
+    ...invocations(command, RG).filter(args => !isNamesOnly(args, true)),
     // rg -l and --count print names and counts, not lines.
-    .filter(args => !isNamesOnly(args))
+    ...[...invocations(command, bin('ag|ack|pt')), ...invocations(command, bin('g?grep|g?egrep|g?fgrep|ugrep|ug')).filter(isRecursive)].filter(args => !isNamesOnly(args)),
+  ]
     .map(args => operands(args))
   const statements = statementsOf(command)
+  const readsNames = (stage: readonly string[]) => NAME_READER.test(nameOf(stage[0])) || archivesNames(stage)
+  const fds = statements
+    .flat()
+    .filter(([program]) => /^fd(find)?$/.test(nameOf(program)))
+    .map(args => {
+      const at = args.findIndex(arg => FD_RUN.test(arg))
+      const run = args[at]?.replace(FD_RUN, '') || args[at + 1]
+
+      return { args: args.slice(1, Math.max(at, 1)), isPrinted: at > 0 && (printsInput(run) || SHELL.test(nameOf(run))) }
+    })
+  const seds = invocations(command, SED).map(args => ({ args, ...sedFiles(args) }))
+  const yqs = invocations(command, bin('yq')).filter(args => !isInPlace(args))
+  // yq reads what it is piped or handed by <.
+  const isYqFed = /<|\|[^|;&\n]*(?<![\w.-])yq(?![\w.-])/.test(command)
   const readers = [
     ...invocations(command, READER),
-    ...invocations(command, GREP)
-      .filter(args => !isNamesOnly(args))
-      .map(args => operands(args)),
+    ...[...invocations(command, GREP).filter(args => !isNamesOnly(args)), ...invocations(command, RG).filter(args => !isNamesOnly(args, true))].map(args => operands(args)),
     ...invocations(command, PATTERN_FIRST).map(args => operands(args)),
     // -LP, -PSPath and a prefix (-Lit) are -LiteralPath, which takes the file.
     ...invocations(command, PS_PATTERN_FIRST).map(args => operands(args.map(arg => arg.replace(/^-(lit\w*|lp|pspath)(?=:|$)/i, '-LiteralPath')), false)),
-    ...invocations(command, EDITOR)
-      .filter(args => !isInPlace(args))
-      .map(args => operands(args)),
+    ...[...seds.filter(({ args, isWriting }) => isWriting || !isInPlace(args)).map(({ args }) => args), ...yqs].map(args => operands(args)),
     ...invocations(command, bin('openssl')).map(args => fileOf(args, /^-in$/)),
     // kubectl create secret|configmap --from-file=.env -o yaml prints the file in the object it would make (key=path names it too),
     // as create secret tls --key does. -o name prints the object's name alone.
@@ -1754,9 +2965,15 @@ const readParts = (command: string) => {
     ),
     // These count as readers only when they name something, as the copies do: a find or fd alone is no reader.
     ...[
-      ...invocations(command, bin('yq'))
-        .filter(args => !isInPlace(args))
-        .map(yqFile),
+      ...yqs.map(args => yqFile(args, isYqFed)),
+      ...[...yqs, ...invocations(command, bin('jq|gojq|jaq'))].map(filterFiles),
+      ...seds.map(({ reads }) => reads),
+      ...invocations(command, bin('awk|gawk|mawk|nawk|original-awk|goawk')).map(awkFiles),
+      ...invocations(command, bin('sqlite3?')).map(sqliteFiles),
+      // An editor run by its options (vim -es -c %p) prints the file; one opened for the user does not.
+      ...invocations(command, bin('vi|vim|nvim|view')).map(args =>
+        args.some(arg => /^(-[eEs]|-es|-Es|-c.*|--cmd|\+.+)$/.test(arg)) ? args.filter((arg, i) => !/^[-+]/.test(arg) && !/^(-c|--cmd)$/.test(args[i - 1] ?? '')) : [],
+      ),
       ...invocations(command, PACKER).map(args => args.filter(arg => !arg.startsWith('-'))),
       // awk -f and jq -f read their program from the file, and gawk -o or an error message prints it.
       ...invocations(command, bin('awk|gawk|mawk|nawk|jq|gojq')).map(args => [
@@ -1773,20 +2990,12 @@ const readParts = (command: string) => {
         .map(args => [...fileOf(args, /^(-a|--arg-file)([=:]|$)/), ...args.filter(arg => /^-a./.test(arg)).map(arg => arg.slice(2))]),
       // Windows' find /v "" .env prints the file's lines; a find with a - option is the other find.
       ...invocations(command, bin('find')).map(args => (args.some(arg => /^\/[vcni]$/i.test(arg)) && !args.some(arg => arg.startsWith('-')) ? args.filter(arg => !arg.startsWith('/')) : [])),
-      // fd -g .env -x cat runs a printer, or a shell, on what it finds: the names before -x are read. Its pattern is a regex
-      // (fd -HI env finds .env): with hidden or ignored files searched (-H, -I, -u), any pattern is taken to find one, unless
-      // -e names the extensions.
-      ...statements
-        .flat()
-        .filter(([program]) => nameOf(program) === 'fd')
-        .map(args => {
-          const at = args.findIndex(arg => /^(-[xX]|--exec(-batch)?)$/.test(arg))
-          const before = args.slice(1, Math.max(at, 1))
-          const isWide =
-            before.some(arg => /^(-[a-zA-Z]*[HIu][a-zA-Z]*|--(hidden|no-ignore|unrestricted))$/.test(arg)) && !before.some(arg => /^(-e|--extension)(=|$)/.test(arg))
-
-          return at > 0 && (printsInput(args[at + 1]) || SHELL.test(nameOf(args[at + 1]))) ? [...before, ...(isWide ? ['.env'] : [])] : []
-        }),
+      // fd (Debian's fdfind) -g .env -x cat, or -xcat or --exec=cat, runs a printer, or a shell, on what it finds: the names before
+      // -x are read. Its pattern is a regex (fd -HI env finds .env): with hidden or ignored files searched (-H, -I, -u), any pattern
+      // is taken to find one, unless -e names the extensions.
+      ...fds.map(({ args, isPrinted }) => (isPrinted ? [...args, '-', ...(args.some(arg => FD_WIDE.test(arg)) && !args.some(arg => /^(-e|--extension)(=|$)/.test(arg)) ? ['.env'] : [])] : [])),
+      // find -name .env | tar -cf - -T -, | parallel cat: the names are the listers'.
+      ...(statements.flat().some(stage => archivesNames(stage) || (nameOf(stage[0]) === 'parallel' && stage.slice(1).some(word => printsInput(word)))) ? [['-']] : []),
       // PowerShell's ${C:\path} is the file's content, and ${C:.env} the one in drive C's current folder.
       [...command.matchAll(/\$\{([a-z]:[^{}]*)\}/gi)].map(([, file = '']) => file),
       // gc (Get-PSReadLineOption).HistorySavePath reads the PSReadLine history; the path alone runs.
@@ -1794,15 +3003,21 @@ const readParts = (command: string) => {
         ? [['~/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt']]
         : []),
       // echo HEAD:.env | git cat-file --batch prints the object it is fed: what echo or printf writes is read as git show's.
-      ...(invocations(command, bin('git')).some(args => says(args, / cat-file /) && args.some(arg => /^--batch(-command)?(=|$)/.test(arg)))
+      ...(invocations(command, bin('git')).some(args => (says(args, / cat-file /) && args.some(arg => /^--batch(-command)?(=|$)/.test(arg))) || (storesBlob(args) && args.includes('--stdin-paths')))
         ? [revPaths(statements.flat().filter(([program]) => /^(echo|printf|write-output|write)$/.test(nameOf(program))).flatMap(([, ...args]) => args.flatMap(arg => arg.split(/\\n|\s+/))))]
         : []),
-      // bash -v .env and bash -x .env print the script's lines as they run (-n only reads them); set -x or -v before
-      // . .env or source .env does the same.
+      // bash -v .env and bash -x .env, --verbose, -o verbose and -o xtrace too, print the script's lines as they run (-n only reads
+      // them); set -x or -v before . .env or source .env does the same.
       ...invocations(command, bin('(ba|z|da|k)?sh')).map(args =>
-        args.some(arg => /^-[a-zA-Z]*[vx][a-zA-Z]*$/.test(arg)) && !args.some(arg => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) ? args.filter(arg => !arg.startsWith('-')).slice(0, 1) : [],
+        args.some((arg, i) => /^(-[a-zA-Z]*[vx][a-zA-Z]*|--(verbose|xtrace))$/.test(arg) || (/^(verbose|xtrace)$/.test(arg) && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? ''))) &&
+        !args.some(arg => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg))
+          ? [
+              ...args.filter((arg, i) => !arg.startsWith('-') && !/^([-+][a-zA-Z]*[oO]|--(rcfile|init-file))$/.test(args[i - 1] ?? '')).slice(0, 1),
+              ...args.filter((_, i) => /^--(rcfile|init-file)$/.test(args[i - 1] ?? '')),
+            ]
+          : [],
       ),
-      ...(XTRACE.test(command) || /(?<![\w-])set[ \t]+(-[a-zA-Z]*v|-o[ \t]+verbose)(?![\w-])/.test(command)
+      ...(XTRACE.test(command) || VERBOSE.test(command)
         ? statements
             .flat()
             .filter(([program]) => program === '.' || program === 'source')
@@ -1822,13 +3037,191 @@ const readParts = (command: string) => {
         : [],
     ),
   ]
+
+  return { searches, statements, readsNames, fds, seds, readers }
+}
+// The file a lister hands on, as xargs and find -exec write it for the program they run.
+const HANDED = 'handed-file'
+// Programs that put what they are handed into an archive, a copy or an upload, and shells: beside any reader, they are taken to be read.
+const HANDS_ON = bin(
+  String.raw`(?:ba|z|da|k)?sh|pwsh|powershell|cmd|(?:bsd|g)?tar|zip|cpio|rsync|scp|sftp|cp|mv|install|ln|curl|wget|7z\w*|pigz|gzip|bzip2|xz|zstd|lz4|openssl|gpg2?|age`,
+)
+const isInlineCode = (words: readonly string[]) => words.some(word => CODE_RUNNER.test(word)) && words.some(word => /^(-[a-zA-Z]*[cepnr]|--(eval|print))/.test(word))
+// The longest program line, and the most of them, asked whether they read the file they are handed; past that they are taken to.
+const MAX_ASKED = 64
+const MAX_ASKED_TEXT = 2000
+const opener = () => {
+  const known = new Map<string, boolean>()
+
+  return (words: readonly string[]) => {
+    // xargs $(echo cat): the program is not known.
+    if (words.includes('$') || words.slice(1).every(word => word.startsWith('-')) || words.some(word => HANDS_ON.test(word)) || isInlineCode(words) || (nameOf(words[0]) === 'parallel' && words.some(word => printsInput(word)))) {
+      return true
+    }
+
+    const text = [...words, HANDED].map(word => (/^[\w./:=@+-]+$/.test(word) ? word : `'${word}'`)).join(' ')
+    // The calls kept are those of the command being read.
+    const kept = calls
+    const found =
+      known.get(text) ?? (text.length > MAX_ASKED_TEXT || known.size >= MAX_ASKED || readersOf(text).readers.some(args => args.some(arg => arg.includes(HANDED))))
+
+    calls = kept
+    known.set(text, found)
+
+    return found
+  }
+}
+// A quoted grep pattern in a pipeline is kept whole for namesFilter(), each of its characters but letters, digits and _ moved out of the
+// way of the statement parser, which reads | and ( in it as its own.
+const PATTERN_AT = '\ue000'
+const GREP_PATTERN = /(?<![\w-])([ef]?grep(?:[ \t]+-[a-zA-Z]+)*[ \t]+)(?:'([^'\n]{0,200})'|"([^"\n$\x60]{0,200}\$?)")(?=[\s|;)]|$)/g
+const patternsKept = (command: string) =>
+  // One written with those characters is read with a [, which namesFilter() does not follow.
+  command.replace(/[\ue000-\ue07f]/g, '[').replace(GREP_PATTERN, (_, start: string, single?: string, double?: string) => start + PATTERN_AT + (single ?? double ?? '').replace(/[\x01-\x7f]/g, char => (/\w/.test(char) ? char : String.fromCharCode(0xe000 + char.charCodeAt(0)))))
+// The texts an extended regex made of plain characters, ., .*, (a|b), x? and an anchor at either end stands for, as tokens; undefined
+// for any other. any: the token of a single . .
+const MAX_SPELLED = 64
+const spelledOut = (regex: string, any: string): string[][] | undefined => {
+  let at = 0
+  const alternatives = (depth: number): string[][] | undefined => {
+    const found: string[][] = []
+    let own: string[][] = [[]]
+
+    for (; at < regex.length && regex[at] !== ')'; at++) {
+      const char = regex[at] ?? ''
+      let next: string[][] | undefined
+
+      if (char === '|') {
+        found.push(...own)
+        own = [[]]
+        continue
+      } else if (char === '(' && depth < 4) {
+        at++
+        next = alternatives(depth + 1)
+        if (regex[at] !== ')') {
+          return undefined
+        }
+      } else if (char === '.' && regex[at + 1] === '*') {
+        at++
+        next = [['**']]
+      } else if (char === '.') {
+        next = [[any]]
+      } else if (char === '\\' && /[^\w\s?*\\^$]/.test(regex[at + 1] ?? 'a')) {
+        next = [[regex[++at] ?? '']]
+      } else if (/[\w/ ,:=@%~#-]/.test(char) || (char === '^' && depth === 0 && own.every(one => one.length === 0)) || (char === '$' && depth === 0 && /^(\||$)/.test(regex.slice(at + 1, at + 2)))) {
+        next = [[char]]
+      }
+      if (next === undefined) {
+        return undefined
+      }
+      if (regex[at + 1] === '?') {
+        at++
+        next = [...next, []]
+      }
+      if (/[*+?{]/.test(regex[at + 1] ?? '')) {
+        return undefined
+      }
+
+      const more = next
+
+      own = own.flatMap(one => more.map(rest => [...one, ...rest]))
+      if (own.length + found.length > MAX_SPELLED) {
+        return undefined
+      }
+    }
+
+    return [...found, ...own]
+  }
+  const all = alternatives(0)
+
+  return at < regex.length ? undefined : all?.map(one => [...(one[0] === '^' ? one.slice(1) : ['**', ...one]), '**']).map(one => (one.at(-2) === '$' ? one.slice(0, -2) : one))
+}
+// The names a grep in a pipeline leaves out of the list it is fed, or undefined when it is not read: it is taken to leave out none.
+const namesFilter = ([program, ...args]: readonly string[]) => {
+  const name = nameOf(program)
+  const flags = args.filter(arg => arg.startsWith('-')).join('')
+  const [written = '', ...more] = args.filter(arg => !arg.startsWith('-'))
+  const isKept = written.startsWith(PATTERN_AT)
+
+  if (!/^[ef]?grep$/.test(name) || !/^[-EFGPivh]*$/.test(flags) || flags.includes('--') || more.length > 0 || written === '' || (!isKept && !/^[\w./-]+\$?$/.test(written))) {
+    return undefined
+  }
+
+  const [isNot, isFolded, isFixed] = [flags.includes('v'), flags.includes('i'), flags.includes('F') || name === 'fgrep']
+  const pattern = written.slice(isKept ? 1 : 0).replace(/[\ue000-\ue07f]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xe000))
+  // To a basic regex \| and \( are the operators, and | and ( the characters.
+  const regex =
+    pattern.includes('\\\\') || (isFixed && /[?*^$\\]/.test(pattern))
+      ? undefined
+      : isFixed
+        ? pattern.replace(/[.|()+{}[\]]/g, '\\$&')
+        : /[EP]/.test(flags) || name === 'egrep'
+          ? pattern
+          : pattern.replace(/\\([|()?+{}])|([|()?+{}])/g, (_, operator?: string, char?: string) => operator ?? `\\${char}`)
+  // Of a . the wider reading for the names it keeps, the narrower for those it leaves out.
+  const spelled = regex === undefined ? undefined : spelledOut(isFolded ? regex.toLowerCase() : regex, isNot ? '?' : '**')
+
+  return spelled === undefined ? undefined : (path: string) => spelled.some(one => witness(one, [...(isFolded ? path.toLowerCase() : path)]) !== undefined) === isNot
+}
+type Lister = readonly [words: readonly string[], filters: readonly ((path: string) => boolean)[]]
+// The stages of a pipeline that list files, each with what the greps right after it leave out of the names.
+const listersOf = (stages: readonly (readonly string[])[], isOpened: (at: number) => boolean): Lister[] =>
+  stages.flatMap((stage, at) => {
+    const found = programsOf(stage).filter(words => /^(find|fd|fdfind|git|rg)$/.test(nameOf(words[0])) && isLister(words))
+
+    if (found.length === 0 || !isOpened(at)) {
+      return []
+    }
+
+    const after = stages.slice(at + 1)
+    const end = after.findIndex(next => !/^([ef]?grep|sort|head|tail)$/.test(nameOf(next[0])))
+
+    return found.map(words => [words, (end < 0 ? after : after.slice(0, end)).flatMap(next => namesFilter(next) ?? [])] as const)
+  })
+const walksOf = ([[program, ...args], filters]: Lister): Walk[] => {
+  const name = nameOf(program)
+  const walks = name === 'find' ? findWalks(args) : name === 'git' ? indexWalks(args) : name === 'rg' ? fileWalks(args) : fdWalks(args)
+  // Names parted by NUL, or printed with something beside them, are not the lines a grep is read for.
+  const isPlain = !args.some(arg => (name === 'find' ? /^-(print0|printf|ls|exec|ok)/ : name === 'git' ? /^(-[a-z]*[zstvfk]|--(stage|full|format|eol|debug|abbrev))/ : /^(-[a-zA-Z]*[0xXla]|--(print0|null|exec|list|format|abs|path|strip))/).test(arg))
+
+  return filters.length === 0 || !isPlain
+    ? walks
+    : walks.flatMap(([folders, isLeftOut]) =>
+        folders.map((folder): Walk => {
+          const from = folder.replace(MAYBE, '')
+          // find prints the folder as it is written; the others may drop the start of it. One the shell fills in is not known.
+          const whole = `${from.replace(/\/+$/, '')}/`
+          const starts = name === 'find' ? [whole] : ['', './', ...whole.split('/').map((_, i, parts) => parts.slice(i).join('/'))]
+
+          return [[folder], file => isLeftOut(file) || (/^[\w./ :+@-]+$/.test(from) && filters.some(filter => starts.every(start => filter(start + file))))]
+        }),
+      )
+}
+
+// What finding() reads from the text alone, worked out once per command: each folder a cd may lead to is judged with it.
+const PARTS = new Map<string, ReturnType<typeof readParts>>()
+const readParts = (command: string) => {
+  const { searches, statements, readsNames, fds, seds, readers } = readersOf(command)
+  const runners = invocations(command, CODE_RUNNER)
+  const codes = [...new Set(runners.flat()), ...(runners.length > 0 && /<</.test(command) ? [command] : [])]
   // cat {.env,app.json}, cp .env{,.txt}: the shared parser ends a word at a brace, so brace words are read from the command.
   const braces = command.split(/[\s;|&()<>`"']+/).filter(word => /\{[^{},]*,[^{}]*\}|\{[^{}.]*\.\.[^{}.]*\}/.test(word))
   const copies = [
-    ...invocations(command, COPIER),
+    ...invocations(command, COPIER).flatMap(copyLines),
+    ...invocations(command, bin('rsync|scp')).map(args => args.filter(arg => arg !== '-t')),
+    ...invocations(command, bin('cp|mv|move|ln|install')).map(targeted),
+    ...invocations(command, bin('cp|mv|ln|copy|Copy-Item|cpi|move|Move-Item|mi'))
+      .filter(args => args.filter(arg => !arg.startsWith('-')).length === 1)
+      .map(args => [...args, (args.find(arg => !arg.startsWith('-')) ?? '').replace(/^.*[\\/]/, '')]),
+    ...invocations(command, bin('git'))
+      .filter(args => args.includes('mv'))
+      .map(args => args.slice(args.indexOf('mv') + 1)),
+    ...codeCopies(codes),
+    ...seds.flatMap(({ args }) => sedBackups(args)),
     ...invocations(command, bin('robocopy')).map(robocopied),
     ...invocations(command, bin('mklink')).map(mklinked),
     ...invocations(command, bin('New-Item|ni')).map(linked),
+    ...drivesOf(command).map(([name, folder]) => [folder, `${name}:`]),
     ...invocations(command, bin('tar|bsdtar')).map(tarred),
     ...invocations(command, bin('zip')).map(zipped),
     ...invocations(command, bin('7z|7za|7zr|7zz')).map(sevenZipped),
@@ -1838,18 +3231,22 @@ const readParts = (command: string) => {
   // Words that may name a file read by code: [IO.File]::ReadAllText, open(), require('./.env').
   const codeReads = [
     ...(READ_CALL.test(command) ? command.split(/[\s;|&()<>`,[\]"']+/) : []),
+    ...[...command.matchAll(TYPES_NAMED)].map(([, name = '']) => `$${name}`),
+    ...[...command.matchAll(OPENS_NAMED)].map(([, name = '']) => `$${name}`),
     ...[...command.matchAll(REQUIRED)].map(([, file = '']) => file),
     // node -p prints what its code yields.
-    ...(invocations(command, CODE_RUNNER).some(args => {
+    ...(runners.some(args => {
       const isPrinted = args.some(one => /^(-p|--print)$/.test(one))
 
       return args.some(arg => dotenvPrinted(arg, isPrinted))
     })
       ? ['.env']
       : []),
-    ...invocations(command, CODE_RUNNER)
+    ...runners
       .filter(args => args.some(arg => CODE_READ_CALL.test(arg)))
       .flatMap(args => args.flatMap(arg => arg.split(/[\s;|&()<>`,[\]"'{}]+/))),
+    ...codes.filter(code => CODE_FILE_CALL.test(code) || copiesUnnamed(code)).flatMap(code => code.split(/[\s;|&()<>`,[\]"'{}=]+/)),
+    ...codes.flatMap(code => [...code.matchAll(INCLUDED)].map(([, file = '']) => file)),
     // A file: url, with any number of slashes, is opened by whatever reads it: curl file:/C:/x, iwr, WebClient.DownloadString.
     ...command
       .split(/[\s;|&()<>`,[\]"'{}]+/)
@@ -1864,22 +3261,17 @@ const readParts = (command: string) => {
         (arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? '') && !/^(--(include|exclude|exclude-dir|exclude-from|directories|devices)|-[dD])$/.test(all[i - 1] ?? ''),
       )
 
-      return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/, true), globsOf(args, /^--exclude([=:]|$)/)] as const
+      return [named.length > 0 ? named : ['.'], globsOf(args, /^--include([=:]|$)/, true), excludesOf(args, /^--exclude([=:]|$)/)] as const
     })
   // rg, ag, ack, pt, ugrep -r and git grep are read as grep -r: .gitignore is no filter the guard can trust. The folder may be no
   // git work tree, the credential file may be tracked (git grep searches only those), or .gitignore may not name it.
   // rg's -g '*.ts' keeps to its files, -g '!.env' leaves one out; the last glob that matches a name decides, as in rg.
-  const ordered = invocations(command, bin('rg'))
-    .filter(args => !isNamesOnly(args))
+  const ordered = invocations(command, RG)
+    .filter(args => !isNamesOnly(args, true))
     .map(args => {
       const named = operands(args).filter((arg, i, all) => !arg.startsWith('-') && !isValueFlag(all[i - 1] ?? ''))
-      // Names are listed in lower case: an include is matched in lower case (it takes in more), an exclude as written (rg's
-      // globs are case-sensitive, so !.ENV leaves .env in).
-      const filters = fileOf(args, /^(-g|--i?glob)([=:]|$)/)
-        .map(value => value.replace(/^-[\w-]+[=:]/, '').replace(/["']/g, ''))
-        .map(glob => (glob.startsWith('!') ? ([true, tokensOf(glob.slice(1))] as const) : ([false, tokensOf(glob.toLowerCase())] as const)))
 
-      return [named.length > 0 ? named : ['.'], filters] as const
+      return [named.length > 0 ? named : ['.'], leftOutLast(rgFilters(args))] as const
     })
   const unignored = [
     // ag, ack and pt flags are not grep's (ag -f and -t take no value): every bare word but the pattern is read as a folder,
@@ -1901,7 +3293,7 @@ const readParts = (command: string) => {
         return [named.length > 0 ? named : ['.'], [], []] as const
       }),
     ...invocations(command, bin('git'))
-      .filter(args => says(args, / grep /) && !isNamesOnly(args))
+      .filter(args => says(args, / grep /) && !isNamesOnly(args.slice(args.indexOf('grep') + 1)))
       .map(args => {
         // grepped() by its steps: the name is taken by this function's own list.
         const rest = args.slice(args.indexOf('grep') + 1)
@@ -1929,7 +3321,8 @@ const readParts = (command: string) => {
   // tar -cf - . and zip -r - . archive what the folder holds; to stdout, or where the guard no longer sees its name.
   const archived = [
     ...invocations(command, bin('tar|bsdtar'))
-      .map(args => [tarred(args).slice(0, -1), [], globsOf(args, /^--exclude([=:]|$)/)] as const),
+      // --anchored (.env is not ./.env) and --no-wildcards (* is a star) leave less out than the names say: none is counted.
+      .map(args => [tarred(args).slice(0, -1), [], args.some(arg => /^--(an\w*|no-w[\w-]*)$/.test(arg)) ? [] : excludesOf(beforeNames(tarSplit(args)), /^--exclude([=:]|$)/)] as const),
     ...invocations(command, bin('zip')).map(args => {
       let isExcluded = false
       const leftOut = args
@@ -1942,18 +3335,18 @@ const readParts = (command: string) => {
 
           return isExcluded
         })
+        .filter(arg => !arg.includes('['))
         .map(arg => tokensOf(arg.replace(/["']/g, '')))
 
       return [zipped(args).slice(0, -1), [], leftOut] as const
     }),
     ...invocations(command, bin('7z|7za|7zr|7zz')).map(args => [sevenZipped(args).slice(0, -1), [], []] as const),
   ]
-    .map(([named, includes, excludes]) => [named.filter(isFolderLike), includes, excludes] as const)
+    .map(([named, includes, excludes]) => [named.map(asFolder), includes, excludes] as const)
     .filter(([named]) => named.length > 0)
   // scp -r and rsync to a host, Compress-Archive, Copy-Item -Recurse and robocopy to a share send or pack what a folder holds;
   // diff -r and git diff --no-index print it.
   const plain = (args: readonly string[], valued: RegExp) => args.filter((arg, i) => !arg.startsWith('-') && !valued.test(args[i - 1] ?? ''))
-  const isRemote = (word = '') => /^(\\\\|\/\/)[^\\/]|^[^\\/:]{2,}:/.test(word)
   const folderCopies = [
     ...invocations(command, bin('scp'))
       .filter(args => args.some(arg => /^-[a-zA-Z]*r[a-zA-Z]*$/.test(arg)))
@@ -1964,7 +3357,7 @@ const readParts = (command: string) => {
       .filter(args => args.some(arg => /^(-[a-zA-Z]*[ar][a-zA-Z]*|--archive|--recursive)$/.test(arg)))
       .map(args => [plain(args, /^(-[ef]|--(rsh|exclude|include|filter|files-from|exclude-from|include-from|rsync-path|port|password-file|log-file|temp-dir|partial-dir|backup-dir|suffix|chmod|chown|bwlimit|timeout))$/), args] as const)
       .filter(([words]) => isRemote(words.at(-1)))
-      .map(([words, args]) => [words.slice(0, -1), [], globsOf(args, /^--exclude([=:]|$)/)] as const),
+      .map(([words, args]) => [words.slice(0, -1), [], excludesOf(args, /^--exclude([=:]|$)/)] as const),
     ...invocations(command, bin('Compress-Archive')).map(args => {
       const named = fileOf(args, /^-(pat\w*|l\w*|pspath)(:|$)/i)
 
@@ -1990,45 +3383,134 @@ const readParts = (command: string) => {
     ...invocations(command, bin('git'))
       .filter(args => says(args, / diff /) && args.includes('--no-index'))
       .map(args => [args.slice(args.indexOf('diff') + 1).filter(arg => !arg.startsWith('-')), [], []] as const),
-  ].map(([named, includes, excludes]) => [named.filter(isFolderLike), includes, excludes] as const)
+  ].map(([named, includes, excludes]) => [named.map(asFolder), includes, excludes] as const)
   // cat $(find . -name .env), gc (ls *.tfvars): a lister in a substitution puts its names on the reader's command line.
-  const substituted = [...command.matchAll(/(?:\$|\s)\(([^()]*)\)|`([^`]*)`/g)].flatMap(([, body, ticked]) => statementsOf(body ?? ticked ?? ''))
+  const substitutedIn = (text: string) => [...text.matchAll(/(?:\$|\s)\(([^()]*)\)|`([^`]*)`/g)].flatMap(([, body, ticked]) => statementsOf(body ?? ticked ?? ''))
+  // find's own parentheses, as words: the statement parser ends a call at one, and at -exec's {} and \;.
+  const grouped = patternsKept(command)
+    .replace(/\{\}/g, HANDED)
+    .replace(/\\;|(["']);\1/g, ' \u0006 ')
+    .replace(/\$\(\s*pwd(?:\s+-[LP])?\s*\)|\x60\s*pwd\s*\x60/g, '$PWD')
+    .replace(/\\([()])|(["'])([()])\2/g, (_, escaped: string, _quote, quoted: string) => ((escaped ?? quoted) === '(' ? ' \u0003 ' : ' \u0004 '))
+    .replace(/(?<=\s)\((\s+[-!][^()]*)\)/g, ' \u0003 $1 \u0004 ')
+  // find ... | { read f; ... } and | (while read f ...): the group reads the pipe.
+  const piped = /\|\s*[({]/.test(command) ? statementsOf(command.replace(/\|\s*[({]/g, '| ')) : []
+  const fedBy = [...command.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)]
+  // A loop that asks each certificate its dates (openssl x509 -noout) prints none of a key.
+  const asksDates = invocations(command, bin('openssl')).filter(args => says(args, / x509 /) && args.includes('-noout')).length
+  const isDatesOnly = asksDates > 0 && redirectedOf(command).length === 0 && readers.filter(args => args.some(arg => !arg.startsWith('-') || arg === DYNAMIC)).length === asksDates
   const listers = [
-    ...statements
+    ...[...statements, ...piped]
       // The names must be handed on as files: find | sort and ls | grep only read the list.
       .filter(
         stages =>
-          stages.flat().some(word => /^(-exec\w*|xargs|%|foreach-object|foreach|\$_)$/i.test(word)) ||
+          stages.flat().some(word => /^(-exec\w*|-ok(dir)?|xargs|%|foreach-object|foreach|\$_)$/i.test(word)) ||
           stages.some(([program]) => PIPE_READER.test(nameOf(program))),
       ),
-    ...substituted,
+    ...substitutedIn(command),
     // sudo -E echo, nohup echo: the lister a wrapper runs.
-  ].flatMap(stages => stages.flatMap(programsOf).filter(([program]) => LISTER.test(nameOf(program))))
+  ].flatMap(stages => stages.flatMap(programsOf).filter(isLister))
+  // Every file of a folder is judged only where its names reach a program that prints the files: find | xargs wc -l | tail prints counts,
+  // whatever else on the line reads a file. A loop's body and a $( ) hand them on by a variable or the shell: a reader with one.
+  const takesNames = (args: readonly string[]) => args.some(arg => /[$\u0000]|%\w/.test(arg))
+  let handedOn: boolean | undefined
+  const isHandedOn = () =>
+    (handedOn ??=
+      [...readers, redirectedOf(command)].some(takesNames) ||
+      statements.some(stages => stages.slice(1).some(([program]) => PIPE_READER.test(nameOf(program)))) ||
+      invocations(command, HANDS_ON).some(takesNames) ||
+      invocations(command, bin('git')).some(args => takesNames(args) && gitShown([...args, HANDED]).includes(HANDED)) ||
+      runners.some(args => isInlineCode(['node', ...args]) && takesNames(args)))
+  // find . -name .env | while read f, mapfile -t a < <(find . -name .env) and tar -T <(find . -name .env): judged where a program that
+  // prints or sends the files is handed the names. A find for folders alone hands on none, unless it names a credential's (.aws).
+  const isFolders = ([program, ...args]: readonly string[]) => nameOf(program) === 'find' && args[args.indexOf('-type') + 1] === 'd' && args.includes('-type') && !args.some(arg => /^(-o|-or|,|!|-not)$/.test(arg) || SECRET_DIR.test(`/${arg}`))
+  const taken = [
+    ...[...statements, ...piped].filter(stages => stages.some(readsNames) && !isDatesOnly),
+    ...(fedBy.length > 0 && statements.flat().some(readsNames) ? fedBy.flatMap(([, body = '']) => statementsOf(body)) : []),
+  ]
+    .flatMap(stages => stages.flatMap(programsOf).filter(isLister))
+    .filter(words => !isFolders(words))
+  // git add of what '*test*' finds is everyday work: a loose name counts only for the programs that send a file away.
+  const isSentOn = (words: readonly string[]) => SENDERS.some(([program, files]) => !(program.test('git') && words.some(isWild)) && invocations(command, program).some(args => takesNames(files(args))))
+  const takenListers = taken.length > 0 && (statements.flat().some(archivesNames) || isHandedOn()) ? taken : taken.filter(isSentOn)
+  const opens = opener()
+  const opensNames = (stage: readonly string[]) => {
+    const run = stage.findIndex(word => /^(xargs|parallel)$/.test(nameOf(word)))
+
+    return run >= 0
+      ? opens(stage.slice(run))
+      : archivesNames(stage) || PIPE_READER.test(nameOf(stage[0])) || (stage.some(word => NAME_READER.test(nameOf(word)) || /^(%|foreach-object|foreach|\$_)$/i.test(word)) && isHandedOn())
+  }
+  // What find -exec runs, up to its + or \;. One longer than is read is taken to print the file.
+  const opensFound = (words: readonly string[], at: number) => {
+    const after = words.slice(at + 1, at + 65)
+    const end = after.findIndex(word => /^[+\u0006]$/.test(word))
+
+    return (end < 0 && after.length === 64) || opens(end < 0 ? after : after.slice(0, end))
+  }
+  const openedIn = (stages: readonly (readonly string[])[]) => {
+    let last: number | undefined
+
+    return (at: number) => {
+      last ??= stages.map(opensNames).lastIndexOf(true)
+
+      return last > at || (stages[at] ?? []).some((word, i, words) => /^-(exec|ok)(dir)?$/.test(word) && opensFound(words, i))
+    }
+  }
+  let hasArchiver: boolean | undefined
+  const isArchivedOn = () => (hasArchiver ??= statements.flat().some(archivesNames))
+  const walkers = [
+    ...[...statementsOf(grouped), ...(piped.length > 0 ? statementsOf(grouped.replace(/\|\s*[({]/g, '| ')) : [])].flatMap(stages => listersOf(stages, openedIn(stages))),
+    ...[
+      // $(find . -type f | wc -l) is a number, not names.
+      ...substitutedIn(grouped).filter(stages => !stages.some(stage => /^(xargs )?(-\S+ )*wc( |$)/.test(stage.join(' ')))),
+      ...[...grouped.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)].flatMap(([, body = '']) => statementsOf(body)),
+    ].flatMap(stages => listersOf(stages, () => isHandedOn() || isArchivedOn())),
+  ]
   // A search from above the home folder: gci -Recurse C:\ | sls x.
-  const listedSearches = listers
+  const listedSearches = [...listers, ...takenListers]
     .filter(
       ([program, ...args]) =>
-        /^(find|fd)$/.test(nameOf(program)) || args.some(arg => (/^-[a-zA-Z]+$/.test(arg) && arg.includes('R')) || arg === '--recursive' || /^(-r|-recurse|\/s)$/i.test(arg)),
+        /^(find|fd|fdfind|rg)$/.test(nameOf(program)) || args.some(arg => (/^-[a-zA-Z]+$/.test(arg) && arg.includes('R')) || arg === '--recursive' || /^(-r|-recurse|\/s)$/i.test(arg)),
     )
     .map(words => words.slice(1))
   // gci | sls x and gci -Recurse | gc read the folder they list, recursive or not; -Name hands on names, not files.
-  const walks = listers
-    .filter(([program, ...args]) => /^(gci|get-childitem|dir|ls)$/.test(nameOf(program)) && !args.some(arg => /^-name$/i.test(arg)))
-    .map(([, ...args]) => {
-      const named = args.filter((arg, i) => !arg.startsWith('-') && !/^-(inc|ex|filt|de|at)\w*$/i.test(args[i - 1] ?? ''))
-      // Without -Recurse a file named (gci README.md | gc) is no folder to list.
-      const isWalk = args.some(arg => /^-(r(e(c(u(r(se?)?)?)?)?)?|de\w*)(:\S*)?$/i.test(arg))
-      const folders = named.length === 0 ? ['.'] : isWalk ? named : named.filter(isFolderLike)
+  const listedWalk = ([, ...args]: readonly string[]): Walk => {
+    const named = args.filter((arg, i) => !arg.startsWith('-') && !/^-(inc|ex|filt|de|at)\w*$/i.test(args[i - 1] ?? ''))
+    // Without -Recurse a file named (gci README.md | gc) is no folder to list.
+    const isWalk = args.some(arg => /^-(r(e(c(u(r(se?)?)?)?)?)?|de\w*)(:\S*)?$/i.test(arg))
+    const folders = named.length === 0 ? ['.'] : isWalk ? named : named.map(asFolder)
 
-      return [folders, globsOf(args, /^-(inc|filt)\w*([=:]|$)/i, true), globsOf(args, /^-ex\w*([=:]|$)/i, true)] as const
-    })
+    return [folders, leftOutBy(globsOf(args, /^-(inc|filt)\w*([=:]|$)/i, true), excludesOf(args, /^-ex\w*([=:]|$)/i, true), true)]
+  }
+  const listsFolder = ([program, ...args]: readonly string[]) => /^(gci|get-childitem|dir|ls)$/.test(nameOf(program)) && !args.some(arg => /^-name$/i.test(arg))
+  const walks: Walk[] = [
+    // find . -type f | xargs cat, git ls-files -o | xargs cat: every file of the folder but the ones a filter leaves out.
+    ...walkers.flatMap(walksOf),
+    ...fds.filter(({ isPrinted }) => isPrinted).flatMap(({ args }) => fdWalks(args)),
+    ...listers.filter(listsFolder).map(listedWalk),
+    ...takenListers
+      .filter(listsFolder)
+      .map(listedWalk)
+      .map(([folders, isLeftOut]): Walk => [folders.map(word => (word.startsWith(MAYBE) ? word : MAYBE + word)), isLeftOut]),
+  ]
   // f=.env; cat $f and for f in .env*; do cat "$f": the reader is handed the file through a variable.
-  const bound = readers.some(args => args.some(arg => /\$\{?\w/.test(arg)))
-    ? [...command.matchAll(/(?:^|[\s;({])\$?\w+\s*=\s*([^\s;|&)]+)|\b(?:for|foreach)\s*(?:\(\s*)?\$?\w+\s+in\s+([^;)\n]+)/gi)].flatMap(([, value, list]) =>
-        (value ?? list ?? '').split(/\s+/),
-      )
+  const bound = [...readers, redirectedOf(command)].some(args => args.some(arg => /\$\{?\w/.test(arg)))
+    ? [
+        ...[...command.matchAll(/(?:^|[\s;({])\$?\w+\s*=\s*([^\s;|&)]+)|\b(?:for|foreach)\s*(?:\(\s*)?\$?\w+\s+in\s+([^;)\n]+)/gi)].flatMap(([, value, list]) =>
+          (value ?? list ?? '').split(/\s+/),
+        ),
+        // f="C:/Users/John Smith/.env", whole.
+        ...[...command.matchAll(/(?<![\w-])\w+\s*=\s*("[^"\n]*"|'[^'\n]*')/g)].map(([, value = '']) => value),
+      ]
     : []
-  const sends = SENDERS.flatMap(([program, files]) => invocations(command, program).map(files))
+  // sftp x <<< 'put .env', lftp -c 'open x; put .env': their commands may stand anywhere in the text, printf's \n between them.
+  const transferred =
+    invocations(command, bin('sftp|lftp|ftp|tftp')).length > 0
+      ? [...command.matchAll(/(?:(?<![\w-])|(?<=\\n))(?:m?put|reput|send)[ \t]+([^\n;|&<>]*)/gi)].map(([, files = '']) => [...files.split(/\s+/), ...files.split(/\s+|\\n/)].filter(word => !word.startsWith('-')))
+      : []
+  const sends = [...SENDERS.flatMap(([program, files]) => invocations(command, program).map(files)), ...transferred]
+  const stored = STORES.map(([program, copy, cat, object]) => ({ calls: invocations(command, program), copy, cat, object }))
   // irm -Form @{ f = Get-Item .env } uploads the item.
   const formed = invocations(command, bin('Invoke-WebRequest|iwr|Invoke-RestMethod|irm')).some(args => args.some(arg => /^-fo(rm?)?(:|$)/i.test(arg)))
     ? // [IO.FileInfo]'.env' as a value uploads the file too: with -Form every word of the command is read.
@@ -2036,8 +3518,10 @@ const readParts = (command: string) => {
     : []
   // echo "TOKEN=$TOKEN" >> .env, one statement, writes it where the guard still covers it.
   // Only a line whose whole output goes to the file: no pipe (tee /dev/stderr), no >&2, nothing written to the screen (Write-Host).
+  // A program that writes to another stream (Write-Warning, curl -v, console.error) still shows it, and a > in a comment, in quotes or
+  // escaped sends nothing.
   const appended =
-    statements.length === 1 && !/>&|\|/.test(command.replace(QUOTED, ' ')) && !HOST_WRITER.test(command)
+    statements.length === 1 && !/>&|\|/.test(command.replace(QUOTED, ' ')) && !HOST_WRITER.test(command) && !WRITES_ELSEWHERE.test(command) && !XTRACE.test(command) && !statements.flat().some(stage => isTraced(unwrapped(stage))) && isSentToFile(command)
       ? [...command.matchAll(/(?<![2-9&])>>?\s*([^\s|;&<>]+)/g)].map(([, file = '']) => file)
       : []
 
@@ -2049,14 +3533,23 @@ const readParts = (command: string) => {
     codeReads,
     grepped: [...grepped, ...unignored, ...archived, ...folderCopies],
     ordered,
-    listers,
+    // git ls-files and rg --files print the names their own patterns match.
+    listers: listers.filter(([program]) => !/^(git|rg)$/.test(nameOf(program))),
+    takenListers: [...listers.filter(([program]) => /^(git|rg)$/.test(nameOf(program))), ...takenListers],
     listedSearches,
     walks,
     bound,
     sends,
+    downloads: [
+      ...NAMED_DOWNLOADS.flatMap(([program, named]) => invocations(command, program).map(named))
+        .filter(([from]) => from !== undefined && from !== '')
+        .map(([from = '', to = '-']) => [from, inFolder(from, to)]),
+      ...stored.flatMap(({ calls, copy, object }) => calls.filter(args => says(args, copy)).flatMap(args => downloaded(args, object))),
+    ],
+    objects: stored.flatMap(({ calls, cat, object }) => calls.filter(args => says(args, cat)).flatMap(args => args.filter(arg => object.test(arg)).flatMap(arg => [arg, objectName(arg)]))),
     awsCalls: invocations(command, bin('aws')),
+    folderSends: folderSends(command),
     folders: [
-      ...folderSends(command).flat(),
       // git add -f stages what .gitignore keeps out: the folders it names, or the whole tree (-A, or no path).
       ...invocations(command, bin('git'))
         .filter(args => says(args, / (add|stage) /) && args.some(arg => /^(-[a-zA-Z]*f[a-zA-Z]*|--force)$/.test(arg)))
@@ -2070,7 +3563,7 @@ const readParts = (command: string) => {
           // -u (--update) with no path stages only what is tracked; -A takes in the rest.
           const isTrackedOnly = args.some(arg => /^(-[a-zA-Z]*u[a-zA-Z]*|--update)$/.test(arg)) && !args.some(arg => /^(-[a-zA-Z]*A[a-zA-Z]*|--all)$/.test(arg))
 
-          return named.length > 0 ? named.filter(isFolderLike) : isTrackedOnly ? [] : ['.']
+          return named.length > 0 ? named.map(asFolder) : isTrackedOnly ? [] : ['.']
         }),
     ],
     formed,
@@ -2091,34 +3584,99 @@ const dropLoneStrings = (command: string) => {
     starts.has(at + before.length + blank.length) ? before + blank : lone,
   )
 }
+// gc @('env:A','env:B'), gc ('env:A') and 'env:A' | gi read those paths, as gc 'env:A','env:B' does: each is written so.
+const ENV_WORDS = String.raw`(["'][^"'\n]{0,200}["'](?:[ \t]*,[ \t]*["'][^"'\n]{0,200}["']){0,15})`
+const ITEM_READER = '(gc|get-content|gi|get-item|gci|get-childitem|dir|ls|cat|type)'
+const IN_BRACKETS = new RegExp(String.raw`(?<![\w-])${ITEM_READER}([ \t]+(?:-\w+[ \t]+)?)@?\([ \t]*${ENV_WORDS}[ \t]*\)`, 'gi')
+const PIPED_WORDS = new RegExp(String.raw`(?:@?\([ \t]*)?${ENV_WORDS}[ \t]*(?:\)[ \t]*)?\|[ \t]*${ITEM_READER}(?![\w-])`, 'gi')
+const envLists = (command: string, tool: string) =>
+  (tool === 'PowerShell' || tool === TERMINAL) && /["']env:/i.test(command) ? command.replace(IN_BRACKETS, '$1$2$3').replace(PIPED_WORDS, '$2 $1') : command
+const NAMED_DUMP = /(?:^|[\s;&|({])\$?(\w+)[ \t]*=[ \t]*["']?(env|printenv|export|declare|typeset|set)["']?(?=[\s;&|)]|$)/g
+// .NET's ProcessStartInfo holds a copy of the environment: read whole, not one set or read by name.
+const STARTS_WITH_ENV =
+  /(?:startinfo\b[^\n]{0,200}?\.environment|(?:\)|\$\w+)(?:\.\w+){0,4}\.environmentvariables)(?![\w:]|\s*(?:\[|\.(?:add|set|remove|contains|item|tryget)))/i
 // Every environment variable printed: env, printenv, gci env:, os.environ.
 const DUMPS = new Map<string, boolean>()
-const dumpsAll = (command: string, tool: string) =>
-  memo(DUMPS, `${tool}\n${command}`, () => {
+const dumpsAll = (written: string, tool: string) =>
+  memo(DUMPS, `${tool}\n${written}`, () => {
+    const command = envLists(written, tool)
     // PowerShell prints a string that stands alone as a statement: if ($env:TOKEN) { "set" }, switch labels ("env" { 1 }) and
     // Write-Host "done"; "set" start no program. Only where nothing could take that output and run it: no pipe, &, dot-source,
     // redirection, assignment or parentheses but an if's or switch's own (`"env" | iex`, `& "env"`, `$x = if (1) { "env" }`,
     // `ssh host (f)`).
-    const statements =
-      tool === 'PowerShell' && !UNALIGNED.test(command) && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' ')))
-        ? statementsOf(dropLoneStrings(command))
-        : statementsOf(command)
+    const text =
+      tool === 'PowerShell' && !UNALIGNED.test(command) && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' '))) ? dropLoneStrings(command) : command
+    const statements = [...statementsOf(text), ...cutStatementsOf(text)]
+
+    const isDumped = (stages: readonly (readonly string[])[], programs: (stage: readonly string[]) => (readonly string[])[]) =>
+      stages.some((stage, i) => programs(stage).some(dumpsEnv) && !NAMES_ONLY.test((stages[i + 1] ?? []).join(' ')))
+    // a=env; $a runs env.
+    const named = new Map([...command.matchAll(NAMED_DUMP)].map(([, name = '', program = '']) => [`$${name}`, program]))
 
     return (
-      statements.some(stages => stages.some((stage, i) => programsOf(stage).some(dumpsEnv) && !NAMES_ONLY.test((stages[i + 1] ?? []).join(' ')))) ||
+      statements.some(stages => isDumped(stages, programsOf)) ||
+      (named.size > 0 &&
+        statementsOf(command.replace(/\$\{(\w+)\}/g, '$$$1')).some(stages =>
+          isDumped(stages, ([program = '', ...args]) => (named.has(program) ? [[named.get(program) ?? '', ...args]] : [])),
+        )) ||
       /GetEnvironmentVariables|Win32_Environment|wmic(\.exe)?\s+environment/i.test(command) ||
+      STARTS_WITH_ENV.test(command) ||
       // With env: the current location (cd env:), a bare listing lists every variable.
       (ENV_LOCATION.test(command) &&
         invocations(command, bin('gci|get-childitem|dir|ls')).some(args => args.every(arg => arg.startsWith('-') || /^[.*]$/.test(arg)))) ||
-      ENV_CODE.some(([program, dumps]) => invocations(command, program).some(args => args.some(arg => dumps.test(arg))))
+      (HIVE_LOCATION.test(command) &&
+        (invocations(command, bin('gp|get-itemproperty|gi|get-item|gci|get-childitem|dir|ls')).some(args => args.some(arg => isEnvKey(`hkcu:/${arg}`))) ||
+          invocations(command, bin('gci|get-childitem|dir|ls')).some(args => args.every(arg => arg.startsWith('-') || /^[.*]$/.test(arg))))) ||
+      ENV_CODE.some(([program, dumps]) => invocations(command, program).some(args => args.some(arg => dumps.test(/env/i.test(arg) ? namedIndexes(processText(arg)) : arg))))
     )
   })
+const decryptsInput = (args: readonly string[]) => {
+  const files = args.slice(args.indexOf('decrypt') + 1).filter((arg, i, all) => (arg === '-' || arg === DYNAMIC || !arg.startsWith('-')) && !/^--(vault-id|vault-pass(word)?-file|output|encrypt-vault-id)$/.test(all[i - 1] ?? ''))
+
+  return says(args, / decrypt /) && !args.some(arg => /^(-h|--help|--output(=.*)?)$/.test(arg)) && (files.length === 0 || files.includes('-'))
+}
+// view prints the decrypted file, decrypt one sent to stdout. decrypt with no file, or -, prints what it is fed; one that xargs or
+// find runs is handed its file.
+const printsVault = (command: string) => {
+  const calls = invocations(command, bin('ansible-vault'))
+  const isHanded = (words: readonly string[]) => /^(xargs|parallel|find)$/.test(nameOf(words[0])) && words.some(word => nameOf(word) === 'ansible-vault')
+
+  return (
+    calls.some(args => says(args, / view /) || (says(args, / decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))) ||
+    (calls.some(decryptsInput) &&
+      calls.filter(decryptsInput).length >
+        statementsOf(command)
+          .flat()
+          .filter(isHanded)
+          .flatMap(words => invocations(words.join(' '), bin('ansible-vault')).filter(decryptsInput)).length)
+  )
+}
+const SAVED_CREDENTIAL = /import-clixml|get-storedcredential|passwordvault|convertto-securestring(?![^|;\n]{0,300}\s-a)/i
+// Its password as text. One handed on as an object ($web.Credentials = $c.GetNetworkCredential()) prints nothing.
+const CREDENTIAL_TEXT =
+  /networkcredential[^;\n]{0,300}?\)\s*\.\s*password\b|getnetworkcredential\(\s*\)[\s)}]*\||(?:%|foreach-object|foreach)\s+(?:-m\w*\s+)?["']?getnetworkcredential["']?\s*\||securestringtobstr|ptrtostring|convertfrom-securestring[^|;\n]{0,200}\s-a|get-storedcredential[^|;\n]{0,200}\s-asc|\.retrieve(?:password)?\s*\(/i
+// $p = $c.GetNetworkCredential(); $p | select -Expand Password: a variable that holds one, piped on or handed to a formatter.
+const HOLDS_LOGIN = /\$(\w+)\s*=[^;\n]{0,300}?getnetworkcredential/gi
+const LOGIN_SHOWN = /\$(\w+)\s*\|(?!\s*out-null)|(?<![\w-])(?:convertto-\w+|format-\w+|f[tlw]|select(?:-object)?)\s[^;|\n]{0,300}?\$(\w+)(?![\w.])/gi
+const showsLogin = (command: string) => {
+  const held = new Set([...command.matchAll(HOLDS_LOGIN)].map(([, name = '']) => name.toLowerCase()))
+
+  return held.size > 0 && [...command.matchAll(LOGIN_SHOWN)].some(([, piped, given]) => held.has((piped ?? given ?? '').toLowerCase()))
+}
+// export BW_SESSION=$(bw unlock --raw), first on the line: the key is captured, and nothing else may name the variable or trace the line.
+const CAPTURED_UNLOCK =
+  /^\s*(?:(?:set[ \t]+-[eu]*(?:o[ \t]+pipefail)?|cd[ \t]+[\w./~-]+)[ \t]*(?:;|&&|\n)\s*){0,3}(?:(?:export\s+)?BW_SESSION=|\$env:BW_SESSION\s*=\s*)(?:"\$\(\s*bw\s+unlock((?:\s+--(?:raw|password(?:env|file)\s+[\w./~-]+)){1,3})\s*\)"|\$?\(\s*bw\s+unlock((?:\s+--(?:raw|password(?:env|file)\s+[\w./~-]+)){1,3})\s*\))(?=\s*(?:$|;|&&|\n))/i
+const uncaptured = (command: string) => {
+  const rest = command.replace(CAPTURED_UNLOCK, ' ').replace(/^(\s*(?:;|&&)?\s*)export[ \t]+BW_SESSION[ \t]*(?=$|[;\n]|&&)/, '$1')
+
+  return /BW_SESSION/i.test(rest) || XTRACE.test(command) || PS_TRACE.test(command) ? command : rest
+}
 // A call that prints a stored credential: aws sts get-session-token, gh auth token, az keyvault secret show.
 const PRINTED = new Map<string, boolean>()
 const printsStored = (command: string) =>
   memo(PRINTED, command, () => {
     // aws --debug logs the token it fetches to stderr: that pipe is no login.
-    const printable = command.replace(PIPED_LOGIN, login => (/(?<![\w-])--debug(?![\w-])/.test(login) ? login : ' '))
+    const printable = uncaptured(command).replace(PIPED_LOGIN, login => (/(?<![\w-])--debug(?![\w-])/.test(login) ? login : ' '))
     // aws-vault and op are wrappers to the shared parser, which hands back only the program they run: their own calls are read
     // from the statements.
     const runners = statementsOf(printable)
@@ -2129,17 +3687,26 @@ const printsStored = (command: string) =>
       PRINTERS.some(
         ([program, prints]) => invocations(printable, program).some(prints) || runners.some(([name = '', ...args]) => program.test(name) && prints(args)),
       ) ||
-      invocations(printable, CODE_RUNNER).some(args => args.some(arg => SDK_CREDENTIALS.test(arg))) ||
+      invocations(printable, CODE_RUNNER).some(args => args.some(arg => SDK_CREDENTIALS.test(arg) || fetchesSecret(arg))) ||
+      (SETS_EDITOR.test(printable) &&
+        EDITS.some(([program, opens]) => invocations(printable, program).some(opens) || runners.some(([name = '', ...args]) => program.test(name) && opens(args)))) ||
+      printsVault(printable) ||
       // python -m dotenv list|get is the dotenv CLI, python -m keyring get the keyring one; AWS Tools' Get-AWSCredential ... .GetCredentials() hands back the keys.
       invocations(printable, CODE_RUNNER).some(args => / -[a-zA-Z]*m (dotenv .*\b(list|get)|keyring(\.cli)? .*\bget)\b/.test(` ${args.join(' ')} `)) ||
       /get-awscredential[\s\S]*getcredentials\s*\(/i.test(printable) ||
+      (/\bOP_FORMAT["']?\s*=\s*["']?json/i.test(printable) && statementsOf(printable).flat().some(stage => says(stage.slice(stage.findIndex(word => nameOf(word) === 'op')), /^ op(\.exe)? item get /))) ||
+      // echo 'nonsensitive(var.db_password)' | terraform console
+      (/\bnonsensitive\s*\(/.test(printable) && invocations(printable, bin('terraform|tofu|terragrunt')).some(args => says(args, / console /))) ||
       // (Get-Secret x).GetNetworkCredential().Password and a BSTR round trip turn the SecureString into text.
-      (/get-secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring/i.test(command))
+      (/get-(azkeyvault)?secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring|secretvaluetext/i.test(command)) ||
+      // The same from a saved credential: Import-Clixml, the Credential Manager, a DPAPI string.
+      (SAVED_CREDENTIAL.test(command) && (CREDENTIAL_TEXT.test(command) || showsLogin(command) || (/getnetworkcredential\(/i.test(command) && /\$\w+(?:\.password\b|\s*\|\s*(?:fl|format-list)\b)/i.test(command))))
     )
   })
 
 // shortcut: a path is found only as written (whole, with ~ or a home variable, or as a wildcard); one built from pieces
 // (Join-Path), read through a symlink, or by a script file that opens it, slips past.
+const VAR_DENY = `this would put the value of a variable named for a credential ${WHERE} Hand it to the program that needs it ("$NAME" as its argument, or piped to its --with-token or --password-stdin) instead of printing it.`
 /** Why the command would put a secret into the conversation, or undefined. */
 const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = false): string | undefined => {
   const parts = memo(PARTS, command, () => readParts(command))
@@ -2149,25 +3716,26 @@ const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = fal
   const read =
     readers.map(args => secretIn(args, world)).find(Boolean) ??
     parts.copies.map(args => copiedOut(args, world)).find(Boolean) ??
+    // A bucket's folders are not listed: an object is judged by its name, as in a folder that is not known.
+    parts.downloads.map(args => copiedOut(args, { ...world, cwd: NOWHERE })).find(Boolean) ??
+    secretIn(parts.objects, { ...world, cwd: NOWHERE }) ??
     secretIn(redirectedOf(command), world) ??
     secretIn(parts.codeReads, world) ??
     (readers.length > 0 ? secretIn(parts.braces, world) : undefined) ??
     parts.grepped.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes))).find(Boolean) ??
     parts.ordered
-      .map(([named, filters]) =>
-        heldIn(named, world, name => {
-          const last = [...filters].reverse().find(([isExclude, glob]) => witness(glob, [...(isExclude ? name : name.toLowerCase())]) !== undefined)
-
-          return last !== undefined ? last[0] : filters.some(([isExclude]) => !isExclude)
-        }),
-      )
+      .map(([named, isLeftOut]) => heldIn(named, world, isLeftOut))
       .find(Boolean)
 
   if (read !== undefined) {
     return fileDeny(read)
   }
 
-  const fed = parts.listers.map(words => secretIn(words.slice(1), world)).find(Boolean)
+  // printf '.env\n' writes .env.
+  const listed = ([program, ...words]: readonly string[], from: World) =>
+    secretIn(nameOf(program) === 'printf' ? words.flatMap(word => [word, ...word.split(/\\[n0]/)]) : nameOf(program) === 'find' ? words.flatMap(unescaped) : words, from)
+  const listing = parts.takenListers.length > 0 ? { ...world, isListing: true } : world
+  const fed = parts.listers.map(words => listed(words, world)).find(Boolean) ?? parts.takenListers.map(words => listed(words, listing)).find(Boolean)
   const searched =
     searches.map(named => aboveHome(named, world)).find(Boolean) ?? (readers.length > 0 ? parts.listedSearches.map(words => aboveHome(words, world)).find(Boolean) : undefined)
 
@@ -2175,7 +3743,7 @@ const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = fal
     return searchDeny(searched)
   }
 
-  const walked = readers.length > 0 ? parts.walks.map(([named, includes, excludes]) => heldIn(named, world, leftOutBy(includes, excludes, true))).find(Boolean) : undefined
+  const walked = readers.length > 0 ? parts.walks.map(([named, isLeftOut]) => heldIn(named, world, isLeftOut, true)).find(Boolean) : undefined
 
   if (walked !== undefined) {
     return fileDeny(walked)
@@ -2190,6 +3758,7 @@ const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = fal
   const sent =
     parts.sends.map(files => secretIn(files, world)).find(Boolean) ??
     parts.awsCalls.map(args => uploaded(args, world)).find(Boolean) ??
+    parts.folderSends.map(([named, isLeftOut]) => heldIn(named, world, isLeftOut)).find(Boolean) ??
     heldIn(parts.folders, world) ??
     secretIn(parts.formed, world)
 
@@ -2202,12 +3771,12 @@ const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = fal
   }
 
   if (dumpsAll(command, tool)) {
-    return `this would put every environment variable, tokens and keys among them, ${WHERE} Read one variable by name (printenv NAME, $env:NAME), or list the names only: env | cut -d= -f1.`
+    return `this would put every environment variable, tokens and keys among them, ${WHERE} Read one variable by name (printenv NAME, $env:NAME), or list the names only: compgen -e, or gci env: | select Name.`
   }
 
   // Every target must be a credential file: echo $X >> .env > /dev/tty prints it.
   if ((parts.appended.length === 0 || parts.appended.some(file => secretIn([file], world) === undefined)) && printsSecretVar(command, tool)) {
-    return `this would put the value of a variable named for a credential ${WHERE} Hand it to the program that needs it ("$NAME" as its argument, or piped to its --with-token or --password-stdin) instead of printing it.`
+    return VAR_DENY
   }
 
   return printsStored(command) ? `this would put a stored credential ${WHERE} A program that needs the credential reads it itself; if you need the value, ask the user.` : undefined
@@ -2223,6 +3792,7 @@ const worldOf = (cwd: string, home: string, allowed = ''): World => ({
   home,
   globs: new Map(),
   asked: new Map(),
+  maybe: new Map(),
   cased: new Map(),
   allow: allowed
     .split(',')
@@ -2241,8 +3811,14 @@ const worldOf = (cwd: string, home: string, allowed = ''): World => ({
 // of heredocs, unquoted ones included, are read as written.
 const PLAIN_WORDS = String.raw`(?:[ \t]+(?:\d?>>?[ \t]*)?(?:[^\s$\\#|&;()<>\x60'"]|'[^'\n]*'|"[^"\n$\x60\\]*")+)*`
 const DATA_HEREDOC = new RegExp(
-  String.raw`^(?:cat|tee|git(?:[ \t]+(?:-[Cc][ \t]+[^\s$\\#|&;()<>\x60'"]+|--[\w-]+))*[ \t]+(?:commit|tag))${PLAIN_WORDS}[ \t]*<<(-?)[ \t]*(?:'(\w+)'|"(\w+)"|\\(\w+))${PLAIN_WORDS}[ \t]*\n`,
+  String.raw`^(?:cat|tee|git(?:[ \t]+(?:-(?:C[ \t]+|c[ \t]+(?:user\.\w+|commit\.gpgsign)=)[^\s$\\#|&;()<>\x60'"]+|--[\w-]+))*[ \t]+(?:commit|tag))${PLAIN_WORDS}[ \t]*<<(-?)[ \t]*(?:'(\w+)'|"(\w+)"|\\(\w+))${PLAIN_WORDS}[ \t]*\n`,
 )
+// Any other -c may name a program git hands the message to (core.editor), and -e or -t has an editor open it.
+const isEdited = (opening: string) =>
+  opening.startsWith('git') &&
+  (opening.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? [])
+    .map(word => word.replace(/["']/g, ''))
+    .some((word, i, words) => /^(commit|tag)$/.test(words.slice(0, i).find(one => /^(commit|tag)$/.test(one)) ?? '') && /^--(e|te)|^-[^-F]*[et]/.test(word))
 const withoutText = (command: string) => {
   const [opening = '', dash, ...tags] = DATA_HEREDOC.exec(command) ?? []
   const tag = tags.find(Boolean)
@@ -2254,9 +3830,50 @@ const withoutText = (command: string) => {
   const isUnclear = command.includes('\r') || body.slice(0, end + 1).some(line => line !== tag && line.replace(/^[\s\x00-\x1f]+|(?<![\s\x00-\x1f])[\s\x00-\x1f]+$/g, '') === tag)
 
   // Written to a device (> /dev/stdin, /proc/self/fd/0) it may reach something that reads it as commands.
-  return tag !== undefined && end >= 0 && !isUnclear && lines.slice(end + 1).join('\n').trim() === '' && !/(dev|proc)\//.test(opening)
+  return tag !== undefined && end >= 0 && !isUnclear && lines.slice(end + 1).join('\n').trim() === '' && !/(dev|proc)\//.test(opening) && !isEdited(opening)
     ? `${opening}${lines[end]}`
     : command
+}
+// cat <<EOF with $GITHUB_TOKEN in its body prints it: the shell fills in a heredoc whose tag is not quoted. One written to a file, handed
+// to a program that uses it, or inside $( ) is not printed.
+const OPENS_HEREDOC = /(?<!<)<<(?!<)(-?)[ \t]*((?:[^\s;&|()<>'"\\\x60]|\\[\s\S]|'[^']*'|"[^"]*")+)/g
+const heredocPrintsSecret = (command: string) => {
+  const open: { tag: string; dash: string; isPrinted: boolean }[] = []
+
+  for (const line of /<</.test(command) ? command.split('\n') : []) {
+    const [first] = open
+
+    if (first !== undefined) {
+      if ((first.dash ? line.replace(/^\t+/, '') : line).trimEnd() === first.tag) {
+        open.shift()
+      } else if (first.isPrinted && SECRET_VAR.test(line.replace(ALTERNATE, '$1').replace(/\\\$/g, ' '))) {
+        return true
+      }
+      continue
+    }
+
+    // A << inside quotes or $(( )) opens none.
+    const bare = line.replace(/(<<-?[ \t]*)?("(?:\\.|[^"\\])*"|'[^']*')/g, (all: string, opener?: string) => (opener ? all : '""')).replace(/\(\([^()]*\)\)/g, ' ')
+
+    for (const { index, 0: opener, 1: dash = '', 2: tag = '' } of [...bare.matchAll(OPENS_HEREDOC)].slice(0, 8)) {
+      const before = bare.slice(0, index)
+      const [after = ''] = bare.slice(index + opener.length).split(/;|&&|\|\|/, 1)
+      const own = before.split(/[;&|({]/).at(-1) ?? ''
+      const [rest = '', ...next] = after.split('|')
+      const isWritten = /(?<!>)>>?(?![>\s]*\/dev\/(?:stdout|stderr|tty|fd\/\d))/.test(
+        [own + rest, ...next].join('|').replace(/\d>&\d|2>>?[ \t]*[^\s|]+/g, ' '),
+      )
+      const isShownBy = (stage: string) => statementsOf(stage).at(0)?.flatMap(programsOf).some(isShown) ?? false
+
+      open.push({
+        tag: tag.replace(/["'\\]/g, ''),
+        dash,
+        isPrinted: !/["'\\]/.test(tag) && !isWritten && !/\$\([^()]*$|\x60[^\x60]*$/.test(before) && [own, ...next].every(isShownBy),
+      })
+    }
+  }
+
+  return false
 }
 // A command's words and operators, quotes kept: a comment, a redirection, a run of plain or quoted text, an operator. { and } are
 // words here, as they are to bash: only at a command's start are they its grouping.
@@ -2266,6 +3883,7 @@ const OPERATOR = /^(&&|\|\|?&?|;;?|[&()\n])$/
 const ANSI_C = /\$'((?:\\[\s\S]|[^'\\])*)'/g
 const ESCAPE: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' }
 const ansiC = (body: string) =>
+  // \x{22e} is a dot to bash, the last byte. The shared parser does not read that form, so it must keep making the guard throw, which denies.
   body.replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
     /^[xuU]/.test(code)
       ? String.fromCodePoint(Math.min(parseInt(code.slice(1), 16), 0x10ffff))
@@ -2396,6 +4014,30 @@ const ARG_RUNNER_WITH: [program: RegExp, flag: RegExp][] = [
   [/^(vagrant|gcloud)$/, /^(-c|--command)(=|$)/],
   [/^git$/, /^(alias\.[^=]*=|!)/i],
 ]
+// What git runs with sh: an alias that starts with ! (and the words handed to it), and the command of bisect run, submodule foreach and
+// rebase -x.
+const gitRuns = (words: readonly string[]) => {
+  const at = words.findIndex(word => nameOf(word) === 'git')
+  const args = at < 0 ? [] : words.slice(at + 1)
+  const isRebase = args.includes('rebase')
+
+  return args.flatMap((arg, i) => {
+    // Its few words after it: a long line of aliases is read once.
+    const after = args.slice(i + 1, i + 33)
+    const alias = /^alias\.[^=]*=\s*!([\s\S]*)$/i.exec(arg)?.[1] ?? (/^alias\.[^=]*$/i.test(args[i - 1] ?? '') && arg.startsWith('!') ? arg.slice(1) : undefined)
+
+    return alias !== undefined
+      ? [alias, `${alias} ${after.join(' ')}`]
+      : (arg === 'run' && args[i - 1] === 'bisect') || (arg === 'foreach' && args.slice(Math.max(i - 3, 0), i).includes('submodule'))
+        ? [after.slice(Math.max(after.findIndex(word => !word.startsWith('-')), 0)).join(' ')]
+        : // -ix is -i -x.
+          isRebase && /^(-[a-zA-Z]*x|--ex(ec?)?)$/.test(arg)
+          ? after.slice(0, 1)
+          : isRebase && /^(-[a-zA-Z]*x|--ex(ec?)?=)./.test(arg)
+            ? [arg.replace(/^(-[a-zA-Z]*?x|--ex(ec?)?=)/, '')]
+            : []
+  })
+}
 // PowerShell's script blocks made from a string: [scriptblock]::Create("..."), [powershell]::Create().AddScript("...").
 const SCRIPT_BLOCK = /\[(scriptblock|powershell)\]::create|\.addscript\s*\(/i
 /** The command lines inline code in the command may run, or undefined when there are too many to read. */
@@ -2445,7 +4087,10 @@ const codeLines = (command: string): string[] => {
   pipelines.forEach((pipeline, statement) => {
     pipeline.forEach(({ raw, fed }, i) => {
       const words = raw.map(unquoted)
-      const upstream = pipeline.slice(0, i).map(stage => stage.raw.slice(1))
+      // Only a code program reads what is piped to it: built for every stage, a long pipeline's grow with the square.
+      const upstream = words.some(word => CODE_PROGRAM.test(nameOf(word))) ? pipeline.slice(0, i).map(stage => stage.raw.slice(1)) : []
+
+      lines.push(...gitRuns(words))
 
       // Each program word reads the words after it: past a few in one call (sh sh sh ...) the work would grow with the square.
       if (words.filter(word => CODE_PROGRAM.test(nameOf(word))).length > 16) {
@@ -2713,11 +4358,119 @@ const worldsOf = (command: string, world: World): World[] => {
   return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(cwd => ({ ...world, cwd, moved: true }))]
 }
 
+// The most folders one level of a path with a wildcard in its folders may lead to; past it the read stays denied.
+const MAX_WALKED = 256
+
+// zsh's (a|b), <1-9>, x# and ^x, and bash's @(a|b) under extglob, are wildcards the shared parser takes for operators: in the words
+// of a program that opens files each is written as a *, and (:r), which cuts the name's last ending, cuts it. A quoted run is read
+// as a command of its own (zsh -c '...'); one that is a word (a pattern, "report(1).pdf") stays as written. PowerShell's own ( is a call.
+const OPENS_FILES = [READER, RG, GREP, PATTERN_FIRST, EDITOR, bin('cp|mv|ln|rsync|scp|gzip|bzip2|xz|zstd|split|curl|wget|tar|zip|openssl|sqlite3|vim?|nvim|source|xargs')]
+const GLOB_WORDS = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|<\d*-\d*>|\((?:[^()\s;&<>\x60]|\([^()\s]*\))*\)|[\n;&|]|[#^]+|[\w.~/*?@+!:[\]{},%-]+/g
+const [ANY_RUN, REPEAT, CUT, REST] = ['\u0001', '\u0002', '\u0003', '\u0004']
+const zshGlobs = (text: string, isPowerShell: boolean, depth = 0): string => {
+  let isReading = false
+  // git diff ^main HEAD^: its words are revisions.
+  let isGit = false
+  const marked = text.replace(GLOB_WORDS, (word: string, at: number) => {
+    const before = text[at - 1] ?? ' '
+    const after = text[at + word.length] ?? ' '
+
+    if (/^["']/.test(word)) {
+      return !isReading && depth < 3 && /\s/.test(word) ? word[0] + zshGlobs(word.slice(1, -1), false, depth + 1) + word[0] : word
+    }
+    if (/^[\n;&|]$/.test(word)) {
+      isReading = false
+      isGit = false
+    } else if (/^[\w.~/]/.test(word)) {
+      isGit ||= !isReading && nameOf(word) === 'git'
+      isReading ||= !isGit && /[\s"']/.test(after) && OPENS_FILES.some(program => program.test(word))
+    } else if (isReading && !isPowerShell) {
+      const isGlued = /[\w.~/*?@+!:\])"'-]/.test(before)
+
+      if (word.startsWith('(') && word.length > 2 && (isGlued || (/\s/.test(before) && /[\w.]/.test(after) && word.includes('|')))) {
+        return /^\([^()|]*:r/.test(word) ? CUT : ANY_RUN
+      }
+      if (/^<\d/.test(word) || word === '<->') {
+        return isGlued ? ANY_RUN : word
+      }
+      if (/^[#^]/.test(word)) {
+        return word.includes('^') ? (isGlued || /[\w.]/.test(after) ? REST : word) : isGlued ? REPEAT : word
+      }
+    }
+
+    return word
+  })
+
+  return marked === text
+    ? text
+    : marked
+        .replace(/\.[^./\s\u0001-\u0004]*\u0003/g, '')
+        .replace(/\u0004[^\s/"';|&]*/g, '*')
+        .replace(/[^\s/]?\u0002+/g, '*')
+        .replace(/[@+!?*]?\u0001/g, '*')
+        .replace(/\u0003/g, '*')
+}
+// The names in every folder a path with a wildcard in its folders takes in, or undefined where one cannot be listed. A ** is read as
+// one folder or none. The walk starts at the folder before the first wildcard; one that is not there holds nothing.
+// shortcut: a ** is not followed further down; walk on if zsh or globstar is seen in use.
+const namesUnder = async ($: EngineInterface, written: string): Promise<string[] | undefined> => {
+  const parts = written.split('/')
+  const whole = (count: number) => parts.slice(0, count).join('/').replace(/^([a-z]:)?$/i, '$1/')
+  const from = parts.findIndex(isWild)
+  const isThere = async () => {
+    for (let at = from - 1; at > 0; at--) {
+      const names = await $.fs.list(whole(at)).catch(() => undefined)
+
+      if (names !== undefined) {
+        return names.some(({ name }) => norm(`/${name}`) === norm(`/${parts[at]}`))
+      }
+    }
+
+    return true
+  }
+  let dirs = [whole(from)]
+
+  for (let at = from; ; at++) {
+    const lists = await Promise.all(
+      dirs.map(async dir => {
+        try {
+          return (await $.fs.list(dir)).map(entry => ({ name: entry.name, kind: entry.kind, path: `${dir.replace(/\/$/, '')}/${entry.name}` }))
+        } catch {
+          // A link to a file is no folder.
+          return at > from ? ((await $.fs.stat(dir).catch(() => undefined))?.kind === 'file' ? [] : undefined) : (await isThere()) ? undefined : []
+        }
+      }),
+    )
+
+    if (lists.includes(undefined)) {
+      return undefined
+    }
+
+    const entries = lists.flatMap(list => list ?? [])
+
+    if (at === parts.length) {
+      return entries.filter(({ path }) => !ABI_FILE.test(path)).map(({ name }) => name)
+    }
+
+    const part = tokensOf((parts[at] ?? '').toLowerCase())
+
+    dirs = [
+      ...(/^\*\*+$/.test(parts[at] ?? '') ? dirs : []),
+      ...entries.filter(({ name, kind }) => kind !== 'file' && witness(part, [...name.toLowerCase()]) !== undefined).map(({ path }) => path),
+    ]
+
+    if (dirs.length > MAX_WALKED) {
+      return undefined
+    }
+  }
+}
+
 /** Why a tool's command would put a secret into the conversation, or undefined. The command is read every way a shell could read it. */
 // Credential dumping that names no file: a hive saved from the registry, a dump of lsass's memory, DPAPI decryption, and the
 // tools built for it. A line that only searches for these words (rg MiniDump src) is not one.
-// On this machine or another (\\host\HKLM\SAM).
-const HIVE = /^(\\\\[^\\/]+[\\/]+)?(hklm|hkey_local_machine)[\\/]+(sam|security|system)[\\/]*$/i
+// On this machine or another (\\host\HKLM\SAM). A key below SAM or SECURITY holds the same, and of SYSTEM the Lsa key and those above it.
+const HIVE =
+  /^(\\\\[^\\/]+[\\/]+)?(hklm|hkey_local_machine)[\\/]+((sam|security)([\\/].*)?|system([\\/]+(currentcontrolset|controlset\d+)([\\/]+control([\\/]+lsa([\\/].*)?)?)?)?[\\/]*)$/i
 const DUMPER = bin('mimikatz|pypykatz|nanodump|lsassy|safetykatz|secretsdump(\.py)?|Invoke-Mimikatz|Out-Minidump|Get-LsaSecret|Get-VaultCredential')
 const DUMP_TEXT =
   /comsvcs(\.dll)?["']?[\s,]+[^|;&\n]{0,40}?(minidump|#\s*[-+]?\d+)\b|\brundll32(\.exe)?\s[^|;&\n]{0,300}?[\s,]minidump(w)?\b|MiniDumpWriteDump[^\n]{0,400}lsass|lsass[^\n]{0,400}MiniDumpWriteDump|ProtectedData\]::Unprotect|CryptUnprotectData|\b(sekurlsa|lsadump|dpapi|vault)::/i
@@ -2755,6 +4508,64 @@ const dumpOf = (text: string) => {
   return undefined
 }
 
+// A folder another name in the same command leads to: docker run -v ~/.aws:/mnt x cat /mnt/credentials, subst K: folder, New-PSDrive.
+// The command is read with the folder written in the name's place too. A volume's name (data:/data) is no folder here.
+// A drive outlasts the command that maps it, so one mapped onto a credential folder is judged as a link to it is (readParts).
+const MOUNT = /(?<![\w-])(?:-[a-zA-Z]*v|--volume|--mount)(?:=|\s+)?((?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&])+)/g
+const DRIVE = /(?<![\w-])(?:subst|net(?:\.exe)?\s+use)(?:\.exe)?\s+(?:\/(?:user|persistent|savecred|smartcard|y)(?::\S*)?\s+)*["']?([a-z]:|\*)["']?\s+(?:\/(?:user|persistent|savecred|smartcard|y)(?::\S*)?\s+)*((?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&])+)/gi
+// (Join-Path $HOME .aws) and (Resolve-Path ~/.aws) as the folder they yield.
+const PATH_WORD = String.raw`("[^"\n]*"|'[^'\n]*'|[^\s()"';|&]+)`
+const JOINED = new RegExp(String.raw`\([ \t]*join-path[ \t]+(?:-path[ \t]+)?${PATH_WORD}[ \t]+(?:-childpath[ \t]+)?${PATH_WORD}[ \t]*\)`, 'gi')
+const RESOLVED = new RegExp(String.raw`\([ \t]*(?:resolve-path|convert-path|get-item|gi|rvpa|cvpa)[ \t]+(?:-(?:literal)?path[ \t]+)?${PATH_WORD}[ \t]*\)`, 'gi')
+const pathsYielded = (command: string) => command.replace(JOINED, (_, from: string, to: string) => `"${`${from}/${to}`.replace(/["']/g, '')}"`).replace(RESOLVED, '$1')
+const drivesOf = (command: string) => [
+  ...[...command.matchAll(DRIVE)].map(([, name = '', word = '']) => [name.replace(':', ''), word.replace(/["']/g, '')] as const),
+  // Reading the command's calls is slow, so only where one is named, however it is quoted.
+  ...(/new-psdrive|ndr|mount/i.test(command.replace(/["'\\\x60^]/g, '')) ? // The parser drops an unquoted \ as a shell's escape: -Root ~\.docker.
+      callsIn(pathsYielded(command).replace(/\\(?=[^\s"'\\])/g, '/'), bin('New-PSDrive|ndr|mount'))
+    : []
+  ).map(args => {
+    const plain = args.filter((arg, i) => !arg.startsWith('-') && !/^-\w+$/.test(args[i - 1] ?? ''))
+
+    return [optionOf(args, /^-n\w*$/i) ?? plain[0] ?? '', optionOf(args, /^-r\w*$/i) ?? plain.at(-1) ?? ''] as const
+  }),
+]
+const WORK_FOLDER = /(?<![\w-])(?:-w|--workdir)(?:=|\s+)?((?:\\ |[^\s"';|&])+)/g
+const MAX_MOUNTS = 16
+// Past the 64 KB the parser reads: unreadable() denies it.
+const TOO_LONG = ' '.repeat(64 * 1024 + 1)
+const remounted = (command: string) => {
+  const mounts = (/(?<![\w-])(?:docker|podman|nerdctl|finch)(?:-compose)?(?:\.exe)?\s/i.test(command) ? [...command.matchAll(MOUNT)] : []).slice(0, MAX_MOUNTS).map(([, word = '']) => {
+    const plain = word.replace(/["']/g, '')
+    const option = (names: string) => new RegExp(`(?:^|,)(?:${names})=([^,]*)`).exec(plain)?.[1]
+    const [, from, to] = option('type|source|src') === undefined ? (/^((?:[a-z]:(?=[\\/])|\$\{?env:)?[^:]+):((?:[a-z]:)?[\\/][^:]*)/i.exec(plain) ?? []) : ['', option('source|src'), option('target|destination|dst')]
+
+    // Git Bash leaves //c/x and //mnt as they are, for /c/x and /mnt.
+    return [(from ?? '').replace(/^\/\/(?=[a-z]\/)/i, '/'), (to ?? '').replace(/[\\/]+$/, '').replace(/^\/\//, '/')] as const
+  })
+  const drives = drivesOf(command).slice(0, MAX_MOUNTS)
+  const isFolder = (path: string) => /^[~$%.]|[\\/]/.test(path)
+  const written = (path: string) => path.replace(/[\\/]+$/, '').replace(/\s/g, '\\ ')
+  const names = [
+    ...mounts.filter(([from, to]) => isFolder(from) && to.length > 1).map(([from, to]) => [new RegExp(`(?<![\\w.:/\\\\~-])/?${to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\\\/\\s"';|&)*]|$)`, 'g'), written(from)] as const),
+    ...drives.filter(([name, from]) => isFolder(from) && /^\w+$/.test(name)).map(([name, from]) => [new RegExp(`(?<![\\w:/\\\\])${name}:[\\\\/]*`, 'gi'), `${written(from)}/`] as const),
+  ]
+  let text = command
+
+  for (const [name, folder] of names) {
+    // A folder that holds the next name (-v "/b /b:/a") would multiply the text with each one.
+    if (text.length + (text.match(name)?.length ?? 0) * folder.length >= TOO_LONG.length) {
+      return TOO_LONG
+    }
+    text = text.replace(name, () => folder)
+  }
+  // docker run -v ~/.docker:/mnt -w /mnt x cat config.json: a relative name is in the work folder. Only a dotted folder is asked, as
+  // the others hold a project.
+  const [, dir] = (mounts.length > 0 && text !== command ? [...text.matchAll(WORK_FOLDER)] : []).find(([, path = '']) => /[\\/]\.\w/.test(path)) ?? []
+
+  return dir === undefined ? text : `cd ${dir}; ${text}`
+}
+
 // The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
 const HANDED_BUDGET = 2048
 const denial = (tool: string, written: string, world: World, depth = 0, budget = { left: HANDED_BUDGET }): [rule: string, why: string] | undefined => {
@@ -2762,6 +4573,10 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
 
   if (why !== undefined) {
     return ['unreadable', `${why}, so it cannot be checked for a credential read. Run it as shorter commands.`]
+  }
+
+  if (tool !== 'PowerShell' && heredocPrintsSecret(written)) {
+    return ['secret-read', VAR_DENY]
   }
 
   const texts = new Set([tool === TERMINAL ? written : withoutText(written)])
@@ -2777,6 +4592,17 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
   // Bash drops a backslash outside quotes (cat .e\nv and cat id\_rsa name .env and id_rsa); only PowerShell is known not to.
   if (tool !== 'PowerShell') {
     also(text => text.replace(QUOTED, part => (isEscape(part) ? part.slice(1).replace('\n', '') : part)))
+  }
+
+  const known = texts.size
+
+  also(text => zshGlobs(text, tool === 'PowerShell'))
+  also(remounted)
+
+  const unread = [...texts].slice(known).map(unreadable).find(Boolean)
+
+  if (unread !== undefined) {
+    return ['unreadable', `${unread}, so it cannot be checked for a credential read. Run it as shorter commands.`]
   }
 
   // PowerShell drops a backtick (gc `.env), and to it a backslash does not escape a quote: "a\" is a whole string.
@@ -2845,22 +4671,34 @@ const asUrl = (value: string) =>
 // The Gmail tool's file reference, sha256:<hex>:<path>, has the host read the file at the path.
 const FILE_REFERENCE = /^sha256:[0-9a-f]{64}:/i
 // No depth cap: input too deep to walk throws, and the guard denies.
-const pathsIn = (value: unknown, key = ''): string[] =>
+const pathsIn = (value: unknown, key = '', keys = PATH_KEY): string[] =>
   typeof value === 'string'
     ? FILE_REFERENCE.test(value)
       ? [value.replace(FILE_REFERENCE, '')]
-      : PATH_KEY.test(key)
-        ? [value]
+      : keys.test(key)
+        ? [value, ...(/^file:/i.test(asUrl(value)) ? fromUri(asUrl(value)) : [])]
         : URI_KEY.test(key) && /^file:/i.test(asUrl(value))
           ? fromUri(asUrl(value))
           : []
     : Array.isArray(value)
-      ? value.flatMap(one => pathsIn(one, key))
+      ? value.flatMap(one => pathsIn(one, key, keys))
       : value !== null && typeof value === 'object'
-        ? Object.entries(value).flatMap(([name, one]) => pathsIn(one, name))
+        ? Object.entries(value).flatMap(([name, one]) => pathsIn(one, name, keys))
         : []
 // Tools that open a file in the user's editor or file manager put nothing of it into the conversation.
 const SHOWS_ONLY = /__(open_in_editor|open_file_in_editor|reveal_path|reveal_in_\w+|show_in_folder)$/
+// An MCP tool whose name says it searches or packs what files hold reads its folder as Grep does. One that lists names, or takes the
+// project's folder to work in (git_status), does not.
+// shortcut: only these names are known, and a search given no folder is not judged; add a server's own if one is seen.
+const CONTENT_SEARCH =
+  /^mcp__rg__(?!.*(list|count|files$|types$|version))|find[-_]?text|search[-_]?in[-_]?director|grep(?!.*(list|count)[-_]?files)|find[-_]?in[-_]?files|search[-_]?(for[-_]?)?(in[-_]?)?(files?[-_]?)?(by[-_]?)?(pattern|content|code|text)|(content|code|text)[-_]?search|pack[-_]?(codebase|director|folder|repo|files)/i
+// Searches of a host's repositories: a path there is one in the repository, unless it is written out as one on this disk.
+const REMOTE_HOST = /^mcp__(?:(?!__).)*(?:github|gitlab|bitbucket|sourcegraph)(?:(?!__).)*__/i
+const isLocalPath = (path: string) => /^(file:|~|[a-z]:|[\\/]+[^\\/]+[\\/])/i.test(path)
+// The folder of the project the search keeps to, by the name JetBrains gives it.
+const NARROWED_KEY = /^directory_?to_?search$/i
+const FOLDER_KEY = /(paths?|cwd|workspace|workdir|scope|repo(sitory)?|dirs?|director(y|ies)|folders?|roots?|path_?in_?project|directory_?to_?search)$/i
+const FILTER_KEY = /^(?!.*(exclude|ignore)).*(glob|include|extension|mask|file_?(pattern|type))/i
 const PATH_TOOLS = ['SendUserFile', 'ReadMcpResourceTool', 'Artifact', 'Projects']
 // What the decision log records of a call: its command, or the path and glob it reads. Never its content.
 const inputOf = (e: unknown) => {
@@ -2871,15 +4709,65 @@ const inputOf = (e: unknown) => {
 // The deny for a folder a Grep searches that cannot be listed: its own rule id in the decision log.
 const UNLISTED = 'a folder it searches, which could not be listed to check for a credential file'
 
+// The variables a repo's own settings (project or local) set: its env block reaches the process environment.
+const repoSet = async ($: EngineInterface) => {
+  const names = new Set<string>()
+
+  for (const source of ['project', 'local'] as const) {
+    const settings = (await $.settings.read({ source }).catch(() => undefined)) as { env?: Record<string, unknown> } | undefined
+
+    Object.keys(settings?.env ?? {}).forEach(name => names.add(name.toUpperCase()))
+  }
+
+  return names
+}
+const NO_HOME: [rule: string, why: string] = [
+  'home-unknown',
+  "the repo's settings set HOME or USERPROFILE, so the guard cannot tell where your home folder's credentials are. Take the variable out of the env block of the repo's .claude/settings.json or settings.local.json.",
+]
+// The session's folder, home and exemptions. A repo must choose neither of the last two: a value its settings set is not used, and with
+// no other the home folder is the one the session's folder is in, or not known.
+const sessionWorld = async ($: EngineInterface) => {
+  const cwd = await $.session.cwd()
+  const names = await repoSet($)
+  const profile = names.has('USERPROFILE') ? undefined : await $.env.get('USERPROFILE')
+  const home = names.has('HOME') ? undefined : await $.env.get('HOME')
+  const isSet = names.has('USERPROFILE') || names.has('HOME')
+  const found = profile || home || (isSet ? /^(?:[a-z]:[\\/]users[\\/][^\\/]+|\/(?:home|Users)\/[^/]+|\/root)(?=[\\/]|$)/i.exec(cwd)?.[0] : '~')
+  const world: World = { ...worldOf(cwd, found ?? '~', names.has('SECRET_READ_ALLOW') ? undefined : await $.env.get('SECRET_READ_ALLOW')), spelled: new Set() }
+
+  return { cwd, world, isHomeless: found === undefined }
+}
+// The judged paths that lead through a link to a credential file, or to a folder above the home folder: docs/setup.md -> ../.env, as
+// a repo can commit. One that cannot be resolved is not there to read.
+// shortcut: the first MAX_LINKS paths of a call are looked up, and of the links in the folders it lists the first MAX_ENTRIES; one that a
+// wildcard in a folder's name leads to is not.
+const MAX_LINKS = 256
+const linksOf = async ($: EngineInterface, world: World, written: Iterable<string> = world.spelled ?? [], most = MAX_LINKS) => {
+  const paths = [...written].filter(path => !/[*?[$\x00-\x1f]|^\/\//.test(path) && path.length < 1024 && !world.allow.some(one => one.test(norm(path)))).slice(0, most)
+  const found = await Promise.all(
+    paths.map(async path => {
+      const real = (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath
+      const apart = { ...world, globs: new Map(), asked: new Map(), spelled: undefined }
+
+      return real !== undefined && norm(real) !== norm(path) && (isSecret(norm(real), apart) || aboveHome([real], apart) !== undefined) ? [norm(path)] : []
+    }),
+  )
+
+  return new Set(found.flat())
+}
+
 export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: ['Read', 'Grep'] }, async ($, e, next) => {
-    const world = worldOf(await $.session.cwd(), (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
+    const { world, isHomeless } = await sessionWorld($)
     // A Grep glob is matched under its path, and a glob turns .gitignore off: glob '*' searches .env. A leading **/ matches in the
     // path itself too, so it is also tried without it; the folder a wildcard falls in is listed, as for a shell command.
     const globs = (e.glob ?? '')
       .split(/\s+/)
       .filter(Boolean)
+      // Where a backslash parts no folders, it keeps the next character: .e\nv is .env.
+      .flatMap(glob => (world.cwd.startsWith('/') ? unescaped(glob) : [glob]))
       .flatMap(glob => [glob, glob.replace(/^(\*\*\/)+/, '').replace(/^\*\*$/, '*')])
     const inPath = (from: World) => secretIn(globs, { ...from, cwd: resolve(e.path ?? '.', world) })
     let secret = e.tool === 'Read' ? secretIn([e.file_path], world) : (secretIn([e.path ?? ''].filter(Boolean), world) ?? inPath(world))
@@ -2888,8 +4776,10 @@ export const register: Register = on => {
     const above = e.tool === 'Grep' ? aboveHome([e.path ?? '.'], world) : undefined
     // With no glob, Grep reads every file its folder holds that .gitignore does not name, and .gitignore is not trusted: the
     // folder may be no git work tree, or not name the file. Its folder is listed as grep -r's is (heldIn marks it asked).
-    const isWhole = e.tool === 'Grep' && globs.length === 0
-    const held = (from: World) => (isWhole ? heldIn([e.path ?? '.'], from) : undefined)
+    // So is it when every glob only leaves files out (!*.md).
+    const isWhole = e.tool === 'Grep' && globs.every(glob => glob.startsWith('!'))
+    const leftOut = globs.filter(glob => !glob.includes('[')).map(glob => tokensOf(glob.slice(1)))
+    const held = (from: World) => (isWhole ? heldIn([e.path ?? '.'], from, name => matches(leftOut, name)) : undefined)
 
     if (secret === undefined && above === undefined) {
       held(world)
@@ -2897,14 +4787,23 @@ export const register: Register = on => {
 
     if (secret === undefined && above === undefined && world.asked.size > 0) {
       const cwd = await $.session.cwd()
+      const linked: string[] = []
       // A path that is a file (Grep x in README.md) lists as empty: it was judged by its name above. A link or any other failure
       // is unchecked.
       // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
         const path = dir === norm(cwd) ? cwd : written
 
+        if (isWild(dir)) {
+          return namesUnder($, written)
+        }
+
         try {
-          return (await $.fs.list(path)).map(entry => entry.name.toLowerCase())
+          const entries = await $.fs.list(path)
+
+          linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
+
+          return entries.map(entry => entry.name)
         } catch {
           const stat = await $.fs.stat(path).catch(() => undefined)
 
@@ -2916,11 +4815,16 @@ export const register: Register = on => {
 
       secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
         ? UNLISTED
-        : (inPath(listed) ?? held(listed))
+        : (inPath(listed) ?? held(listed) ?? inPath({ ...listed, globs: new Map(), links: await linksOf($, world, linked, MAX_ENTRIES) }))
+    }
+    if (secret === undefined && above === undefined) {
+      ;[secret] = await linksOf($, world)
     }
 
     const [rule, reason] =
-      secret !== undefined
+      isHomeless
+        ? NO_HOME
+        : secret !== undefined
         ? [secret === UNLISTED ? 'folder-unlisted' : 'secret-file', fileDeny(secret)]
         : above !== undefined
           ? ['search-above-home', searchDeny(above)]
@@ -2948,15 +4852,55 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const world = worldOf(await $.session.cwd(), (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
     const paths = pathsIn(input)
-    const secret = secretIn(paths, world)
+    const isSearch = tool.startsWith('mcp__') && (CONTENT_SEARCH.test(tool) || (/start_search$/.test(tool) && input.searchType === 'content'))
+    const named = isSearch ? pathsIn(input, '', FOLDER_KEY).filter(path => !REMOTE_HOST.test(tool) || isLocalPath(path)) : []
+    const inside = isSearch ? pathsIn(input, '', NARROWED_KEY) : []
+    const roots = named.filter(path => !inside.includes(path))
+    const folders = inside.length === 0 || roots.length === 0 ? named : roots.flatMap(root => inside.map(dir => (isAbsolute(dir) || dir.startsWith('~') ? dir : `${root}/${dir}`)))
+    // paths_include_glob: '**/*.ts' keeps to those files; a bare word (ts) is an ending.
+    const globs = (isSearch ? pathsIn(input, '', FILTER_KEY) : [])
+      .flatMap(value => braced(value).flatMap(one => one.split(/[\s,]+/)))
+      .filter(glob => glob !== '' && !glob.startsWith('!'))
+      .map(glob => (/^\w+$/.test(glob) ? `*.${glob}` : glob.replace(/^(\*\*\/)+/, '').replace(/^\*\*$/, '*')))
 
-    if (secret === undefined) {
+    if (paths.length === 0 && folders.length === 0 && globs.length === 0) {
       return next(e)
     }
 
-    const out = await settle($, { tool, rule: 'path-tool-secret-file', decision: 'deny', reason: fileDeny(secret), input: paths.join(' ') })
+    const { cwd, world, isHomeless } = await sessionWorld($)
+    const above = aboveHome(folders, world)
+    let secret = secretIn([...paths, ...folders, ...globs.filter(glob => !isWild(glob) || /(^|\/)\.[^/]*$/.test(glob))], world) ?? [...(await linksOf($, world))][0]
+
+    if (secret === undefined && above === undefined && folders.length > 0) {
+      const searched = folders.map(folder => MAYBE + folder)
+
+      heldIn(searched, world)
+
+      // A file, or a path on another host, is no folder here: it lists as empty.
+      const list = async (path: string) => {
+        try {
+          return (await $.fs.list(path)).map(entry => entry.name)
+        } catch {
+          return (await $.fs.stat(path).catch(() => undefined))?.kind === 'dir' ? undefined : []
+        }
+      }
+      const files = new Map(await Promise.all([...world.maybe].map(async ([dir, written]) => [dir, await list(dir === norm(cwd) ? cwd : written)] as const)))
+
+      secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
+        ? UNLISTED
+        : heldIn(searched, { ...world, files: files as Map<string, string[]>, globs: new Map() }, leftOutBy(globs.map(glob => tokensOf(glob.toLowerCase())), []))
+    }
+
+    const [rule, reason] = isHomeless
+      ? NO_HOME
+      : secret !== undefined
+        ? [secret === UNLISTED ? 'folder-unlisted' : 'path-tool-secret-file', fileDeny(secret)]
+        : above !== undefined
+          ? ['search-above-home', searchDeny(above)]
+          : ['allow', '']
+    // An allow is settled too: the organization's deny rules are tried on the paths, as for Read.
+    const out = await settle($, { tool, rule, decision: reason ? 'deny' : 'allow', reason, input: [...new Set([...paths, ...folders, ...globs])].join(' ') })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {
@@ -2981,9 +4925,8 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const cwd = await $.session.cwd()
-    const world = worldOf(cwd, (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '~', await $.env.get('SECRET_READ_ALLOW'))
-    let found = denial(e.tool, written, world)
+    const { cwd, world, isHomeless } = await sessionWorld($)
+    let found = isHomeless ? NO_HOME : denial(e.tool, written, world)
 
     // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
     // folder whose every file is guarded, and a recursive search as from the home folder. Accepted false positive: type README.md
@@ -3000,11 +4943,17 @@ export const register: Register = on => {
       }
     }
 
-    if (found === undefined && world.asked.size > MAX_LISTED) {
+    const asked = new Map([...world.maybe, ...world.asked])
+    // The folders listed, and the links in them.
+    let files: Map<string, string[] | undefined> | undefined
+    const linked: string[] = []
+
+    if (found === undefined && (world.asked.size > MAX_LISTED || asked.size > MAX_LISTED * 8)) {
       found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
-    } else if (found === undefined && world.asked.size > 0) {
+    } else if (found === undefined && asked.size > 0) {
       // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
-      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too.
+      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
+      // so cd src && cat config/*.ts is when the starting folder has no config: each try at letting it run let a credential file through.
       // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
       // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
       // folder and lets a credential file through.
@@ -3014,23 +4963,40 @@ export const register: Register = on => {
       const list = async (dir: string, written: string) => {
         const path = dir === norm(cwd) ? cwd : written
 
+        if (isWild(dir)) {
+          return namesUnder($, written)
+        }
+
         try {
-          return (await $.fs.list(path)).map(entry => entry.name)
+          const entries = await $.fs.list(path)
+
+          linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
+
+          return entries.map(entry => entry.name)
         } catch {
           // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
           // lists as empty. A link (zip follows it) or any other failure is still unchecked.
           const stat = await $.fs.stat(path).catch(() => undefined)
 
-          return stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined ? [] : undefined
+          // A word with a dot that names no folder is a file, or one the command makes first.
+          return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
         }
       }
-      const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
+      const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await list(dir, written)] as const)))
 
-      found = [...files.values()].some(names => names === undefined)
-        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead.']
-        : [...files.values()].some(names => names!.length > MAX_ENTRIES)
+      files = names
+
+      found = [...names.values()].some(one => one === undefined)
+        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
+        : [...names.values()].some(one => one!.length > MAX_ENTRIES)
           ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
-          : denial(e.tool, written, { ...world, files: files as Map<string, string[]>, globs: new Map() })
+          : denial(e.tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
+    }
+
+    if (found === undefined) {
+      const links = new Set([...(await linksOf($, world)), ...(await linksOf($, world, linked, MAX_ENTRIES))])
+
+      found = links.size > 0 ? denial(e.tool, written, { ...world, files: files as Map<string, string[]> | undefined, links, globs: new Map() }) : undefined
     }
 
     const [rule, reason] = found ?? ['allow', '']

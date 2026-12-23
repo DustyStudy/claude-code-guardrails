@@ -24,7 +24,7 @@ const start = async ($: EngineInterface, on: On, files: Record<string, string>, 
   })
   on('fs.exists', (_, e) => ({ value: find(e.path) !== undefined }))
   const codes: Record<string, number> = { 'ls-files': 1, 'check-ignore': 0 }
-  on('process.run', (_, e) => ({ value: { exitCode: codes[e.argv[3]] ?? 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('process.run', (_, e) => ({ value: { exitCode: codes[e.argv.find(one => one in codes) ?? ''] ?? 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 

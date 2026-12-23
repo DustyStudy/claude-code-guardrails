@@ -42,5 +42,6 @@ you can: config-guard denies the agent changing either, but that check reads com
 ## Limits
 
 Codex lets the call run when a hook crashes, times out, or exits non-zero without a reason. The adapter always answers with a
-decision (a malformed payload or an engine error is a deny), but a timeout still lets the call through. Codex's own docs call
+decision (a malformed payload or an engine error is a deny), but a timeout still lets the call through, so a check that takes
+20 seconds is ended and denied. Codex's own docs call
 tool hooks "a useful guardrail, not a complete enforcement boundary": hosted tools such as web search are not hooked.
