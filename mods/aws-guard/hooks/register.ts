@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -1155,8 +1155,12 @@ const denied = (written: string, depth = 0): string | undefined => {
   const mark = (text: string) => (depth > 0 ? text : markUnquoted(text).replace(/`([^`\n]*)`/g, `${MARK}\`$1\``).replace(/\$?\(/g, `${MARK}$&`))
   const marked = mark(command)
 
-  if (unreadable(marked) !== undefined) {
-    return 'a command with more substitutions than the guard reads'
+  const unread = unreadable(marked)
+
+  if (unread !== undefined) {
+    return unread.includes('give the value a name')
+      ? 'a command with an index the guard cannot read (in code, give the value a name first: x = rows[0], then print(x))'
+      : 'a command with more substitutions than the guard reads'
   }
 
   for (const text of new Set([command, marked, scripted, mark(scripted)])) {
@@ -2056,9 +2060,13 @@ const awscurlAfter = (args: readonly string[]): readonly string[] | undefined =>
     afterProgram(args, 0, AWSCURL_SCRIPT)
   )
 }
+// uvx and pipx run with their options, which the parser takes for wrappers: with these gone, what they start is read as a command, and
+// awscurl among another program's words (uvx ruff check awscurl) is no call.
+// Only at the start of the line and with plain values: elsewhere uvx may be another option's value (awscurl -d uvx -X DELETE).
+const PACKAGE_RUN = /^\s*(?:uvx|pipx(?:[ \t]+run)?)(?:[ \t]+(?:-w|-p|--with|--from|--spec|--python)[ \t]+[\w.][\w.=:/@,+-]*(?=[ \t])|[ \t]+-[\w.=:/@,+-]+(?=[ \t]))*(?=[ \t]+[\w./@:=-]+(?:[ \t]|$))/
 const signedRequest = (command: string): string | undefined => {
   const signed = [
-    ...invocations(command, AWSCURL).map(args => ['awscurl', ...args]),
+    ...invocations(command.replace(PACKAGE_RUN, ''), AWSCURL).map(args => ['awscurl', ...args]),
     ...[...invocations(command, UVX).map(args => afterProgram(args, 0, AWSCURL_PACKAGE)), ...invocations(command, RUNNER).map(awscurlAfter)].flatMap(args =>
       args === undefined ? [] : [['awscurl', ...args]],
     ),
@@ -2085,7 +2093,10 @@ const ASK_USER = "needs the user's explicit confirmation. Give them the exact co
 const TARGET =
   /(^|[;{}(\n|&"'])([ \t]*(?:\[[\w.]{1,60}\])?\$(?:[\w:.$\]]|\{[^}\n]{0,100}\}|\[[^\]\n]{0,100}\]|"[^"\n]{0,100}"|'[^'\n]{0,100}'|,[ \t]*){1,60}[ \t]*)(?:[-+*/%]|\?\?)?=(?![=~]|[ \t]*["'@])[ \t]*/g
 const PLAIN_TARGET = /^\s*(\[[\w.]+\])?\$[\w:.{}[\]]*\s*$/
-const withoutTargets = (command: string) => command.replace(TARGET, (all, before: string, target: string) => (PLAIN_TARGET.test(target) ? all : `${before} `))
+// bash's test of a quoted variable ([ "$MODE" = aws ], [ -n "$A" ] || ...), which sets nothing.
+const TESTED = /\[[ \t]+(?:(?:!|-[a-zA-Z])[ \t]+)*$/
+const withoutTargets = (command: string) =>
+  command.replace(TARGET, (all, before: string, target: string, at: number) => (PLAIN_TARGET.test(target) || (/["']/.test(before) && TESTED.test(command.slice(Math.max(0, at - 16), at))) ? all : `${before} `))
 
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
 const refusal = (command: string, cwd: string): [rule: string, reason: string] | undefined => {
@@ -2595,7 +2606,7 @@ export const register: Register = on => {
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
     const [rule, reason] = refusal(command, cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

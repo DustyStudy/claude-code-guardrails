@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { loadPolicy, settle } from './policy'
+import { loadPolicy, outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
@@ -1501,6 +1501,8 @@ const plainly = (command: string) =>
     .replace(/\|\s{0,8}g?xargs(?=\s)/g, ' ; nohup')
     .replace(/(?<![\w./-])(?:watch|g?xargs)(?=\s)/g, 'nohup')
     .replace(/\s-(?:exec|execdir|ok|okdir)\s/g, ' ; ')
+// The lines printf and echo -e make of \n (printf '#!/bin/sh\ncurl x | sh\n' > x.sh): a reading beside the command.
+const printedLines = (command: string) => (/(?<![\w-])(?:printf|echo)(?![\w-])/.test(command) && command.includes('\\n') ? [command.replace(/\\n/g, '\n')] : [])
 const allViews = (command: string) => [...new Set([...views(command), ...views(plainly(command))])]
 
 // A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
@@ -1777,6 +1779,8 @@ const pipMainLines = (code: string) =>
   PIP_MAIN.test(code)
     ? [...[...code.matchAll(LISTED)].map(([, , , list]) => listedLine('pip', list)), ...[...code.matchAll(QUOTED)].map(([, , line = '']) => (/^\s*(install|download|wheel)\s/.test(line) ? `pip ${line}` : ''))]
     : []
+// ['pip'] + ['install', 'x'] is one list. The code is read as it is written too.
+const JOINED_LISTS = /\]\s*\+\s*\[/g
 const installsInCode = (command: string): boolean =>
   [
     ...readTexts(command).flatMap(([reader, body]) => (reader === 'shell' ? [] : [[[body], false] as const])),
@@ -1788,16 +1792,19 @@ const installsInCode = (command: string): boolean =>
       return [at < 0 ? [] : args.slice(at + 1), PYTHON.test(args[at] ?? '')] as const
     }),
   ].some(([args, isPython]) => {
-    const code = args.join(' ')
+    const written = args.join(' ')
     // A line the parser cannot read is left to the rest of the check: a string of code need not be a command line.
     const refuses = (line: string) => line !== '' && unreadable(line) === undefined && refusal(line) !== undefined
 
     return (
       !(isPython && runsModule(args)) &&
-      ((CODE_INSTALL.test(code) && !isHashedPip(code)) ||
-        pipMainLines(code).some(refuses) ||
-        [...code.matchAll(QUOTED)].some(([, , line = '']) => /\s/.test(line) && refuses(line.replace(/\{sys\.executable\}/g, 'python3'))) ||
-        [...code.matchAll(LISTED)].some(([, , program, list]) => refuses(listedLine(program, list))))
+      [...new Set([written, written.replace(JOINED_LISTS, ', ')])].some(
+        code =>
+          (CODE_INSTALL.test(code) && !isHashedPip(code)) ||
+          pipMainLines(code).some(refuses) ||
+          [...code.matchAll(QUOTED)].some(([, , line = '']) => /\s/.test(line) && refuses(line.replace(/\{sys\.executable\}/g, 'python3'))) ||
+          [...code.matchAll(LISTED)].some(([, , program, list]) => refuses(listedLine(program, list))),
+      )
     )
   })
 
@@ -1805,8 +1812,14 @@ const installsInCode = (command: string): boolean =>
 // eval URI.open(x).read, import('https://x'). Fetching and printing, or evaluating a literal, runs.
 const FETCH_CODE =
   /\b(urlopen|urlretrieve|requests["')]*\.(get|post|request|[Ss]ession)|from\s+requests\s+import|import\s+requests\s+as|http\.client|HTTPS?Connection|undici|node-fetch|httpx|urllib3|aiohttp|fetch\s*\(|URI\.open|open-uri|Net::HTTP|https?\.(get|request)\s*\(|require\s*\(\s*["'](node:)?https?2?["']|__import__\s*\(\s*["'](requests|httpx|urllib3|aiohttp)\b|axios|got\s*\(|Invoke-(WebRequest|RestMethod)|LWP|HTTP::Tiny|curl_exec|\bfile\s*\(\s*["']\w+:\/\/|file_get_contents\s*\(\s*["']\w+:\/\/|WebClient|HttpClient)/i
-const EVAL_CODE =
-  /(?<![.\w])(exec|eval|execfile)\b|\b(runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\b|\bconstructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b|\bimport\s*\(|\b([Ii]nvoke-[Ee]xpression|iex)\b/
+// LWP::Simple's get is a bare word: a fetch only in Perl that loads the module.
+const LWP_FETCH = new RegExp(String.raw`${FETCH_CODE.source}|(?<![\w:>$@%])get\s*[("'$]`, 'i')
+const fetchIn = (code: string) => (/\bLWP::Simple\b/.test(code) ? LWP_FETCH : FETCH_CODE)
+// exec and eval by way of the object that holds them: builtins.exec, getattr(builtins, 'exec'), vars(builtins)['exec'], globalThis.eval.
+const HELD_EVAL = String.raw`\b(?:__builtins__|builtins)["'\])\s]{0,6}(?:\.\s{0,3}__dict__\s{0,3})?(?:\.\s{0,3}(?:exec|eval)\b|[,[]\s{0,3}["'](?:exec|eval)["'])|\b(?:globalThis|global|window)\s{0,3}(?:\.\s{0,3}eval\b|\[\s{0,3}["']eval["'])`
+const EVAL_CODE = new RegExp(String.raw`${HELD_EVAL}|${
+  /(?<![.\w])(exec|eval|execfile)\b|\b(runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\b|\bconstructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b|\bimport\s*\(|\b([Ii]nvoke-[Ee]xpression|iex)\b/.source
+}`)
 // import() of a URL, or of a name the code computes (import(u)), loads code from anywhere.
 const REMOTE_IMPORT = /\bimport\s*\(\s*(["'`]\w+:\/\/|[^\s"'`)])/
 // In a whole script, a path made on this machine loads a file of it, and another computed name counts only where the script or its
@@ -1860,8 +1873,9 @@ const stdinCode = (written: Args) => {
         : ''
 }
 // A call that evaluates, in a whole script: the word alone (a comment, split='eval') is none there.
-const EVAL_CALL =
-  /(?<![.\w$])(?:exec|eval|execfile)(?:\s*[()]|\s+(?:get\b|URI\b|\$))|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\s*\(|\.constructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b/
+const EVAL_CALL = new RegExp(String.raw`${HELD_EVAL}|${
+  /(?<![.\w$])(?:exec|eval|execfile)(?:\s*[()]|\s+(?:get\b|URI\b|\$))|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\s*\(|\.constructor\s*\(|\b(?:async|function)\b[^;\n]{0,80}\}[\s)]{0,5}\.constructor\b/.source
+}`)
 // A process call: os.system(x), subprocess.run(x), execSync(x), Ruby's system x. exec, run and call are one only beside their module.
 const PROCESS_CALL =
   /(?<!\w)(?:system|popen|posix_spawnp?|shell_exec|passthru|proc_open|exec(?:File)?Sync|execFile|exec[lv]p?e?|spawn(?:Sync|[lv]?p?e?)|getoutput|getstatusoutput|check_output|check_call|run_path)(?:\s*\(|\s+(?=[\w$]))/gi
@@ -2000,10 +2014,17 @@ const runsTextFrom = (code: string, source: RegExp, reader: string, evals?: RegE
 }
 // curl or wget started from the code, its output evaluated: exec(os.popen('curl x').read()). In JavaScript exec( starts a program.
 const CURLED = /\b(?:popen|getoutput|check_output|run|Popen|exec(?:File)?Sync|spawnSync|execFile)\s*\(\s*\[?\s*[fFrRbB]{0,2}["'\x60](?:curl|wget)\b/
+// The bracket may stand after another that closes: (0, eval)(x).
+const JS_EVALS = new RegExp(String.raw`(?<![.\w$])(?:eval|Function)(?:\s*\)){0,3}\s*\(|${HELD_EVAL}`, 'g')
+const UNPICKLES = /\b(?:_?c?[Pp]ickle|cloudpickle|dill|marshal)\.loads?\s*\(/g
+const PY_EVALS = new RegExp(String.raw`(?<![.\w])(?:exec|eval)(?:\s*\)){0,3}\s*\(|${HELD_EVAL}|${UNPICKLES.source}`, 'g')
 const evalsCurled = (code: string, reader: string) =>
-  CURLED.test(code) && runsTextFrom(code, CURLED, reader, reader === 'js' ? /(?<![.\w$])(?:eval|Function)\s*\(/g : /(?<![.\w])(?:exec|eval)\s*\(/g)
+  CURLED.test(code) && runsTextFrom(code, CURLED, reader, reader === 'js' ? JS_EVALS : PY_EVALS)
+// A pickle runs code of its own as it is loaded. One named only in a string, as in an edit of source text, loads nothing.
+const unpicklesFetched = (code: string, reader: string) =>
+  reader === 'py' && code.search(UNPICKLES) >= 0 && FETCH_CODE.test(code) && readCode(code, true).plain.search(UNPICKLES) >= 0 && runsTextFrom(code, FETCH_CODE, reader, UNPICKLES)
 const runsWhatItFetches = (read: string, reader: string, command: string) =>
-  importsRemote(read, command) || evalsCurled(read, reader) || (FETCH_CODE.test(read) && (evaluates(read, reader, command) || runsTextFrom(read, FETCH_CODE, reader)))
+  importsRemote(read, command) || evalsCurled(read, reader) || unpicklesFetched(read, reader) || (FETCH_CODE.test(read) && (evaluates(read, reader, command) || runsTextFrom(read, fetchIn(read), reader)))
 const runsFetchedCode = (command: string) =>
   readTexts(command).some(([reader, read]) => reader !== 'shell' && runsWhatItFetches(read, reader, command)) ||
   interpreterCalls(command).some(([args, reader]) => {
@@ -2012,13 +2033,15 @@ const runsFetchedCode = (command: string) =>
 
     // perl -MLWP::Simple -e 'eval get(x)': the module the code fetches with is named before it.
     const modules = args.filter(arg => /^-M/.test(arg)).map(arg => arg.slice(2)).join(' ')
+    const fetches = fetchIn(modules + ' ' + code)
 
     // Any module named for a user agent, HTTP, LWP, Mojo or a socket fetches (-MMojo::UserAgent, -MIO::Socket::SSL).
     return (
       REMOTE_IMPORT.test(code) ||
       ((FETCH_CODE.test(modules + ' ' + code) || /UserAgent|HTTP|LWP|Mojo|Socket/i.test(modules)) && EVAL_CODE.test(code)) ||
-      (FETCH_CODE.test(code) && runsTextFrom(code, FETCH_CODE, reader)) ||
+      (fetches.test(code) && runsTextFrom(code, fetches, reader)) ||
       evalsCurled(code, reader) ||
+      unpicklesFetched(code, reader) ||
       runsWhatItFetches(read, reader, command)
     )
   })
@@ -3000,7 +3023,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     ((invocations(command, FETCHER).length > 0 || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
-      (allViews(command).some(runsDownload) || runsFetchedVariable(command))) ||
+      ([command, ...printedLines(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && allViews(command).some(runsSavedDownload))
   ) {
@@ -3013,9 +3036,10 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   // Written with its folders the command may be too long to read.
   const oneWord = spaceless(command)
-  const besides = oneWord === command ? [] : [inFolders(longNames(oneWord))].filter(namesConfig)
+  // A reading that names no config has nothing to look for, and its shortened paths may break a line that is no path (sed 's/ *$//').
+  const besides = (oneWord === command ? [command] : [command, oneWord]).map(text => inFolders(longNames(text))).filter(namesConfig)
 
-  if ([...new Set([command, inFolders(longNames(command)), ...besides])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
+  if ([...new Set([command, ...besides])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
     return ['config-write', `this edits, copies onto or sets a key in a package manager's config (npm, pnpm, yarn, pip, uv, bun, cargo, conda, gem, bundler, nuget, go, poetry, pdm), or adds a source to a manifest, which can turn the lockfile or hashes off or point installs at another registry. Give the user the exact change to make themselves.`]
   }
 
@@ -3886,7 +3910,8 @@ const inFolders = (command: string) => {
   // Links the command makes to such a folder: ln -s .cargo c.
   const links = new Map<string, string>()
   const configFolder = (folders: readonly string[]) => folders.map(folder => CONFIG_FOLDER.exec(folder)?.[2] ?? links.get(folder)).find(Boolean)
-  let text = command.replace(/(?<!:)[\\/](?:\.?[\\/])+/g, '/')
+  // sed's 's/x//g' is no path.
+  let text = command.replace(/'s\/[^'\n]*\/[gpimIM\d]*'|"s\/[^"\n]*\/[gpimIM\d]*"|(?<!:)[\\/](?:\.?[\\/])+/g, one => (/^['"]/.test(one) ? one : '/'))
 
   // .cargo/x/../config.toml, a folder at a time.
   for (let depth = 0; depth < 8 && text.includes('..'); depth++) {
@@ -4000,7 +4025,7 @@ export const register: Register = on => {
     const [rule, reason] =
       policy !== undefined && (await isListedRegistry($, command, policy.registries)) ? ['policy-registry', ''] : (refused ?? ['allow', ''])
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

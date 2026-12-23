@@ -1,8 +1,8 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
-import { DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { outsideSandbox, settle } from './policy'
+import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
 const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -1733,11 +1733,12 @@ const envOf = async ($: { env: { get: (name: string) => Promise<string | undefin
 
 export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
-    // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
-    const [rule, why] = refusal(command, await envOf($)) ?? ['allow', '']
+    // A Monitor that opens a WebSocket has no command. run_in_terminal's cwd is read as a cd before it.
+    const input = e as { command?: unknown }
+    const command = String(input.command ?? '')
+    const [rule, why] = refusal(command === '' ? '' : commandOf({ ...input, command }), await envOf($)) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why && `${why}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

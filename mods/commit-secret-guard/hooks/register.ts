@@ -1,7 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { secretsIn } from './secrets'
 import { isPii, piiIn } from './pii'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
@@ -1002,7 +1002,7 @@ export const register: Register = on => {
     const [rule, why] =
       (await apiCommit($, command).then(denial => denial ?? check($, e.tool, command)).catch(refused)) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why, input: loggable(command) })
+    const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why && `${why}${outsideSandbox(e)}`, input: loggable(command) })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => {

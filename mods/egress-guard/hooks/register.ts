@@ -2,7 +2,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
-import { loadPolicy, settle } from './policy'
+import { loadPolicy, outsideSandbox, settle } from './policy'
 import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable, Unreadable } from './shell'
 import { ADMIN_PATH, C2_CHANNEL, decodedPath, dottedIn, isMetadataHost, isPrivateHost, reachOf, type Reach } from './ssrf'
 
@@ -1533,6 +1533,9 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   for (const program of HTTP_PROGRAMS) {
     for (const args of invocations(command, bin(program), true)) {
+      // Asked for its version alone it sends nothing (uvx httpie --version).
+      if (args.length === 1 && /^--(version|help)$/.test(args[0] ?? '')) continue
+
       const { sink, isSend, isPlain, isHere } = httpSink(program, args)
 
       result.sources.push(`a download by ${program}`)
@@ -2866,7 +2869,7 @@ export const register: Register = on => {
     // Every deny goes through the organization policy, which may exempt it in a named scope or, in observe mode, log and run it. An
     // exemption lifts that one rule: undefined, and the ones after it are tried.
     const refuse = async (rule: string, reason: string, logged: string) => {
-      const out = await settle($, { tool, rule, decision: 'deny', reason, input: logged })
+      const out = await settle($, { tool, rule, decision: 'deny', reason: `${reason}${outsideSandbox(input)}`, input: logged })
 
       if (out.decision === 'deny') return { deny: `${$.plugin.name}: ${out.reason}` }
 

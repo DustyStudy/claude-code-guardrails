@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
@@ -740,7 +740,7 @@ const surelyBefore = (args: readonly string[], pod?: string) => {
 
   return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
 }
-const OR_UNKNOWN = '(or a namespace the shell fills in: write its name, or start the command with NS=name;)'
+const OR_UNKNOWN = '(or a namespace the shell fills in: write its name or, in bash only, start the command with NS=name;)'
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 // A binding to cluster-admin written in the command as YAML or JSON: a heredoc, a here-string, a piped echo, a file made just before.
@@ -1416,7 +1416,10 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
   }
 
   for (const tool of TOOLS) {
-    for (const args of invocations(command, tool.binary, true)) {
+    // corepack hands on to a package runner. The CDK behind one is read below, where a folder's name (pnpm --filter cdk watch) is told from it.
+    const line = tool === CDK ? command.replace(/\bcorepack[ \t]+(?=(?:npm|pnpm|yarn)[ \t])/g, '') : command
+
+    for (const args of invocations(line, tool.binary, true)) {
       const found = toolRefusal(tool, args, command, true, env)
 
       if (found !== undefined) {
@@ -1695,9 +1698,11 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const input = e as Parameters<typeof commandOf>[0]
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
-    const [rule, reason] = refusal(command, await environment($)) ?? ['allow', '']
+    // NS=web sets nothing in PowerShell, which a terminal tab may be too: behind a ; it is no first assignment (SET_FIRST).
+    const isBash = e.tool !== 'PowerShell' && e.tool !== 'mcp__terminal__run_in_terminal'
+    const [rule, reason] = refusal(isBash ? command : command.replace(/^\s*(?=(?:export[ \t]+)?[a-z]\w*=)/i, ';'), await environment($)) ?? ['allow', '']
 
-    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason, input: command })
+    const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
     return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
   }).catch(async ($, e, next) => (next.called ? next(e) : failed($, e.tool, String((e as { command?: unknown }).command ?? ''))))
