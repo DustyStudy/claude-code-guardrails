@@ -2243,6 +2243,17 @@ const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
 const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|cd|mkdir|set|echo|printf|ls|cat|head|tail|wc|grep|jq|test|true|sleep)(\.exe)?$/i
 // A download of many files, or of one whose name the server or a config file gives.
 const SAVES_ANY_NAME = /\s-[a-zA-Z]*[KJrRim](?=[\s=]|$)|\s--(?:config|remote-(?:header-name|name-all)|content-disposition|recursive|mirror|input-file|execute)|\s-[Ki]\S|\s(?:sync|rsync)\s/
+const DOWNLOADER = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud)(\.exe)?$/i
+// Whether a download's stage writes out every name it saves under: no glob, brace, quote inside a word or %xx, and a variable only
+// where the file is named beside it (curl -o users.csv "$URL").
+const namesItsFiles = (stage: string) => {
+  const bare = stage.replace(/(:\/\/[^\s"'?]*)\?[\w=&.,-]*/g, '$1')
+  const isNamed = /\bwget2?\b/i.test(bare)
+    ? /\s(?:-[a-zA-Z]*O|--output-document)[\s=]+["']?[\w./-]+["']?(?=\s|$)/.test(bare)
+    : /\bcurl\b/i.test(bare) && /\s(?:-[a-zA-Z]*o|--output)[\s=]+["']?[\w./-]+["']?(?=\s|$)/.test(bare) && !/\s-[a-zA-Z]*O|\s--remote-name|\s(?:-[a-zA-Z]*o|--output(?:-dir)?)[\s=]*[^\s]*\$/.test(bare)
+
+  return /^[\w\s.,/:=@+~"'-]*$/.test(isNamed ? bare.replace(/\$(?:\w+|\{\w+\})/g, 'x') : bare) && !/\w["']+\w|--trust-server-names|\bxargs\b/.test(bare)
+}
 const HARMLESS_REDIRECT = /[\d&]?>>?\s*(?:&\d|\/dev\/null|[\w./-]+\.(?:txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md))(?=[\s;&|)]|$)/gi
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
@@ -2343,6 +2354,7 @@ const runsSavedDownload = (text: string) => {
   let isUnpacked = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
+  const lowered = text.toLowerCase()
   let mayHaveWritten = SAVES_ANY_NAME.test(text) || /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
@@ -2383,7 +2395,7 @@ const runsSavedDownload = (text: string) => {
             CODE_FILE.test(script) &&
             !is(script) &&
             !mayHaveWritten &&
-            text.indexOf(baseName(script)) === text.lastIndexOf(baseName(script)) &&
+            lowered.indexOf(baseName(script)) === lowered.lastIndexOf(baseName(script)) &&
             !/[<$]/.test(stage) &&
             // BASH_ENV=env.txt bash run.sh
             !words.slice(0, n).some(word => word.includes('=')) &&
@@ -2416,7 +2428,7 @@ const runsSavedDownload = (text: string) => {
       }
     }
 
-    mayHaveWritten ||= words.length > 0 && !WRITES_NO_SCRIPT.test(program)
+    mayHaveWritten ||= words.length > 0 && (!WRITES_NO_SCRIPT.test(program) || (DOWNLOADER.test(program) && !namesItsFiles(stage.replace(HARMLESS_REDIRECT, ' '))))
 
     // One moved, copied or read into another name is saved under that name too.
     if (saved.size > 0 && (COPIES.test(program) || (READER.test(program) && stage.includes('>'))) && after.some(isSaved)) {

@@ -1178,6 +1178,11 @@ const denied = (written: string, depth = 0): string | undefined => {
     // first): a list led by a denied operation is read once with each service that has it, so a dry run or help still runs.
     // shortcut: a service and operation both filled in ($X $(echo iam delete-role)) run; terraform-guard leaves the same open.
     const lost = named.flatMap(args => {
+      // The shell's own set -e, first in a written script's text: aws configure set takes no such option.
+      if (args[0] === 'set' && /^[-+][a-zA-Z]+$/.test(args[1] ?? '')) {
+        return []
+      }
+
       const operation = (args[0] ?? '').replace(/[\\^`]/g, '')
       const services = [
         ...[...DENIED].filter(([service, operations]) => !ANY_WRITE.has(service) && operations.test(operation)).map(([service]) => service),

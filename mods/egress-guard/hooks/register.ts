@@ -1565,20 +1565,64 @@ const makesRepository = (command: string, sinks: Sink[]) => {
 type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean }
 const HTTP_WORD = new RegExp(`(?<![\\w.-])(?:${HTTP_PROGRAMS.join('|')})(?![\\w:-])`, 'gi')
 const VARIABLE = /\$(?:(\w+)|\{(\w+)[^{}]*\})/g
+// set with options alone (set -euo pipefail) changes no $1, and a comment does nothing. One with a quote in it may stand in a string.
+const SETS_OPTIONS = /(?<![\w-])set(?:[ \t]+[-+][a-zA-Z]+(?:[ \t]+(?:pipefail|errexit|nounset|errtrace|xtrace)(?!\w))?)+[ \t]*(?=[;\n]|&&|$)/g
+const COMMENT = /(?<=^|[\s;])#[^\n"'\x60$\\;&|<>()]*(?=\n|$)/g
+// Gives a name, or $1, a value that is not followed.
+const FILLS_NAME = /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source|alias)(?![\w-])|(?:^|[\n;&|])\s*\.\s/
+// A word's quoted and escaped parts, blanks and all.
+const QUOTED_PART = String.raw`\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"`
+/** Whether the shell fills in nothing here but variables whose name is known to hold written text (not ${1:-$TOKEN}). */
+const isWrittenText = (text: string, isKnown: (name: string) => boolean) =>
+  !/\$\(|\x60|[<>]\(/.test(text) && !/\$[\w{]/.test(text.replace(VARIABLE, (whole: string, bare?: string, braced?: string) => (whole.lastIndexOf('$') === 0 && isKnown(bare ?? braced ?? '') ? '' : whole)))
+const FUNCTION_NAME = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)|(?<![\w-])function[ \t]+([\w.-]+)/g
+const FUNCTION_BODY = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)\s*\{((?:[^{}]|\$\{[^{}]*\})*)\}/g
+/** Whether the line hands its functions and scripts, whose $1 may reach the download, written text alone. */
+const handsWrittenText = (command: string, isKnown: (name: string) => boolean) => {
+  const names = [...command.matchAll(FUNCTION_NAME)].map(([, name, other]) => name ?? other ?? '')
+  // One that only prints what it is given (log() { echo "[$(date)] $*" | tee -a "$LOG"; }) hands nothing on.
+  const printers = new Set(
+    [...command.matchAll(FUNCTION_BODY)]
+      .filter(([, , body = '']) => {
+        const plain = body.replace(/\$\(date[^()\x60]*\)|>&2|\|[ \t]*tee(?=[ \t])/g, '')
+
+        return !/\$\(/.test(plain) && plain.split(/[;\n]/).every(part => /^\s*(?:(?:echo|printf|local|exit|return)(?![\w-])[^|&\x60]*)?$/.test(part))
+      })
+      .map(([, name = '']) => name),
+  )
+  const callees = names.filter(name => !printers.has(name) || names.indexOf(name) !== names.lastIndexOf(name)).map(name => name.replace(/\./g, '\\.'))
+  // A shell, a script by its extension or its path, and a program a variable names ($f x).
+  const runs = [...callees.map(name => `(?<![\\w.-])${name}`), String.raw`(?<![\w.-])(?:ba|z|da|k)?sh`, String.raw`\.(?:ba|z|k)?sh`, String.raw`(?<=(?:^|[\n;&|(])[ \t]{0,20})(?:\.{0,2}/[\w./-]+|"?\$\{?\w+\}?"?)`]
+  const calls = new RegExp(String.raw`(?:${runs.join('|')})(?![\w.-])(?![ \t]*[(=])((?:${QUOTED_PART}|[^;\n&|"'\\])*)`, 'g')
+
+  return [...command.matchAll(calls)].every(([, handed = '']) => isWrittenText(handed, isKnown))
+}
 /**
  * Whether these are all one call the line writes once, some with the function's or script's arguments put in and the others with their
  * variables left: $1, or a name whose every value here is written text. Any other variable ($TOKEN, x=$(cat f)) may hold what was read.
  */
 const isOneCall = (command: string, calls: HttpCall[]) => {
-  if ((plainOf(command).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source)(?![\w-])/.test(command)) {
+  const uncommented = command.replace(COMMENT, '')
+
+  if ((plainOf(uncommented).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || FILLS_NAME.test(uncommented.replace(SETS_OPTIONS, ''))) {
     return false
   }
 
   const isWritten = (name: string) => {
-    const values = [...command.matchAll(new RegExp(`(?<![\\w$-])${name}\\+?=(\\S*)`, 'g'))].map(([, value = '']) => value)
+    const values = [
+      ...[...command.matchAll(new RegExp(String.raw`(?<![\w$-])${name}(?:\[[^\]]*\])?\+?=((?:${QUOTED_PART}|\((?:${QUOTED_PART}|[^)"'\\])*|[^\s;&|"'\\])*)`, 'g'))].map(([, value = '']) => value),
+      ...[...command.matchAll(new RegExp(String.raw`(?<![\w-])(?:for|select)\s+${name}\s+in\s([^;\n]*)`, 'g'))].map(([, list = '']) => (/[*?[]/.test(list) ? '$(ls)' : list)),
+    ]
+    // The address used when the caller sets none (BASE=${BASE:-http://localhost:3000}).
+    const own = new RegExp(String.raw`\$\{${name}:?-https?://[^\s{}$\x60]*\}`)
 
-    return /^\d$/.test(name) || (values.length > 0 && values.every(value => !/\$\(|\x60|[<>]\(/.test(value) && [...value.matchAll(VARIABLE)].every(([, bare, braced]) => /^\d$/.test(bare ?? braced ?? ''))))
+    return /^\d$/.test(name) || (values.length > 0 && !command.includes(`{${name}=`) && !command.includes(`{${name}:=`) && values.every(value => isWrittenText(value.replace(own, ''), one => /^\d$/.test(one))))
   }
+
+  if (!handsWrittenText(command, isWritten)) {
+    return false
+  }
+
   const plain = calls.filter(call => !call.isSend).map(call => `${call.program}\x01${call.args.join('\x01')}`)
 
   return calls
@@ -1586,14 +1630,14 @@ const isOneCall = (command: string, calls: HttpCall[]) => {
     .every(({ program, args }) => {
       const line = args.join('\x01')
 
-      if (line.length > MOST_TYPED || isFilled(line.replace(VARIABLE, 'x')) || httpSink(program, args.map(arg => arg.replace(VARIABLE, 'x'))).isSend || ![...line.matchAll(VARIABLE)].every(([, bare, braced]) => isWritten(bare ?? braced ?? ''))) {
+      if (line.length > MOST_TYPED || isFilled(line.replace(VARIABLE, 'x')) || httpSink(program, args.map(arg => arg.replace(VARIABLE, 'x'))).isSend || !isWrittenText(line, isWritten)) {
         return false
       }
 
       const pieces = `${program}\x01${line}`.replace(VARIABLE, '\x02').split('\x02')
 
-      // The written pieces, in order, in a call with the values put in.
-      return plain.some(one => one.startsWith(pieces[0] ?? '') && one.endsWith(pieces.at(-1) ?? '') && pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(one.indexOf(piece, at))), 0) >= 0)
+      // The written pieces, in order, in a call with the values put in, where there is one (a loop's "$p" has none).
+      return plain.length === 0 || plain.some(one => one.startsWith(pieces[0] ?? '') && one.endsWith(pieces.at(-1) ?? '') && pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(one.indexOf(piece, at))), 0) >= 0)
     })
 }
 
@@ -2033,7 +2077,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   // One download in a function or a written script, read as written and with the arguments it is run with, is no download and a send.
   const filled = calls.filter(call => call.isSend)
 
-  if (filled.length > 0 && filled.length < calls.length && result.sinks.every(sink => filled.some(call => call.sink === sink)) && isOneCall(command, calls)) {
+  if (filled.length > 0 && calls.length > 1 && result.sinks.every(sink => filled.some(call => call.sink === sink)) && isOneCall(command, calls)) {
     result.sinks.splice(1)
     result.feeds = result.feeds.filter(feed => !calls.some(call => feed === `a download by ${call.program}`))
   }
