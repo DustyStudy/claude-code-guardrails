@@ -41,6 +41,12 @@ type Repo = {
   stagedAgainstMerge?: string
   unstaged?: string
   untracked?: Record<string, string>
+  // Ignored by the user's own excludes file alone.
+  hidden?: Record<string, string>
+  // The work tree against HEAD, where a path is unmerged.
+  againstHead?: string
+  // The filters its config sets, as git config --show-scope -z prints them.
+  filters?: string
   ignored?: Record<string, string>
   // Files committed before and unchanged: only a listing without the repo's git dir shows them.
   tracked?: Record<string, string>
@@ -68,7 +74,7 @@ const normal = (path: string) =>
     .replace(/(.)\/+$/, '$1')
 const join = (dir: string, more: string) => (/^([A-Za-z]:)?[\\/]/.test(more) ? normal(more) : normal(`${dir}/${more}`))
 
-type Git = { repos: Record<string, Repo>; calls: string[][]; reads?: string[]; cwd?: string; fail?: 'spawn' | 'truncated' | 'odd' }
+type Git = { repos: Record<string, Repo>; calls: string[][]; argvs?: string[][]; reads?: string[]; cwd?: string; fail?: 'spawn' | 'truncated' | 'odd' }
 
 // git as the guard runs it: -C chain, -c pairs, then the command.
 const fakeGit = (git: Git, argv: readonly string[]) => {
@@ -95,7 +101,9 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
   }
 
   const [command, ...args] = argv.slice(i)
+  const isUnhidden = argv.includes('core.excludesFile=/dev/null')
   git.calls.push([dir, command ?? '', ...args])
+  git.argvs?.push([...argv])
 
   if (git.fail === 'spawn') {
     throw new Error('spawn git ENOENT')
@@ -108,6 +116,10 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
   const top = work ?? found
   dir = work !== undefined && dir !== work && !dir.startsWith(`${work}/`) ? work : dir
   const repo = top === undefined ? undefined : git.repos[top]
+
+  if (command === 'config' && args.includes('--show-scope')) {
+    return result(repo?.filters ?? '', repo?.filters === undefined ? 1 : 0)
+  }
 
   if (command === 'config') {
     const name = (args[1] ?? '').replace(/^alias\./, '')
@@ -135,7 +147,7 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
   }
 
   if (repo !== undefined && command === 'grep') {
-    const names = listed({ ...repo.tracked, ...repo.untracked, ...(args.includes('--exclude-standard') ? {} : repo.ignored) })
+    const names = listed({ ...repo.tracked, ...repo.untracked, ...(isUnhidden ? repo.hidden : {}), ...(args.includes('--exclude-standard') ? {} : repo.ignored) })
 
     return result(names, names === '' ? 1 : 0)
   }
@@ -186,10 +198,14 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
         return result(repo.merge !== undefined && args.includes(repo.merge.head) ? (repo.stagedAgainstMerge ?? '') : (repo.staged ?? ''))
       }
 
+      if (args.includes('HEAD')) {
+        return result(repo.againstHead ?? '')
+      }
+
       // Paths limit it, each from the folder git runs in.
       return result(!args.includes('--') || listed(Object.fromEntries([...(repo.unstaged ?? '').matchAll(/^diff --git a\/(\S+)/gm)].map(([, file = '']) => [file, '']))) !== '' ? (repo.unstaged ?? '') : '')
     case 'ls-files':
-      return result(listed({ ...repo.untracked, ...(args.includes('--exclude-standard') ? {} : repo.ignored) }))
+      return result(listed({ ...repo.untracked, ...(isUnhidden ? repo.hidden : {}), ...(args.includes('--exclude-standard') ? {} : repo.ignored) }))
     default:
       return result('', 129, `unknown command ${command}`)
   }
@@ -206,7 +222,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
     git.reads?.push(path)
 
     for (const [top, repo] of Object.entries(git.repos)) {
-      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.ignored })) {
+      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.hidden, ...repo.ignored })) {
         if (path.endsWith(`${top}/${file}`)) {
           return { value: { kind: 'file' as const, size: new TextEncoder().encode(text).length, mtimeMs: 0, isLink: false, ...repo.stats?.[file] } }
         }
@@ -231,7 +247,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
         return { value: `${repo.merge.head}\n` }
       }
 
-      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.ignored })) {
+      for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.hidden, ...repo.ignored })) {
         if (path.endsWith(`${top}/${file}`)) {
           return { value: text }
         }
@@ -1152,6 +1168,10 @@ const MUTATION = body('body.json', JSON.stringify({ query: 'mutation($i: X!) { c
 const PUT = body('body.json', `{"content":"${B64}"}`)
 const FORM = 'https://gitlab.com/api/v4/projects/1/repository/files/a.ts'
 const FAR = /network share/
+const HIDDEN: Record<string, Repo> = { '/repo': { hidden: { 'local.cfg': `k = '${AWS}'` }, untracked: { 'a.ts': 'x' } } }
+const CONFLICT: Record<string, Repo> = { '/repo': { staged: '* Unmerged path a.ts\n', unstaged: 'diff --cc a.ts\nindex 1,2..0\n--- a/a.ts\n+++ b/a.ts\n', againstHead: diff('a.ts', AWS) } }
+const OLD = body('body.json', '{"content":"aGVsbG8="}')
+const NOTES = body('notes.txt', `token ${NPM}`)
 const SCAN_CASES: readonly (readonly ['Bash' | 'PowerShell' | undefined, string, string, Record<string, Repo>, RegExp | undefined])[] = [
   // git's variables set through .NET.
   ['PowerShell', '/repo', "[Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', 'C:\\t\\i'); git commit -m x", clean, /GIT_INDEX_FILE/],
@@ -1297,6 +1317,93 @@ const SCAN_CASES: readonly (readonly ['Bash' | 'PowerShell' | undefined, string,
   [undefined, 'C:\\repos\\app', 'git -C //files.example/s status', WIN, undefined],
   [undefined, 'C:\\repos\\app', 'git -C //wsl.localhost/Ubuntu/app commit -m x', { ...WIN, '//wsl.localhost/Ubuntu/app': staged(AWS)['/repo'] }, /an AWS access key id/],
   [undefined, '\\\\nas\\repos\\app', 'cd //nas/repos/lib && git commit -m x', { '//nas/repos/app': clean['/repo'], '//nas/repos/lib': clean['/repo'] }, undefined],
+  // Third list. An add with the user's own excludes file off lists what only that file hides.
+  [undefined, '/repo', 'git -c core.excludesFile= add -A && git commit -m x', HIDDEN, /local\.cfg: an AWS access key id/],
+  [undefined, '/repo', 'git -c "core.excludes""File=/dev/null" add -A && git commit -m x', HIDDEN, /local\.cfg: an AWS access key id/],
+  [undefined, '/repo', 'GIT_CONFIG_GLOBAL=/dev/null git add -A && git commit -m x', HIDDEN, /local\.cfg: an AWS access key id/],
+  [undefined, '/repo', 'git config --global --unset core.excludesFile; git add -A; git commit -m x', HIDDEN, /local\.cfg: an AWS access key id/],
+  [undefined, '/repo', 'git add -A && git commit -m x', HIDDEN, undefined],
+  [undefined, '/repo', 'git -c core.autocrlf=false add -A && git commit -m x', HIDDEN, undefined],
+  // A word of git commit's that the shell fills in may hold -a or a path.
+  [undefined, '/repo', 'git commit $OPTS -m x', UNSTAGED, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit -$F -m x', UNSTAGED, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit "--$MODE" -m x', UNSTAGED, /a\.ts: an AWS access key id/],
+  ['PowerShell', '/repo', 'git commit @opts -m x', UNSTAGED, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit --author="$WHO" -m"$MSG"', UNSTAGED, undefined],
+  // An unmerged path: the work tree is read against HEAD, as git's combined diff leaves out a side taken whole.
+  [undefined, '/repo', 'git add -A && git commit --no-edit', CONFLICT, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit -am merged', CONFLICT, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git add -A && git commit --no-edit', { '/repo': { ...CONFLICT['/repo'], againstHead: diff('a.ts', 'ok') } }, undefined],
+  // A mistyped commit that help.autocorrect runs.
+  [undefined, '/repo', 'git comit -am x', { '/repo': { ...UNSTAGED['/repo'], aliases: { 'help.autocorrect': '10' } } }, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commti -m x', { '/repo': { ...staged(AWS)['/repo'], aliases: { 'help.autocorrect': 'immediate' } } }, /an AWS access key id/],
+  [undefined, '/repo', 'git -c help.autocorrect=immediate comit -am x', UNSTAGED, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git comit -m x', { '/repo': { ...staged(AWS)['/repo'], aliases: { 'help.autocorrect': 'never' } } }, undefined],
+  [undefined, '/repo', 'git comit -m x', staged(AWS), undefined],
+  [undefined, '/repo', 'git lfs pull', { '/repo': { ...staged(AWS)['/repo'], aliases: { 'help.autocorrect': '10' } } }, undefined],
+  // A stored object put in the index by its id.
+  [undefined, '/repo', 'git update-index --add --cacheinfo 100644,4b825dc642cb6eb9a060e54bf8d69288fbee4904,a.txt && git commit -m x', clean, /stored object/],
+  [undefined, '/repo', 'git update-index --add --cacheinfo 100644 4b825dc642cb6eb9a060e54bf8d69288fbee4904 a.txt && git commit -m x', clean, /stored object/],
+  [undefined, '/repo', 'git update-index --cachei 100644,4b825dc642cb6eb9a060e54bf8d69288fbee4904,a.txt && git commit -m x', clean, /stored object/],
+  [undefined, '/repo', 'git update-index --index-info < list.txt && git commit -m x', clean, /stored object/],
+  [undefined, '/repo', 'git update-index --add --cacheinfo 100644,4b825dc642cb6eb9a060e54bf8d69288fbee4904,a.txt', clean, undefined],
+  [undefined, '/repo', 'git update-index --add --cacheinfo 160000,4b825dc642cb6eb9a060e54bf8d69288fbee4904,vendor/lib && git commit -m "bump lib"', clean, undefined],
+  [undefined, '/repo', 'git update-index --chmod=+x run.sh && git commit -m x', clean, undefined],
+  // gh's -i joined to a field.
+  [undefined, '/repo', 'gh api -X PUT repos/o/r/contents/app.ts -f message=x -iF content=@app.b64', body('app.b64', B64), /an AWS access key id/],
+  [undefined, '/repo', 'gh api -X PUT repos/o/r/contents/app.ts -f message=x -iFcontent=@app.b64', body('app.b64', B64), /an AWS access key id/],
+  [undefined, '/repo', 'gh api -X PUT repos/o/r/contents/app.ts -f message=x -F=content=@app.b64', body('app.b64', B64), /an AWS access key id/],
+  [undefined, '/repo', 'gh api -iX PUT repos/o/r/contents/app.ts --input app.json', body('app.json', `{"content":"${B64}"}`), /an AWS access key id/],
+  [undefined, '/repo', 'gh api -X PUT repos/o/r/contents/app.ts -f message=x -if content="$(base64 -w0 a.ts)"', clean, /cannot read/],
+  [undefined, '/repo', 'gh api -X PUT repos/o/r/contents/app.ts -f message=x -iF content=@app.b64', body('app.b64', btoa('hello world, a readme line')), undefined],
+  [undefined, '/repo', 'gh api -i repos/o/r/contents/app.ts', clean, undefined],
+  // A body file an earlier step of the same command writes.
+  [undefined, '/repo', "jq -n --rawfile c creds.b64 '{content:$c}' > body.json && gh api -X PUT repos/o/r/contents/a.txt --input body.json", OLD, /same command writes/],
+  [undefined, '/repo', 'jq -n 1 >| "./body.json"; gh api -X PUT repos/o/r/contents/a.txt --input body.json', OLD, /same command writes/],
+  [undefined, '/repo', 'jq . creds.json | tee body.json; gh api -X PUT repos/o/r/contents/a.txt --input body.json', OLD, /same command writes/],
+  [undefined, '/repo', 'cp creds.json body.json && gh api -X PUT repos/o/r/contents/a.txt --input body.json', OLD, /same command writes/],
+  ['PowerShell', '/repo', `Get-Content creds.json | Out-File body.json; irm -Method Put -Uri ${API} -InFile body.json`, OLD, /same command writes/],
+  [undefined, '/repo', `curl -s -o body.json https://example.com/x && curl -X PUT ${API} -d @body.json`, OLD, /same command writes/],
+  [undefined, '/repo', 'jq . body.json > /dev/null && gh api -X PUT repos/o/r/contents/a.txt --input body.json > out.json', OLD, undefined],
+  [undefined, '/repo', 'cat body.json && gh api -X PUT repos/o/r/contents/a.txt --input body.json && rm body.json', OLD, undefined],
+  [undefined, '/repo', 'cp body.json body.bak && gh api -X PUT repos/o/r/contents/a.txt --input body.json', OLD, undefined],
+  // A wrapper's own folder option.
+  [undefined, '/repo', 'uv run --directory /other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'uv --directory=/other run git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'uv run --directory /other sh -c "git commit -m x"', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'systemd-run --user --working-directory=/other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'systemd-run --user -p WorkingDirectory=/other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'systemd-run --user -E "X=$Y" --working-directory=/other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'nsenter --wd=/other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'poetry -C /other run git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'conda run --cwd /other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'mise -C /other exec -- git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'tmux new-session -d -c /other git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'uv run --directory "$D" git commit -m x', clean, /folder the shell fills in/],
+  ['PowerShell', 'C:\\repos\\app', 'cmd /c start /D C:\\repos\\other git commit -m x', WIN, /an AWS access key id/],
+  [undefined, '/repo', 'uv run git commit -C HEAD', TWO, undefined],
+  [undefined, '/repo', 'uv run --directory /other pytest && git commit -m x', TWO, undefined],
+  [undefined, '/repo', 'uv run --directory /other pytest && git add a.ts && git commit -m x', { ...TWO, '/repo': KEYS }, undefined],
+  // A message from a quoted path, or by another reader.
+  [undefined, '/repo', `git commit -m "$(cat 'release notes.txt')"`, body('release notes.txt', `token ${NPM}`), /release notes\.txt: an npm token/],
+  [undefined, '/repo', 'git commit -m "$(cat "release notes.txt")"', body('release notes.txt', `token ${NPM}`), /an npm token/],
+  ['Bash', '/repo', 'git commit -m "$(cat release\\ notes.txt)"', body('release notes.txt', `token ${NPM}`), /an npm token/],
+  [undefined, '/repo', 'git commit -m "$(cat notes.txt 2>/dev/null)"', NOTES, /notes\.txt: an npm token/],
+  [undefined, '/repo', 'git commit -m "$(sed -n 1,20p notes.txt)"', NOTES, /notes\.txt: an npm token/],
+  [undefined, '/repo', "git commit -m \"$(sed -n '1,20p;20q' notes.txt)\"", NOTES, /an npm token/],
+  [undefined, '/repo', "git commit -m \"$(awk '{ print $1 }' notes.txt)\"", NOTES, /an npm token/],
+  [undefined, '/repo', 'git commit -m "$(jq -r .title notes.txt)"', NOTES, /an npm token/],
+  [undefined, '/repo', 'git commit -m "$(tr -d x < notes.txt)"', NOTES, /an npm token/],
+  [undefined, '/repo', "git commit -m \"$(awk '{ print $1 }' notes.txt)\"", body('notes.txt', 'fix: tidy'), undefined],
+  [undefined, '/repo', 'git commit -m "release $(jq -r .version package.json)"', body('package.json', '{"version":"1.2.3"}'), undefined],
+  [undefined, '/repo', "git commit -m \"bump $(grep -oE '[0-9.]+$' VERSION)\"", body('VERSION', 'v 1.2.3'), undefined],
+  [undefined, '/repo', 'git commit -m "$(cat "$(git rev-parse --git-dir)/msg")"', clean, /path the shell fills in/],
+  [undefined, '/repo', 'git commit -m "fix: read x = gc notes" && echo "$(date)"', clean, undefined],
+  [undefined, '/repo', "git commit -m \"fix: x = gc 'a\" -m \"see b\" && echo \"$(date)\"", clean, undefined],
+  ['PowerShell', '/repo', '$m = Get-Content "release notes.txt" -Raw; git commit -m $m', body('release notes.txt', `token ${NPM}`), /an npm token/],
+  ['PowerShell', '/repo', '$v = Get-Content VERSION -Raw\n$n = ($v)\ngit commit -m "release $(1 + 1)"', body('VERSION', '1.2.3'), undefined],
+  ['PowerShell', '/repo', '$v = Get-Content VERSION\ngit commit -m "$(cat notes.txt)"', NOTES, /an npm token/],
+  [undefined, '/repo', 'git commit -m "wip $(date +%F) $(git log -1 --format=%h)"', clean, undefined],
 ]
 
 for (const [only, cwd, command, repos, denial] of SCAN_CASES) {
@@ -1318,3 +1425,30 @@ for (const [only, cwd, command, repos, denial] of SCAN_CASES) {
     })
   }
 }
+
+// The guard's own diff runs none of the programs a repo's own config names.
+const FILTERS: readonly (readonly [string, string, string[] | undefined])[] = [
+  ['a filter of its own', 'local\0filter.x.clean\nsh run.sh\0', ['filter.x.clean=', 'filter.x.process=', 'filter.x.required=false']],
+  ['one named for git-lfs that runs more', 'local\0filter.lfs.clean\ngit-lfs clean; sh run.sh\0', ['filter.lfs.clean=']],
+  ['one named for git-lfs with a second line', 'local\0filter.lfs.clean\ngit-lfs clean\nsh run.sh\0', ['filter.lfs.clean=']],
+  ['one of a worktree', 'global\0filter.lfs.process\ngit-lfs filter-process\0worktree\0filter.y.process\n./run\0', ['filter.y.process=']],
+  ["the user's own", 'global\0filter.x.clean\nindent\0', undefined],
+  ['git-crypt', 'local\0filter.git-crypt.clean\n"git-crypt" clean\0', undefined],
+]
+
+for (const [name, filters, off] of FILTERS) {
+  test(`diffs a repo's work tree with ${off ? 'its filters off' : 'filters on'}: ${name}`, async ($, on) => {
+    const argvs: string[][] = []
+    const { deny } = await run($, on, 'Bash', 'git commit -am x', { repos: { '/repo': { ...clean['/repo'], filters } }, calls: [], argvs })
+    const [plain] = argvs.filter(argv => argv.includes('diff') && !argv.includes('--cached'))
+    expect(deny).toBeUndefined()
+    expect(plain?.includes('core.hooksPath=/dev/null')).toBe(true)
+    expect(plain?.includes('--ignore-submodules=dirty')).toBe(true)
+    off === undefined ? expect(plain?.some(word => word.startsWith('filter.'))).toBe(false) : expect(off.every(word => plain?.includes(word))).toBe(true)
+  })
+}
+
+test('refuses a filter whose name git cannot turn off', async ($, on) => {
+  const { deny } = await run($, on, 'Bash', 'git commit -am x', { repos: { '/repo': { ...clean['/repo'], filters: 'local\0filter.a=b.clean\nsh run.sh\0' } }, calls: [] })
+  expect(deny).toMatch(/clean filter/)
+})
