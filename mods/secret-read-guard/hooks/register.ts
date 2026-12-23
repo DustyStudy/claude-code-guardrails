@@ -1138,7 +1138,16 @@ const isEnvKey = (arg: string) =>
       .replace(/^\\\\[^\\/]+[\\/]+/, '')
       .split(/[\\/:]+/)
       .filter(Boolean)
-      .reduce<string[]>((found, part) => (part === '..' ? found.slice(0, Math.max(found.length - 1, 1)) : part === '.' ? found : [...found, part]), [])
+      .reduce<string[]>((found, part) => {
+        // Added to in place: a long path has thousands of parts.
+        if (part !== '..' && part !== '.') {
+          found.push(part)
+        } else if (part === '..' && found.length > 1) {
+          found.pop()
+        }
+
+        return found
+      }, [])
     const key = /^(hkcu|hkey_current_user)$/.test(root) ? ['environment'] : /^(hku|hkey_users)$/.test(root) ? ['*', 'environment'] : /^(hklm|hkey_local_machine)$/.test(root) ? MACHINE_KEY : []
 
     return key.length > 0 && parts.length === key.length && parts.every((part, i) => key[i] === '*' || part.length > MAX_GLOB || witness(tokensOf(part), [...(key[i] ?? '')]) !== undefined)
@@ -2048,7 +2057,7 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
     if (!isWild(dir)) {
       asked.set(dir, world.cased.get(dir) ?? dir)
 
-      const file = (world.files?.get(dir) ?? []).find(name => isSecretFile(`${dir}/${name.toLowerCase()}`, world) && !isLeftOut(name))
+      const file = (world.files?.get(dir) ?? []).find(name => (isSecretFile(`${dir}/${name.toLowerCase()}`, world) || world.links?.has(`${dir}/${name.toLowerCase()}`)) && !isLeftOut(name))
 
       if (file !== undefined) {
         return `${dir}/${file}`
@@ -2806,16 +2815,21 @@ const showsBody = ([program = '', ...args]: readonly string[]) => {
       : /^(https?|xhs?)$/.test(name) && args.some(tracesCall(name, args))
 }
 // The variables a writer prints to the screen: not into a file (echo "$x" > f) or a sender (echo "$x" | curl -d @-).
-const shownVars = (command: string) =>
-  writtenVars([
-    statementsOf(command).flatMap(stages =>
+const KEPT = '\u0005'
+const TO_FILE = /(?<![\d&<>])1?>>?[ \t]*(?!["']?(?:&|\$\(|\/dev\/(?:std|tty|fd)))[^\s|;&<>]+/g
+const shownVars = (command: string) => {
+  const blank = blanked(command)
+
+  return writtenVars([
+    statementsOf(command.replace(TO_FILE, (found, at: number) => (blank[at + found.indexOf('>')] === '>' ? KEPT : found))).flatMap(stages =>
       stages.filter((stage, i) => {
         const next = unwrapped(stages[i + 1] ?? [])
 
-        return !stage.some(word => /^[\d&]*>(?!&)/.test(word)) && (i === stages.length - 1 || (isShown(next) && !sendsInput(nameOf(next[0]), next.slice(1))))
+        return !stage.some(word => word.includes(KEPT)) && (i === stages.length - 1 || (isShown(next) && !sendsInput(nameOf(next[0]), next.slice(1))))
       }),
     ),
   ])
+}
 const printsHanded = (written: string, isScript: boolean) => {
   if (!/jq|jaq|yq|awk/i.test(written)) {
     return false
@@ -2869,7 +2883,7 @@ const printsHanded = (written: string, isScript: boolean) => {
       const program = wordsOf(group.stage.slice(0, 300)).find(word => !/^\w+=/.test(word)) ?? (group.stage.length > 300 ? 'cat' : '')
 
       // x=$(jq ...); echo "$x" prints it too.
-      const [, name = ''] = /^\s*(?:(?:export|local|declare)\s+)?(\w+)=["']?\$$/.exec(group.stage.slice(-300)) ?? []
+      const [, name = ''] = (found === '$(' && /^\s*(?:(?:export|local|declare)\s+)?(\w+)=$/.exec(group.stage.slice(0, 300))) || []
       const isEchoed = name !== '' && (shown ??= shownVars(written)).has(name)
 
       open.push({ stage: '', stages: [], isKept: group.isKept || (!isEchoed && group.stage.trim() !== '' && !WRITER.test(nameOf(program)) && !printsInput(program)) })
@@ -3864,7 +3878,8 @@ const OPERATOR = /^(&&|\|\|?&?|;;?|[&()\n])$/
 const ANSI_C = /\$'((?:\\[\s\S]|[^'\\])*)'/g
 const ESCAPE: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' }
 const ansiC = (body: string) =>
-  body.replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
+  // $'\x{263a}' is a sign. An ASCII letter written so, and an \x with no digits, still make the guard throw, which denies.
+  body.replace(/\\x\{0*([1-9a-fA-F][\da-fA-F]{2,5})\}/g, (_, code: string) => String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff))).replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g, (_, code: string) =>
     /^[xuU]/.test(code)
       ? String.fromCodePoint(Math.min(parseInt(code.slice(1), 16), 0x10ffff))
       : /^[0-7]/.test(code)
