@@ -116,6 +116,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [`${FIREWALL} "$L"`, false],
   [`${FIREWALL} file://l.json`, false],
   ['aws network-firewall update-logging-configuration --firewall-name f', false],
+  [`aws network-firewall update-logging-configuration --firewall-name 'LogDestinationConfigs:[{' --logging-configuration '{}'`, false],
 ]
 
 const POWERSHELL: readonly (readonly [string, boolean])[] = [

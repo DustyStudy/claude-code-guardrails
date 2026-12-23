@@ -48,6 +48,43 @@ test('python with many -w flags is read quickly', async ($, on) => {
   expect(Date.now() - started).toBeLessThan(5_000)
 })
 
+// A definition's files are read once each and up to a total size, so a guard's hook stays within its time limit.
+const SPELLINGS = Array.from({ length: 16 }, (_, n) => `file://${'./'.repeat(n)}a.json`).join(' ')
+const MANY_FILES = Array.from({ length: 60 }, (_, n) => `file://${n}.json`).join(' ')
+
+for (const [name, files, text] of [
+  ['one 4 MB file under 16 spellings', SPELLINGS, `{"Resource":"arn:aws:states:::aws-sdk:s3:putObject",${'a: '.repeat(1_330_000)}`],
+  ['60 files of 4 MB', MANY_FILES, ' '.repeat(4_000_000)],
+  ['one file near the limit', 'file://a.json', 'aws 1 '.repeat(160_000)],
+] as const) {
+  test(`a state machine from ${name} is judged quickly`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('fs.read', () => ({ value: text }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    const started = Date.now()
+    await $.tool.call({ tool: 'Bash', command: `aws stepfunctions create-state-machine --name s --definition ${files}` })
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+}
+
+// The hashtable and value readers of the cmdlets stay linear.
+for (const [name, command] of [
+  ['many commands keys', `Send-SSMCommand -Parameter @{${"commands='a".repeat(5_000)}`],
+  ['a long list value', `Send-SSMCommand -P ${"'a', ".repeat(12_000)}`],
+  ['many assignments', `Send-SSMCommand -P $a;${'$a="b'.repeat(12_000)}`],
+  ['many module lists', `& $x; ${'gcm -Module a, '.repeat(4_000)}`],
+] as const) {
+  test(`${name} near 64 KB are judged quickly`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    const started = Date.now()
+    await $.tool.call({ tool: 'PowerShell', command })
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+}
+
 // A status' long run of blanks and zeros, a long path handed to a file tool, and many service and operation pairs beside a long input.
 for (const [name, input] of [
   ['a long status', { tool: 'PowerShell', command: `Update-SHUBFindingsBatchV2 -StatusId ${'0 '.repeat(30_000)}` }],

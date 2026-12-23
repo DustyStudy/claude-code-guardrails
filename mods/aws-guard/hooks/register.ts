@@ -345,8 +345,9 @@ const storedBoot = (option: RegExp) => (args: readonly string[], valued: Readonl
   has(/UserData["']?\s*[:=]|^--cli-i/i)(args) || unreadValue(option)(args, valued)
 // A config key that holds a static key, a command the next call runs (credential_process), or the role and the profile calls run as.
 const CONFIG_KEY = /(^|\.)(aws_(access_key_id|secret_access_key|session_token)|credential_process|role_arn|source_profile)$/i
-// `isShell` says the words are a shell's, not code's.
+const LOGGED_TO = /LogDestinationConfigs["']?\s*[:=]\s*\[\s*\{/i
 const LOGGING_ON = /LoggingEnabled["']?\s*[:=]|^fileb?:\/\//i
+// `isShell` says the words are a shell's, not code's.
 const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>, isShell?: boolean) => boolean>([
   // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
   // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
@@ -405,7 +406,8 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   // The firewall's logging put again can log nothing, as a trail or recorder updated can: only a written, non-empty list runs.
   [
     'network-firewall update-logging-configuration',
-    (args, valued, isShell) => has(/^--cli-i/)(args) || !has(/LogDestinationConfigs["']?\s*[:=]\s*\[\s*\{/i)(args) || (isShell === true && unreadValue(/^--l/, true)(args, valued)),
+    (args, valued, isShell) =>
+      has(/^--cli-i/)(args) || !(isShell ? valueOf(/^--l/, LOGGED_TO) : has(LOGGED_TO))(args) || (isShell === true && unreadValue(/^--l/, true)(args, valued)),
   ],
   // shortcut: a copy's paths are often substitutions (s3 cp $(ls *.zip) s3://b/), so there only an ACL option's own value counts.
   ...['s3 cp', 's3 sync', 's3 mv'].map(call => [call, (args: readonly string[], valued: ReadonlySet<string>) => PUBLIC_ACL(args) || unreadValue(ACL_OPTION)(args, valued)] as const),
@@ -2489,11 +2491,11 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
   if (!MCP_READ.test(verb) || MCP_WRITE.test(verb)) {
     const paths = [...strings.filter(([key]) => !TEXT_KEY.test(key)).map(([, path]) => path), ...keys]
     // A folder and a file name handed apart are read joined, split after .aws or after cli.
-    const has = (part: RegExp) => paths.some(path => part.test(path))
+    const isNamed = (part: RegExp) => paths.some(path => part.test(path))
     const tails = [
       '',
-      ...(has(/^[.\\/]*alias[. ]*$/i) ? ['/alias'] : []),
-      ...(has(/^[.\\/]*cli[\\/]+alias[. ]*$/i) || (has(/^[.\\/]*cli[\\/]*$/i) && has(/^alias$/i)) ? ['/cli/alias'] : []),
+      ...(isNamed(/^[.\\/]*alias[. ]*$/i) ? ['/alias'] : []),
+      ...(isNamed(/^[.\\/]*cli[\\/]+alias[. ]*$/i) || (isNamed(/^[.\\/]*cli[\\/]*$/i) && isNamed(/^alias$/i)) ? ['/cli/alias'] : []),
     ]
 
     if (paths.some(path => tails.some(tail => isAliasFile(`${path}${tail}`, cwd)))) {
