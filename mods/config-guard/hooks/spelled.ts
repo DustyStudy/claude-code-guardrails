@@ -7,7 +7,8 @@ import { Unreadable, unreadable } from './shell'
 
 export type Shell = 'bash' | 'powershell'
 export type Reading = {
-  text: string
+  /** The line and its nested command lines: one text, or several when together they are longer than the parser reads. */
+  texts: string[]
   /** The target of every > and >>, in nested command lines too. */
   targets: string[]
   /** Where each << that opens a heredoc stands: not one in quotes or a comment. */
@@ -15,6 +16,8 @@ export type Reading = {
 }
 
 const DEEPEST = 32
+// The parser's longest line (MOST in shell.ts).
+const LONGEST = 65_536
 // A quoted string or heredoc body is read as a command line of its own only when a word of the line names a shell, and this many
 // levels deep; a commit or PR message never is.
 const DEEPEST_STRING = 4
@@ -29,6 +32,9 @@ const MEMBER = /\$(?:\w+:)?\w+(?:\.\w+|\[[^\][\s]{0,64}\])+/y
 const TAG = /<<(-?)[ \t]*((?:[^\s;&|()<>'"\\]|\\[^\n]|'[^'\n]*'|"[^"\n]*")+)/y
 // Around the name of a variable while its word is put together; '' is a $( ).
 const [FROM, TO] = ['\uE000', '\uE001']
+// Around the number of a heredoc body, until it is known whether a shell reads the line's text.
+const BODY = '\uE002'
+const BODIES = new RegExp(`${BODY}(\\d+)${BODY}`, 'g')
 const MARK = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // PowerShell's $( ) is an expression; bash runs what it prints.
 const spell = (name: string, shell: Shell) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? `\${${name}}` : `$${name}`)
@@ -65,13 +71,14 @@ const quoted = (word: string, wasQuoted: boolean) => {
 /** `source` as `shell` reads it. Throws Unreadable for one nested too deeply. */
 export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
   // PowerShell takes the typographic quotes as quotes.
-  const text = (shell === 'powershell' ? source.replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201E]/g, '"') : source).replace(/[\uE000\uE001]/g, '?')
+  const text = (shell === 'powershell' ? source.replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201E]/g, '"') : source).replace(/[\uE000-\uE002]/g, '?')
   const targets: string[] = []
   const openers = new Set<number>()
   const nested: string[] = []
   const isPs = shell === 'powershell'
   const inner = new Set<Shell>()
   const scripts: string[] = []
+  const bodies: string[] = []
   // Heredoc ends looked for and not found: none after a later << either, so the text is searched once.
   const missing = new Set<string>()
   let previous = ''
@@ -84,7 +91,8 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     const reading = spelled(body, as, level)
 
     // A string that is no command line the parser reads (Python code on a line that names sh) stays the argument of a program.
-    keep(isScript && unreadable(reading.text) !== undefined ? `script-text '${reading.text.replace(/'/g, '"')}'` : reading.text)
+    for (const one of reading.texts) keep(isScript && unreadable(one) !== undefined ? `script-text '${one.replace(/'/g, '"')}'` : one)
+
     targets.push(...reading.targets)
   }
 
@@ -315,8 +323,8 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
 
           const body = text.slice(at + 1, Math.max(at + 1, end - 1))
 
-          out += `\n${body}\n${mark}`
-
+          out += `\n${BODY}${bodies.length}${BODY}\n${mark}`
+          bodies.push(body)
           scripts.push(body)
 
           // An unquoted body runs its substitutions, as a string in double quotes does.
@@ -353,11 +361,25 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
   }
 
   const { out } = run(0, '', 0)
+  const readsAgain = strings < DEEPEST_STRING && inner.size > 0
+  const whole = [out, ...nested].map(one => one.replace(BODIES, (_, i: string) => (readsAgain ? '' : (bodies[Number(i)] ?? ''))))
 
-  for (const as of strings < DEEPEST_STRING ? inner : []) {
+  nested.length = 0
+
+  for (const as of readsAgain ? inner : []) {
     // cmd's ^ escapes the next character.
     for (const script of scripts) again(/\bcmd\b/i.test(text) ? script.replace(/\^(?=\S)/g, '') : script, as, strings + 1, true)
   }
 
-  return { text: [out, ...nested].join('\n'), targets, openers }
+  // shortcut: past that length a nested line is read apart from a cd in the line around it; carry the cd over if it matters.
+  const texts = whole.slice(0, 1)
+
+  for (const one of [...whole.slice(1), ...nested]) {
+    const joined = `${texts.at(-1)}\n${one}`
+
+    if (joined.length > LONGEST) texts.push(one)
+    else texts[texts.length - 1] = joined
+  }
+
+  return { texts, targets, openers }
 }

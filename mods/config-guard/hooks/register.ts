@@ -312,7 +312,8 @@ const mentions = (command: string, cwd: string, home: string, guarded: Guarded, 
   // Each word is placed and checked once: a long line repeats words, and every check walks all the guarded roots.
   const pathsOnce = (text: string) => [...new Set([...new Set(words(text, home))].map(word => resolve(word, cwd, home)))]
   const named = pathsOnce(read)
-  const used = pathsOnce(read.replace(ASSIGNMENT, (_, lead: string) => lead))
+  const unassigned = read.replace(ASSIGNMENT, (_, lead: string) => lead)
+  const used = unassigned === read ? named : pathsOnce(unassigned)
 
   return (
     isGuarded(cwd, guarded) ||
@@ -828,6 +829,17 @@ const withoutMessages = (command: string) =>
         !/`|\$\(/.test(value) || /^"\$\(cat <<-?\s*'(\w+)'\n[\s\S]*\n\s*\1\s*\)"$/.test(value) ? `${space}${flag}${joint}""` : all,
       )
     : command
+// A git or gh call's -m "$(cat <<'EOF' ... EOF)" to its first end line, whatever quotes it holds: prose, though the line runs a shell
+// elsewhere. The call is looked for in the 2,000 characters before the flag.
+const HEREDOC_MESSAGE = /(\s(?:-a?m|--message|--body|--title)(?:=|\s+))"\$\(cat <<-?[ \t]*'(\w+)'\n(?:(?![ \t]*\2[ \t]*[\n)])[^\n]*\n)*[ \t]*\2\s*\)"/g
+const withoutHeredocMessages = (command: string) =>
+  /\b(eval|iex|Invoke-Expression)\b/i.test(command)
+    ? command
+    : command.replace(HEREDOC_MESSAGE, (all, flag: string, _tag: string, at: number, source: string) => {
+        const before = withoutQuoted((at > 2000 ? '-' : '') + source.slice(Math.max(0, at - 2000), at))
+
+        return /(?:^|[;&|(\n])\s*(?:git|gh)\s[^;&|()\n]*$/.test(`${before} `) ? `${flag}""` : all
+      })
 // A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
 // name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
 const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_CURRENT_USER|HKLM|HKEY_LOCAL_MACHINE)\b/i
@@ -963,7 +975,7 @@ const landsAbove = async (lookup: Lookup, path: string, guarded: Guarded) => {
 // At most this many words of one command are looked up on disk, after the files it writes to and the arguments of its programs that
 // do more than read, which all are; a command with more of those than MOST_WRITTEN is denied unread.
 const MOST_LOOKUPS = 32
-const MOST_WRITTEN = 512
+const MOST_WRITTEN = 4096
 // A call to anything but a reader, and to anything but a reader or git.
 const NOT_READER = new RegExp(`^(?!${READER.source.slice(1)})`, 'i')
 const NOT_READER_OR_GIT = new RegExp(`^(?!${READER.source.slice(1)}|${GIT.source.slice(1)})`, 'i')
@@ -1233,29 +1245,16 @@ export const register: Register = on => {
       return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
     }
 
-    // The line written out as the shell that runs it reads it, and as it reads with its variables filled in and each encoded script
-    // (spelled.ts): a letter range is any one character. A terminal tab and a launch configuration may be either shell's.
-    const tool = String(e.tool)
-    const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || tool === 'mcp__terminal__run_in_terminal' ? ['bash', 'powershell'] : ['bash']
-    const plainly = (text: string, as: readonly Shell[]) => as.map(shell => readingOf(text.replace(PROJECT_ROOTS, '.').replace(/\{[A-Za-z\d]\.\.[A-Za-z\d]\}/g, '?'), shell).text)
-    const encoded = decodedScripts(command)
-    let plain: string[] = []
     // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
-    let why = unreadable(command)
-
-    try {
-      plain = why === undefined && !isPlain(command) ? [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, ['powershell']))])] : []
-      why ??= plain.map(unreadable).find(reason => reason !== undefined)
-    } catch (error) {
-      if (!(error instanceof Unreadable)) throw error
-
-      why = error.message
-    }
+    const why = unreadable(command)
+    const refused = (reason: string) =>
+      judged($, String(e.tool), 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
 
     if (why !== undefined) {
-      return judged($, String(e.tool), 'unreadable', `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+      return refused(why)
     }
 
+    const encoded = decodedScripts(command)
     const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
     const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
     const cwd = await $.session.cwd()
@@ -1291,16 +1290,45 @@ export const register: Register = on => {
     }
 
     const unmessaged = withoutMessages(command)
+    const asWritten = [unmessaged, expandVariables(unmessaged), ...encoded.flatMap(text => [text, expandVariables(text)])]
+    const persistsAsWritten = [...new Set(asWritten)].map(persistenceOf).find(found => found !== undefined)
+
+    // The line written out as the shell that runs it reads it, and as it reads with its variables filled in and each encoded script
+    // (spelled.ts): a letter range is any one character, and a heredoc handed on as data is not read. A terminal tab and a launch
+    // configuration may be either shell's. After the checks of the line as written, as the parser keeps only the last line it read.
+    const tool = String(e.tool)
+    const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || tool === 'mcp__terminal__run_in_terminal' ? ['bash', 'powershell'] : ['bash']
+    const plainly = (text: string, as: readonly Shell[]) => {
+      const one = withoutDataHeredocs(withoutHeredocMessages(text), cwd, home, guarded, preloads).replace(PROJECT_ROOTS, '.').replace(/\{[A-Za-z\d]\.\.[A-Za-z\d]\}/g, '?')
+
+      return as.flatMap(shell => readingOf(one, shell).texts)
+    }
+    let plain: string[] = []
+    let unreadPlain: string | undefined
+
+    try {
+      plain = isPlain(command) ? [] : [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, ['powershell']))])]
+      unreadPlain = plain.map(unreadable).find(reason => reason !== undefined)
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error
+
+      unreadPlain = error.message
+    }
+
+    if (unreadPlain !== undefined) {
+      return refused(unreadPlain)
+    }
+
     // A setting or registry key is looked for in the plain spellings and encoded scripts too, but for text a heredoc hands on as data.
     const lines = [
-      ...new Set([unmessaged, expandVariables(unmessaged), ...encoded.flatMap(text => [text, expandVariables(text)]), ...plain.map(text => withoutMessages(withoutDataHeredocs(text, cwd, home, guarded, preloads)))]),
+      ...new Set([...asWritten, ...plain.map(text => withoutMessages(withoutDataHeredocs(text, cwd, home, guarded, preloads)))]),
     ]
 
-    if (lines.some(text => SETS.test(text) || SETTER.test(text)) || [unmessaged, ...lines.slice(1)].some(setsPersistently)) {
+    if (lines.some(text => SETS.test(text) || SETTER.test(text)) || lines.some(setsPersistently)) {
       return judged($, String(e.tool), 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
     }
 
-    const persists = lines.map(persistenceOf).find(found => found !== undefined)
+    const persists = persistsAsWritten ?? lines.filter(text => !asWritten.includes(text)).map(persistenceOf).find(found => found !== undefined)
 
     if (persists !== undefined) {
       return judged($, String(e.tool), 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
@@ -1325,10 +1353,10 @@ export const register: Register = on => {
 
         return named.length > 1 && GITHUB.test(resolve(named.at(-1) ?? '', cwd, home)) && !named.slice(0, -1).some(word => takesFolder(resolve(word, cwd, home)))
       })
-    // Each view's checks stand together, as the parser keeps only the last line it read.
-    const read = views.filter(view => plain.includes(view) || unreadable(view) === undefined).map(view => ({
+    // Each view's checks stand together, the plain spelling just read first, as the parser keeps only the last line it read.
+    const readView = (view: string, bases = [...new Set(basesOf(view, cwd, home))]) => ({
       view,
-      bases: [...new Set(basesOf(view, cwd, home))],
+      bases,
       isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
       // A move into .github takes nothing away: it is read as a copy into it.
       removers: [
@@ -1341,7 +1369,10 @@ export const register: Register = on => {
       unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
       gits: invocations(view, GIT),
       written: writtenPaths(view, shells, NOT_READER, home),
-    }))
+      // From a folder a cd reaches; git add and git rm of an agent file write none.
+      placed: bases.length > 1 ? writtenPaths(view, shells, NOT_READER_OR_GIT, home) : [],
+    })
+    const read = [...views].reverse().flatMap(view => (plain.includes(view) || unreadable(view) === undefined ? [readView(view)] : [])).reverse()
 
     // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
     const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
@@ -1415,10 +1446,10 @@ export const register: Register = on => {
 
     // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.
     const placesAgent = read.some(
-      ({ view, bases, isReadOnly, gits }) =>
+      ({ view, bases, isReadOnly, gits, placed }) =>
         !isReadOnly &&
         ((AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length) ||
-          (bases.length > 1 && writtenPaths(view, shells, NOT_READER_OR_GIT, home).some(word => bases.some(base => base !== cwd && AGENT_PATH.test(resolve(word, base, home)))))),
+          placed.some(word => bases.some(base => base !== cwd && AGENT_PATH.test(resolve(word, base, home))))),
     )
 
     if (placesAgent) {
@@ -1437,7 +1468,9 @@ export const register: Register = on => {
     const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, MOST_BASES)
     // The files the command writes and the arguments of its programs, from every folder a cd reaches, wherever they stand in the line.
     const changed = [...new Set(read.flatMap(({ isReadOnly, written: paths }) => (isReadOnly ? [] : paths)))]
-    const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : [cwd, ...reached]).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
+    // A cd to the session's own folder, spelled another way, is not a second one.
+    const from = [cwd, ...reached.filter(base => norm(base) !== norm(cwd))]
+    const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : from).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
 
     if (writes.length > MOST_WRITTEN) {
       return judged($, String(e.tool), 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
