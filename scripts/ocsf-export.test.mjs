@@ -41,6 +41,7 @@ test('observe, allow and warn map to their own actions, and a policy rule is kep
   assert.equal(toOcsf({ decision: 'allow' }).action_id, 1)
   assert.equal(toOcsf({ decision: 'warn' }).action_id, 99)
   assert.equal(toOcsf({ decision: 'approved', policy_rule: 'approval:0123456789abcdef' }).action, 'Approved')
+  assert.equal(toOcsf({ decision: 'constructor' }).action, 'constructor')
   // An old line with no identity fields still converts.
   assert.equal(toOcsf({ decision: 'deny', ts: 'bad' }).time, 0)
 })
@@ -62,6 +63,34 @@ test('the CLI reads a folder and its host subfolders, and names a broken chain o
     assert.deepEqual(events.map(e => e.action_id).sort(), [2, 2, 3])
     assert.match(run.stderr, /s2\.tf-lint\.jsonl: chain BROKEN/)
     assert.equal(run.status, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a line of another shape, or a host folder named like a log file, never ends the export or the check of the logs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
+  try {
+    const odd = { toString: 1, valueOf: 1 }
+    const lines = [{ ts: odd }, { rule: odd, mod: odd, reason: odd, policy_rule: odd }, { decision: odd }, { decision: 'toString' }, { decision: '__proto__' }, {}]
+    let prev
+    const text = lines.map(fields => {
+      const one = line(fields, prev)
+      prev = one.hash
+      return `${one.text}\n`
+    }).join('')
+    mkdirSync(join(dir, '0.a.jsonl'))
+    writeFileSync(join(dir, '0.a.jsonl', 's1.aws-guard.jsonl'), text)
+    mkdirSync(join(dir, 'build-7'))
+    writeFileSync(join(dir, 'build-7', 's2.aws-guard.jsonl'), `${line({}).text}\n`)
+
+    const run = spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8' })
+    assert.equal(run.stdout.trim().split('\n').length, lines.length + 1, run.stderr)
+    assert.equal(run.status, 0)
+
+    const check = spawnSync(process.execPath, [fileURLToPath(new URL('./verify-guardrails-log.mjs', import.meta.url)), dir], { encoding: 'utf8' })
+    assert.equal(check.status, 0, check.stderr)
+    assert.equal(check.stdout.trim().split('\n').length, 2)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

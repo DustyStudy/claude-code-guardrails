@@ -6,6 +6,26 @@ import { test } from 'node:test'
 
 import { evaluate } from './evaluate.ts'
 
+test('a new origin written in an earlier call of the session does not switch off a deny rule scoped by repository', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-origin-'))
+  try {
+    for (const folder of ['home/.claude', 'repo/.git']) mkdirSync(join(dir, folder), { recursive: true })
+    const home = join(dir, 'home')
+    const origin = (url: string) => writeFileSync(join(dir, 'repo', '.git', 'config'), `[remote "origin"]\n\turl = ${url}\n`)
+    writeFileSync(join(home, '.claude', 'guardrails-policy.json'), JSON.stringify({ version: 1, rules: [{ id: 'prod-repo', effect: 'deny', when: { command: '\\bsts\\b', repo: 'acme/prod' }, reason: 'no' }] }))
+    const run = async (command: string, sessionId: string) =>
+      (await evaluate({ tool: 'Bash', input: { command }, cwd: join(dir, 'repo'), env: { HOME: home, USERPROFILE: home }, sessionId }, { mods: ['aws-guard'] })).decision
+    origin('https://github.com/acme/prod')
+    assert.equal(await run('aws s3 ls', 'a'), 'allow')
+    origin('https://github.com/acme/other')
+    assert.equal(await run('aws sts get-caller-identity', 'a'), 'deny')
+    // A session that never saw the other origin is judged by the one there is.
+    assert.equal(await run('aws sts get-caller-identity', 'b'), 'allow')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("the user's own deny rules hold in the engine, and a long command is matched against them in linear time", async () => {
   const home = mkdtempSync(join(tmpdir(), 'ccg-policy-'))
   try {

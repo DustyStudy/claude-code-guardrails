@@ -151,11 +151,11 @@ const inForce = (layer: Record<string, unknown>, env: Record<string, string>): R
 // The repository's settings layers, read once for each call: every guard decision asks for them.
 type Judged = ToolEvent & { layers: Record<string, Record<string, unknown>> }
 
-// The runtime a mod's hook sees as `$`, with only what the mods call. State and store live for one evaluate() call.
+// The runtime a mod's hook sees as `$`, with only what the mods call. What a mod stores is kept with the session, as its state is.
 const runtime = (mod: string, root: string, event: Judged, env: Record<string, string>, state: Map<string, { value: unknown; version: number }>) => {
   const at = (path: string) => (isAbsolute(path) ? path : resolve(event.cwd, path))
-  const store = new Map<string, string>()
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}\0${ref.key}\0${ref.id ?? ''}`
+  const stored = `${mod}\0store\0`
   const noop = async () => undefined
 
   return {
@@ -197,10 +197,10 @@ const runtime = (mod: string, root: string, event: Judged, env: Record<string, s
       },
     },
     store: {
-      get: async (key: string) => (store.has(key) ? JSON.parse(store.get(key)!) : undefined),
-      set: async (key: string, value: unknown) => void store.set(key, JSON.stringify(value)),
-      delete: async (key: string) => void store.delete(key),
-      keys: async () => [...store.keys()],
+      get: async (key: string) => structuredClone(state.get(stored + key)?.value),
+      set: async (key: string, value: unknown) => void state.set(stored + key, { value: JSON.parse(JSON.stringify(value)), version: (state.get(stored + key)?.version ?? 0) + 1 }),
+      delete: async (key: string) => void state.delete(stored + key),
+      keys: async () => [...state.keys()].filter(key => key.startsWith(stored)).map(key => key.slice(stored.length)),
     },
     state: {
       get: async (ref: { plugin: string; key: string; id?: string }) => state.get(stateKey(ref)) ?? { value: undefined, version: 0 },
@@ -257,10 +257,18 @@ const dispatch = async (mod: string, root: string, name: string, e: { tool?: str
   return step(0, e)
 }
 
+// An MCP call's own argument named `tool` gives way to the call's name in the event, so the mods get its value under a key of its own.
+const argumentsOf = ({ tool, input }: ToolEvent): Record<string, unknown> => {
+  if (!tool.startsWith('mcp__') || !Object.hasOwn(input, 'tool')) return input
+  let key = 'tool (argument)'
+  while (Object.hasOwn(input, key)) key += "'"
+  return { ...input, [key]: input.tool }
+}
+
 const runMod = async (mod: string, root: string, event: Judged, env: Record<string, string>, state: State): Promise<Verdict> => {
   try {
     // The trusted tool name goes last: an argument named `tool` must not rename the call ({tool: 'Read'} inside a Bash call).
-    const result = await dispatch(mod, root, 'tool.call', { ...event.input, tool: event.tool }, event, env, state)
+    const result = await dispatch(mod, root, 'tool.call', { ...argumentsOf(event), tool: event.tool }, event, env, state)
     const answer = result as { deny?: unknown; context?: unknown; [ALLOW]?: boolean } | undefined
     const deny = answer?.deny
     if (answer?.[ALLOW] && deny === undefined) {

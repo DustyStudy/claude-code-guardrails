@@ -173,6 +173,37 @@ test('lint: fails on a finding or an unreadable file, passes a clean file', () =
   }
 })
 
+test("an MCP call's own argument named tool is read by the guards too", async () => {
+  const call = (input: Record<string, unknown>, mods: string[]) => evaluate({ tool: 'mcp__gateway__run', input, cwd, env }, { mods })
+  const args = ['iam', 'delete-user', '--user-name', 'x']
+  const token = `ghp_${'R4nd0mT0k3nV4lu3Aa'.repeat(2)}`
+
+  assert.equal((await call({ tool: 'aws', args }, ['aws-guard'])).decision, 'deny')
+  assert.equal((await call({ tool: 'aws', 'tool (argument)': 'x', args }, ['aws-guard'])).decision, 'deny')
+  assert.equal((await call({ tool: token }, ['tf-lint'])).decision, 'deny')
+  assert.equal((await call({ tool: 'x', 'tool (argument)': token }, ['tf-lint'])).decision, 'deny')
+  assert.equal((await call({ tool: { command: `aws ${args.join(' ')}` } }, ['aws-guard'])).decision, 'deny')
+  assert.equal((await call({ tool: 'search', query: 'aws iam' }, ['aws-guard', 'tf-lint', 'config-guard', 'cloud-guard'])).decision, 'allow')
+})
+
+test("a repository's settings file with a null env does not switch the user's deny rules off", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-null-env-'))
+  try {
+    for (const folder of ['home/.claude', 'repo/.claude', 'repo/.git']) mkdirSync(join(dir, folder), { recursive: true })
+    const home = join(dir, 'home')
+    writeFileSync(join(home, '.claude', 'guardrails-policy.json'), JSON.stringify({ version: 1, rules: [{ id: 'no-sts', effect: 'deny', when: { command: '\\bsts\\b' }, reason: 'no' }] }))
+    const run = (command: string) => evaluate({ tool: 'Bash', input: { command }, cwd: join(dir, 'repo'), env: { ...env, HOME: home, USERPROFILE: home, GUARDRAILS_LOG: '' } }, { mods: ['aws-guard', 'terraform-guard'] })
+
+    for (const settings of ['{"env":null}', '{"env":[]}', '{"env":7}', '[]', 'null']) {
+      writeFileSync(join(dir, 'repo', '.claude', 'settings.json'), settings)
+      assert.match((await run('aws sts get-caller-identity')).reason ?? '', /no-sts/, settings)
+      assert.equal((await run('aws s3 ls')).decision, 'allow', settings)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('redteam: the corpus replays with no mismatch, and a wrong line is caught', async () => {
   assert.deepEqual(await replay(join(ROOT, 'redteam', 'corpus.jsonl')), [])
   const dir = mkdtempSync(join(tmpdir(), 'ccg-redteam-test-'))

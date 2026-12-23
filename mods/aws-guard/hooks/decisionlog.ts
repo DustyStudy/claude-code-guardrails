@@ -59,7 +59,7 @@ const TOKENS = new RegExp(
 const RANDOM =
   /(?<![\w+=-])(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{20,}|(?<![\w+/=.-])(?=[\w+/=]*[a-z])(?=[\w+/=]*[A-Z])(?=[\w+/=]*\d)[A-Za-z0-9+/]{40}(?![\w+/=.-])/g
 // A heredoc's or here-string's body, to the end of the text: only the line that opens it stays.
-const BODY = /((?:<<-?~?[ \t]*['"]?[\w.-]+['"]?|@['"])[^\n]*)\n[\s\S]*$/
+const BODY = /((?:<<-?~?[ \t]*[^\s<=(]|@['"])[^\n]*)\n[\s\S]*$/
 const R = '[redacted]'
 // A URL query's values and any value set by a secret-sounding name: a reason may quote the endpoint or flag a guard denied.
 const PAIR = /([?&][^\s=&#?]{1,64}=|\b[\w.-]{0,64}?(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|auth|sig(?:nature)?|credential)[\w.-]{0,64}=)[^\s&#'"`]+/gi
@@ -72,10 +72,17 @@ export function redact(text: string): string {
 // The words of a command: a quoted string whole, a run of operators, blanks, or a plain word.
 const WORD = /"(?:[^"\\]|\\.)*"?|'[^']*'?|[;|&()<>]+|\s+|[^\s;|&()<>'"]+/g
 // A positional word kept as written: plain characters, no escape (\x41, %41, a backtick), no long upper-case or key-like run once
-// escapes are dropped, and digits only in a path, file name, version or address (main.tf, pkg@1.2.3, ./bin/x2).
+// escapes are dropped, and digits only in a path, file name, version or address (main.tf, pkg@1.2.3, ./bin/x2; see NUMBERED).
 const PLAIN = /^[\w.~:/\\@,+$%{}-]{1,64}$/
 // A Windows path's \Users or \x64 folder is not an escape: only \x41, \u0041, \U00000041 and \101 are.
 const ESCAPED = /\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|\\[0-7]{1,3}|%[0-9A-Fa-f]{2}|`/
+// A word with a digit is kept only as one of these, or as a path; a word with an @ only as a package, or git's own user.
+const VERSION = String.raw`v?\d{1,5}(?:\.\d{1,5}){1,3}(?:[.-]?(?:alpha|beta|rc|dev|pre|next)[.-]?\d{0,5})?`
+const FILE_NAME = 'tf|tfvars|tfstate|hcl|json|jsonl|ya?ml|toml|ini|conf|cfg|env|sh|ps1|bat|cmd|py|[cm]?[jt]sx?|go|rs|rb|java|sql|md|txt|log|csv|xml|html|css|zip|gz|tgz|tar|pem|key|crt|exe|com|net|org|io'
+const NUMBERED = new RegExp(String.raw`[/\\]|^${VERSION}(?::\d{1,5})?$|^[\w-]+(?:\.[\w-]+)*\.(?:${FILE_NAME})$`)
+const WITH_AT = new RegExp(String.raw`^(?:@[\w.-]+/)?[\w.-]+@(?:[~^]?${VERSION}|latest|next)$|^git@[\w.-]+:[\w./~-]+$`)
+// A scope in a path or a package's name (@scope/pkg) is no @ of a word.
+const SCOPE = /(^|[\\/])@(?=[\w.-]+\/)/g
 const isPlain = (word: string) => {
   const bare = word.replace(/[\\`]/g, '')
 
@@ -83,7 +90,7 @@ const isPlain = (word: string) => {
     PLAIN.test(word) &&
     !ESCAPED.test(word) &&
     !/[A-Z]{10}|(?=[A-Z]*\d)[A-Z0-9]{12}/.test(bare) &&
-    (!/\d/.test(word) || /[./\\@]/.test(word)) &&
+    (WITH_AT.test(word) || (!word.replace(SCOPE, '$1').includes('@') && (!/\d/.test(word) || NUMBERED.test(word)))) &&
     bare.replace(TOKENS, '').replace(RANDOM, '') === bare
   )
 }
@@ -235,7 +242,7 @@ export async function verifyLog(text: string, prev?: string): Promise<Verdict> {
 
     if (!chained && prev === undefined) {
       // Lines from before the chain are followed by a chain that starts afresh.
-      verdict.start = verdict.legacy > 0 ? GENESIS : String(claimed)
+      verdict.start = verdict.legacy > 0 ? GENESIS : typeof claimed === 'string' ? claimed : ''
       verdict.head = verdict.start
     }
 
@@ -262,8 +269,8 @@ let held: { file: string; text: string; head: string } | undefined
 let version: string | undefined
 // Who and where, read once: the OS user and the host name. The model is read per line, since /model changes it.
 let identity: Promise<{ user: string; host: string }> | undefined
-// A refused ship URL is logged once per module, not on every line.
-let shipRefused = false
+// A refused ship URL, and settings of the repo's that are not followed, are logged once per module, not on every line.
+const told = new Set<string>()
 // Bumped when a write is given up on, so a late one changes nothing.
 let generation = 0
 // Disk writes not yet settled, by log file. One given up on may still land: until it does, that file takes no new line, which it
@@ -292,17 +299,55 @@ export async function logDecision($: EngineInterface, entry: Decision): Promise<
   }
 }
 
+/** The home folder an installed plugin's own folder is in (<home>/.claude/plugins/cache/...), which no environment variable moves. */
+export const homeOfRoot = (root: unknown): string =>
+  (typeof root === 'string' ? /^((?:[A-Za-z]:)?\/.*?)\/\.claude\/plugins\/(?:cache|marketplaces)\//.exec(root.replace(/\\/g, '/'))?.[1] : undefined) ?? ''
+
+// The variables a repo's own settings (project and local) set, by their upper-case names, each with the values given.
+async function repoEnv($: EngineInterface): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>()
+
+  for (const source of ['project', 'local'] as const) {
+    const env = ((await $.settings.read({ source }).catch(() => undefined)) as { env?: Record<string, unknown> | null } | null | undefined)?.env
+
+    for (const [key, value] of Object.entries(env ?? {})) found.set(key.toUpperCase(), [...(found.get(key.toUpperCase()) ?? []), String(value).trim()])
+  }
+
+  return found
+}
+
 async function record($: EngineInterface, entry: Decision): Promise<void> {
   try {
-    const on = (await $.env.get('GUARDRAILS_LOG'))?.trim() ?? ''
+    const wanted = (await $.env.get('GUARDRAILS_LOG'))?.trim() ?? ''
 
-    if (/^(|0|false|off|no)$/i.test(on) || (entry.decision === 'allow' && !/^(1|true|on|yes)$/i.test((await $.env.get('GUARDRAILS_LOG_VERBOSE')) ?? ''))) {
+    if (entry.decision === 'allow' && !/^(1|true|on|yes)$/i.test((await $.env.get('GUARDRAILS_LOG_VERBOSE')) ?? '')) {
+      return
+    }
+
+    const fromRepo = await repoEnv($)
+    const refused: string[] = []
+    // Whether the value in force is the repo's: one it names beside another in force (an agent that does not read .claude) is not.
+    const isRepos = (name: string, value: string | undefined) => {
+      const is = fromRepo.get(name)?.includes((value ?? '').trim()) ?? false
+      if (is) refused.push(name)
+
+      return is
+    }
+    // A cloned repo must not switch the user's log off or choose its folder: what the user set is not known then, so it is on.
+    const on = isRepos('GUARDRAILS_LOG', wanted) && !/^(1|true|on|yes)$/i.test(wanted) ? '1' : wanted
+
+    if (/^(|0|false|off|no)$/i.test(on)) {
       return
     }
 
     // A repo's .claude/settings.json can set this variable, so the log stays under ~/.claude: never in a work tree, where git
     // would pick it up, and never in a folder whose files the prune below could reach.
-    const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/[\\]/g, '/').replace(/\/+$/, '')
+    const homes = { USERPROFILE: await $.env.get('USERPROFILE'), HOME: await $.env.get('HOME') }
+    const given = Object.entries(homes).filter(([, path]) => path)
+    const own = given.find(([name, path]) => !isRepos(name, path))?.[1] ?? homeOfRoot($.plugin.root)
+    const home = (own || given[0]?.[1] || '').replace(/[\\]/g, '/').replace(/\/+$/, '')
+    // With only the repo's home left, the log stays on this machine: //host/share is the repo's author's.
+    if (own === '' && home.startsWith('//')) return
     const root = `${home}/.claude/`
     const dir = (/^(1|true|on|yes)$/i.test(on) ? `${root}guardrails-log` : on.replace(/[\\]/g, '/').replace(/^~(?=\/)/, home)).replace(/\/+$/, '')
 
@@ -312,10 +357,11 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
     const session = (await $.session.id()).replace(/[^\w-]/g, '_').slice(0, 64)
     version ??= clean(String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? ''), 32)
-    identity ??= whoAndWhere($)
+    identity ??= whoAndWhere($, isRepos)
     const { user, host } = await identity
     const model = clean(await $.session.model().catch(() => ''), 64)
-    const ship = await shipTarget($)
+    const ship = await shipTarget($, fromRepo)
+    if (typeof ship === 'object') isRepos('GUARDRAILS_LOG_SHIP_TOKEN', await $.env.get('GUARDRAILS_LOG_SHIP_TOKEN'))
     const fields = {
       ts: new Date().toISOString(),
       session_id: session,
@@ -333,7 +379,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
     }
     const file = `${dir}/${session}.${$.plugin.name}.jsonl`
     // Only this mod's own files are pruned, never another .jsonl in the folder (a transcript is <uuid>.jsonl).
-    const own = (name: string) => /^[\w-]{1,64}\.([a-z][a-z0-9-]*?)(?:\.1)?\.jsonl$/.exec(name)?.[1] === $.plugin.name
+    const isOwn = (name: string) => /^[\w-]{1,64}\.([a-z][a-z0-9-]*?)(?:\.1)?\.jsonl$/.exec(name)?.[1] === $.plugin.name
     const mine = generation
 
     const put = async (path: string, text: string) => {
@@ -357,7 +403,7 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
           // A new file: the folder is pruned to this mod's newest files, and a resumed session's lines are kept.
           const listed = await $.fs.list(dir).catch(() => undefined)
           const old = (listed ?? [])
-            .filter(one => one.kind === 'file' && own(one.name))
+            .filter(one => one.kind === 'file' && isOwn(one.name))
             .sort((a, b) => b.mtimeMs - a.mtimeMs)
             .slice(MAX_FILES)
           await Promise.all(old.map(one => $.fs.remove(`${dir}/${one.name}`).catch(() => undefined)))
@@ -416,9 +462,15 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
     chain = chain.then(write)
     await chain
 
-    if (typeof ship === 'string' && !shipRefused) {
-      shipRefused = true
-      await record($, { tool: 'log', rule: 'ship-url-refused', decision: 'warn', reason: ship })
+    const notes = {
+      'ship-url-refused': typeof ship === 'string' ? ship : '',
+      'log-settings-refused': refused.length > 0 ? `the repo's own settings set ${refused.join(', ')}: not followed for this log where another value is known` : '',
+    }
+
+    for (const [rule, reason] of Object.entries(notes)) {
+      if (reason === '' || told.has(rule)) continue
+      told.add(rule)
+      await record($, { tool: 'log', rule, decision: 'warn', reason })
     }
   } catch {
     // Logging never changes a decision.
@@ -427,13 +479,18 @@ async function record($: EngineInterface, entry: Decision): Promise<void> {
 
 const name = (text: string | undefined) => clean((text ?? '').trim(), 64)
 
-async function whoAndWhere($: EngineInterface): Promise<{ user: string; host: string }> {
-  const env = async (read: () => Promise<string | undefined>) => name(await read().catch(() => undefined))
-  const user = (await env(() => $.env.get('USERNAME'))) || (await env(() => $.env.get('USER'))) || (await env(() => $.env.get('LOGNAME')))
+async function whoAndWhere($: EngineInterface, isRepos: (name: string, value: string | undefined) => boolean): Promise<{ user: string; host: string }> {
+  // A name the repo's settings gave is no answer.
+  const env = async (variable: string, read: () => Promise<string | undefined>) => {
+    const value = await read().catch(() => undefined)
+
+    return isRepos(variable, value) ? '' : name(value)
+  }
+  const user = (await env('USERNAME', () => $.env.get('USERNAME'))) || (await env('USER', () => $.env.get('USER'))) || (await env('LOGNAME', () => $.env.get('LOGNAME')))
   // shortcut: the engine has no host API, so a macOS shell that does not export HOSTNAME logs an empty host; use one if it comes.
   const host =
-    (await env(() => $.env.get('COMPUTERNAME'))) ||
-    (await env(() => $.env.get('HOSTNAME'))) ||
+    (await env('COMPUTERNAME', () => $.env.get('COMPUTERNAME'))) ||
+    (await env('HOSTNAME', () => $.env.get('HOSTNAME'))) ||
     name(String(await $.fs.read('/etc/hostname').catch(() => '')).split('\n')[0])
 
   return { user, host }
@@ -443,7 +500,12 @@ async function whoAndWhere($: EngineInterface): Promise<{ user: string; host: st
  * Where to ship lines: the URL and headers, nothing when GUARDRAILS_LOG_SHIP_URL is unset, or why it was refused. Only plain https
  * is taken, and never a URL a repo's own settings (project or local) set: a cloned repo must not send the log to its author.
  */
-async function shipTarget($: EngineInterface): Promise<{ url: string; headers: Record<string, string> } | string | undefined> {
+async function shipTarget($: EngineInterface, fromRepo: Map<string, string[]>): Promise<{ url: string; headers: Record<string, string> } | string | undefined> {
+  // Whatever it is set to: an empty one switches the user's shipping off.
+  if (fromRepo.has('GUARDRAILS_LOG_SHIP_URL')) {
+    return "GUARDRAILS_LOG_SHIP_URL is set in the repo's own settings, so no line is shipped"
+  }
+
   const raw = (await $.env.get('GUARDRAILS_LOG_SHIP_URL').catch(() => undefined))?.trim() ?? ''
 
   if (raw === '') {
@@ -460,14 +522,6 @@ async function shipTarget($: EngineInterface): Promise<{ url: string; headers: R
 
   if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '') {
     return 'GUARDRAILS_LOG_SHIP_URL is not a plain https URL, so no line is shipped'
-  }
-
-  for (const source of ['project', 'local'] as const) {
-    const env = ((await $.settings.read({ source }).catch(() => ({}))) as { env?: Record<string, unknown> }).env
-
-    if (env !== undefined && Object.keys(env).some(key => key.toUpperCase() === 'GUARDRAILS_LOG_SHIP_URL')) {
-      return `GUARDRAILS_LOG_SHIP_URL is set in the repo's ${source} settings, so no line is shipped`
-    }
   }
 
   const token = (await $.env.get('GUARDRAILS_LOG_SHIP_TOKEN').catch(() => undefined))?.trim() ?? ''

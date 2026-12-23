@@ -5,6 +5,7 @@
 // Detection Finding (class 2004): a guard's verdict on an agent's action is a security control firing, which SIEMs route to
 // findings and alerts, while API Activity would file it beside ordinary cloud API calls. A file whose hash chain is broken is
 // still exported, and named on stderr, so the SIEM holds the evidence and the operator knows it is suspect.
+// Exit 0 when all is exported, 1 when a chain is broken, 2 when a line or file could not be exported (named on stderr).
 // Needs Node 22.18 or later, which loads the TypeScript decision log as is.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -17,10 +18,13 @@ const LOG = /^[\w-]{1,64}\.[a-z][a-z0-9-]*(\.1)?\.jsonl$/
 // OCSF action_id: 1 Allowed, 2 Denied, 3 Observed, 99 Other. severity_id: 1 Informational, 2 Low, 3 Medium.
 const ACTION = { allow: [1, 'Allowed', 1], deny: [2, 'Denied', 3], observe: [3, 'Observed', 2], warn: [99, 'Warned', 2], approved: [1, 'Approved', 3] }
 
+// A field as text: a line comes from any machine that can reach the collector, so a field can hold anything JSON can.
+const text = value => (typeof value === 'string' ? value : value === undefined || value === null ? '' : JSON.stringify(value))
+
 /** One decision log line (parsed) as an OCSF 1.3 Detection Finding. Exported for the tests. */
 export function toOcsf(entry) {
-  const [action_id, action, severity_id] = ACTION[entry.decision] ?? [99, String(entry.decision ?? 'unknown'), 1]
-  const time = Date.parse(entry.ts)
+  const [action_id, action, severity_id] = Object.hasOwn(ACTION, text(entry.decision)) ? ACTION[entry.decision] : [99, text(entry.decision) || 'unknown', 1]
+  const time = Date.parse(text(entry.ts))
 
   return {
     category_uid: 2,
@@ -36,33 +40,33 @@ export function toOcsf(entry) {
     status_id: 1,
     action_id,
     action,
-    message: entry.reason ?? '',
+    message: text(entry.reason),
     metadata: {
       version: '1.3.0',
-      product: { name: 'claude-code-guardrails', vendor_name: 'claude-code-guardrails', version: entry.version ?? '', feature: { name: entry.mod ?? '' } },
+      product: { name: 'claude-code-guardrails', vendor_name: 'claude-code-guardrails', version: text(entry.version), feature: { name: text(entry.mod) } },
       log_name: 'guardrails-log',
-      uid: entry.hash ?? '',
-      original_time: entry.ts ?? '',
+      uid: text(entry.hash),
+      original_time: text(entry.ts),
     },
     finding_info: {
-      uid: entry.hash ?? '',
-      title: `${entry.mod ?? 'guard'}: ${entry.rule ?? ''}`,
-      desc: entry.reason ?? '',
-      types: [entry.mod ?? ''],
-      analytic: { name: entry.rule ?? '', type_id: 1, type: 'Rule', ...(entry.policy_rule ? { uid: entry.policy_rule } : {}) },
+      uid: text(entry.hash),
+      title: `${text(entry.mod) || 'guard'}: ${text(entry.rule)}`,
+      desc: text(entry.reason),
+      types: [text(entry.mod)],
+      analytic: { name: text(entry.rule), type_id: 1, type: 'Rule', ...(entry.policy_rule ? { uid: text(entry.policy_rule) } : {}) },
     },
     actor: {
-      user: { name: entry.user ?? '' },
-      session: { uid: entry.session_id ?? '' },
+      user: { name: text(entry.user) },
+      session: { uid: text(entry.session_id) },
       app_name: 'Claude Code',
     },
-    device: { hostname: entry.host ?? '', type_id: 0 },
+    device: { hostname: text(entry.host), type_id: 0 },
     unmapped: {
-      tool: entry.tool ?? '',
-      input: entry.input ?? '',
-      model: entry.model ?? '',
-      policy_rule: entry.policy_rule ?? '',
-      prev_hash: entry.prev_hash ?? '',
+      tool: text(entry.tool),
+      input: text(entry.input),
+      model: text(entry.model),
+      policy_rule: text(entry.policy_rule),
+      prev_hash: text(entry.prev_hash),
     },
   }
 }
@@ -73,8 +77,10 @@ export function logFiles(paths) {
     if (!statSync(path).isDirectory()) return [path]
 
     return [path, ...readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name))].flatMap(dir =>
-      readdirSync(dir)
-        .filter(name => LOG.test(name))
+      readdirSync(dir, { withFileTypes: true })
+        // A folder can have a log file's name: the collector names one after each host.
+        .filter(entry => entry.isFile() && LOG.test(entry.name))
+        .map(entry => entry.name)
         .sort()
         .map(name => join(dir, name)),
     )
@@ -85,9 +91,19 @@ async function main() {
   const args = process.argv.slice(2)
   const files = logFiles(args.length > 0 ? args : [join(homedir(), '.claude', 'guardrails-log')])
   let broken = 0
+  let missed = 0
 
   for (const file of files) {
-    const text = readFileSync(file, 'utf8')
+    let text
+
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch (error) {
+      missed++
+      console.error(`${file}: NOT EXPORTED: ${error.message}`)
+      continue
+    }
+
     const verdict = await verifyLog(text)
 
     if (!verdict.ok) {
@@ -95,7 +111,7 @@ async function main() {
       console.error(`${file}: chain BROKEN at line ${verdict.line}: ${verdict.problem} (exported anyway)`)
     }
 
-    for (const line of text.split('\n')) {
+    for (const [i, line] of text.split('\n').entries()) {
       let entry
 
       try {
@@ -104,11 +120,18 @@ async function main() {
         continue
       }
 
-      if (entry && typeof entry === 'object') process.stdout.write(`${JSON.stringify(toOcsf(entry))}\n`)
+      if (!entry || typeof entry !== 'object') continue
+
+      try {
+        process.stdout.write(`${JSON.stringify(toOcsf(entry))}\n`)
+      } catch (error) {
+        missed++
+        console.error(`${file}: line ${i + 1} NOT EXPORTED: ${error.message}`)
+      }
     }
   }
 
-  process.exitCode = broken > 0 ? 1 : 0
+  process.exitCode = missed > 0 ? 2 : broken > 0 ? 1 : 0
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

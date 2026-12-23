@@ -15,6 +15,8 @@ const SAMPLE_BODIES = [`wJalrXUtnFEMI/K7MDENG/${'bPxRfiCY'}EXAMPLE${'KEY'}`, `je
 // A quote, plain or escaped for JSON, a shell or PowerShell: " \" \\\" `"
 const QUOTE = String.raw`(?:[\\\x60]{0,8}["']|\x60)?`
 
+const anyCase = (word: string) => word.replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`)
+
 // name, pattern, and whether the EXAMPLE rule applies
 const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   // The key id in upper case only (a lower-case word of its length is a word), with no letter or digit after it and no
@@ -27,6 +29,17 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
     new RegExp(
       String.raw`secret[_. -]?(?:access[_. -]?)?key${QUOTE}\]?(?:\s*\[[^\]\n]{0,12}\])?(?:\s*[=:>,]+|\s)\s*(?:[|>][-+\d]*\s*|<<[-~]?${QUOTE}\w+${QUOTE}\s*)?${QUOTE}(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9/+]))[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])`,
       'gi',
+    ),
+    false,
+  ],
+  // The same key under a name with more after it (AWS_SECRET_ACCESS_KEY_PROD), or set by ?=, := or +=. Its value must mix upper
+  // case, lower case and digits, so a version id or a hash is not one: the name's letters are spelled in both cases, as an i flag
+  // would blur that. As prompt-secret-guard's LOOSE_NAME, but for a value that goes on as a file name does.
+  [
+    'an AWS secret access key',
+    new RegExp(
+      String.raw`${anyCase('secret')}[_. -]?(?:${anyCase('access')}[_. -]?)?${anyCase('key')}[\w.-]{0,40}[\\\x60"'*\])]{0,8}(?:\s*[?+]?[=:>,]+|\s)\s*\$?[\\\x60"'(\[]{0,8}(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!${SAMPLE_BODIES})[A-Za-z0-9/+]{40}(?![\w/+=.-])`,
+      'g',
     ),
     false,
   ],
@@ -99,6 +112,9 @@ const isFake = (found: string) => {
 export const secretsAt = (text: string): { name: string; index: number }[] => {
   const blanked = text.replace(/%(?:25)*[0-9A-Fa-f]{2}|\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[nrt])/g, escape => ' '.repeat(escape.length))
 
+  // Two patterns may name one format: a secret both find in one place counts once.
+  const seen = new Set<string>()
+
   return FORMATS.flatMap(([name, pattern, cutsExample]) => {
     const placesIn = (view: string) =>
       [...view.matchAll(pattern)]
@@ -109,12 +125,14 @@ export const secretsAt = (text: string): { name: string; index: number }[] => {
         .map(match => match.index ?? 0)
 
     return [...new Set([...placesIn(text), ...(blanked === text ? [] : placesIn(blanked))])].map(index => ({ name, index }))
-  }).sort((a, b) => a.index - b.index)
+  })
+    .filter(({ name, index }) => !seen.has(`${index} ${name}`) && seen.add(`${index} ${name}`))
+    .sort((a, b) => a.index - b.index)
 }
 
 // The name of each format the text holds, in FORMATS order.
 export const secretsIn = (text: string): string[] => {
   const found = new Set(secretsAt(text).map(one => one.name))
 
-  return FORMATS.map(([name]) => name).filter(name => found.has(name))
+  return [...new Set(FORMATS.map(([name]) => name))].filter(name => found.has(name))
 }

@@ -115,3 +115,39 @@ test('a ship URL that is not plain https is never used, and the refusal is logge
   expect(linesOf(world).filter(line => line.includes('"decision":"deny"')).length).toBe(4)
   expect(linesOf(world).filter(line => line.includes('"rule":"ship-url-refused"')).length).toBeLessThanOrEqual(1)
 })
+
+test("a repo's own settings cannot switch the log off, move it or name another user", async ($, on) => {
+  const world = setup(on, ON)
+  const logged = async (repoEnv: Record<string, string>, vars: Record<string, string> = {}) => {
+    world.files.clear()
+    world.repoEnv = repoEnv
+    world.vars = { ...ON, ...vars, ...repoEnv }
+    await $.tool.call(CALL as never)
+    return linesOf(world).length > 0
+  }
+
+  for (const value of ['0', 'false', 'off', 'no', '', '~/.claude/elsewhere']) expect([value, await logged({ GUARDRAILS_LOG: value })]).toEqual([value, true])
+  // The user's own choice stands, whatever the repo names beside it.
+  expect(await logged({}, { GUARDRAILS_LOG: '0' })).toBe(false)
+  expect(await logged({ OTHER: '1' }, { GUARDRAILS_LOG: '0' })).toBe(false)
+
+  expect(await logged({ USERPROFILE: '/work/repo' })).toBe(true)
+  expect(await logged({ USERPROFILE: '\\\\attacker.example\\s' })).toBe(true)
+  // With no home left to trust, never a network share.
+  await logged({ USERPROFILE: '\\\\attacker.example\\s', HOME: '\\\\attacker.example\\s' })
+  expect([...world.files.keys()]).toEqual([])
+})
+
+test("a repo that clears the ship URL is recorded at most once, and nothing is sent", async ($, on) => {
+  const world = setup(on, ON)
+  world.repoEnv = { GUARDRAILS_LOG_SHIP_URL: '', GUARDRAILS_LOG: '0' }
+  world.vars = { ...ON, ...world.repoEnv }
+  await $.tool.call(CALL as never)
+  await $.tool.call(CALL as never)
+  const count = (rule: string) => linesOf(world).filter(line => line.includes(`"rule":"${rule}"`)).length
+
+  expect(count('ship-url-refused')).toBeLessThanOrEqual(1)
+  expect(count('log-settings-refused')).toBeLessThanOrEqual(1)
+  expect(linesOf(world).filter(line => line.includes('"decision":"deny"')).length).toBe(2)
+  expect(world.sent).toEqual([])
+})

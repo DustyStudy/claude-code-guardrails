@@ -37,7 +37,7 @@ const start = async ($: EngineInterface, on: On, vars: Record<string, string>, t
     return { value: undefined }
   })
   on('process.run', (_, e) => ({
-    value: { exitCode: e.argv[3] === 'ls-files' ? tracked : 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    value: { exitCode: e.argv.includes('ls-files') ? tracked : 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   }))
   on('ui.toast', (_, e) => {
     disk.toasts.push(e.text)

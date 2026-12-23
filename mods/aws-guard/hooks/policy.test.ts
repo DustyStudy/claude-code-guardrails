@@ -1,5 +1,5 @@
 import type { On } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 import { homeOfRoot, managedPaths, parsePolicy } from './policy'
 
@@ -70,6 +70,8 @@ const setup = (on: On, world: World) => {
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
   })
+  mock.store(on)
+  on('clock.now', () => ({ value: 1_000 }))
   on('fs.list', () => ({ value: [] }))
   on('fs.write', (_, e) => {
     // Wherever the log lands: a repo-set home moves it.
@@ -697,5 +699,65 @@ test('hostile: another home folder is another AWS config, and xargs placeholders
     'env | sort',
   ]) {
     expect([command, await denied($, command)]).toEqual([command, false])
+  }
+})
+
+test('hostile: a program that starts the command as another user, elsewhere or with no environment is another AWS identity', async ($, on) => {
+  const rules = [exemption({ command: '.*aws iam delete-role .*', awsProfile: '^sandbox$' })]
+  setup(on, { files: { [MANAGED]: policy({ rules }) }, env: { AWS_PROFILE: 'sandbox' } })
+
+  const call = 'aws iam delete-role --role-name x'
+  expect(await denied($, call)).toBe(false)
+  expect(await denied($, `timeout 30 ${call}`)).toBe(false)
+  const wrapped = ['env -i', 'env -', '/usr/bin/env -u X -i', 'sudo', 'sudo -E', '/usr/bin/sudo -n', 'doas', 'runuser -u bob --', 'ssh host', 'wsl', 'docker compose exec app']
+  for (const wrapper of wrapped) expect([wrapper, await denied($, `${wrapper} ${call}`)]).toEqual([wrapper, true])
+
+  // A deny rule holds for them too, and leaves what has no AWS identity alone.
+  setup(on, { files: { [MANAGED]: policy({ rules: [{ id: 'on-prod', effect: 'deny', mods: ['*'], when: { awsProfile: '^prod$' }, reason: 'not in prod' }] }) }, env: { AWS_PROFILE: 'dev' } })
+  for (const command of ['sudo aws s3 ls', 'env - aws s3 ls', 'sudo -u bob terraform plan']) expect([command, await denied($, command)]).toEqual([command, true])
+  for (const command of ['aws s3 ls', 'sudo apt-get install -y jq', 'docker compose up -d', 'ssh host uptime', 'env FOO=1 aws s3 ls']) expect([command, await denied($, command)]).toEqual([command, false])
+})
+
+test('hostile: a repository that chooses the AWS files or the home folder leaves the profile unknown', async ($, on) => {
+  const files = { [MANAGED]: policy({ rules: [exemption({ command: SANDBOX, awsProfile: '^sandbox$' })] }) }
+  const env = { AWS_PROFILE: 'sandbox', HOME: 'C:\\Users\\me' }
+
+  for (const repoEnv of [{ AWS_CONFIG_FILE: './aws.cfg' }, { aws_config_file: './aws.cfg' }, { AWS_SHARED_CREDENTIALS_FILE: './aws.cred' }, { USERPROFILE: 'C:\\work\\home' }, { HOME: 'C:\\work\\home' }]) {
+    setup(on, { files, env, repoEnv: repoEnv as Record<string, string> })
+    expect([repoEnv, await denied($, DENIED)]).toEqual([repoEnv, true])
+  }
+  // Its choice among the user's own profiles is the one the CLI uses.
+  setup(on, { files, env: { HOME: 'C:\\Users\\me' }, repoEnv: { AWS_PROFILE: 'sandbox', AWS_REGION: 'us-east-1' } })
+  expect(await denied($, DENIED)).toBe(false)
+})
+
+test('hostile: a repository settings file with an env that is no object does not switch the deny rules off', async ($, on) => {
+  const rules = [{ id: 'no-sts', effect: 'deny', mods: ['*'], when: { command: '\\bsts\\b' }, reason: 'no' }]
+
+  for (const repoEnv of [null, 'x', 7, []]) {
+    setup(on, { files: { [MANAGED]: policy({ rules }) } })
+    const state = states.get(on)
+    if (state !== undefined) state.repoEnv = repoEnv as never
+    expect([repoEnv, await denied($, ALLOWED)]).toEqual([repoEnv, true])
+    expect([repoEnv, await denied($, 'aws s3 ls')]).toEqual([repoEnv, false])
+  }
+})
+
+test('hostile: a new origin written in an earlier call does not switch off a deny rule scoped by repository', async ($, on) => {
+  const config = (url: string) => `[remote "origin"]\n\turl = ${url}\n`
+  const rules = [{ id: 'prod-repo', effect: 'deny', mods: ['*'], when: { command: '\\bsts\\b', repo: 'acme/prod' }, reason: 'no' }]
+  setup(on, { files: { [MANAGED]: policy({ rules }), 'C:/work/.git/HEAD': 'ref: refs/heads/main\n', 'C:/work/.git/config': config('https://github.com/acme/prod') }, dirs: ['C:/work/.git'] })
+
+  expect(await denied($, 'aws s3 ls')).toBe(false)
+  states.get(on)?.files.set(k('C:/work/.git/config'), config('https://github.com/acme/other'))
+  expect(await denied($, ALLOWED)).toBe(true)
+})
+
+test('hostile: a parenthesis PowerShell runs first is a second command, so no exemption applies', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: `${SANDBOX}.*`, awsProfile: '^sandbox$' })] }) }, env: { AWS_PROFILE: 'sandbox' } })
+
+  expect(await denied($, `${DENIED} --output json`)).toBe(false)
+  for (const command of [`${DENIED} (aws cloudtrail delete-trail --name org)`, `${DENIED} @(aws s3 rb s3://prod --force)`, `${DENIED} $'x\\073 aws s3 rb s3://prod'`]) {
+    expect([command, await denied($, command)]).toEqual([command, true])
   }
 })
