@@ -9,6 +9,8 @@ const CASES: readonly string[] = [
   py(`f.write(requests.get(u));${'subprocess.run(['.repeat(4_000)}`),
   py(`f.write(requests.get(u));system(${'- '.repeat(30_000)}`),
   py(`f.write(requests.get(u));${'a = open(b);'.repeat(5_000)}`),
+  py(`f.write(requests.get(u));${"a = ['b'];".repeat(6_000)}`),
+  py(`f.write(requests.get(u));a = [${"'b' ".repeat(15_000)}`),
   py(`f.write(requests.get(u));${'open(a '.repeat(8_000)}`),
   py(`f.write(requests.get(u));${'a.open('.repeat(8_000)}`),
   py(`requests.get(u).write(${'urlretrieve(a'.repeat(4_500)}`),

@@ -1959,7 +1959,7 @@ const runsTextFrom = (code: string, source: RegExp, reader: string, evals?: RegE
       if (/^(&&|\|\|?|;)$/.test(word)) next = 'program'
       else if (next === 'script' && word === '-m') next = ''
       // Not an option, a wrapper, a call around the name, or what puts it in a string: 'sh %s' % p, 'sh {}'.format(p), 'sh ' + p.
-      else if (next !== '' && text[end] !== '(' && !(/^[frbu]{1,2}$/i.test(word) && /["']/.test(text[end] ?? '') && !/["'\w]/.test(text[index - 1] ?? '')) && !/^(-.*|%\w?|<|\.\w*)$/.test(word) && !isWrapper(word)) {
+      else if (next !== '' && (text[end] !== '(' || files.has(/^\w*(?=\.)/.exec(word)?.[0] ?? '')) && !(/^[frbu]{1,2}$/i.test(word) && /["']/.test(text[end] ?? '') && !/["'\w]/.test(text[index - 1] ?? '')) && !/^(-.*|%\w?|<|\.\w*)$/.test(word) && !isWrapper(word)) {
         if (files.has(`'${baseName(word)}`) || (files.has(/^\w*/.exec(word)?.[0] ?? '') && bare.slice(index, end) === word)) return true
 
         next = RUNS_CODE.test(word) || /^(source|sys\.executable|process\.execPath)$/.test(word) ? 'script' : ''
@@ -1968,6 +1968,13 @@ const runsTextFrom = (code: string, source: RegExp, reader: string, evals?: RegE
 
     return false
   }
+  // cmd = ['bash', path]; run(cmd)
+  for (const { text, bare } of files.size === 0 ? [] : statements) {
+    const [whole, name] = /^\s*(?:(?:const|let|var)\s+)?(\w+)\s*=\s*(?=\[|[a-z]{0,2}["'\x60][^"'\x60]*\s)/i.exec(text) ?? []
+
+    if (whole !== undefined && name !== undefined && runsFile({ text: text.slice(whole.length), bare: bare.slice(whole.length) })) names.add(name)
+  }
+
   const calls = evals ? [evals] : [PROCESS_CALL, ...(/\b(subprocess|child_process)\b/.test(code) ? [MODULE_CALL] : []), ...(reader === 'js' ? [/\bimport\s*\(/g] : [])]
 
   return statements.some(statement => {
@@ -2116,7 +2123,7 @@ const FOREACH_EVAL = /^\s*(%|foreach(-object)?)\s+(-process\s+)?\{[^}]*(?<![\w-]
 // (a substitution where a command starts, not x=$(curl x)), iex (irm x), [scriptblock]::Create($(irm x)), .InvokeScript((irm x)).
 // zsh's =(curl x) is a file holding the download; php -r takes code as python -c does; the ScriptBlock type may be written in full.
 const SUBSTITUTED = new RegExp(
-  String.raw`(?<![\w.-])(${SHELL}|source|eval|\.|(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|node(js)?|deno|bun|tsx|perl|ruby|php[\d.]*|irb|pry|[gmn]?awk|parallel|sem|${CONSOLE})(\.exe)?(\s+(-\S*|::::\+?|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0))*\s*(<{1,3}\s*)?(["']([^"'\n]*?[;&|]\s*)?)?(<\(|(?<=\s)=\(|\$\(|\x60|\()\s*(\(\s*)*(sudo\s+)?${FETCH}|(\[([\w.]*\.)?scriptblock\]::create(\.invoke)?|\.invokescript|\.newscriptblock)\s*\(\s*(\$?\(\s*)*${FETCH}`,
+  String.raw`(?<![\w.-])(${SHELL}|source|eval|\.|(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|node(js)?|deno|bun|tsx|perl|ruby|php[\d.]*|irb|pry|[gmn]?awk|parallel|sem|${CONSOLE})(\.exe)?(\s+(-\S*|::::\+?|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0))*\s*(<{1,3}\s*)?(["']([^"'\n]*?([;&|]|\{(?=\s))\s*)?)?(<\(|(?<=\s)=\(|\$\(|\x60|\()\s*(\(\s*)*(sudo\s+)?${FETCH}|(\[([\w.]*\.)?scriptblock\]::create(\.invoke)?|\.invokescript|\.newscriptblock)\s*\(\s*(\$?\(\s*)*${FETCH}`,
   'i',
 )
 // The stages again, split only outside ( ) and { }: { curl x; } | sh pipes the whole group, and | (cd /tmp && sh) pipes into the group.
@@ -2146,14 +2153,16 @@ const groupedStages = (text: string) => {
 }
 // Invoke-Expression of anything holding a download on its line, however it is decoded first:
 // iex ([Text.Encoding]::UTF8.GetString((iwr x).Content)).
-// Or of a string that holds one: iex "& { $(irm x) } -Force". Read once per line from its first iex, so a line of many stays linear.
-const EVAL_OPEN = /(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*(\(|[\\\x60]?"[^"\n]*\$\()/i
+// Read once per line from its first iex (, so a line of many stays linear.
+const EVAL_OPEN = /(?<![\w-])(iex|invoke-expression)(\s+-\S+)*\s*\(/i
+// A string it evaluates that the download is put in: iex "& { $(irm x) } -Force", [scriptblock]::Create("& { $(irm x) }").
+const EVAL_STRING = /(?:(?<![\w-])(?:iex|invoke-expression)(?:\s+-\S+)*|\[(?:[\w.]*\.)?scriptblock\]::create\s*\()\s*[\\\x60]?"([^"]*)/gi
 const evalsFetch = (text: string) =>
   text.split(/[;\n]/).some(segment => {
     const open = EVAL_OPEN.exec(segment)
 
-    return open !== null && FETCHES.test(segment.slice(open.index))
-  })
+    return open !== null && FETCHES.test(segment.slice(open.index + open[0].length))
+  }) || [...text.matchAll(EVAL_STRING)].some(([, held = '']) => held.includes('$(') && FETCHES.test(held.slice(held.indexOf('$('))))
 // A download saved to a file and run in the same command, before anyone reads it: curl -o i.sh x && sh i.sh, iwr x -OutFile i.ps1;
 // ./i.ps1, irm x | Out-File i.ps1; ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile, > target or
 // the file a later stage of the download's pipe writes (tee, Out-File, Set-Content), or the URL's last part. aria2c's is --out.
@@ -2344,6 +2353,8 @@ const runsSavedDownload = (text: string) => {
             CODE_FILE.test(script) &&
             !is(script) &&
             !/[<$\x60(]/.test(stage) &&
+            // BASH_ENV=env.txt bash run.sh
+            !words.slice(0, n).some(word => word.includes('=')) &&
             words.slice(n + 2).every(word => DATA_FILE.test(word) || !is(word))
           )
         }
