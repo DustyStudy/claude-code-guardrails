@@ -16,20 +16,33 @@ const bin = (names: string) => new RegExp(r`^(.*[\\/])?(${names})(\.exe|\.cmd|\.
 // A word the shell fills in: the parser's DYNAMIC, a NUL where a substitution stood, a variable ($X, ${X}, $(x), `x`) or cmd's %X%.
 // A filled-in word may be any word, or several: it is read as the one that denies.
 const isFilled = (word: string) => word === DYNAMIC || /[\0$`]|%\w+%|![\w]+!/.test(word)
-const isOption = (word: string) => word.startsWith('-') && !isFilled(word)
+const nameOf = (word: string) => word.split('=', 1)[0] ?? ''
+// An option by its name, whatever fills its value in: --namespace=$NS.
+const isNamed = (word: string) => word.startsWith('-') && !isFilled(nameOf(word))
+// What toolRefusal puts before az's @file: filled in, but always one word, where $NS may be several.
+const FROM_FILE = '\0\0'
+const isOption = (word: string) => word.startsWith('-') && (!isFilled(word) || (isNamed(word) && word.includes(`=${FROM_FILE}@`)))
+// What stands after the = of args[i]: where an unquoted $(...) ends the word at the =, the parser gives it as the next one.
+// shortcut: --namespace=ku$(...) reads as ku, since the parser does not mark the join; mark it there if that bites.
+const afterEquals = (args: readonly string[], i: number) => {
+  const word = args[i] ?? ''
+  const value = word.slice(word.indexOf('=') + 1)
+
+  return value === '' && args[i + 1] === DYNAMIC ? DYNAMIC : value
+}
 
 // Every value given an option the pattern names: --name v, --name=v, and -nv for a one-letter one. With `list`, every word up to
 // the next option (az's --source-address-prefixes 10.0.0.0/8 '*').
 const valuesOf = (args: readonly string[], names: RegExp, list = false): string[] =>
   args.flatMap((word, i) => {
-    if (!isOption(word)) {
+    if (!isNamed(word)) {
       return []
     }
 
     const eq = word.indexOf('=')
 
     if (eq > 0) {
-      return names.test(word.slice(0, eq)) ? [word.slice(eq + 1)] : []
+      return names.test(word.slice(0, eq)) ? [afterEquals(args, i)] : []
     }
 
     const glued = /^-([a-zA-Z])(.+)$/.exec(word)
@@ -58,7 +71,7 @@ const OFF = /^(false|no|n|0|off|disabled?)$/i
 // A switch set on: bare (--yes), given a value that is not false (--yes=true, --allow-blob-public-access true), or one filled in.
 const isOn = (args: readonly string[], names: RegExp) =>
   args.some((word, i) => {
-    if (!isOption(word)) {
+    if (!isNamed(word)) {
       return false
     }
 
@@ -68,7 +81,7 @@ const isOn = (args: readonly string[], names: RegExp) =>
       return false
     }
 
-    const value = eq > 0 ? word.slice(eq + 1) : args[i + 1]
+    const value = eq > 0 ? afterEquals(args, i) : args[i + 1]
 
     // A next word that is no boolean is the call's own (pulumi up --yes stack), so the switch stands bare.
     if (value === undefined || (eq < 0 && !ON.test(value) && !OFF.test(value) && !isFilled(value))) {
@@ -166,8 +179,29 @@ const hasLooseFilled = (args: readonly string[], switches?: RegExp) =>
   args.some((word, i) => {
     const before = args[i - 1] ?? ''
 
-    return isFilled(word) && !(isOption(before) && !before.includes('=') && switches?.test(before) !== true)
+    return isFilled(word) && !isOption(word) && !(isOption(before) && !before.includes('=') && switches?.test(before) !== true)
   })
+
+// The same, for a call whose lists of a=b values are most often filled in (az deployment group create --parameters env=$ENV $MORE): the
+// words of a --parameters list, a value behind its own name (--name=$N, tag=$T) and one joined to the word before it
+// (-n web-$(date +%s), which the parser gives as two words) carry no option.
+const mayCarryOption = (args: readonly string[], command: string, switches?: RegExp) => {
+  const hasOwnWord = /\s(\$\(|`)/.test(command)
+  let isList = false
+
+  return hasLooseFilled(
+    args.map((word, i) => {
+      if (isNamed(word)) {
+        isList = /^(-p|--param\w*)$/.test(word)
+      }
+
+      const isValue = (word.includes('=') && !isFilled(nameOf(word))) || (word === DYNAMIC && (!hasOwnWord || /[-_=.:/]$/.test(args[i - 1] ?? '')))
+
+      return isValue || (isList && !isNamed(word)) ? 'x' : word
+    }),
+    switches,
+  )
+}
 
 // What the session's environment sets for the tools: a repo's .claude/settings.json can set these too.
 type Env = { skipConfirmations?: string; helmNamespace?: string }
@@ -192,8 +226,9 @@ type Rule = {
 
 // `valued`: options that take the next word. `switches`: options that never do; one in neither list may.
 // `bare`: an option that takes no option after it as its value, though a plain word after it is still read as one that may be.
+// `readsFiles`: @file, or --option=@file, stands for that file's content anywhere in the call, so it is read as a filled-in word.
 // `hasDryRun`: a --dry-run call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
-type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; bare?: string; lead?: RegExp; hasDryRun?: true; rules: readonly Rule[] }
+type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; bare?: string; lead?: RegExp; hasDryRun?: true; readsFiles?: true; rules: readonly Rule[] }
 
 // --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one. The last of several wins, so
 // every one must be a dry run, and one must surely be this call's own option.
@@ -236,57 +271,114 @@ const coversManagement = (ports: string) =>
     return [22, 3389].some(port => low <= port && port <= high)
   })
 
+// An az option by its full name or any prefix of it, from `least` letters: az takes one (--allow-blob-p for --allow-blob-public-access).
+const azOption = (name: string, least = 3) =>
+  new RegExp(`^${name.slice(0, least)}${[...name.slice(least)].reduceRight((rest, one) => `(?:${one}${rest})?`, '')}$`)
+
+// Quotes, escapes and blanks out of JSON, shorthand or a=b words, so one pattern reads them all: a:b c=d.
+const squeezed = (text: string) => text.replace(/["'\\\s]+/g, ' ').replace(/ ?([:=]) ?/g, '$1')
+const SET = azOption('--set', 4)
+const ADD = azOption('--add')
+// The properties a call writes by name: --set a.b=v, --add a.b v, and az resource's --properties JSON.
+const properties = (args: readonly string[]) => squeezed([SET, ADD, /^(-p|--prop\w*)$/].flatMap(one => valuesOf(args, one, true)).join(' '))
+const UNSURE = '[$\\0`%!]'
+const IS_OFF = `(?:false|0|no?\\b|off|${UNSURE})`
+// The properties behind the options the rules below read, with the value those deny or one filled in.
+const RISKY_PROPERTY = new RegExp(
+  [
+    'allow(?:blobpublic|sharedkey)access[ :=]?(?![ :=]|false|0|no?\\b|off)',
+    `publicaccess[ :=]?(?:blob|container|${UNSURE})`,
+    `enable(?:purgeprotection|softdelete)[ :=]?${IS_OFF}`,
+    `enforcementmode[ :=]?(?:donotenforce|${UNSURE})`,
+    `pricingtier[ :=]?(?:free|${UNSURE})`,
+    'notscopes(?!=\\[?\\]?$)',
+    '(?:key|password)credentials',
+  ].join('|'),
+  'i',
+)
+// A property the shell or a file names may be any of them. shortcut: az resource --properties @file is not opened; deny it if that bites.
+const writesRisky = (args: readonly string[]) =>
+  valuesOf(args, SET, true).some(one => isFilled(nameOf(one))) || valuesOf(args, ADD).some(isFilled) || RISKY_PROPERTY.test(properties(args))
+// The text written to a property, up to the end of its object: sourceAddressPrefix=* or "sourceAddressPrefix": "*".
+const propertyValues = (args: readonly string[], name: string) => {
+  const key = r`\b${name}(?:\[\d*\])?[ :=]`
+
+  return [...properties(args).matchAll(new RegExp(`${key}([^{}]*)`, 'gi'))].map(found => (found[1] ?? '').replace(new RegExp(key, 'gi'), ' ').replace(/[[\]]/g, ' ').trim())
+}
+
 // An NSG rule that lets the internet reach 22 or 3389. A new rule's source is * and its port 80 unless given; an update
-// changes only what it names, so an open source or a management port with the other unnamed is read as open.
+// changes only what it names, so an open source or a management port with the other unnamed is read as open, and so is a rule turned to allow
+// or inbound with neither named.
 const nsgOpen = (isCreate: boolean) => (args: readonly string[]) => {
-  // The last of a repeated option wins.
-  if (/^deny$/i.test(valuesOf(args, /^--access$/).at(-1) ?? '') || /^outbound$/i.test(valuesOf(args, /^--direction$/).at(-1) ?? '')) {
+  // The last of a repeated option wins; every value a --set writes counts beside it.
+  const access = [...valuesOf(args, azOption('--access')).slice(-1), ...propertyValues(args, 'access')]
+  const direction = [...valuesOf(args, azOption('--direction', 4)).slice(-1), ...propertyValues(args, 'direction')]
+  const isEvery = (values: readonly string[], value: RegExp) => values.length > 0 && values.every(one => value.test(one) && !isFilled(one))
+
+  if (isEvery(access, /^deny\b(?!.*\ballow)/i) || isEvery(direction, /^outbound\b(?!.*\binbound)/i)) {
     return false
   }
 
-  const sources = valuesOf(args, /^--source-address-prefix(es)?$/, true)
-  const ports = valuesOf(args, /^--destination-port-ranges?$/, true)
+  const isTurned = !isCreate && [...access, ...direction].some(one => isFilled(one) || /\b(allow|inbound)/i.test(one))
+  const sources = [...valuesOf(args, azOption('--source-address-prefixes', 10), true), ...propertyValues(args, 'sourceAddressPrefix(?:es)?')]
+  const ports = [...valuesOf(args, azOption('--destination-port-ranges', 15), true), ...propertyValues(args, 'destinationPortRanges?')]
   const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || isOpenSource(one)) : isCreate ? true : undefined
   const isManagement = ports.length > 0 ? ports.some(one => isFilled(one) || coversManagement(one)) : isCreate ? false : undefined
 
-  return isOpen !== false && isManagement !== false && (isOpen !== undefined || isManagement !== undefined)
+  return isOpen !== false && isManagement !== false && (isTurned || isOpen !== undefined || isManagement !== undefined)
 }
 
 const NOT_READ = /^(?!(get|head)$)/i
+
+// A diagnostic setting's logs with "enabled": false, or ones a file or variable holds. A retention policy's own switch turns no log off.
+const LOG_OFF = new RegExp(`enabled[ :=]?${IS_OFF}`, 'i')
+const isLogOff = (logs: string) => {
+  const read = squeezed(logs).replace(/retention-?policy[ :=]?\{[^{}]*\}/gi, '')
+
+  return LOG_OFF.test(read) || (isFilled(read) && !/enabled[ :=]?(true|1|y|on)/i.test(read))
+}
 
 const AZ: Tool = {
   name: 'az',
   binary: bin('az'),
   valued: /^(--subscription|-o|--output|--query)$/,
   switches: /^(--debug|--verbose|--only-show-errors|-h|--help|-y|--yes|--no-wait)$/,
+  readsFiles: true,
   rules: [
     // Any other call by hand: az rest sends any method to Resource Manager or Graph as the signed-in user, GET unless told.
-    { id: 'az-rest', path: words('rest'), what: 'az rest with a method other than GET', when: args => valueIs(args, /^(-m|--me\w*)$/, NOT_READ), loose: true },
+    { id: 'az-rest', path: words('rest'), what: 'az rest with a method other than GET', when: args => valueIs(args, /^(-m|--m\w*)$/, NOT_READ), loose: true },
     // Logging and detection turned off: diagnostic settings (the activity log's export is the subscription's), log profiles, the
     // Log Analytics workspace itself, Defender for Cloud's plans, auto-provisioning, workspace, contacts and settings.
-    { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'delete'), what: 'az monitor diagnostic-settings delete' },
-    { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'subscription', 'delete'), what: 'az monitor diagnostic-settings subscription delete' },
+    { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'delete|update'), what: 'az monitor diagnostic-settings delete or update' },
+    { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'subscription', 'delete|update'), what: 'az monitor diagnostic-settings subscription delete or update' },
+    // A create over a setting of the same name replaces it.
+    ...[words('monitor', 'diagnostic-settings', 'create'), words('monitor', 'diagnostic-settings', 'subscription', 'create')].map(path => ({
+      id: 'az-logging',
+      path,
+      what: 'a diagnostic setting with a log turned off, or with logs the guard cannot read (write the --logs JSON in the command)',
+      when: (args: readonly string[], command: string) => valuesOf(args, azOption('--logs'), true).some(isLogOff) || mayCarryOption(args, command, AZ.switches),
+    })),
     { id: 'az-logging', path: words('monitor', 'log-profiles', 'delete'), what: 'az monitor log-profiles delete' },
     { id: 'az-logging', path: words('monitor', 'log-analytics', 'workspace', 'delete'), what: 'az monitor log-analytics workspace delete' },
     {
       id: 'az-defender',
       path: words('security', 'pricing', 'create|update'),
       what: 'a Defender for Cloud plan set to Free',
-      when: args => valueIs(args, /^--tier$/, /^free$/i),
+      when: args => valueIs(args, azOption('--tier'), /^free$/i),
       loose: true,
     },
     {
       id: 'az-defender',
       path: words('security', 'auto-provisioning-setting', 'update'),
       what: 'Defender for Cloud auto-provisioning turned off',
-      when: args => valueIs(args, /^--auto-provision$/, OFF),
+      when: args => valueIs(args, azOption('--auto-provision'), OFF),
       loose: true,
     },
     {
       id: 'az-defender',
       path: words('security', 'setting', 'update'),
       what: 'a Defender for Cloud setting turned off',
-      when: args => valueIs(args, /^--enabled$/, OFF),
+      when: args => valueIs(args, azOption('--enabled'), OFF),
       loose: true,
     },
     { id: 'az-defender', path: words('security', 'workspace-setting|contact', 'delete'), what: 'a Defender for Cloud workspace or contact deleted' },
@@ -294,7 +386,14 @@ const AZ: Tool = {
     { id: 'az-access', path: words('role', 'assignment|definition', 'create|delete|update'), what: 'an Azure role assignment or definition change' },
     { id: 'az-access', path: words('ad', 'app|sp', 'credential', 'reset'), what: 'az ad credential reset' },
     { id: 'az-access', path: words('ad', 'sp', 'create-for-rbac'), what: 'az ad sp create-for-rbac' },
-    { id: 'az-access', path: words('ad', 'app', 'federated-credential', 'create'), what: 'az ad app federated-credential create' },
+    { id: 'az-access', path: words('ad', 'app', 'federated-credential', 'create|update'), what: 'az ad app federated-credential create or update' },
+    { id: 'az-access', path: words('identity', 'federated-credential', 'create|update'), what: 'a federated credential on a managed identity' },
+    {
+      id: 'az-access',
+      path: words('ad', 'app', 'create|update'),
+      what: 'a credential added to an Entra app',
+      when: (args, command) => args.some(one => /^--(key-v|passw|cred)/.test(one)) || writesRisky(args) || mayCarryOption(args, command, AZ.switches),
+    },
     { id: 'az-access', path: words('ad', 'app', 'permission', 'admin-consent'), what: 'az ad app permission admin-consent' },
     // Key Vault: a vault or key deleted, anything purged, soft delete or purge protection turned off.
     { id: 'az-keyvault', path: words('keyvault', 'delete|purge'), what: 'a key vault deleted or purged' },
@@ -304,7 +403,8 @@ const AZ: Tool = {
       id: 'az-keyvault',
       path: words('keyvault', 'create|update'),
       what: 'key vault purge protection or soft delete turned off',
-      when: args => valueIs(args, /^--enable-(purge-protection|soft-delete)$/, OFF),
+      when: args =>
+        [azOption('--enable-purge-protection', 10), azOption('--enable-soft-delete', 10)].some(one => valueIs(args, one, OFF)) || writesRisky(args),
       loose: true,
     },
     // Storage opened: anonymous blob access, shared keys, a public container.
@@ -312,18 +412,36 @@ const AZ: Tool = {
       id: 'az-storage',
       path: words('storage', 'account', 'create|update'),
       what: 'storage public blob access or shared key access turned on',
-      when: args => isOn(args, /^--allow-(blob-public|shared-key)-access$/),
+      when: args =>
+        [azOption('--allow-blob-public-access', 9), azOption('--allow-shared-key-access', 9)].some(one => isOn(args, one)) || writesRisky(args),
       loose: true,
     },
     {
       id: 'az-storage',
       path: words('storage', 'container|container-rm', 'create|update|set-permission'),
       what: 'a storage container opened to the public',
-      when: args => valueIs(args, /^--public-access$/, /^(blob|container)$/i),
+      when: args => valueIs(args, azOption('--public-access'), /^(blob|container)$/i) || writesRisky(args),
       loose: true,
     },
     // Whole scopes deleted, and policy taken off.
     { id: 'az-delete', path: words('group', 'delete'), what: 'az group delete' },
+    // Any resource by its id: a key vault, a log workspace, a policy assignment.
+    { id: 'az-delete', path: words('resource', 'delete'), what: 'az resource delete' },
+    ...[words('deployment', 'group', 'create'), words('group', 'deployment', 'create')].map(path => ({
+      id: 'az-delete',
+      path,
+      what: 'a Complete-mode deployment that deletes what its template leaves out',
+      when: (args: readonly string[], command: string) => valueIs(args, azOption('--mode'), /^complete$/i) || mayCarryOption(args, command, AZ.switches),
+    })),
+    {
+      id: 'az-delete',
+      path: words('stack', 'group|sub|mg', 'create|delete'),
+      what: 'a deployment stack that deletes the resources it no longer manages',
+      when: (args, command) =>
+        [azOption('--action-on-unmanage', 4), azOption('--aou', 4)].some(one => valueIs(args, one, /^delete/i)) ||
+        isOn(args, /^--delete-(all|resources|resource-groups)$/) ||
+        mayCarryOption(args, command, AZ.switches),
+    },
     { id: 'az-delete', path: words('account', 'management-group', 'delete'), what: 'az account management-group delete' },
     { id: 'az-delete', path: words('account', 'subscription', 'cancel'), what: 'az account subscription cancel' },
     { id: 'az-policy', path: words('policy', 'assignment', 'delete'), what: 'az policy assignment delete' },
@@ -332,21 +450,33 @@ const AZ: Tool = {
       id: 'az-policy',
       path: words('policy', 'assignment', 'create|update'),
       what: 'a policy assignment not enforced, or with scopes left out',
-      when: args => valueIs(args, /^(-e|--enforcement-mode)$/, /^donotenforce$/i) || valueIs(args, /^--not-scopes$/, /./, true),
+      when: args =>
+        [/^-e$/, azOption('--enforcement-mode')].some(one => valueIs(args, one, /^donotenforce$/i)) ||
+        valueIs(args, azOption('--not-scopes', 4), /./, true) ||
+        writesRisky(args),
       loose: true,
     },
     // An NSG rule that opens SSH or RDP to the internet.
     { id: 'az-nsg', path: words('network', 'nsg', 'rule', 'create'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(true), loose: true },
     { id: 'az-nsg', path: words('network', 'nsg', 'rule', 'update'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(false), loose: true },
+    { id: 'az-nsg', path: words('network', 'nsg', 'update'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(false) },
+    // Any resource's properties by hand, as the options above set them.
+    { id: 'az-nsg', path: words('resource', 'create|update|patch'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(false) },
+    {
+      id: 'az-storage',
+      path: words('resource', 'create|update|patch'),
+      what: 'a storage, key vault, policy or credential property opened or turned off',
+      when: writesRisky,
+    },
     // shortcut: az vm create opens SSH or RDP on a new NSG by default, and that form runs: it is how a VM is made. Only an asked-for rule is denied.
     {
       id: 'az-nsg',
       path: words('vm', 'open-port'),
       what: 'az vm open-port of 22 or 3389',
-      when: args => valuesOf(args, /^--port$/, true).some(one => isFilled(one) || coversManagement(one)),
+      when: args => valuesOf(args, azOption('--port', 4), true).some(one => isFilled(one) || coversManagement(one)),
       loose: true,
     },
-    { id: 'az-nsg', path: words('vm', 'create'), what: 'a VM with SSH or RDP open to the internet', when: args => valueIs(args, /^--nsg-rule$/, /^(ssh|rdp)$/i) },
+    { id: 'az-nsg', path: words('vm', 'create'), what: 'a VM with SSH or RDP open to the internet', when: args => valueIs(args, azOption('--nsg-rule', 6), /^(ssh|rdp)$/i) },
   ],
 }
 
@@ -354,26 +484,43 @@ const AZ: Tool = {
 
 // A firewall rule, of a network or of a firewall policy, that lets 0.0.0.0/0 reach 22 or 3389. A new rule with no source ranges, tags
 // or service accounts takes 0.0.0.0/0; an update changes only what it names, as for an NSG.
-const PROTOCOL_PORTS = /^(all|tcp|udp|sctp|6|17|132)(:(.*))?$/i
+const PROTOCOL_PORTS = /^(all|tcp|udp|sctp|6|17|132)(:([\d-]*))?$/i
+// The ports an item of --allow names: none for another protocol (icmp, 50), every one for an item that cannot be read.
+const portsOf = (item: string) => {
+  const found = PROTOCOL_PORTS.exec(item)
+
+  return found !== null ? (found[3] ?? '') : /^[a-z\d]+$/i.test(item) ? '-' : ''
+}
+// A gcloud list, split at commas or at the delimiter it opens with: ^;^a;b (gcloud topic escaping).
+const gcloudList = (list: string) => {
+  const [, delimiter = ',', rest = list] = /^\^([^^]+)\^([^]*)$/.exec(list) ?? []
+
+  return rest
+    .split(delimiter)
+    .map(one => one.trim())
+    .filter(Boolean)
+}
 const firewallOpen = (isCreate: boolean) => (args: readonly string[]) => {
   if (/^(egress|out)$/i.test(valuesOf(args, /^--direction$/).at(-1) ?? '') || /^(deny|goto_next)$/i.test(valuesOf(args, /^--action$/).at(-1) ?? '')) {
     return false
   }
 
-  const sources = valuesOf(args, /^--(source-ranges|src-ip-ranges|src-network-(scope|type|context))$/).flatMap(one => one.split(','))
-  const rules = valuesOf(args, /^--(allow|rules|layer4-configs)$/).flatMap(one => one.split(','))
+  const sources = valuesOf(args, /^--(source-ranges|src-ip-ranges|src-network-(scope|type|context))$/).flatMap(gcloudList)
+  const rules = valuesOf(args, /^--(allow|rules|layer4-configs)$/).flatMap(gcloudList)
+  // An update that turns a rule to allow or ingress, as for an NSG.
+  const isTurned = !isCreate && valuesOf(args, /^--(action|direction)$/).length > 0
   const hasOtherSource = valuesOf(args, /^--(source-(tags|service-accounts)|src-(secure-tags|address-groups|fqdns|region-codes|threat-intelligence|networks))$/).length > 0
   const isOpen = sources.length > 0 ? sources.some(one => isFilled(one) || isOpenSource(one)) : isCreate ? !hasOtherSource : undefined
   const isManagement =
-    rules.length > 0 ? rules.some(one => isFilled(one) || coversManagement(PROTOCOL_PORTS.exec(one)?.[3] ?? (PROTOCOL_PORTS.test(one) ? '' : '-'))) : isCreate ? false : undefined
+    rules.length > 0 ? rules.some(one => isFilled(one) || coversManagement(portsOf(one))) : isCreate ? false : undefined
 
-  return isOpen !== false && isManagement !== false && (isOpen !== undefined || isManagement !== undefined)
+  return isOpen !== false && isManagement !== false && (isTurned || isOpen !== undefined || isManagement !== undefined)
 }
 
 // allUsers and allAuthenticatedUsers as members (allUsers:objectViewer, -u AllUsers:R, --member=allUsers), a public canned ACL
 // (-a public-read, --predefined-acl=publicRead), and public access prevention turned off.
 const PUBLIC_GCS =
-  /(^|[=:,])(allusers|allauthenticatedusers)(:|,|$)|(^|[=,])(public-?read(-?write)?|authenticated-?read)$|^--no-public-access-prevention$|^--public-access-prevention=(inherited|unspecified)$/i
+  /(^|[=:,])(allusers|allauthenticatedusers)(?![\w./-])|(^|[=,])(public-?read(-?write)?|authenticated-?read)$|^--no-public-access-prevention$|^--public-access-prevention=(inherited|unspecified)$/i
 
 const GCLOUD_VALUED =
   /^(--project|--account|--configuration|--format|--flatten|--verbosity|--impersonate-service-account|--billing-project|--trace-token|--access-token-file|--filter|--limit|--page-size|--sort-by|--region|--zone|--location)$/
@@ -395,7 +542,7 @@ const GCLOUD: Tool = {
     { id: 'gcp-iam', path: words('iam', 'roles', 'create|update|delete|undelete'), what: 'a custom IAM role change' },
     {
       id: 'gcp-org-policy',
-      path: words('org-policies', 'set-policy|reset|delete|enable-enforce|disable-enforce|allow|deny|set'),
+      path: words('org-policies', 'set-policy|reset|delete|enable-enforce|disable-enforce|allow|deny|set|(set|delete)-custom-constraint'),
       what: 'an organization policy change',
     },
     {
@@ -408,6 +555,13 @@ const GCLOUD: Tool = {
     { id: 'gcp-logging', path: words('logging', 'logs', 'delete'), what: 'every entry of a log deleted' },
     { id: 'gcp-logging', path: words('logging', 'exclusions', 'create|update'), what: 'a logging exclusion' },
     { id: 'gcp-logging', path: words('logging', 'settings', 'update'), what: 'gcloud logging settings update' },
+    {
+      id: 'gcp-logging',
+      path: words('services', 'disable'),
+      what: 'the logging or Security Command Center API disabled',
+      when: (_, __, { rest }) => rest.some(one => isFilled(one) || /(^|\/)(logging|securitycenter(management)?)(\.googleapis\.com)?$/i.test(one)),
+      loose: true,
+    },
     { id: 'gcp-kms', path: words('kms', 'keys', 'versions', 'destroy'), what: 'gcloud kms keys versions destroy' },
     { id: 'gcp-storage', path: words('storage'), what: 'a Cloud Storage bucket or object opened to the public', when: args => args.some(one => PUBLIC_GCS.test(one)), loose: true },
     { id: 'gcp-delete', path: words('projects', 'delete'), what: 'gcloud projects delete' },
@@ -449,6 +603,9 @@ const GCLOUD: Tool = {
   ],
 }
 
+// gsutil's short scopes (-g All:R, AllAuth:R), and values glued to their option (-uAllUsers:R, -apublic-read).
+const PUBLIC_GSUTIL = /^(-\w{0,9})?(all|allauth|allusers|allauthenticatedusers):|^-\w{0,9}a(public-?read(-?write)?|authenticated-?read)$/i
+
 const GSUTIL: Tool = {
   name: 'gsutil',
   binary: bin('gsutil'),
@@ -461,7 +618,7 @@ const GSUTIL: Tool = {
       id: 'gcp-storage',
       path: words('acl|defacl|cp|mv|rsync|rewrite|compose'),
       what: 'a Cloud Storage bucket or object opened to the public',
-      when: args => args.some(one => PUBLIC_GCS.test(one)),
+      when: args => args.some(one => PUBLIC_GCS.test(one) || PUBLIC_GSUTIL.test(one)),
       loose: true,
     },
     { id: 'gcp-storage', path: words('pap', 'set'), what: 'public access prevention turned off', when: args => args.some(one => /^(unspecified|inherited)$/i.test(one)), loose: true },
@@ -508,6 +665,15 @@ const KUBECTL: Tool = {
   rules: [
     // shortcut: delete -f and -k read files the guard does not, and a filled-in name (delete pod $POD) runs; read them if that bites.
     { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete of a namespace, CRD or persistent volume, or with --all', when: kubeDeleteDenied },
+    // shortcut: with -l and no allowlist kubectl's default list also holds namespaces, and that form runs; deny it if that bites.
+    {
+      id: 'k8s-delete',
+      path: words('apply'),
+      what: 'kubectl apply --prune with --all or a list that names namespaces, CRDs or persistent volumes',
+      when: args =>
+        isOn(args, /^--prune$/) &&
+        (isOn(args, /^--all$/) || valueIs(args, /^--prune-(allow|white)list$/, /(^|[/,])(namespace|persistentvolume|customresourcedefinition)(,|$)/i)),
+    },
     // --raw sends a DELETE to an API path, --dry-run or not.
     { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete --raw', when: args => args.some(one => /^--raw(=|$)/.test(one)), noDryRun: true },
     {
@@ -724,12 +890,16 @@ const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean
   return ends
 }
 
+// gcloud reads any options from this file.
+const FLAGS_FILE = /^--flags-file(=|$)/
+
 // More readings of one call's path than are tried one by one: denied, so the work stays linear.
 const MOST_READINGS = 64
 
 // The rule a call to `tool` breaks, as its id and reason. `wild` reads a filled-in word as the operation; a program the shell names
 // is read without it, so $EDITOR "$FILE" passes.
-const toolRefusal = (tool: Tool, given: readonly string[], command: string, wild: boolean, env: Env): [rule: string, reason: string] | undefined => {
+const toolRefusal = (tool: Tool, typed: readonly string[], command: string, wild: boolean, env: Env): [rule: string, reason: string] | undefined => {
+  const given = tool.readsFiles ? typed.map(one => one.replace(/^([^=]*=)?@(?=.)/, `$1${FROM_FILE}@`)) : typed
   const apart = ungroup(given, tool.valued)
 
   // Read as written too: a dash and letters may be one option, not a group.
@@ -755,7 +925,9 @@ const toolRefusal = (tool: Tool, given: readonly string[], command: string, wild
         return rule.when?.(args, command, { rest, firsts: first < 0 ? rest : rest.slice(0, first + 1), env })
       }
 
-      if (rule.when === undefined || found.length > MOST_READINGS || found.some(isDenied) || (rule.loose === true && hasLooseFilled(args, tool.switches))) {
+      const mayCarry = rule.loose === true && (hasLooseFilled(args, tool.switches) || args.some(one => FLAGS_FILE.test(one)))
+
+      if (rule.when === undefined || found.length > MOST_READINGS || found.some(isDenied) || mayCarry) {
         return [rule.id, `${rule.what} ${ASK_USER}`]
       }
     }
@@ -846,17 +1018,29 @@ const always = () => true
 // Each cmdlet pattern, what it does, and when it is denied. Module-qualified names (Az.Resources\Remove-AzResourceGroup) count.
 const CMDLETS: readonly (readonly [string, string, (args: readonly string[], command: string) => boolean])[] = [
   ['Remove-AzDiagnosticSetting|Remove-AzSubscriptionDiagnosticSetting|Remove-AzLogProfile|Remove-AzOperationalInsightsWorkspace', 'Azure logging removed', always],
+  [
+    'Set-AzDiagnosticSetting|New-Az(Subscription)?DiagnosticSetting|New-AzDiagnosticSetting(Subscription)?LogSettingsObject',
+    'a diagnostic setting with its logs turned off',
+    args => psIs(args, /^-En/i, /^(\$false|0)$/i),
+  ],
   ['Remove-AzSecurityWorkspaceSetting|Remove-AzSecurityContact', 'a Defender for Cloud setting removed', always],
   ['Set-AzSecurityPricing', 'a Defender for Cloud plan set to Free', args => psIs(args, /^-Pri/i, /^free$/i) || psPositional(args).some(one => /^free$/i.test(one))],
   ['Set-AzSecurityAutoProvisioningSetting', 'Defender for Cloud auto-provisioning turned off', args => !psOn(args, /^-EnableAuto/i)],
   ['New-AzRoleAssignment|Remove-AzRoleAssignment|Set-AzRoleAssignment|New-AzRoleDefinition|Set-AzRoleDefinition|Remove-AzRoleDefinition', 'an Azure role assignment or definition change', always],
-  ['New-AzADAppCredential|New-AzADSpCredential|New-AzADServicePrincipal|New-AzADAppFederatedCredential|Add-MgApplicationPassword|Add-MgServicePrincipalPassword', 'an Entra app or service principal credential', always],
+  ['New-AzADAppCredential|New-AzADSpCredential|New-AzADServicePrincipal|New-AzADAppFederatedCredential|Update-AzADAppFederatedCredential|(New|Update)-AzFederatedIdentityCredentials?|Add-MgApplicationPassword|Add-MgServicePrincipalPassword', 'an Entra app or service principal credential', always],
   ['Remove-AzKeyVault|Remove-AzKeyVaultKey', 'a key vault or key deleted', always],
   ['Remove-AzKeyVaultSecret|Remove-AzKeyVaultCertificate', 'a key vault item purged', args => psOn(args, /^-InR/i)],
   ['New-AzStorageAccount|Set-AzStorageAccount', 'storage public blob access or shared key access turned on', args => psOn(args, /^-Allow[BS]/i)],
   ['New-AzStorageContainer|Set-AzStorageContainerAcl', 'a storage container opened to the public', psContainerOpen],
   ['New-AzRmStorageContainer|Update-AzRmStorageContainer', 'a storage container opened to the public', args => psIs(args, /^-Pu/i, /^(blob|container)$/i)],
   ['Remove-AzResourceGroup|Remove-AzManagementGroup', 'a resource group or management group deleted', always],
+  ['Remove-AzResource', 'an Azure resource deleted by its id', always],
+  ['New-AzResourceGroupDeployment', 'a Complete-mode deployment that deletes what its template leaves out', args => psIs(args, /^-Mo/i, /^complete$/i)],
+  [
+    '(New|Set|Remove)-Az(ResourceGroup|Subscription|ManagementGroup)DeploymentStack',
+    'a deployment stack that deletes the resources it no longer manages',
+    args => psIs(args, /^-Ac/i, /^delete/i),
+  ],
   ['Invoke-AzRestMethod|Invoke-AzRest', 'an Azure REST call with a method other than GET', args => psIs(args, /^-M/i, NOT_READ)],
   ['Update-AzSubscription', 'a subscription cancelled', args => args.some(one => /cancel/i.test(one) || isFilled(one))],
   ['Remove-AzPolicyAssignment|New-AzPolicyExemption', 'a policy assignment removed or exempted', always],
