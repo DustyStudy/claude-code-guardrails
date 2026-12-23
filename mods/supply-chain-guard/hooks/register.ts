@@ -322,7 +322,7 @@ const setsNoLock = (rest: Args) =>
     // pnpm reads scriptShell as script-shell and npm script_shell: the key is compared lowercased, with - and _ gone.
     const [, written, value = rest[i + 1]] = /^(?!-)([^=]+)(?:=(.*))?$/.exec(arg) ?? []
     const [, key] =
-      /^(packagelock|lockfile|shrinkwrap|force|dangerouslyallowallbuilds|(?:@[^=\s]*:)?registry|(?:[\w.@]*\.)?npmregistryserver|globalconfig|userconfig|checksumbehavior|strictssl|enablestrictssl|yarnpath|scriptshell|nodeoptions|git|shell|onloadscript|initmodule|(?:global)?pnpmfile|verifystoreintegrity|plugins|ca|cafile|cafilepath|httpscafilepath)$/.exec(
+      /^(packagelock|lockfile|shrinkwrap|force|dangerouslyallowallbuilds|(?:@[^=\s]*:)?registry|(?:[\w.@]*\.)?npmregistryserver|globalconfig|userconfig|checksumbehavior|strictssl|enablestrictssl|yarnpath|scriptshell|nodeoptions|git|shell|onloadscript|initmodule|(?:global)?pnpmfile|verifystoreintegrity|plugins|ca|cafile|cafilepath|httpscafilepath|package|call)$/.exec(
         (written ?? '').replace(/[-_]/g, '').toLowerCase(),
       ) ?? []
 
@@ -331,9 +331,10 @@ const setsNoLock = (rest: Args) =>
     return (
       key !== undefined &&
       // script-shell, node-options, git, shell, onload-script, init-module, a pnpmfile and a yarn plugin name a program npm, pnpm or yarn runs.
-      // A CA of the command's choosing takes any server for the registry; ca alone is a word a value can be.
+      // A CA of the command's choosing takes any server for the registry; package and call are what a bare npm exec installs and runs.
+      // Those three alone are words a value can be.
       (/config$|^yarnpath$|^(scriptshell|nodeoptions|git|shell|onloadscript|initmodule|(global)?pnpmfile|plugins|(https)?cafile(path)?)$/.test(key) ||
-        (key === 'ca' && value !== undefined) ||
+        (/^(ca|package|call)$/.test(key) && value !== undefined) ||
         (key === 'checksumbehavior'
           ? value !== 'throw'
           : /registry/.test(key)
@@ -964,6 +965,13 @@ const SPECIFIER = /^(npm|jsr):/i
 // A path inside a pinned package is pinned too: jsr:@std/http@1.0.13/file-server.
 const isUnpinnedSpecifier = (word: string) => !PINNED.test(word.replace(SPECIFIER, '').replace(/^((@[\w.-]+\/)?[\w.-]+@[\w.+-]+)\/[\s\S]*$/, '$1'))
 const REMOTE = /^(npm|jsr|https?):/i
+const isUnpinnedRemote = (word: string) => REMOTE.test(word) && isUnpinnedSpecifier(word)
+// An import map or config from elsewhere, or a data: URL, maps the program's imports to any code; --preload and its like run first.
+const loadsRemote = (args: Args) =>
+  pairs(parse(args, DENO)).some(([option, value]) => /^(-c|--(config|import-map|preload|import|require))$/.test(option) && (isUnpinnedRemote(value) || /^data:/i.test(value)))
+// deno's options known to take no value (or one only after =). The word after any other can be its value: --port 8080 https://x/y.ts.
+const DENO_FLAG =
+  /^(-[AEINRSWfhqr]+|--((allow|deny|ignore|no|unstable|watch|inspect)(-[\w-]+)?|quiet|reload|check|cached-only|frozen|node-modules-dir|vendor|v8-flags|env-file|env|coverage|parallel|open|unsafely-ignore-certificate-errors|permission-set|help))$/
 const deno: Check = (args, depth = 0) =>
   pmScript(args, depth) ||
   readings(args, DENO).some(([verb, rest]) => {
@@ -975,7 +983,16 @@ const deno: Check = (args, depth = 0) =>
     // deno serve runs its module as deno run does; deno test and bench run every module they name.
     const isRun = /^(run|x|serve)$/.test(verb)
     const { words, at } = parse(rest, DENO, isRun)
-    const isUnpinnedRemote = (word: string) => REMOTE.test(word) && isUnpinnedSpecifier(word)
+
+    // Only the options before a run's module are deno's; the rest are the program's.
+    if (/^(run|x|serve|i|install|add|cache|test|bench|eval|e|repl|check|compile)$/.test(verb) && loadsRemote(isRun || verb === 'compile' ? rest.slice(0, parse(rest, DENO, true).at[0] ?? rest.length) : rest)) {
+      return true
+    }
+
+    if (isRun && heads(rest, DENO, DENO_FLAG).some(([word, after]) => isUnpinnedRemote(word) || (SPECIFIER.test(word) && handsTo(word.replace(SPECIFIER, '').replace(/(?<=.)@.*$/, ''), after, depth)))) {
+      return true
+    }
+
     // deno x evil reads a bare name as npm:evil, as npx does.
     const [first = ''] = verb === 'x' && words[0] !== undefined && !REMOTE.test(words[0]) && !LOCAL.test(words[0]) ? [`npm:${words[0]}`] : words
 
@@ -1007,9 +1024,9 @@ const deno: Check = (args, depth = 0) =>
 // Deno 2 runs a script named in place of the verb: deno npm:x, deno -A https://x/y.ts. Kept out of the check of a program the shell
 // names, where it would deny $BROWSER https://example.com.
 const denoImplicit: Check = args => {
-  const [first = ''] = parse(args, DENO, true).words
+  const { words: [first = ''], at } = parse(args, DENO, true)
 
-  return REMOTE.test(first) && isUnpinnedSpecifier(first)
+  return isUnpinnedRemote(first) || loadsRemote(args.slice(0, at[0] ?? args.length))
 }
 // volta install takes a tool and its exact version: node@20.11.1. It reads npm's registry from the environment too.
 const voltaInstall = named(NEVER, /^install$/, ({ words }) => words.some(word => isIndexFromEnv || !PINNED.test(word)))
@@ -1068,8 +1085,24 @@ const dnx: Check = args => {
 
   return name !== '' && (isRemoteSource(values, DOTNET_SOURCE) || !(version === undefined ? isDotnetExact(values) : NUGET_EXACT.test(version)))
 }
+const NUGET_ORG = /^https:\/\/api\.nuget\.org\/v3\/index\.json$/i
+// MSBuild's own names for a feed and a config file: -p:RestoreSources=x, /p:A=b;RestoreSources=x, --property RestoreSources=x.
+const MSBUILD_FEED = /(?:^|[:;,\s"'])Restore(?:(?:AdditionalProject)?Sources|(ConfigFile))\s*=([\s\S]*)$/i
+const isRemoteFeed = (args: Args) =>
+  args.some((arg, i) => {
+    const [found, isConfig, value = ''] = MSBUILD_FEED.exec(arg) ?? []
+
+    // A config file elsewhere names whatever feeds it likes; the project's own passes, as nuget.config does without the option.
+    return (
+      (found !== undefined && value.split(/[;,]|%3b/i).some(one => REMOTE_URL.test(one.replace(/^[\s"']+|[\s"']+$/g, '')) && (isConfig !== undefined || !NUGET_ORG.test(one.replace(/^[\s"']+|[\s"']+$/g, ''))))) ||
+      REMOTE_URL.test(arg === '--configfile' ? (args[i + 1] ?? '') : (/^--configfile[=:](.*)$/.exec(arg)?.[1] ?? ''))
+    )
+  })
+// The dotnet command line takes a colon before a long option's value too: --source:https://x.
+const colonless = (args: Args) => args.map(arg => arg.replace(/^(--[\w-]+):/, '$1='))
 // dotnet add [project] package x, dotnet package add x, dotnet tool install x.
 const dotnet: Check = args =>
+  isRemoteFeed(args.includes('--') ? args.slice(0, args.indexOf('--')) : args) ||
   readings(args, DOTNET).some(([verb, rest]) => {
     const { words, at, values } = parse(rest, DOTNET)
     const isInstall =
@@ -1088,8 +1121,14 @@ const dotnet: Check = args =>
       return true
     }
 
-    if (verb === 'tool' && words[0] === 'exec') {
-      return dnx(rest.slice((at[0] ?? rest.length) + 1))
+    // dotnet tool execute x and dotnet dnx x are dnx x.
+    if (verb === 'dnx' || (verb === 'tool' && /^exec(ute)?$/.test(words[0] ?? ''))) {
+      return dnx(verb === 'dnx' ? rest : rest.slice((at[0] ?? rest.length) + 1))
+    }
+
+    // dotnet package update moves each package named without a version, or every one, to its newest.
+    if (verb === 'package' && words[0] === 'update') {
+      return words.length === 1 || words.slice(1).some(word => !NUGET_EXACT.test(/@(.*)$/.exec(word)?.[1] ?? ''))
     }
 
     // dotnet restore -s x (build, publish and pack --source x) restores from a feed other than nuget.org's.
@@ -1111,13 +1150,18 @@ const dotnet: Check = args =>
 // nuget install packages.config installs the versions the file pins; NuGet reads only packages.*.config as a file, so Evil.Config
 // is a package.
 const NUGET = /^-(outputdirectory|o|source|version|configfile|framework|fallbacksource|solutiondirectory|packagesavemode|dependencyversion|verbosity)$/i
+// nuget.exe takes any start of an option no other shares, after - or /.
+const NUGET_STARTS = [
+  [/^[-/]sou(r(ce?)?)?$/i, '-Source'],
+  [new RegExp(`^[-/]${short('fallbacksource', 2)}$`, 'i'), '-FallbackSource'],
+] as const
 const nuget: Check = args =>
   readings(args, NUGET).some(([verb, rest]) => {
     const { words, values } = parse(rest, NUGET)
     const isPinned = /(^|[\\/])packages(\.[^\\/]*)?\.config$/i.test(words[0] ?? '') || values.some(([option, version]) => /^-version$/i.test(option) && NUGET_EXACT.test(version))
 
     // nuget sources add moves every later restore.
-    return (/^sources?$/i.test(verb) && /^(add|update)$/i.test(words[0] ?? '')) || (/^install$/i.test(verb) && (isRemoteSource(values, /^-(fallback)?source$/i) || !isPinned))
+    return (/^sources?$/i.test(verb) && /^(add|update)$/i.test(words[0] ?? '')) || (/^(restore|update)$/i.test(verb) && values.some(([option, source]) => /^-(fallback)?source$/i.test(option) && source.split(';').some(one => REMOTE_URL.test(one) && !NUGET_ORG.test(one)))) || (/^install$/i.test(verb) && (isRemoteSource(values, /^-(fallback)?source$/i) || !isPinned))
   })
 
 // gh extension install fetches a repository's code and runs it as a gh command: only --pin with a full commit hash is pinned.
@@ -1143,7 +1187,7 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   ['pip', pip, String.raw`pip(-?\d[\d.]*)?(\.pyz)?`],
   // easy_install (also python -m easy_install) fetches the newest of any name or URL it is given and checks no hash.
   ['easy_install', args => args.some(arg => !arg.startsWith('-') && !LOCAL.test(arg)), String.raw`easy_install(-\d[\d.]*)?`],
-  ['python', (args, depth) => python(args, depth) || pythonScript(args, depth), String.raw`(python|pypy)w?[\d.]*[td]?|py`],
+  ['python', (args, depth) => python(args, depth) || pythonScript(args, depth), String.raw`(python|pypy)w?[\d.]*[td]?|py|ipython[\d.]*`],
   ['php', phpScript, String.raw`php[\d.]*`],
   ['uv', uv, 'uvw?'],
   ['uvx', uvx],
@@ -1216,10 +1260,10 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
     psInstall,
     'install-module|inmo|install-script|install-psresource|isres|save-module|save-script|save-psresource|svres|update-module|upmo|update-script|update-psresource|udres|install-package|save-package',
   ],
-  ['dotnet', dotnet],
-  ['dnx', dnx],
+  ['dotnet', alsoAs(dotnet, colonless)],
+  ['dnx', alsoAs(dnx, colonless)],
   ['deno run', denoImplicit, 'deno'],
-  ['nuget', nuget],
+  ['nuget', alsoAs(nuget, spelled(NUGET_STARTS))],
   ['gh', ghExtension],
   [
     'Register-PSRepository',
@@ -1365,7 +1409,7 @@ const INDEX_ENV_NAME = String.raw`(p?npm_config_(registry|@[^=\s]*:registry)|car
 const INDEX_ENV = new RegExp(String.raw`(?<![\w-])${INDEX_ENV_NAME}\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`, 'i')
 // setx and SetEnvironmentVariable keep one for every later command (the user's or the machine's environment).
 // Another config file or a program npm runs, named by a variable (CONFIG_ENV below). pnpm reads globalPnpmfile too.
-const CONFIG_ENV_NAME = String.raw`p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(script_?shell|node_?options|onload_?script|init_?module|git|shell|pnpmfile|global_?pnpmfile)`
+const CONFIG_ENV_NAME = String.raw`p?npm_config_(user|global)config|pip_config_file|condarc|mambarc|gemrc|bundle_app_config|p?npm_config_(package|call|script_?shell|node_?options|onload_?script|init_?module|git|shell|pnpmfile|global_?pnpmfile)`
 const PERSISTED_INDEX_ENV = new RegExp(
   String.raw`(?<![\w-])(setx(\.exe)?(\s+/\w+)*\s+|SetEnvironmentVariable\s*\(\s*)["']?(${INDEX_ENV_NAME}|${CONFIG_ENV_NAME}|goproxy|goflags)\}?["']?(\s*[=,]\s*|\s+)(?![&|;>])`,
   'i',
@@ -1476,6 +1520,13 @@ const isHashedPip = (code: string) => {
     return found.index + found[0].length <= end && /pip/i.test(found[0]) && !/^pipx/i.test(found[0]) && code.slice(start, end).includes('--require-hashes')
   })
 }
+// pip.main(['install', ...]) and pip._internal's main take pip's own arguments, in a list or a string that is split: each is read as a
+// pip command line, as --require-hashes may be the value of the option before it (--log).
+const PIP_MAIN = /\bpip\.(main\b|_internal)|\bfrom\s+pip[\w.]*\s+import\b|(__import__|import_module)\s*\(\s*['"]pip/i
+const pipMainLines = (code: string) =>
+  PIP_MAIN.test(code)
+    ? [...[...code.matchAll(LISTED)].map(([, , , list]) => listedLine('pip', list)), ...[...code.matchAll(QUOTED)].map(([, , line = '']) => (/^\s*(install|download|wheel)\s/.test(line) ? `pip ${line}` : ''))]
+    : []
 const installsInCode = (command: string): boolean =>
   [
     ...invocations(command, PYTHON).map(args => [args, true] as const),
@@ -1493,6 +1544,7 @@ const installsInCode = (command: string): boolean =>
     return (
       !(isPython && runsModule(args)) &&
       ((CODE_INSTALL.test(code) && !isHashedPip(code)) ||
+        pipMainLines(code).some(refuses) ||
         [...code.matchAll(QUOTED)].some(([, , line = '']) => /\s/.test(line) && refuses(line)) ||
         [...code.matchAll(LISTED)].some(([, , program, list]) => refuses(listedLine(program, list))))
     )
@@ -1507,35 +1559,105 @@ const EVAL_CODE =
 // import() of a URL, or of a name the code computes (import(u)), loads code from anywhere.
 const REMOTE_IMPORT = /\bimport\s*\(\s*(["'`]\w+:\/\/|[^\s"'`)])/
 const REMOTE_RUNNER = /^(.*[\\/])?(msiexec|mshta|regsvr32)(\.exe)?$/i
-const runsFetchedCode = (command: string) =>
-  [
-    ...invocations(command, INTERPRETER),
-    ...invocations(command, RUNS_NODE).map(args => {
-      const at = args.findIndex(arg => INTERPRETER.test(arg))
+const interpreterCalls = (command: string) => [
+  ...invocations(command, INTERPRETER),
+  ...invocations(command, RUNS_NODE).map(args => {
+    const at = args.findIndex(arg => INTERPRETER.test(arg))
 
-      return at < 0 ? [] : args.slice(at + 1)
-    }),
-  ].some(args => {
-    // deno eval's verb is no eval in the code.
-    // Only code given on the command line (-c, -e, -r, --eval, deno eval): a script's path and its arguments are no code.
-    const at = args.findIndex(arg => /^(-[a-zA-Z]*[ceEpr]|--eval|--print)$/.test(arg))
-    const code = /^(eval|e)$/.test(args[0] ?? '')
-      ? args.slice(1).join(' ')
-      : at >= 0
-        ? args.slice(at + 1).join(' ')
-        : args.filter(arg => /^-[ceEr]./.test(arg)).map(arg => arg.slice(2)).join(' ')
+    return at < 0 ? [] : args.slice(at + 1)
+  }),
+]
+// The code an interpreter is given on the command line (-c, -e, -r, --eval, deno eval), with its value apart, after = or glued to the
+// flags before it (-Ic"x", -we'x'). A script's path and its arguments are no code, and deno eval's verb is no eval in it.
+const givenCode = (args: Args) => {
+  const at = args.findIndex(arg => /^(-[a-zA-Z]*[ceEpr]|--eval|--print)$/.test(arg))
+
+  return /^(eval|e)$/.test(args[0] ?? '')
+    ? args.slice(1).join(' ')
+    : [...args.flatMap(arg => /^(?:-[a-zA-Z0-9]*?[ceEpr]|--(?:eval|print)=)([\s\S]+)$/.exec(arg)?.[1] ?? []), ...(at >= 0 ? args.slice(at + 1) : [])].join(' ')
+}
+// The code it reads on stdin: a heredoc body or here-string, which the parser puts after its options or its -. With a script or -m
+// that text is the script's data.
+const stdinCode = (written: Args) => {
+  const args = /^(deno|run)$/.test(written[0] ?? '') ? written.slice(1) : written
+  const dash = args.findIndex(arg => /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(arg))
+  const first = args.findIndex(arg => !arg.startsWith('-'))
+  const isScript = args.slice(0, Math.max(dash, 0)).some((arg, i) => !arg.startsWith('-') && (CODE_FILE.test(arg) || !/^-./.test(args[i - 1] ?? '')))
+
+  return runsModule(args) || isScript
+    ? ''
+    : dash >= 0
+      ? args.slice(dash + 1).join(' ')
+      : first >= 0 && /[\s(]/.test(args[first] ?? '') && !CODE_FILE.test(args[first] ?? '')
+        ? args.slice(first).join(' ')
+        : ''
+}
+// A call that evaluates, in a whole script: the word alone (a comment, split='eval') is none there.
+const EVAL_CALL =
+  /(?<![.\w])(?:exec|eval|execfile)(?:\s*[()]|\s+(?:get\b|URI\b|\$))|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction|_compile|instance_eval|class_eval)\b|(?<![\w.])Function\s*\(|\.constructor\s*\(/
+// A process call: os.system(x), subprocess.run(x), execSync(x), Ruby's system x. exec, run and call are one only beside their module.
+const PROCESS_CALL =
+  /(?<!\w)(?:system|popen|posix_spawnp?|shell_exec|passthru|proc_open|exec(?:File)?Sync|execFile|exec[lv]p?e?|spawn(?:Sync|[lv]?p?e?)|getoutput|getstatusoutput|check_output|check_call|run_path)(?:\s*\(|\s+(?=[\w$]))/gi
+const MODULE_CALL = /(?<!\w)(?:run|call|exec|fork)\s*\(/g
+// What a process call runs that runs other code: a shell or an interpreter, with a wrapper before it or not.
+const RUNS_CODE = /^\s*(?:[^\s"']*[\\/])?(?:(?:r?ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(?:python|pypy)[\d.]*|node|perl|ruby|php|sudo|doas|env)(?:\.exe)?(?![\w.-])/i
+const FIRST_LITERAL = /^\s*\[?\s*[rRbBuU]{0,2}(?:"([^"\n$]*)"|'([^'\n]*)'|`([^`\n$]*)`)\s*(?:[,\])]|$)/
+// Text a source (a download, a decoder) gives, followed through assignments, callbacks and loops to a process call. A call whose
+// program is written out (['git', 'tag', x]) runs that program; a shell or interpreter runs what it is handed.
+const runsTextFrom = (written: string, source: RegExp) => {
+  // An argument list over several lines is one statement.
+  const code = written.replace(/([([{,])\s*\n\s*/g, '$1 ').replace(/\n[^\S\n]*(?=[)\].])/g, ' ')
+  const statements = code.split(/[;\n]/)
+  const names = new Set<string>()
+  const holds = (part: string) => source.test(part) || (part.match(/[\w$]+/g) ?? []).some(word => names.has(word.replace(/^\$/, '')))
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (const statement of statements.filter(holds)) {
+      for (const found of statement.matchAll(/^\s*(?:(?:const|let|var|my)\s+)?\$?(\w+)\s*=(?![=>])|(\w+)\s*\+=|\bas\s+(\w+)|(\w+)\s*\)?\s*=>|\bfor\s+(\w+)\s+in\b|\bfunction\s*\w*\s*\(\s*(\w+)/g)) {
+        names.add(found.slice(1).find(name => name !== undefined) ?? '')
+      }
+    }
+  }
+
+  const calls = /\b(subprocess|child_process)\b/.test(code) ? [PROCESS_CALL, MODULE_CALL] : [PROCESS_CALL]
+
+  return statements.some(statement => {
+    // Past 50 calls in one statement the rest is read once, so a long line stays linear.
+    const found = calls.flatMap(call => [...statement.matchAll(call)]).sort((a, b) => a.index - b.index)
+
+    return found.slice(0, 50).some(call => {
+      const args = statement.slice(call.index + call[0].length)
+      const [whole, ...literals] = FIRST_LITERAL.exec(args) ?? []
+      const program = literals.find(literal => literal !== undefined)
+
+      return program !== undefined && whole !== undefined && !/^run_path/i.test(call[0]) && !RUNS_CODE.test(program)
+        ? false
+        : holds(args) || // A file the code names elsewhere too: urlretrieve(u, 'x.sh'); os.system('sh x.sh').
+            (args.match(/[\w.-]+/g) ?? []).slice(0, 50).some(word => CODE_FILE.test(word) && code.indexOf(word) !== code.lastIndexOf(word))
+    })
+  })
+}
+const runsFetchedCode = (command: string) =>
+  interpreterCalls(command).some(args => {
+    const code = givenCode(args)
+    const read = stdinCode(args)
 
     // perl -MLWP::Simple -e 'eval get(x)': the module the code fetches with is named before it.
     const modules = args.filter(arg => /^-M/.test(arg)).map(arg => arg.slice(2)).join(' ')
 
     // Any module named for a user agent, HTTP, LWP, Mojo or a socket fetches (-MMojo::UserAgent, -MIO::Socket::SSL).
-    return REMOTE_IMPORT.test(code) || ((FETCH_CODE.test(modules + ' ' + code) || /UserAgent|HTTP|LWP|Mojo|Socket/i.test(modules)) && EVAL_CODE.test(code))
+    return (
+      REMOTE_IMPORT.test(code) ||
+      ((FETCH_CODE.test(modules + ' ' + code) || /UserAgent|HTTP|LWP|Mojo|Socket/i.test(modules)) && EVAL_CODE.test(code)) ||
+      REMOTE_IMPORT.test(read) ||
+      (FETCH_CODE.test(read) && EVAL_CALL.test(read)) ||
+      [code, read].some(text => FETCH_CODE.test(text) && runsTextFrom(text, FETCH_CODE))
+    )
   })
 
 // A download handed straight to a shell or an interpreter runs code nothing pins: curl x | sh, irm x | iex, bash <(curl x),
 // sh -c "$(curl x)", iex (irm x). An interpreter given a script or -m (curl x | python -m json.tool) reads no code from the pipe.
-// shortcut: text-level and one pipe step, once the parser sees a download run; curl x | tee f | sh, and a download kept in a
-// variable first, are not read.
+// shortcut: text-level, once the parser sees a download run.
 // The parser must see one of these run first, so text that only quotes `curl x | sh` runs: a fetcher, or iex for a WebClient call.
 // wget2 is Fedora's wget, gh api and gh release download print what they fetch, and python's urlopen fetches as curl does.
 const FETCHER = /^(.*[\\/])?(curl|curlie|wget2?|aria2c|lynx|w3m|e?links2?|ncat|netcat|nc|socat|telnet|t?ftp|axel|openssl|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|new-object|xhs?|https?|iex|invoke-expression|gh|lwp-(request|download)|(python|pypy)w?[\d.]*[td]?|py)(\.exe)?$/i
@@ -1561,21 +1683,26 @@ const SHELL = String.raw`(r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ks
 // What runs the program after it, with that program's options (sudo -u root, env X=1): a pipe into env sh is a pipe into sh.
 // GNU parallel with a command runs it, as xargs does. An option's value is never a wrapper's name or an X=1: those are read as what
 // they are, so each word is read one way and the match is linear.
-const WRAPPER_NAMES = String.raw`sudo|doas|env|command|exec|busybox|nohup|nice|time|stdbuf|setsid|g?xargs|ionice|unbuffer|chronic|eatmydata|fakeroot|firejail|parallel|sem`
+// The shared parser's wrappers that take only options before the program. xargs, parallel and sem hand it words of their own.
+const PLAIN_WRAPPERS = String.raw`sudo|doas|env|command|exec|busybox|nohup|nice|time|stdbuf|setsid|ionice|unbuffer|chronic|eatmydata|fakeroot|firejail|pkexec|arch|strace|ltrace|unshare|nsenter|systemd-run|systemd-inhibit|winpty|linux32|linux64|runuser|setpriv|caffeinate|torsocks|proxychains4?|xvfb-run|dbus-run-session|catchsegv|rlwrap|gsudo|run0|builtin`
+const WRAPPER_NAMES = String.raw`${PLAIN_WRAPPERS}|g?xargs|parallel|sem`
 const WRAPPER_AT_NAMES = String.raw`g?timeout|flock|taskset|chrt|numactl|prlimit`
-const NOT_WRAPPER = String.raw`(?!(${WRAPPER_NAMES}|${WRAPPER_AT_NAMES})(\s|$)|\w+=)`
+// Those that take one word of any kind first: chroot /mnt sh, setarch x86_64 sh, gosu app sh.
+const WRAPPER_ONE_NAMES = 'chroot|setarch|gosu|su-exec'
+const NOT_WRAPPER = String.raw`(?!(${WRAPPER_NAMES}|${WRAPPER_AT_NAMES}|${WRAPPER_ONE_NAMES})(\s|$)|\w+=)`
 const WRAPPER = String.raw`(${WRAPPER_NAMES})(\s+(-\S+(\s+${NOT_WRAPPER}[^-\s]\S*)?|\w+=\S*))*\s+`
 // Wrappers that take a number or a path before the program: timeout 60 sh, flock /tmp/l sh, taskset 0x3 sh. Each word is one
 // kind (an option and its value, an X=1, a number, a path), so the match is linear. A shell is the program, not one of them.
 const NOT_SHELL = String.raw`(?!(\S*[\\/])?(${SHELL})(\.exe)?(\s|$))`
 const WRAPPER_AT = String.raw`(${WRAPPER_AT_NAMES})(\s+(-\S+(\s+${NOT_WRAPPER}${NOT_SHELL}(?!\d|[^\s\\/]*[\\/])[^-\s]\S*)?|\w+=\S*|(?!\w+=)${NOT_SHELL}(\d\S*|[^-\d\s][^\s\\/]*[\\/]\S*)))*\s+`
+const WRAPPER_ONE = String.raw`(${WRAPPER_ONE_NAMES})(\s+-\S+)*(\s+${NOT_WRAPPER}${NOT_SHELL}[^-\s]\S*(\s+-\S+)*)?\s+`
 // at and batch queue what they read for /bin/sh; lua, osascript, Rscript - and R read their code from the pipe.
 // GNU parallel and sem with no command, or with eval, run each line; irb, pry, expect, nu, wish, jshell and groovysh read code as lua
 // does, and awk with -f -. A group opens it too: | (sh), | { bash; }. A shell named by a variable ($SHELL) can be any shell. deno run -, bun run - and
 // uv run - read code from the pipe as python - does. Each family's options that take a value are read with it (python -W ignore -).
 const CONSOLE = 'expect|nu|wish|jshell|groovysh'
 const CODE_FROM_PIPE = new RegExp(
-  String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|eval)|(?<awk>[gmn]?awk)|(?<lines>parallel|sem)|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby|irb|pry)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|${CONSOLE})(\.exe)?(?![\w.-])(?<rest>.*)$`,
+  String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT}|${WRAPPER_ONE})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|eval)|(?<su>su|runuser)|(?<awk>[gmn]?awk)|(?<lines>parallel|sem)|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby|irb|pry)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|${CONSOLE})(\.exe)?(?![\w.-])(?<rest>.*)$`,
   'is',
 )
 // An interpreter reads code from the pipe with no script, with -, or with stdin named as a file; a redirection changes nothing.
@@ -1587,6 +1714,11 @@ const READS_STDIN = {
   perl: readsStdin('-I'),
   ruby: readsStdin('-I|-r|-C|-E|-F'),
   php: readsStdin('-d|-c|-z'),
+  // su starts a shell that reads the pipe, unless -c names a command that is no shell. runuser -u x runs the program after it.
+  su: new RegExp(
+    String.raw`^(\s+(?!(-\w*c|-u|--(session-)?command|--user)(?![\w-]))\S+)*[\s)};]*$|\s(-\w*c|--(session-)?command)[\s=]+["']?([^\s"']*[\\/])?(${SHELL})["']?[\s)};]*$`,
+    'i',
+  ),
   // awk takes its program from the pipe with -f - alone; -F- is a field separator.
   awk: /\s(-[fE]|--file|--exec)[\s=]*["']?(-|\/dev\/stdin|\/dev\/fd\/0)(?![\w.\/-])/,
   // parallel's options that take a value, a file of lines (:::: x) and a bare {}.
@@ -1600,6 +1732,9 @@ const READS_STDIN = {
 const runsPiped = (groups: Record<string, string | undefined> = {}) =>
   groups['shell'] !== undefined || READS_STDIN[familyOf(groups)].test(groups['rest'] ?? '')
 const familyOf = (groups: Record<string, string | undefined>) => (Object.keys(READS_STDIN) as (keyof typeof READS_STDIN)[]).find(name => groups[name]) ?? 'other'
+// sudo -s and sudo -i with no program start a shell, which reads the pipe.
+const SUDO_SHELL = /^[\s({]*(?:\S*[\\/])?(?:sudo|doas)((?:\s+(?:-[ugUCDRTrth]\s+[^-\s]\S*|-\S*|\w+=\S*))*)[\s)};]*$/
+const startsShell = (stage: string) => /\s(?:-[a-zA-Z]*[si][a-zA-Z]*|--shell|--login)(?=\s|$)/.test(SUDO_SHELL.exec(stage)?.[1] ?? '')
 // Code that runs what it reads from the pipe: python3 -c "exec(sys.stdin.read())", node -e "eval(require('fs').readFileSync(0, 'utf8'))".
 const evalsStdin = (rest: string) => /\b(exec|eval)\s*\(/.test(rest) && /\bstdin\b|readFileSync\s*\(\s*(0|["']\/dev\/stdin)/i.test(rest)
 // PowerShell's % { iex $_ } and ForEach-Object { Invoke-Expression $_ } run each line the pipe brings.
@@ -1653,19 +1788,56 @@ const SAVED =
   // A value may be attached (curl -opackage.json, -sopackage.json, -OutFile:x); dd of= and sponge write what the pipe brings.
   /(?:^|\s)(?:--out(?:put(?:-document)?)?|-outf\w*|-filepath|-dest\w*|-path|-[a-zA-Z]*?[oO]|>>?|tee(?:-object)?|out-file|set-content|add-content|sc|ac|of=|sponge)(?:\s+-[a-z]\S*)*[\s=:]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)|downloadfile\s*\(\s*["'][^"']*["']\s*,\s*["']([^"']+)["']/gi
 // What a stage runs: wrappers, assignments and their options go first (sudo -E, env X=1, timeout 60, then, {).
-const WRAPPER_WORD = /^(sudo|doas|env|command|exec|nohup|time|nice|timeout|then|do|else|\{|\(|\d+[smh]?|-\S*|\w+=\S*)$/i
+const WRAPPER_WORD = new RegExp(
+  String.raw`^(${PLAIN_WRAPPERS}|${WRAPPER_AT_NAMES}|${WRAPPER_ONE_NAMES}|su|if|elif|while|until|!|then|do|else|\{|\(|\d+[smh]?|(sig)?(kill|term|int|hup|quit)|-\S*|\w+=\S*)$`,
+  'i',
+)
+const isWrapper = (word: string) => WRAPPER_WORD.test(word) || (/^(\/usr(\/local)?)?\/s?bin\/[^/]+$/.test(word) && WRAPPER_WORD.test(baseName(word)))
+// Options of these wrappers whose value is the next word (sudo -u bob), and the wrappers that take a word of their own first.
+const WRAPPER_VALUE = new RegExp(String.raw`^(-[ugpCDRTUrthkoe]|--(user|group|prompt|chdir|signal|kill-after)|flock|${WRAPPER_ONE_NAMES})$`)
+// Each word of a stage that can be its program, with whether it surely is: after an option that is not known, the word may be that
+// option's value (strace -o log sh x) or the program (sudo -E cat x), so the word after it counts only as a shell or interpreter.
+const programsIn = (words: Args) => {
+  const next = (from: number) => {
+    let at = from
+
+    while (at < words.length && isWrapper(words[at] ?? '')) {
+      at++
+    }
+
+    return at
+  }
+  const found: [at: number, isProgram: boolean][] = [[next(0), true]]
+
+  for (let [at, isSure] = found[0] ?? [0, true]; at < words.length; ) {
+    const before = words[at - 1] ?? ''
+    const isValue = WRAPPER_VALUE.test(before)
+
+    if (!isValue && !before.startsWith('-')) {
+      break
+    }
+
+    at = next(at + 1)
+    isSure &&= isValue
+    found.push([at, isSure])
+  }
+
+  return found
+}
 // A shell given the file runs it whatever its options (powershell -ExecutionPolicy Bypass -File i.ps1, bash < i.sh); an interpreter
 // runs a code file (python3 x.py), not its data (python3 parse.py data.json). A package installer given the file runs its scripts:
 // dpkg -i x.deb, apt install ./x.deb, rpm -i x.rpm, dnf install ./x.rpm, installer -pkg x.pkg.
 const SHELL_RUNNER =
-  /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage)(\.exe)?$/i
+  /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|eval|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage)(\.exe)?$/i
 const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia|irb|pry|[gmn]?awk|expect|nu|wish|jshell|groovysh)(\.exe)?$/i
 const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
+// /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
+const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
 const PARALLEL = /^(?:[^\s'"]*[\\/])?(?:parallel|sem)$/i
 const runsLinesOf = (stage: string) => {
   const words = stage.trim().split(/\s+/)
-  const at = words.findIndex(word => !WRAPPER_WORD.test(word))
+  const at = words.findIndex(word => !isWrapper(word))
 
   return PARALLEL.test(words[at] ?? '') && READS_STDIN.lines.test(` ${words.slice(at + 1).join(' ')}`)
 }
@@ -1687,6 +1859,20 @@ const globTest = (glob: string) =>
 // certutil -urlcache -f URL name and bitsadmin /transfer j URL name save to the word after each URL.
 const savedAfterUrl = (program: string, after: string[]) =>
   /^(.*[\\/])?(certutil|start-bitstransfer|bitsadmin|lwp-download)(\.exe)?$/i.test(program) ? after.flatMap((word, n) => (/:\/\//.test(word) ? [after[n + 1] ?? ''] : [])) : []
+// wget, aria2c and curl -O save under the URL's last part, whatever its scheme or with none (wget evil.example/i.sh), and wget a URL with
+// no last part as index.html.
+const savedByUrl = (words: Args) => {
+  const at = words.findIndex(word => /^(.*[\\/])?(wget2?|aria2c|axel|curl)(\.exe)?$/i.test(word))
+  const after = at < 0 ? [] : words.slice(at + 1)
+
+  return /curl(\.exe)?$/i.test(words[at] ?? '') && !after.some(word => /^(-[a-zA-Z]*O|--remote-name)/.test(word))
+    ? []
+    : after.flatMap(word => {
+        const [, scheme, host = '', path = ''] = /^(\w+:\/\/)?([^-/?#\s][^/?#\s]*)([^?#\s]*)/.exec(word) ?? []
+
+        return scheme !== undefined || /^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?$/.test(host) ? [path.replace(/^.*\//, '') || 'index.html'] : []
+      })
+}
 // host:path, s3://b/k, or a one-letter ssh alias (e:i.sh; C:\x and C:/x are drives).
 const REMOTE_FILE = /^[^\s\\/:]{2,}:|^[a-z]:(?![\\/])/i
 const COPY_VERB = /^(cp|mv|cat|copy|copyto|copyurl|move|moveto|rename|get-object)$/
@@ -1746,7 +1932,8 @@ const runsSavedDownload = (text: string) => {
   for (let i = 0; i < parts.length; i += 2) {
     const stage = parts[i] ?? ''
     const words = stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
-    const at = words.findIndex(word => !WRAPPER_WORD.test(word))
+    const programs = programsIn(words)
+    const at = programs[0]?.[0] ?? 0
     const program = words[at] ?? ''
     const after = words.slice(at + 1)
     // A name a glob matched counts only as a path or a code file: gh release download && make runs make from the PATH.
@@ -1764,13 +1951,22 @@ const runsSavedDownload = (text: string) => {
       (isInClone && !/^([\\/~-]|[a-z]:)/i.test(word) && (/[\\/]/.test(word) || CODE_FILE.test(word)))
 
     if (saved.size > 0 || globs.size > 0 || cloned.size > 0 || isUnpacked) {
-      const next = (parts[i + 2] ?? '').split(/[\s<>"'(){}]+/).find(word => word !== '' && !WRAPPER_WORD.test(word)) ?? ''
-      const runs = (is: (word: string) => boolean) =>
-        is(program) ||
-        (SHELL_RUNNER.test(program) && after.some(is)) ||
-        (LANGUAGE_RUNNER.test(program) && after.some(word => is(word) && CODE_FILE.test(word))) ||
-        (after.some(is) && runsLinesOf(stage)) ||
-        (READER.test(program) && after.some(is) && parts[i + 1] === '|' && (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next) || runsLinesOf(parts[i + 2] ?? '')))
+      const next = (parts[i + 2] ?? '').split(/[\s<>"'(){}]+/).find(word => word !== '' && !isWrapper(word)) ?? ''
+      const runs = (is: (word: string) => boolean) => {
+        // Found once and only for a stage that has a runner, so a long chain of stages stays fast.
+        let known: readonly [last: number, lastCode: number] | undefined
+        const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
+
+        return (
+          programs.some(([n, isProgram]) => {
+            const name = runnerName(words[n] ?? '')
+
+            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
+          }) ||
+          (runsLinesOf(stage) && lasts()[0] > at) ||
+          (READER.test(program) && parts[i + 1] === '|' && lasts()[0] > at && (SHELL_RUNNER.test(runnerName(next)) || LANGUAGE_RUNNER.test(runnerName(next)) || runsLinesOf(parts[i + 2] ?? '')))
+        )
+      }
 
       // shortcut: after an unpack, any path or code file counts, as its folder is not known (tar x && ./x/install, unzip && python x/i.py).
       // java -jar runs any file the command saved, whatever its name; make after an unpack runs the archive's Makefile.
@@ -1807,7 +2003,7 @@ const runsSavedDownload = (text: string) => {
       // The copying tool may stand behind a word that is not read as a wrapper: bash -c "scp h:i.sh x.sh; sh x.sh".
       const copier = words.findIndex(word => COPIER.test(word) || STORE.test(word))
 
-      for (const word of [...savedAfterUrl(program, after), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)))]) {
+      for (const word of [...savedAfterUrl(program, after), ...savedByUrl(words), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)))]) {
         saved.add(baseName(word))
       }
 
@@ -1946,7 +2142,7 @@ const runsDownload = (text: string) => {
               const next = /\S/.test(program) ? CODE_FROM_PIPE.exec(program) : null
               const { py, js, perl, ruby, php, rest = '' } = next?.groups ?? {}
 
-              return next !== null && (runsPiped(next.groups) || ((py ?? js ?? perl ?? ruby ?? php) !== undefined && (evalsStdin(rest) || evalsLine())))
+              return startsShell(program) || (next !== null && (runsPiped(next.groups) || ((py ?? js ?? perl ?? ruby ?? php) !== undefined && (evalsStdin(rest) || evalsLine()))))
             }))
         )
   }
@@ -1974,15 +2170,36 @@ const pipesToCode = (line: string) =>
     .split(/(?<!\|)\|(?!\|)/)
     .slice(1)
     .some(stage => {
-      const next = CODE_FROM_PIPE.exec(stage.replace(/^&/, '').split(/\|\||[;&]/)[0] ?? '')
+      const program = stage.replace(/^&/, '').split(/\|\||[;&]/)[0] ?? ''
+      const next = CODE_FROM_PIPE.exec(program)
 
-      return next !== null && runsPiped(next.groups)
+      return startsShell(program) || (next !== null && runsPiped(next.groups))
     })
 // A substitution that decodes, standing where a command starts: what it prints is the command. $(echo ... | base64 -d), or in backticks,
 // after a keyword or a wrapper (if, then, do, !, time, sudo, env), after X=1, or in quotes. x=$(...), x=($(...)) and echo $(...) still run.
 const AT_COMMAND = String.raw`(?:^|[;&|{]|(?<!=)\(|(?<![\w.-])(?:then|do|else|elif|if|while|until|time|sudo|doas|env|command|exec|nohup|nice)\s|(?<![^\s;&|({])!\s)\s*(?:\w+=\S{0,200}\s+){0,8}["']?`
 const COMMAND_SUBSTITUTION = new RegExp(String.raw`${AT_COMMAND}\$\(`, 'g')
 const BEFORE_COMMAND = new RegExp(`${AT_COMMAND}$`)
+// A decoder and its flag, or a shell and the substitution it is given, with any text between them: DECODER_STAGE and OPENS_CODE read 400
+// characters and mostly no here-string (base64 <<< '...' -d). The text between goes, from the first name in a statement to its flag.
+const GAPS: readonly (readonly [RegExp, RegExp])[] = [
+  [/(?<![\w.-])(?:g?base64|base32|basenc|gzip|pigz|bzip2|xz|lzma|lz4|zstd|brotli|lzop|compress)(?:\.exe)?(?=\s)/i, /\s(?:-[a-zA-Z0-9]*[dD][a-zA-Z0-9]*|--d[a-z]*|--un?c[a-z]*)(?![\w-])/],
+  [/(?<![\w.-])xxd(?=\s)/i, /\s-[a-z]*r[a-z]*(?![\w-])/],
+  [/(?<![\w.-])openssl\s+[\w-]+/i, /\s-d\b/],
+  [/(?<![\w.-])certutil(?:\.exe)?(?=\s)/i, /\s-decode/i],
+  [/(?<![\w.-])(?:python|pypy|py)[\w.]{0,8}(?:\.exe)?\s+-m\s+base64/i, /\s-d\b/],
+  [/(?<![\w.-])(?:(?:r?ba|z|da|k|mk|a|c|tc|fi|ya)?sh|pwsh|powershell|cmd|(?:python|pypy)w?[\d.]{0,8}|node|perl|ruby|php)(?:\.exe)?(?=\s)/i, /\s(?:<\(|<<<|["']?(?:\$\(|\x60))/],
+]
+const withoutGaps = (text: string) =>
+  text.replace(/[^|;&\n]+/g, part =>
+    GAPS.reduce((read, [name, flag], n) => {
+      const found = name.exec(read)
+      const rest = found === null ? '' : read.slice(found.index + found[0].length)
+      const at = found === null ? -1 : rest.search(flag)
+
+      return found !== null && (at > 300 || (n < 5 && at > 0 && rest.slice(0, at).includes('<<<'))) ? read.slice(0, found.index) + found[0] + rest.slice(at) : read
+    }, part),
+  )
 const decodes = (body: string) => DECODER_STAGE.test(body) || DECODES_IN_CODE.test(body)
 // The text of a $( ) to its closing bracket; a bracket in quotes or after a \ is not one.
 const toClose = (text: string) => {
@@ -2022,18 +2239,18 @@ const substitutionDecodes = (line: string) => {
 // The decoded text kept in a variable and then run: x=$(echo ... | base64 -d); $x, or bash -c "$x", eval "$x", echo "$x" | sh.
 // A variable that is only printed or passed on (TOKEN=$(... | base64 -d); curl -H "Authorization: $TOKEN") still runs.
 const ASSIGNED = /(?<![\w$])([A-Za-z_]\w*)=["']?(\$\(|\x60)/g
-const RUNS_VARIABLE = new RegExp(
-  String.raw`${AT_COMMAND}\$\{?(?<first>\w+)|(?<![\w.-])(?:eval\s+|(?:${SHELL})(?:\.exe)?\s+(?:[-/]\S+\s+){0,8}?(?:<<<\s*)?)["']?\$\{?(?<handed>\w+)|\$\{?(?<piped>\w+)\}?["']?\s*\|\s*(?:sudo\s+)?(?:[^\s|]{0,200}[\\/])?(?:${SHELL})(?![\w.-])`,
-  'gim',
-)
-const runsDecodedVariable = (text: string) => {
-  // Characters read over in all: past it every later assignment counts as decoded if anything in the text decodes, so the work stays linear.
+const FIRST_VARIABLE = String.raw`${AT_COMMAND}\$\{?(?<first>\w+)`
+const HANDED_VARIABLE = String.raw`(?<![\w.-])(?:eval\s+|(?:${SHELL})(?:\.exe)?\s+(?:[-/]\S+\s+){0,8}?(?:<<<\s*)?)["']?\$\{?(?<handed>\w+)|\$\{?(?<piped>\w+)\}?(?:\.\w+)?["']?\s*\|\s*(?:sudo\s+)?(?:[^\s|]{0,200}[\\/])?(?:${SHELL})(?![\w.-])`
+const RUNS_VARIABLE = new RegExp(`${FIRST_VARIABLE}|${HANDED_VARIABLE}`, 'gim')
+const assignedFrom = (text: string, isSource: (body: string) => boolean) => {
+  // Characters read over in all: past it every later assignment counts as one if anything in the text is a source, so the work stays linear.
   let left = 4 * text.length + 1024
-  const names = new Set(
+
+  return new Set(
     [...text.matchAll(ASSIGNED)]
       .filter(({ 0: whole, 2: open = '', index }) => {
         if (left < 0) {
-          return decodes(text)
+          return isSource(text)
         }
 
         const from = text.slice(index + whole.length - open.length)
@@ -2041,19 +2258,70 @@ const runsDecodedVariable = (text: string) => {
 
         left -= body.length
 
-        return decodes(body)
+        return isSource(body)
       })
       .map(([, name = '']) => name),
   )
+}
+const runsDecodedVariable = (text: string) => {
+  const names = assignedFrom(text, decodes)
 
   return names.size > 0 && [...text.matchAll(RUNS_VARIABLE)].some(({ groups: { first, handed, piped } = {} }) => names.has(first ?? handed ?? piped ?? ''))
+}
+// A download kept the same way, or read line by line: x=$(curl URL); eval "$x", $x = irm URL; iex $x, for l in $(curl URL); do eval "$l"; done,
+// curl URL | while read l; do eval "$l"; done, and while read l; do eval "$l"; done < <(curl URL).
+const runsFetchedVariable = (command: string) => {
+  const text = command.replace(/[\\\x60]\r?\n/g, ' ')
+  const isFetch = (body: string) => FETCHES.test(body)
+  const names = assignedFrom(text, isFetch)
+  const handed = new Set(names)
+  const statements = text.split(/;|&&|\|\||\n/)
+  const isFedLoop = statements.some(statement => /^\s*done\s*</.test(statement) && isFetch(statement))
+
+  for (const statement of statements) {
+    const [, looped, from = ''] = /(?<![\w-])for\s+(\w+)\s+in\s+["']?((?:\$\(|\x60).*)/.exec(statement) ?? []
+    // PowerShell's own variable alone is printed, not run: it counts only handed to iex or a shell.
+    const [, kept, value = ''] = /^\s*\$(\w+)\s*=(.*)$/.exec(statement) ?? []
+    const read = /(?:^|[\s|({])read(?=\s|$)([^<]*)/.exec(statement)
+
+    if (looped !== undefined && isFetch(from)) {
+      names.add(looped)
+    }
+
+    if (kept !== undefined && isFetch(value)) {
+      handed.add(kept)
+    }
+
+    if (read !== null && (isFedLoop || isFetch(statement.slice(0, read.index)) || isFetch(statement.slice(read.index + read[0].length)))) {
+      const words = (read[1] ?? '').split(/\s+/).filter(word => /^\w+$/.test(word))
+
+      for (const word of words.length === 0 ? ['REPLY'] : words) {
+        names.add(word)
+      }
+    }
+  }
+
+  // A line of a heredoc, or text in quotes (sed "s|x|$v|"), can hold the variable where a command would start and run nothing.
+  const program = /<<(?!<)/.test(text) ? '' : text.replace(/"[^"]*"|'[^']*'/g, quoted => (/^"\$\{?\w+\}?"$/.test(quoted) ? quoted : '""'))
+
+  return (
+    [...text.matchAll(new RegExp(HANDED_VARIABLE, 'gim'))].some(({ groups: { handed: given, piped } = {} }) => [names, handed].some(set => set.has(given ?? piped ?? ''))) ||
+    [...program.matchAll(new RegExp(FIRST_VARIABLE, 'gim'))].some(({ groups: { first = '' } = {} }) => names.has(first))
+  )
 }
 // A statement that only searches (rg, grep, git log): it names words without running them.
 const RAT_SEARCH = /^\s*(rg|grep|egrep|fgrep|findstr|Select-String|sls|git\s+(grep|log|commit))\s/i
 // Code a shell runs inside a search's arguments: $( ), backticks, <( ), PowerShell's ( ), { } and @( ), a variable, rg --pre.
 // Text in single quotes, or in double quotes with no $ or backtick, is only text.
 const runsCode = (part: string) => /[$(){}`@]|--pre\b|\s-O|--open-files-in-pager/.test(part.replace(/'[^']*'/g, '').replace(/"[^"$`]*"/g, ''))
+// Decoded on one line and run on another: in the code an interpreter is given, or by iex in a PowerShell script.
+const runsDecodedCode = (command: string) =>
+  interpreterCalls(command).some(args =>
+    [givenCode(args), stdinCode(args)].some(code => code.includes('\n') && DECODES_IN_CODE.test(code) && (EVAL_CALL.test(code) || runsTextFrom(code, DECODES_IN_CODE))),
+  ) ||
+  (/FromBase64String/i.test(command) && invocations(command, /^(iex|invoke-expression)$/i).length > 0)
 const runsDecoded = (command: string) =>
+  runsDecodedCode(command) ||
   // A line that only searches for the words (rg -F 'eval(atob(' src) runs nothing; with any other statement the whole line is read.
   command
     .split('\n')
@@ -2064,7 +2332,7 @@ const runsDecoded = (command: string) =>
         (EVALS_IN_CODE.test(line) || pipesToCode(line) || pipesToCode(joined(line))),
     ) ||
   invocations(command, DECODER).length > 0 &&
-  views(command).some(text => runsDecodedVariable(text) || text.split('\n').some(line => substitutionDecodes(line) || (OPENS_CODE.test(line) && DECODER_STAGE.test(line))) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
+  [...new Set(views(command).flatMap(text => [text, withoutGaps(text)]))].some(text => runsDecodedVariable(text) || text.split('\n').some(line => substitutionDecodes(line) || (OPENS_CODE.test(line) && DECODER_STAGE.test(line))) || (DECODER_STAGE.test(text) && runsDownload(text.replace(/(?<![\w-])certutil(\.exe)?\s+-decode\w*\s+\S+\s+(\S+)/gi, ' curl x -o $2 ').replace(new RegExp(DECODER_STAGE.source, 'gi'), ' curl x '))))
 
 // Programs Windows ships that run a DLL, script or assembly they are handed (living-off-the-land): a way to run a payload past
 // allowlisting. rundll32 of a system DLL by its bare name (rundll32 sysdm.cpl,EditEnvironmentVariables) still runs.
@@ -2074,7 +2342,10 @@ const RUNDLL = /^(.*[\\/])?rundll32(\.exe)?$/i
 // setupapi.dll,InstallHinfSection x.inf. An export named by its number (shell32.dll,#61) hides which one it is.
 const RUNDLL_LAUNCH = /(^|[\\/\s"'])(shell32|url|ieframe|shdocvw|zipfldr|advpack|ieadvpack|pcwutl|dfshim|setupapi|syssetup|desk|mshtml)(\.dll|\.cpl)?["']?\s*,\s*(ShellExec_RunDLL|FileProtocolHandler|OpenURL|RouteTheCall|LaunchINFSection|RegisterOCX|LaunchApplication|ShOpenVerbApplication|InstallHinfSection|SetupInfObjectInstallAction|InstallScreenSaver|PrintHTML|RunHTMLApplication|#\d)/i
 const WMIC = /^(.*[\\/])?wmic(\.exe)?$/i
-const systemDll = (arg: string) => !/[\\/:]/.test(arg.replace(/,.*$/, '')) || /^["']?(%(systemroot|windir)%|\$env:(systemroot|windir)|c:[\\/]*windows)[\\/]*(system32|syswow64)[\\/]*[\w.-]+,/i.test(arg)
+// The DLLs and control panels Windows ships that people run by a bare name. Any other is looked for in the current folder and on PATH.
+const SYSTEM_DLL =
+  /^["']?((shell32|user32|kernel32|advapi32|gdi32|ole32|comctl32|setupapi|newdev|printui|powrprof|keymgr|url|netplwiz|dsquery|dsuiext|input|shimgvw|cryptext|cryptui|credui|dfshim|ieframe|mshtml|shdocvw|zipfldr|advpack|ieadvpack|pcwutl|syssetup|pla|davclnt|dispdiag|diskcopy|fontext|iedkcs32|inetcpl|themeui|uxtheme|dwmapi|aclui|ndfapi|wininet|van|wlanui|winmm|xwizards|devmgr|appwiz|sysdm|desk|edgehtml|tcpmonui|msrating|mssha|comres)(\.dll|\.cpl)?|(access|appwiz|bthprops|collab|desk|firewall|hdwwiz|inetcpl|infocardcpl|intl|irprops|joy|main|mmsys|ncpa|nusrmgr|powercfg|sapi|sysdm|tabletpc|telephon|timedate|wscui)\.cpl)["']?$/i
+const systemDll = (arg: string) => arg === '' || SYSTEM_DLL.test(arg.replace(/,.*$/, '')) || /^["']?(%(systemroot|windir)%|\$env:(systemroot|windir)|c:[\\/]*windows)[\\/]*(system32|syswow64)[\\/]*[\w.-]+,/i.test(arg)
 
 // A program run from a temp, Downloads or public folder: where a dropper puts its payload. Scripts (.ps1, .sh, .py, .bat) in temp
 // still run, as Claude's own scratch files live there; native programs and script-host files do not.
@@ -2150,6 +2421,7 @@ const denies = (check: Check, args: Args) => {
 
 /** Why the command does not run, if it does not. */
 const POWERSHELL = /^(.*[\\/])?(pwsh|powershell)(\.exe)?$/i
+const POWERSHELL_VALUED = /^(--?|\/)(cus[a-z]*|wo[a-z]*|wd|w|wi[a-z]*|config[a-z]*|settings[a-z]*|ex[a-z]*|ep|inp[a-z]*|if|o|of|ou[a-z]*|v[a-z]*|ps[a-z]*)$/i
 const fromBase64Utf16 = (encoded: string) => {
   const clean = encoded.replace(/^["']|["']$/g, '')
 
@@ -2179,7 +2451,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   for (const args of invocations(command, POWERSHELL)) {
     // Only -Command and -File (any prefix of them, after - -- or /) end the options: -ConfigurationName x and -CustomPipeName p
     // do not. -EncodedCommand may be written --enc or -enc:<base64>.
-    const end = args.findIndex(arg => /^(--?|\/)(c|co|com|comm|comma|comman|command|f|fi|fil|file)(:.*)?$/i.test(arg))
+    // The word after an option that takes a value is that value, whatever it looks like: -CustomPipeName -c.
+    const end = args.findIndex((arg, i) => /^(--?|\/)(c|co|com|comm|comma|comman|command|f|fi|fil|file)(:.*)?$/i.test(arg) && !POWERSHELL_VALUED.test(args[i - 1] ?? ''))
     const flags = end < 0 ? args : args.slice(0, end)
     const at = flags.findIndex(arg => /^(--?|\/)(e|ec|en\w*)(:.*)?$/i.test(arg))
 
@@ -2249,7 +2522,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     ((invocations(command, FETCHER).length > 0 || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
-      views(command).some(runsDownload)) ||
+      (views(command).some(runsDownload) || runsFetchedVariable(command))) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && views(command).some(runsSavedDownload))
   ) {
@@ -2265,7 +2538,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   }
 
   if (texts.some(text => CONFIG_ENV.test(text))) {
-    return ['config-env', `a userconfig, globalconfig, PIP_CONFIG_FILE, CONDARC, MAMBARC, GEMRC or BUNDLE_APP_CONFIG the guard cannot read, or npm_config_force, can turn the lockfile or hashes off, and npm's script-shell or node-options run a program of its choosing. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`]
+    return ['config-env', `a userconfig, globalconfig, PIP_CONFIG_FILE, CONDARC, MAMBARC, GEMRC or BUNDLE_APP_CONFIG the guard cannot read, or npm_config_force, can turn the lockfile or hashes off, and npm_config_package, npm_config_call, script-shell or node-options pick a program npm runs. Use the project's own config, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   if (texts.some(text => PIP_ENV.test(text))) {
