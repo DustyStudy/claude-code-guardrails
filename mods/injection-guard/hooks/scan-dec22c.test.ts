@@ -20,7 +20,7 @@ const session = async ($: Any, on: Any, git: Git = () => undefined) => {
   on('session.id', () => ({ value: 's1' }))
   on('fs.stat', () => ({ deny: 'ENOENT' }))
   on('process.run', (_: unknown, e: { argv: string[]; init?: { cwd?: string } }) => {
-    const stdout = git(e.argv.slice(1).join(' '), (e.init?.cwd ?? '').replace(/\\/g, '/'), hasRun)
+    const stdout = git(e.argv.slice(3).join(' '), (e.init?.cwd ?? '').replace(/\\/g, '/'), hasRun)
 
     return { value: { exitCode: stdout === undefined ? 128 : 0, stdout: stdout ?? '', stderr: '', isStdoutTruncated: false } }
   })

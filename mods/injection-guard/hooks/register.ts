@@ -281,7 +281,8 @@ const placesOf = (text: string, pattern: RegExp, cwd: string, env: Record<string
 }
 
 const gitIn = async ($: Engine, cwd: string, args: string[]) => {
-  const ran = await $.process.run(['git', ...args], { cwd })
+  // The folder may be anyone's repository: its settings start no monitor of their own for the guard's calls.
+  const ran = await $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], { cwd })
 
   if (ran.exitCode !== 0 || ran.isStdoutTruncated) throw new Error(`git ${args[0]} failed`)
 
