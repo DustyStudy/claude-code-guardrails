@@ -3842,7 +3842,9 @@ const read = (source: string, depth: number, state: State): string[][] => {
         const run = kept.slice(program)
 
         spend(state, (run.length + 1) * given.length)
-        nested((slots.length > 0 ? run.map(word => slots.reduce((all, slot) => all.replaceAll(slot, () => given.trim()), word)) : [...run, ...given.trim().split(/\s+/)]).map(shellWord).join(' '))
+
+        // Only where they give an option: any other word is read as the shell's already, and a second call beside it (two curls) is none.
+        if (/(?:^|\s)-/.test(given) || run.some(word => word.startsWith('-') && slots.some(slot => word.includes(slot)))) nested((slots.length > 0 ? run.map(word => slots.reduce((all, slot) => all.replaceAll(slot, () => given.trim()), word)) : [...run, ...given.trim().split(/\s+/)]).map(shellWord).join(' '))
       }
 
       // source or . reads a here-string as its script too (source /dev/stdin <<< "..."), so its words are read as a wrapper's are;

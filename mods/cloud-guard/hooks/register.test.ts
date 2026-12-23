@@ -1230,8 +1230,13 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['grep -r "gcloud projects delete" docs', true],
 ]
 
+// NS=web sets nothing in PowerShell, so the namespace stays the shell's there.
+const IN_BASH = /^(?:export )?NS=\S+\s/
+
 for (const tool of ['Bash', 'PowerShell'] as const) {
-  for (const [command, isAllowed] of CASES) {
+  for (const [command, runsInBash] of CASES) {
+    const isAllowed = runsInBash && (tool === 'Bash' || !IN_BASH.test(command))
+
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       on('env.get', () => ({ value: undefined }))
