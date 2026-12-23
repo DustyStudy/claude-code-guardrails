@@ -1,8 +1,10 @@
 // node --test console/server.test.mjs
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -155,6 +157,88 @@ test('a remote bind, which always has a token, serves the DNS name its clients u
     assert.equal(await raw(port, '/api/summary', { host: `collector.example:${port}` }), 401)
   } finally {
     remote.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A collector in a process of its own, so an exception no one catches shows as an exit.
+const collector = async body => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-console-child-'))
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'server.mjs')], { env: { ...process.env, GUARDRAILS_CONSOLE_DATA: dir, GUARDRAILS_CONSOLE_PORT: '0' }, stdio: ['ignore', 'pipe', 'ignore'] })
+
+  try {
+    const port = await new Promise((done, fail) => {
+      child.stdout.on('data', text => done(Number(/:(\d+)\/\s*$/.exec(String(text))?.[1])))
+      child.on('exit', () => fail(new Error('the collector did not start')))
+    })
+    await body(port, dir)
+    assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}` }), 200)
+    assert.equal(child.exitCode, null)
+  } finally {
+    child.kill()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  }
+}
+// The text goes over the socket as it stands: fetch and http.request both correct a request target.
+const bytes = (port, text) =>
+  new Promise(done => {
+    let answer = ''
+    const socket = connect(port, '127.0.0.1', () => socket.write(text))
+    socket.on('data', chunk => (answer += chunk))
+    socket.on('error', () => undefined)
+    socket.on('close', () => done(answer))
+    socket.setTimeout(3_000, () => socket.destroy())
+  })
+
+test('hostile: a request target that is no URL is answered, and the collector stays up', async () => {
+  await collector(async port => {
+    for (const target of ['//', 'http://[']) {
+      assert.match(await bytes(port, `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`), /^HTTP\/1\.1 400 /, target)
+    }
+  })
+})
+
+test('hostile: a chunked body over the limit is refused once, and the collector stays up', async () => {
+  await collector(async port => {
+    const chunk = `2000\r\n${'x'.repeat(0x2000)}\r\n`
+    await bytes(port, `POST /ingest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nTransfer-Encoding: chunked\r\n\r\n${chunk.repeat(6)}0\r\n\r\n`)
+  })
+})
+
+test('hostile: a line whose fields are not text is refused, and one already stored does not fail the summary', async () => {
+  const odd = { toString: 1 }
+  const lines = ['host', 'ts', 'rule', 'decision', 'user', 'mod', 'session_id'].map(name => chain({ session_id: 'odd', [name]: odd }, 1)[0])
+  lines.push(chain({ session_id: 'odd' }, 1, odd)[0])
+
+  await collector(async (port, dir) => {
+    for (const line of lines) assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, line), 400, line)
+    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}` }, chain({ rule: 'constructor' }, 1)[0]), 200)
+
+    // Stored by a collector from before the check, each as the first line of a file.
+    for (const [at, line] of [...lines, 'null', 'not json'].entries()) writeFileSync(join(dir, 'build-7', `old${at}.aws-guard.jsonl`), `${line}\n`)
+    const s = await (await fetch(`http://127.0.0.1:${port}/api/summary`)).json()
+    assert.equal(s.skipped, 8)
+    assert.ok(s.topRules.some(([name, n]) => name === 'aws-guard: constructor' && n === 1))
+    assert.equal(s.chains.length, 11)
+  })
+})
+
+test('with a read token set, the shipping token only ingests and the read token only reads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-console-read-'))
+  const READ = 'test-read-token'
+  const split = await start({ dataDir: dir, host: '127.0.0.1', port: 0, token: TOKEN, readToken: READ })
+  const port = split.address().port
+  const [line] = chain({ session_id: 'split' }, 1)
+  const as = value => ({ host: `127.0.0.1:${port}`, 'x-guardrails-token': value })
+
+  try {
+    assert.equal(await raw(port, '/api/summary', as(TOKEN)), 401)
+    assert.equal(await raw(port, '/ingest', as(READ), line), 401)
+    assert.equal(await raw(port, '/ingest', as(TOKEN), line), 200)
+    assert.equal(await raw(port, '/api/summary', as(READ)), 200)
+    for (const token of ['', READ]) await assert.rejects(() => start({ dataDir: dir, port: 0, token, readToken: READ }), /READ_TOKEN needs/)
+  } finally {
+    split.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
