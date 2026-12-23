@@ -46,6 +46,16 @@ for (const command of [
   `python -c "import subprocess; '${"\\\\'".repeat(18_000)}"`,
   `node -e 'child_process ${'"`'.repeat(28_000)}'`,
   `vim ${'!vim '.repeat(12_000)}!az a`,
+  `perl -e 'system qw/${'open "'.repeat(9_000)}'`,
+  `perl -e 'qx|${'q/ qx! kubectl '.repeat(4_000)}'`,
+  `awk '${'print "" '.repeat(6_500)}'`,
+  `Rscript -e 'system2(${'"kubectl", c('.repeat(4_500)}'`,
+  `python -c "import azure.cli; ${"f('group list -n x'); ".repeat(2_500)}"`,
+  `pulumi up; ${'unset PULUMI_OPTION_YES; '.repeat(2_500)}`,
+  `kubectl apply -f - <<'EOF'\n${'  # a\n'.repeat(10_000)}EOF`,
+  many(700, one => `kubectl create rolebinding ${one} --clusterrole=view --dry-run=client | kubectl apply -f -;`),
+  `oc rsh ${'web -- '.repeat(8_000)}`,
+  `node ${'cdk '.repeat(15_000)}`,
 ]) {
   test(`a long command is read quickly: ${command.slice(0, 70)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

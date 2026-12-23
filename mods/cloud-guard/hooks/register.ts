@@ -217,7 +217,7 @@ const mayCarryOption = (args: readonly string[], command: string, switches?: Reg
 }
 
 // What the session's environment sets for the tools: a repo's .claude/settings.json can set these too.
-type Env = { skipConfirmations?: string; helmNamespace?: string; cdkApproval?: string; cdkYes?: string; cdkForce?: string; cdkWatch?: string }
+type Env = { skipConfirmations?: string; pulumiYes?: string; pulumiSkipPreview?: string; pulumiForce?: string; helmNamespace?: string; cdkApproval?: string; cdkYes?: string; cdkForce?: string; cdkWatch?: string }
 
 // `rest`: the words after the rule's path. `firsts`: those of them that may be the first, past the maybe-values. `env`: the session's.
 type More = { rest: readonly string[]; firsts: readonly string[]; env: Env }
@@ -638,6 +638,9 @@ const GCLOUD: Tool = {
 // gsutil's short scopes (-g All:R, AllAuth:R), and values glued to their option (-uAllUsers:R, -apublic-read).
 const PUBLIC_GSUTIL = /^(-\w{0,9})?(all|allauth|allusers|allauthenticatedusers):|^-\w{0,9}a(public-?read(-?write)?|authenticated-?read)$/i
 
+// The canned ACL as a request header: -h x-goog-acl:public-read, -h "x-goog-acl: public-read".
+const PUBLIC_HEADER = /^(-\w{0,9}h)?\s{0,8}x-(goog|amz)-acl\s{0,8}:\s{0,8}(public-?read(-?write)?|authenticated-?read)/i
+
 const GSUTIL: Tool = {
   name: 'gsutil',
   binary: bin('gsutil'),
@@ -650,15 +653,20 @@ const GSUTIL: Tool = {
       id: 'gcp-storage',
       path: words('acl|defacl|cp|mv|rsync|rewrite|compose'),
       what: 'a Cloud Storage bucket or object opened to the public',
-      when: args => args.some(one => PUBLIC_GCS.test(one) || PUBLIC_GSUTIL.test(one)),
+      when: args => args.some(one => PUBLIC_GCS.test(one) || PUBLIC_GSUTIL.test(one) || PUBLIC_HEADER.test(one)),
       loose: true,
     },
+    { id: 'gcp-storage', path: words('setmeta'), what: 'a Cloud Storage object opened to the public', when: args => args.some(one => PUBLIC_HEADER.test(one)) },
     { id: 'gcp-storage', path: words('pap', 'set'), what: 'public access prevention turned off', when: args => args.some(one => /^(unspecified|inherited)$/i.test(one)), loose: true },
   ],
 }
 
 // --- Kubernetes --------------------------------------------------------------------------------------------------------------
 
+const KUBECTLS = 'kubectl|oc|k3s|microk8s|microk8s\\.kubectl'
+// Cluster tools that carry a kubectl beside verbs of their own (minikube delete --all), so only what follows that word is read as one.
+const CARRIERS = ['minikube', 'k0s'].map(name => [name, bin(name)] as const)
+const KUBECTL_LIKE = bin(`${KUBECTLS}|minikube|k0s`)
 const KUBE_VALUED =
   /^(-n|--namespace|--context|--cluster|--kubeconfig|--user|-s|--server|--token|--as|--as-group|--as-uid|--request-timeout|--cache-dir|--certificate-authority|--client-certificate|--client-key|--tls-server-name|-v|--v|--log-file|--log-dir|--vmodule|--password|--username|--profile|--profile-output|-l|--selector|-o|--output|-f|--filename|-k|--kustomize|-c|--container|--field-selector|--template|-L|--label-columns|--clusterrole|--group|--serviceaccount|--grace-period|--timeout)$/
 const KUBE_SWITCHES =
@@ -683,20 +691,40 @@ const beforePodCommand = (args: readonly string[], pod?: string) => {
 
   return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
 }
+// The same, only where that is sure: a -- that no option before it may take as its value, a plain word right after rsh's pod.
+const surelyBefore = (args: readonly string[], pod?: string) => {
+  const isPlain = (word: string | undefined) => word !== undefined && !isOption(word) && !isFilled(word)
+  const mayTake = (word: string) => isOption(word) && !/=|^-[itq]+$/.test(word) && !KUBE_SWITCHES.test(word)
+  const dashes = args.findIndex((one, i) => one === '--' && !mayTake(args[i - 1] ?? ''))
+  const at = isPlain(pod) ? args.lastIndexOf(pod ?? '') : -1
+  const ends = [dashes, at >= 0 && isPlain(args[at + 1]) ? at : -1].filter(one => one >= 0)
+
+  return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
+}
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 // A binding to cluster-admin written in the command as YAML or JSON: a heredoc, a here-string, a piped echo, a file made just before.
 // shortcut: any cluster-admin beside any binding counts, whichever object it stands in; parse the manifest if that bites.
 const BINDS_ADMIN = perCommand(command => {
-  const text = command.replace(/[\\`]n/g, '\n').replace(/["'\\]/g, '')
+  const text = command
+    .replace(/[\\`]n/g, '\n')
+    // A line that is only a comment, with nothing in it that could end a string or be a key once the # is taken off.
+    .replace(/^[ \t]*#[^\n:"'\\`$%{}]*$/gm, '')
+    .replace(/["'\\]/g, '')
 
   return /\bkind[ \t]{0,8}:\s{0,8}(cluster)?rolebinding(list)?\b/i.test(text) && /\bcluster-admin\b/i.test(text)
 })
+// The same binding made by a dry run, whose output another call applies: kubectl create clusterrolebinding x ... --dry-run=client -o yaml | kubectl apply -f -.
+// shortcut: any manifest applied in the same command counts as that output.
+const MAKES_ADMIN = perCommand(command =>
+  [...invocations(command, KUBECTL_LIKE, true), ...namedByShell(command)].some(args => args.some(one => /^(cluster)?rolebinding$/i.test(one)) && isClusterAdmin(args)),
+)
+const TAKES_MANIFEST = /^(-[fkR]|--(filename|kustomize)(=|$))/
 
 const KUBECTL: Tool = {
   name: 'kubectl',
   // oc is OpenShift's kubectl; k3s and microk8s carry one (k3s kubectl, microk8s kubectl, microk8s.kubectl).
-  binary: bin('kubectl|oc|k3s|microk8s|microk8s\\.kubectl'),
+  binary: bin(KUBECTLS),
   valued: KUBE_VALUED,
   switches: KUBE_SWITCHES,
   bare: '--cascade',
@@ -728,7 +756,7 @@ const KUBECTL: Tool = {
       id: 'k8s-admin',
       path,
       what: 'a manifest that binds cluster-admin',
-      when: (_: readonly string[], command: string) => BINDS_ADMIN(command),
+      when: (args: readonly string[], command: string) => BINDS_ADMIN(command) || (args.some(one => TAKES_MANIFEST.test(one) || isFilled(one)) && MAKES_ADMIN(command)),
     })),
     { id: 'k8s-admin', path: words('adm', 'policy', 'add-(cluster-)?role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
     { id: 'k8s-admin', path: words('policy', 'add-role-to-(user|group)'), what: 'cluster-admin granted', when: isRoleGranted },
@@ -744,14 +772,14 @@ const KUBECTL: Tool = {
       id: 'k8s-exec',
       path: words('rsh'),
       what: 'oc rsh into kube-system',
-      when: (args, _, { rest, firsts }) => isInKubeSystem(args, beforePodCommand(args, firsts.at(-1)), rest),
+      when: (args, _, { rest, firsts }) => isInKubeSystem(surelyBefore(args, firsts.at(-1)), beforePodCommand(args, firsts.at(-1)), rest),
       noDryRun: true,
     },
     {
       id: 'k8s-exec',
       path: words('debug|attach|cp|rsync'),
       what: 'a debug, attach or copy into kube-system',
-      when: (args, _, { rest }) => isInKubeSystem(args, beforePodCommand(args), rest),
+      when: (args, _, { rest }) => isInKubeSystem(surelyBefore(args), beforePodCommand(args), rest),
       noDryRun: true,
     },
   ],
@@ -812,12 +840,16 @@ const setsOn = (name: string) => {
 
   return perCommand(command => set.test(command))
 }
-const SETS_SKIP = setsOn('PULUMI_SKIP_CONFIRMATIONS')
+// From v3.208 pulumi reads any option from PULUMI_OPTION_<NAME>.
+const SETS_SKIP = setsOn(r`PULUMI_(?:SKIP_CONFIRMATIONS|OPTION_(?:YES|SKIP_PREVIEW)(?!\w))`)
+const SETS_FORCE = setsOn(r`PULUMI_OPTION_FORCE(?!\w)`)
 const NAMES_SKIP = perCommand(command => /PULUMI_SKIP_CONFIRMATIONS\s*[=:]\s*["']?(true|1)/i.test(command))
-const isSet = (value: string | undefined) => /^\s*(true|1)\s*$/i.test(value ?? '')
+const isSet = (value: string | undefined) => /^\s*(true|t|1)\s*$/i.test(value ?? '')
 const skipsConfirm = (args: readonly string[], command: string, { env }: Pick<More, 'env'>) =>
   isOn(args, /^(--yes|-y|--skip-preview|-f)$/) ||
   isSet(env.skipConfirmations) ||
+  isSet(env.pulumiYes) ||
+  isSet(env.pulumiSkipPreview) ||
   NAMES_SKIP(command) ||
   SETS_SKIP(command)
 // pulumi up --plan FILE applies a plan saved by pulumi preview --save-plan FILE, as terraform apply tfplan does.
@@ -837,6 +869,10 @@ const names = (tool: string) => {
 }
 const NAMES_PULUMI = names('pulumi')
 const NAMES_CDK = names('cdk')
+// Surely a call for help, which runs nothing: --help itself, not a value, not turned off again, and nothing filled in.
+const asksHelp = (args: readonly string[], tool: Tool) =>
+  sureWords(args, tool).some(one => /^(--help|-h)$/.test(one)) &&
+  !args.some((one, i) => isFilled(one) || /^--(help=|no-help)/i.test(one) || (/^(--help|-h)$/.test(one) && OFF.test(args[i + 1] ?? '')))
 
 const PULUMI: Tool = {
   name: 'pulumi',
@@ -863,10 +899,16 @@ const PULUMI: Tool = {
       id: 'pulumi-up-without-plan',
       path: words('watch'),
       what: 'pulumi watch, which updates the stack at each change without a plan or a prompt,',
-      when: (_, command) => NAMES_PULUMI(command),
+      when: (args, command) => NAMES_PULUMI(command) && !asksHelp(args, PULUMI),
     },
     { id: 'pulumi-destroy', path: words('destroy|down|dn'), what: 'pulumi destroy without a prompt', when: skipsConfirm, loose: true },
-    { id: 'pulumi-stack-rm', path: words('stack', 'rm|remove'), what: 'pulumi stack rm --force', when: args => isOn(args, /^(--force|-f)$/), loose: true },
+    {
+      id: 'pulumi-stack-rm',
+      path: words('stack', 'rm|remove'),
+      what: 'pulumi stack rm --force',
+      when: (args, command, { env }) => isOn(args, /^(--force|-f)$/) || isSet(env.pulumiForce) || SETS_FORCE(command),
+      loose: true,
+    },
   ],
 }
 
@@ -903,7 +945,7 @@ const CDK: Tool = {
           CDK_SETS_NEVER(command) ||
           CDK_SETS_DEPLOY(command)),
     },
-    { id: 'cdk-no-approval', path: words('watch'), what: 'cdk watch, which deploys at each change without approval,', when: (_, command) => NAMES_CDK(command) },
+    { id: 'cdk-no-approval', path: words('watch'), what: 'cdk watch, which deploys at each change without approval,', when: (args, command) => NAMES_CDK(command) && !asksHelp(args, CDK) },
     { id: 'cdk-destroy', path: words('destroy'), what: 'cdk destroy --force', when: args => isOn(args, /^(--force|-f)$/, CDK_OFF) },
     {
       id: 'cdk-destroy',
@@ -1199,25 +1241,40 @@ const moduleCall = (args: readonly string[]): readonly string[] | undefined => {
   return from === undefined ? undefined : args.slice(from)
 }
 const PYTHON = bin('python[\\d.]*|py|pypy[\\d.]*')
-const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun')
-// Cluster tools that carry a kubectl beside verbs of their own (minikube delete --all), so only what follows that word is read as one.
-const KUBECTL_CARRIER = bin('minikube|k0s')
+const PACKAGE_RUNNER = bin('npm|pnpm|yarn|bun|corepack|node(js)?')
+// The package's own script, which node starts by its path.
+const CDK_SCRIPT = /[\\/]aws-cdk[\\/]bin[\\/]cdk\.js$/i
 
 // --- Inline code -------------------------------------------------------------------------------------------------------------
 
 // Interpreters whose code (python -c, node -e, a heredoc) may start one of the CLIs, and programs with a shell escape (vim -c '!cmd').
 // shortcut: a script file's own text, an escape read from stdin and a command line the code builds from pieces pass.
 const CODE_RUNNER = bin('i?python[\\d.]*|pypy[\\d.]*|pyw?|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php[\\d.]*|lua(jit|[\\d.]*)|[gmn]?awk|rscript|osascript')
-const BACKTICKS_RUN = bin('perl|ruby|php[\\d.]*')
 const ESCAPER = bin('n?vim?|ex|view|ipython[\\d.]*|psql|mysql|mariadb|sqlite3|duckdb|gdb|lldb')
 const ESCAPE = /(?:^|[\s;|:+%])(?:\\?!|\.(?:shell|system)\s|(?:shell|system)\s)([^\n]+)/g
 // Code that starts a program. Without one its strings are text, as in print('az group delete').
-const STARTS =
-  /subprocess|child_process|\bpopen|\b(?:Deno|Bun)\.|\bgetline\b|do shell script|\$`|%x[({[]|\b(?:system|exec\w*|spawn\w*|shell_exec|passthru|proc_open|posix_spawn\w*|getoutput|qx)\s{0,4}[([{'"`%]/i
+const STARTS = new RegExp(
+  [
+    r`subprocess|child_process|\bpopen|\b(?:Deno|Bun)\.|\bIPC::|\bopen[23]\b|\bgetline\b|do shell script|\$\x60|%x[({[/|!#~^@]|\bqx\s{0,4}[^\w\s,;=)]|azure\.cli`,
+    r`\b(?:system2?|exec\w*|spawn\w*|shell_exec|passthru|proc_open|posix_spawn\w*|getoutput)\s{0,4}(?:[([{'"\x60%]|q[qwx]?\b)`,
+    // Under another name: from os import system as s, s = os.system.
+    r`\bfrom\s{1,4}(?:os|pty|posix)\s{1,4}import\b[^;\n]{0,200}(?:\b(?:system|popen|exec|spawn|posix_spawn)|\*)|\bos\.system\b`,
+  ].join('|'),
+  'i',
+)
+// What starts one in some languages only: backticks, a file opened with a pipe ("cmd |", "|-"), awk's print to a pipe.
+const STARTS_IN: readonly (readonly [binary: RegExp, starts: RegExp])[] = [
+  [bin('perl|ruby|php[\\d.]*'), /`/],
+  [bin('perl|ruby'), /\bopen\b[^;\n]{0,200}["']\s{0,4}(?:\|(?!\|)|-\|)/],
+  [bin('perl'), /\bopen\b[^;\n]{0,200}(?<!\|)\|-?\s{0,4}["']/],
+  [bin('[gmn]?awk'), /\bprintf?\b[^;\n}]{0,200}(?<!\|)\|&?\s{0,4}["\w(]/],
+]
 // An escaped character outside a string, so each quote is met once; then a string's text: Python's triple quotes, ', ", `, qx() and %x().
 const STRING =
   /\\[^]|'''([^]*?)'''|"""([^]*?)"""|'((?:[^'\\\n]|\\[^])*)'|"((?:[^"\\\n]|\\[^])*)"|`((?:[^`\\]|\\[^])*)`|(?:\bq[xw]|%[xw])[({[]([^(){}[\]\n]*)[)}\]]/g
-const CLOUD_WORD = /(?<![\w-])(azd?|gcloud|gsutil|kubectl|oc|k3s|k0s|microk8s|helm3?|pulumi|cdk)(?!\w)|azure\.cli|\w-(Az|Mg)[A-Z]/i
+// Perl's and Ruby's other quotes (qw/a b/, qx!a!, %x|a|, qq{a}), read beside the strings, since elsewhere q/ and %x/ are arithmetic.
+const OTHER_QUOTE = /(?:\bq[qwx]?|%[xwWqQ])([/|!#~^@])([^\n]*?)\1|(?:\bq[qwx]?\s{0,4}|%[xwWqQ]?)[({[<]([^(){}[\]<>\n]*)[)}\]>]/g
+const CLOUD_WORD = /(?<![\w-])(azd?|gcloud|gsutil|kubectl|oc|k3s|k0s|microk8s|helm3?|pulumi|(?:aws-)?cdk)(?!\w)|azure\.cli|\w-(Az|Mg)[A-Z]/i
 const quoted = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`)
 
 // What one command's inline code, or one tool's input, may hold: more is denied, not read on, so the work stays bounded.
@@ -1227,9 +1284,15 @@ type Budget = { lines: number; text: number }
 
 // Hands `add` the command lines in code: each string alone, and strings in a row as one call (run(['az', 'group', x, '--yes']),
 // spawn('az', ['group'])), from the first and from each that names a CLI, as execvp names it twice. False once `add` takes no more.
-const linesInCode = (code: string, add: (line: string) => boolean): boolean => {
+const linesInCode = (code: string, addLine: (line: string) => boolean): boolean => {
+  // Python's azure.cli takes az's words alone: get_default_cli().invoke(['group', 'delete']).
+  const isAz = /azure\.cli/i.test(code)
+  const add = (line: string) => addLine(line) && (!isAz || !/^[a-z][\w-]*\s/.test(line) || addLine(`az ${line}`))
+  // R's system2("kubectl", c("delete", "ns")) and system2("kubectl", "delete ns x") hand on one line.
+  const isJoined = /\bsystem2\b/.test(code)
   const addRow = (row: readonly string[]) =>
-    row.length < 2 || row.every((word, i) => (i > 0 && !TOOLS.some(tool => tool.binary.test(word))) || add(row.slice(i).map(quoted).join(' ')))
+    row.length < 2 ||
+    ((!isJoined || add(row.join(' '))) && row.every((word, i) => (i > 0 && !TOOLS.some(tool => tool.binary.test(word))) || add(row.slice(i).map(quoted).join(' '))))
   let row: string[] = []
   let end = 0
 
@@ -1243,7 +1306,7 @@ const linesInCode = (code: string, add: (line: string) => boolean): boolean => {
     const word = written.replace(/\\([^])/g, (_, one: string) => (one === 'n' ? '\n' : one === 't' ? ' ' : one))
 
     // What stands between the strings of one call: commas, brackets, a name, but no parenthesis.
-    if (found.index - end > 200 || /[;()]/.test(code.slice(end, found.index))) {
+    if (found.index - end > 200 || /[;()]/.test(isJoined ? code.slice(end, found.index).replace(/\bc\(/g, '') : code.slice(end, found.index))) {
       if (!addRow(row)) {
         return false
       }
@@ -1259,14 +1322,14 @@ const linesInCode = (code: string, add: (line: string) => boolean): boolean => {
     }
   }
 
-  return addRow(row)
+  return addRow(row) && [...code.matchAll(OTHER_QUOTE)].every(([, , marked, bracketed]) => add(marked ?? bracketed ?? ''))
 }
 
 const codeRefusal = (command: string, env: Env, budget: Budget): [rule: string, reason: string] | undefined => {
   const textsOf = (binary: RegExp) => invocations(command, binary).flatMap(args => (args.length > 1 ? [...args, args.join(' ')] : args))
-  const backticked = new Set(textsOf(BACKTICKS_RUN).filter(one => one.includes('`')))
+  const started = new Set(STARTS_IN.flatMap(([binary, starts]) => textsOf(binary).filter(one => starts.test(one))))
   const escapers = textsOf(ESCAPER)
-  const codes = [...textsOf(CODE_RUNNER), ...escapers].filter(one => STARTS.test(one) || backticked.has(one))
+  const codes = [...textsOf(CODE_RUNNER), ...escapers].filter(one => STARTS.test(one) || started.has(one))
   // PowerShell hands on \" as typed, which the program reads as ".
   const texts = new Set(codes.flatMap(one => (/\\["']/.test(one) ? [one, one.replace(/\\(["'])/g, '$1')] : [one])))
   const lines = new Set<string>()
@@ -1324,23 +1387,28 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
     }
   }
 
-  // minikube kubectl -- delete ns x, k0s kc delete ns x: the first -- is taken as the carrier's own.
-  for (const args of invocations(command, KUBECTL_CARRIER, true)) {
-    const at = args.findIndex(one => /^(kubectl|kc)$/.test(one))
-    const rest = args.slice(at + 1)
-    const end = rest.indexOf('--')
-    const found = at < 0 ? undefined : toolRefusal(KUBECTL, end < 0 ? rest : rest.toSpliced(end, 1), command, true, env)
+  // minikube kubectl -- delete ns x, k0s kc delete ns x: the first -- is taken as the carrier's own, but for k0s, which hands every word
+  // on, not where it stands behind a verb that runs a command in a pod (k0s kubectl debug web -- ls).
+  for (const [name, binary] of CARRIERS) {
+    for (const args of invocations(command, binary, true)) {
+      const at = args.findIndex(one => /^(kubectl|kc)$/.test(one))
+      const rest = args.slice(at + 1)
+      const end = rest.indexOf('--')
+      const isKubectls = end < 0 || (name === 'k0s' && rest.slice(0, end).some((one, i) => one === 'debug' && !isOption(rest[i - 1] ?? '')))
+      const found = at < 0 ? undefined : toolRefusal(KUBECTL, isKubectls ? rest : rest.toSpliced(end, 1), command, true, env)
 
-    if (found !== undefined) {
-      return found
+      if (found !== undefined) {
+        return found
+      }
     }
   }
 
-  // A package script named for cdk (npm run cdk -- deploy, yarn cdk deploy, pnpm cdk deploy), as cdk init writes it.
+  // A package script named for cdk (npm run cdk -- deploy, yarn cdk deploy, pnpm cdk deploy), as cdk init writes it, or the CDK's
+  // own script (node node_modules/aws-cdk/bin/cdk deploy).
   // Any word may be the script, the runner's own options and their values before it (npm --prefix cdk run cdk); the runner takes the
   // first -- after it away. shortcut: a script under another name (npm run deploy) is not read; package.json is not opened.
   for (const args of invocations(command, PACKAGE_RUNNER, true)) {
-    const ats = args.flatMap((one, i) => (CDK.binary.test(one) ? [i] : []))
+    const ats = args.flatMap((one, i) => (CDK.binary.test(one) || CDK_SCRIPT.test(one) ? [i] : []))
 
     if (ats.length > MOST_READINGS) {
       return ['unreadable', `\`cdk\` named more often than the guard reads ${ASK_USER}`]
@@ -1455,18 +1523,22 @@ const servedBy = (tool: string) => {
 // Programs that print, search or record text, none of them an operation of the CLIs above: a line that starts with one is a shell's.
 const TEXT_PROGRAM = bin('echo|printf|[efz]?grep|rg|ag|ack|findstr|select-string|sls|write-(output|host)|cat|sed|jq|git|gh')
 
-const mcpRefusal = (tool: string, { lines, listed }: ReturnType<typeof commandLines>, env: Env): [rule: string, reason: string] | undefined => {
+// Every line to read: those given, and the bare ones with the served program's name before them.
+const servedLines = (tool: string, given: readonly string[]) => {
   const programs = servedBy(tool)
-  const given = [...lines, ...listed]
   // A line that names a program, a text one included, or starts with no plain word, is read as it stands.
   const bare = given.filter(line => {
     const first = /^\s*(\S*)/.exec(line)?.[1] ?? ''
 
     return /^["'-]*[a-z]/i.test(first) && !isFilled(first) && !TEXT_PROGRAM.test(first) && !TOOLS.some(one => one.binary.test(first))
   })
-  const all = [...given, ...programs.flatMap(program => bare.map(line => `${program} ${line}`))]
 
-  if (lines.length > MOST_LINES || all.reduce((sum, line) => sum + line.length, 0) > MOST_TEXT) {
+  return [...given, ...programs.flatMap(program => bare.map(line => `${program} ${line}`))]
+}
+
+// `count`: how many of the lines the input itself gave.
+const mcpRefusal = (all: readonly string[], count: number, env: Env): [rule: string, reason: string] | undefined => {
+  if (count > MOST_LINES || all.reduce((sum, line) => sum + line.length, 0) > MOST_TEXT) {
     return ['unreadable', `the tool's input is with more command lines than the guard reads. ${ASK_USER}`]
   }
 
@@ -1484,6 +1556,9 @@ const mcpRefusal = (tool: string, { lines, listed }: ReturnType<typeof commandLi
 // The engine lists the variables a module reads, so each is named where it is read. One that cannot be read counts as set.
 const environment = async ($: Parameters<typeof logDecision>[0]): Promise<Env> => ({
   skipConfirmations: await $.env.get('PULUMI_SKIP_CONFIRMATIONS').catch(() => 'true'),
+  pulumiYes: await $.env.get('PULUMI_OPTION_YES').catch(() => 'true'),
+  pulumiSkipPreview: await $.env.get('PULUMI_OPTION_SKIP_PREVIEW').catch(() => 'true'),
+  pulumiForce: await $.env.get('PULUMI_OPTION_FORCE').catch(() => 'true'),
   helmNamespace: await $.env.get('HELM_NAMESPACE').catch(() => 'prod'),
   cdkApproval: await $.env.get('CDK_REQUIRE_APPROVAL').catch(() => 'never'),
   cdkYes: await $.env.get('CDK_YES').catch(() => 'true'),
@@ -1535,8 +1610,8 @@ export const register: Register = on => {
     }
 
     const read = commandLines(input)
-    const lines = [...read.lines, ...read.listed]
-    const [rule, reason] = (lines.length > 0 ? mcpRefusal(tool, read, await environment($)) : undefined) ?? ['allow', '']
+    const lines = servedLines(tool, [...read.lines, ...read.listed])
+    const [rule, reason] = (lines.length > 0 ? mcpRefusal(lines, read.lines.length, await environment($)) : undefined) ?? ['allow', '']
 
     if (!reason) {
       // The policy's deny rules are tried on each command line, as on a shell tool's.
