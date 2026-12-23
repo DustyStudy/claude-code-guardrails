@@ -79,11 +79,12 @@ jobs:
           set -euo pipefail
           name="claude-code-guardrails-$TAG"
           paths=()
-          # Folders that do not exist at this tag are skipped; LICENSE is required.
-          for p in mods shared engine adapters examples .claude-plugin LICENSE README.md CHANGELOG.md SECURITY.md SUPPORT.md; do
+          # Folders that do not exist at this tag are skipped; LICENSE is required, and package.json, whose "type": "module"
+          # keeps a package.json above the unpacked folder from deciding how node reads the hooks.
+          for p in mods shared engine adapters examples .claude-plugin LICENSE package.json README.md CHANGELOG.md SECURITY.md SUPPORT.md; do
             if git cat-file -e "HEAD:$p" 2>/dev/null; then paths+=("$p"); fi
           done
-          [[ " ${paths[*]} " == *" LICENSE "* && " ${paths[*]} " == *" mods "* ]] || { echo "::error::LICENSE or mods/ missing"; exit 1; }
+          [[ " ${paths[*]} " == *" LICENSE "* && " ${paths[*]} " == *" package.json "* && " ${paths[*]} " == *" mods "* ]] || { echo "::error::LICENSE, package.json or mods/ missing"; exit 1; }
           mkdir -p dist unpacked
           # Tracked files only, mtimes from the commit, no gzip timestamp: rebuilding the same tag gives the same bytes.
           git archive --format=tar --prefix="$name/" HEAD -- "${paths[@]}" | gzip -n -9 > "dist/$name.tar.gz"

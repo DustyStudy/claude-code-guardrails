@@ -20,7 +20,8 @@ node adapters/ci/guardrails-check.ts --command "<shell command>"
   unreviewed, and its `.codex/config.toml` can turn hooks off where the project is trusted: do not use `codex exec` here on a
   job that checks out untrusted code.
 - `--command`: checks one shell command and exits 2 with the reason if it would be denied. Use it before a later step runs a
-  command the agent wrote, or around tools with no hook (Aider).
+  command the agent wrote, or around tools with no hook (Aider). The command counts as written after reading untrusted text, so
+  it may send data only to the repository's own git remotes and to `EGRESS_GUARD_ALLOW`.
 
 **Untrusted code (a fork's pull request).** The wrapper keeps the repository from turning the hook off. It does not make the job
 safe: the agent still reads hostile text, and a command that runs the repository's code (`npm test`) runs whatever the

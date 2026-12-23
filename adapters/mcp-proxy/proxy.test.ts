@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -8,8 +11,9 @@ import { ALLOW_COMMAND, DENY_COMMAND, PROJECT } from '../testing.ts'
 const here = (file: string) => fileURLToPath(new URL(file, import.meta.url))
 
 // Starts the proxy in front of the fake server, named "terminal" so calls are checked as mcp__terminal__run_in_terminal.
-function start() {
-  const proxy = spawn(process.execPath, [here('./proxy.ts'), '--name', 'terminal', '--', process.execPath, here('./fake-server.ts')], { cwd: PROJECT, stdio: ['pipe', 'pipe', 'pipe'] })
+// Each has a session of its own unless one is named: by default all that this process starts would share one.
+function start(session = randomUUID()) {
+  const proxy = spawn(process.execPath, [here('./proxy.ts'), '--name', 'terminal', ...(session ? ['--session', session] : []), '--', process.execPath, here('./fake-server.ts')], { cwd: PROJECT, stdio: ['pipe', 'pipe', 'pipe'] })
   const replies: Record<string, unknown>[] = []
   const waiting: Array<() => void> = []
   let serverLog = ''
@@ -86,4 +90,55 @@ test('an argument named tool cannot rename a denied call past the guards', async
     assert.equal((reply.result as { isError: boolean }).isError, true, `a call carrying tool: ${JSON.stringify(tool)}`)
   }
   assert.doesNotMatch(await proxy.stop(), /got tools\/call/)
+})
+
+test('on Windows a program in the working folder is not started in place of the one on PATH', { skip: process.platform !== 'win32' }, () => {
+  const { NoDefaultCurrentDirectoryInExePath: _, ...env } = process.env
+  const folder = mkdtempSync(join(PROJECT, 'planted-'))
+  copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), join(folder, 'node.exe'))
+  writeFileSync(join(folder, 'tool.cmd'), '@echo planted 1>&2\r\n')
+  const path = `${dirname(process.execPath)};${process.env.PATH}`
+  const start = (...command: string[]) => spawnSync(process.execPath, [here('./proxy.ts'), '--name', 'x', '--', ...command], { cwd: folder, env: { ...env, PATH: path, Path: path }, input: '', encoding: 'utf8' })
+  assert.match(start('node', '-e', 'console.error("real node")').stderr, /real node/)
+  assert.doesNotMatch(start('cmd', '/c', 'tool').stderr, /planted/)
+})
+
+test('a resource or prompt read is checked, and leaves the session marked', async () => {
+  const request = (id: number, method: string, params: unknown) => ({ jsonrpc: '2.0', id, method, params })
+  for (const [method, params] of [['resources/read', { uri: 'https://docs.example.com/a' }], ['resources/subscribe', { uri: 'mem://a' }], ['prompts/get', { name: 'x' }], ['some/new', {}]] as const) {
+    const proxy = start()
+    proxy.send(request(1, method, params))
+    proxy.send(call(2, 'create_issue', { body: 'x' }))
+    let reply = await proxy.next()
+    if (reply.id === 1) reply = await proxy.next()
+    assert.equal((reply.result as { isError?: boolean }).isError, true, method)
+    assert.match(await proxy.stop(), new RegExp(`got ${method} `))
+  }
+  const proxy = start()
+  for (const [id, params] of [[3, { uri: `file:///home/me/${['.aws', 'credentials'].join('/')}` }], [4, {}], [5, { uri: ['file:///x'] }], [6, undefined]] as const) {
+    proxy.send(request(id, 'resources/read', params))
+    const reply = await proxy.next()
+    assert.equal(reply.id, id)
+    assert.ok(reply.error, `resources/read ${JSON.stringify(params)}`)
+  }
+  assert.doesNotMatch(await proxy.stop(), /got resources/)
+})
+
+test('what a client does by itself at a start leaves the session clean', async () => {
+  const proxy = start()
+  for (const method of ['initialize', 'notifications/initialized', 'ping', 'resources/list', 'resources/templates/list', 'prompts/list']) proxy.send({ jsonrpc: '2.0', id: 1, method, params: {} })
+  await proxy.next()
+  proxy.send(call(2, 'create_issue', { body: 'x' }))
+  assert.equal(((await proxy.next()).result as { isError?: boolean }).isError, undefined)
+  await proxy.stop()
+})
+
+test('the proxies one client starts are one session', async () => {
+  const [reader, sender] = [start(''), start('')]
+  reader.send(call(1, 'get_issue', { id: 1 }))
+  assert.equal((await reader.next()).id, 1)
+  sender.send(call(2, 'send_mail', { body: 'x' }))
+  assert.equal(((await sender.next()).result as { isError?: boolean }).isError, true)
+  await reader.stop()
+  assert.doesNotMatch(await sender.stop(), /got tools\/call/)
 })

@@ -38,7 +38,7 @@ const newer = path => path.replace(/\.1\.jsonl$/, '.jsonl')
 const files = (args.length > 0 ? args : [join(homedir(), '.claude', 'guardrails-log')]).flatMap(path => {
   if (!statSync(path).isDirectory()) return [path]
   return [path, ...readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name))].flatMap(dir => {
-    const names = readdirSync(dir).filter(name => LOG.test(name))
+    const names = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile() && LOG.test(entry.name)).map(entry => entry.name)
 
     return names.filter(name => !name.endsWith('.1.jsonl') || !names.includes(newer(name))).map(name => join(dir, name))
   })

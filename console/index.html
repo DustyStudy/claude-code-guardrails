@@ -35,7 +35,7 @@
 <header>
   <h1>Guardrails console</h1>
   <label for="token">Token</label>
-  <input id="token" type="password" autocomplete="off" placeholder="x-guardrails-token (if set)">
+  <input id="token" type="password" autocomplete="off" placeholder="x-guardrails-token">
   <button id="load" type="button">Load</button>
   <span id="status" role="status" aria-live="polite"></span>
 </header>
@@ -80,9 +80,10 @@
       bars($('users'), s.topUsers)
       $('chains').replaceChildren(...s.chains.map(c => el('tr', {},
         el('td', { textContent: c.file }), el('td', { textContent: String(c.lines) }),
-        el('td', { className: c.ok ? 'ok' : 'bad', textContent: c.ok ? 'intact' : `BROKEN at line ${c.line}: ${c.problem}` }))))
+        el('td', { className: c.ok && c.complete ? 'ok' : 'bad', textContent: c.ok ? (c.complete ? 'intact' : 'INCOMPLETE: its first lines did not arrive or carry no hash') : `BROKEN at line ${c.line}: ${c.problem}` }))))
       const broken = s.chains.filter(c => !c.ok).length
-      $('status').textContent = `${s.chains.length} files, ${broken} broken chains`
+      const incomplete = s.chains.filter(c => c.ok && !c.complete).length
+      $('status').textContent = `${s.chains.length} files, ${broken} broken chains, ${incomplete} incomplete`
     } catch (error) {
       $('status').textContent = String(error.message || error)
     }
