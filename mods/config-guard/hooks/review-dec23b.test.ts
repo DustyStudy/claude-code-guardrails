@@ -67,6 +67,18 @@ const CASES: readonly (readonly ['Bash' | 'PowerShell', string, boolean])[] = [
   ['PowerShell', "[regex]::Matches($t, 'foo*').Count", true],
   ['PowerShell', "$t = Get-Content README.md -Raw; [regex]::Matches($t, '(?m)^foo[^\\r\\n]*').Count", true],
   ['Bash', "python3 - <<'EOF'\nimport glob\nprint(glob.glob(\"dist/x-*.whl\")[0])\nEOF", true],
+  // A variable with the name of a helper in other letters (log and LOG).
+  ['Bash', "log() { echo \"[$(date)] $*\" | tee -a \"$LOG\"; }\nlog \"Deploying $APP\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "log() { echo \"$(date) $@\" | tee -a \"$LOG\"; }\nlog \"Starting\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "log() { echo \"[$(date)] $1\" | tee -a \"$LOG\"; }\nlog \"Deploying $APP\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "log() { echo \"[$(date)] $*\" | tee -a \"$LOG\"; }\nlog \"Deploying\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "log() { echo \"$*\" | tee -a \"$LOG\"; }\nlog \"Deploying\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "log() { echo \"$*\" >> \"$LOG\"; }\nlog \"Deploying\"\ncp \"dist/app.js\" \"$OUT/app.js\"", true],
+  ['Bash', "cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=\"$2\"; shift 2 ;;\n    ?*) echo \"unknown $1\" >&2; exit 1 ;;\n  esac\ndone\nEOF\nbash x.sh --port 3000", true],
+  ['Bash', "log() { echo \"$*\" | tee -a \"$LOG\"; }\nlog \"Deploying\"\ncp x.json ~/.claude/settings.json", false],
+  ['Bash', "log() { echo \"$*\" | tee -a \"$LOG\"; }\nlog \"Deploying\"\ncp \"x.json\" \"${HOME}/.claude/settings.json\"", false],
+  ['Bash', "log() { cp \"$@\"; }\necho \"${LOG}\"\nlog x.json ~/.claude/settings.json", false],
+  ['Bash', "log() { rm ~/.claude/settings.json; }\necho \"${LOG}\"\nlog", false],
 ]
 
 for (const [tool, command, isAllowed] of CASES) {

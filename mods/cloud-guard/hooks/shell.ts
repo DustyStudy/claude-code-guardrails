@@ -2446,7 +2446,8 @@ const PS_SETTER = /\b(set-alias|new-alias|sal|nal|set-variable|new-variable|sv|n
 // them (a.a.a...) is not tried from each of its characters.
 const FUNCTION =
   /(?:(?<![\w.:-])function\s+(?:\w+:)?([\w.-]+)(?:\s*\(\s*\))?|(?<![\w.-])([\w.-]+)\s*\(\s*\))\s*(?:\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}|\(([^()]*)\))/gi
-const WORD = /(?<![\w.$@%\\/-])[\w.-]+(?![\w.-])/g
+// A name right after a ${ is a variable's (log() { ...; } and "${LOG}").
+const WORD = /(?<![\w.$@%\\/-]|\$\{)[\w.-]+(?![\w.-])/g
 // bash takes any compound command as a function's body (f() if ...; fi, function f for ...; done), which FUNCTION does not read,
 // and command_not_found_handle (zsh's ...handler, PowerShell's lookup actions) runs any name the shell cannot find: refused.
 const COMPOUND_BODY =
@@ -2472,7 +2473,16 @@ const FORWARDED = /\$(?:[@*\d]|\{[@*\d]|args\b)|@args\b/i
 const BEFORE_CALL = /(?:^|[\n;&|({)`"'=!]|(?:^|[\s;])(?:then|do|else|elif|if|while|until|time|eval|trap|return|\.|\w+=\S*))[ \t]*$/
 const AFTER_CALL = /^(?=[ \t\\<>])(?![ \t]*[=:,])/
 // Plain statements one after another, up to where a shift stands as one of its own, and the words that can keep it from running.
-const ALWAYS = /^(?:(?:[^&|(){}`#"'\\;\n]|"[^"`\\(]*"|'[^']*')*[;\n])*[ \t]*$/
+// In "..." a \n or a \033 is text, and a $( ) runs apart. >&2 only redirects, and local n="$1" && goes on.
+const ALWAYS =
+  /^(?:(?:[^&|(){}`#"'\\;\n]|>&\d|"(?:[^"`\\$]|\\\w|\$(?!\()|\$\([^()"'`\\]*\))*"|'[^']*')*(?:[;\n]|(?<=(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&))*[ \t]*$/
+// A comment on a line of its own. One with a quote in it may stand in a string, and stays.
+const OWN_COMMENT = /(?<=^|\n)[ \t]*#[^\n"'`$\\]*(?=\n)/g
+// A shift that is a statement of its own, and what only names one: a string.
+const SHIFTS = /(?:^|[;\n]|&&)[ \t]*shift(?=[ \t]*(?:\d+[ \t]*)?[;\n])/g
+const STRINGS = /"(?:\\\w|[^"\\])*"|'[^']*'/g
+// A line that can make local fail.
+const READ_ONLY = /(?<![\w-])readonly(?![\w-])|(?<![\w-])(?:local|declare|typeset)[ \t][^\n;]*-\w*r/
 const BRANCHES = /(?<![\w-])(?:if|case|while|until|for|select|then|else|do|return|exit|exec|set|eval|alias|break|continue)(?![\w-])/
 // A line that makes shift something else.
 const OWN_SHIFT = /(?<![\w-])(?:function[ \t]+shift(?![\w-])|shift[ \t]*\(|(?:alias|enable)[ \t][^\n;]*shift)/
@@ -2517,7 +2527,7 @@ const placedCalls = (source: string, state: State): string[] => {
 
       for (const body of bodies) {
         // Each shift may have run or not; one in a loop, or by a count that is not written, may have dropped any number of words.
-        const shifts = [...body.matchAll(/\bshift\b(?:[ \t]+(\d+))?/g)]
+        const shifts = [...body.matchAll(/\bshift\b(?:[ \t]+(\d+)(?![\d>]))?/g)]
         const isLoose = shifts.length > 0 && /\b(?:while|until|for)\b|\bshift[ \t]+[^\s;&|)}\d]/.test(body)
         const most8 = Math.min(8, words.length)
         const drops = isLoose
@@ -2525,8 +2535,8 @@ const placedCalls = (source: string, state: State): string[] => {
           : shifts.reduce((all, [, by]) => new Set([...all, ...[...all].map(one => one + Number(by ?? 1)).filter(one => one <= most8)]), new Set([0]))
         // A shift that always runs drops its words, a label with a variable in it too (run "plan $ENV" prog verb): only read as it runs.
         const total = shifts.reduce((sum, [, by]) => sum + Number(by ?? 1), 0)
-        const lead = body.slice(0, shifts.at(-1)?.index ?? 0)
-        const isSure = shifts.length > 0 && shifts.length <= 8 && !isLoose && !OWN_SHIFT.test(source) && total <= words.length && words.slice(0, total).every(word => ONE_WORD.test(word)) && ALWAYS.test(lead) && !BRANCHES.test(lead)
+        const lead = body.slice(0, shifts.at(-1)?.index ?? 0).replace(OWN_COMMENT, '')
+        const isSure = shifts.length > 0 && shifts.length <= 8 && !isLoose && !OWN_SHIFT.test(source) && total <= words.length && words.slice(0, total).every(word => ONE_WORD.test(word)) && ALWAYS.test(lead) && !BRANCHES.test(lead) && (lead.replace(STRINGS, '').match(SHIFTS) ?? []).length === shifts.length - 1 && !(lead.includes('&&') && READ_ONLY.test(source))
         const placings = isSure ? [] : [...drops].filter(drop => drop === 0 || !isGlob(words[drop])).map(drop => withArguments(body, words.slice(drop)))
 
         // And as it runs: the words before a shift as given, those after it without what it drops (local c="$1"; shift; "$c" "$@").
@@ -3243,6 +3253,19 @@ const splitsOf = (source: string): RegExp | undefined => {
   const found = values.join('').replace(/\s/g, '')
 
   return found === '' ? undefined : new RegExp(`[${found.replace(/[\]\\^-]/g, '\\$&')}]`, 'g')
+}
+
+// Whether a word with a wildcard is a case's pattern (?*) echo "unknown $1", *.txt|*.sh)): a ) or a | follows it everywhere it stands.
+const isCasePattern = (word: string, source: string, state: State) => {
+  if (!/[*?[]/.test(word)) {
+    return false
+  }
+
+  spend(state, source.length / 8)
+
+  const after = source.split(word).slice(1)
+
+  return after.length > 0 && after.every(text => /^[ \t]*[)|]/.test(text))
 }
 
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
@@ -4064,7 +4087,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
       // function's call is read. A lone * there is case's last pattern (*) echo "unknown $1").
       const writtenAt = state.written === undefined || state.written.length === 0 || /^\*\)?$/.test(kept[0] ?? '') || !(isWrittenName(kept[0] ?? '', state.written) || WRAPPER_NAME.test(kept[0] ?? '')) ? -1 : kept.findIndex(word => isWrittenName(word, state.written ?? []))
 
-      if (writtenAt >= 0 && writtenAt + 1 < kept.length) {
+      if (writtenAt >= 0 && writtenAt + 1 < kept.length && !isCasePattern(kept[0] ?? '', source, state)) {
         const given = raw.slice(from).filter((_, at) => isKept(from + at)).slice(writtenAt + 1).join(' ')
 
         scripts ??= [...new Set([...state.bodies, ...commands.flatMap(one => (one.isPiped || one.raw.some(word => /^\d*>/.test(word)) ? (printed(one.words) ?? []) : []))])].filter(text => FORWARDED.test(text))
