@@ -290,8 +290,11 @@ const PUBLIC_SHARE = (args: readonly string[]) =>
   (has(/(^|[:=[,\s])["']?all["']?(?=$|[\],\s])|Group["']?\s*[=:]\s*["']?all\b/i)(args) &&
     has(/(^|[:=])["']?add["']?$|^-(-values-to-a|ValuesToA)|_Add$|Add["']?\s*[=:]/i)(args))
 // Suppressing a finding hides it; marking one NOTIFIED or RESOLVED still runs. The V2 (OCSF) API sets a StatusId: 3 is Suppressed
-// and 5 Archived ("StatusId":3 in JSON, StatusId=3 in shorthand, -StatusId 3 for a cmdlet).
-const SUPPRESSED = /SUPPRESSED|^--cli-i|StatusId["']?\s*[=:\s]\s*["']?[35](?!\d)/i
+// and 5 Archived ("StatusId":3 in JSON, StatusId=3 in shorthand, -StatusId 3 for a cmdlet). The CLI reads a number with Python's
+// int(), so 03, +3, ' 3', 0_3 and another script's digit are 3 too, and PowerShell reads 0x3.
+const SUPPRESSED = /SUPPRESSED|^--cli-i|StatusId[\s=:"'+0_x]*(?:[35](?!\d)|[^\x00-\x7F])/i
+// A --status-id that is a number, but not one written plainly that leaves the finding in view.
+const HIDING_STATUS = /^(?!["']?(?:[0124]|99)["']?$)["'\s]*(?:[+\d]|[^\x00-\x7F])/
 // An option written as any prefix of its name (--b, --back, --backup-retention-period=0), as the CLI takes it, from its third character.
 const prefixOf = (name: string) =>
   new RegExp(`^${name.slice(0, 3)}${[...name.slice(3)].reduceRight((rest, one) => `(?:${one === '-' ? '\\-' : one}${rest})?`, '')}(?==|$)`)
@@ -395,7 +398,7 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ['securityhub batch-update-findings', (args, valued) => has(SUPPRESSED)(args) || unreadValue(/^--w/, true)(args, valued)],
   [
     'securityhub batch-update-findings-v2',
-    (args, valued) => has(/^--cli-i/)(args) || valueOf(/^--sta/, /^["']?[35]["']?$/)(args) || unreadValue(/^--sta/, true)(args, valued),
+    (args, valued) => has(/^--cli-i/)(args) || valueOf(/^--st/, HIDING_STATUS)(args) || unreadValue(/^--st/, true)(args, valued),
   ],
   // Archiving a finding (the older UpdateFindings API) hides it as suppressing does.
   ['securityhub update-findings', (args, valued) => has(/ARCHIVED|^--cli-i/i)(args) || unreadValue(/^--r/, true)(args, valued)],
@@ -1745,7 +1748,8 @@ const jsonStrings = (text: string): string[] => {
 // The CLI's alias file (~/.aws/cli/alias) runs any call, or any shell command, under a name the guard does not read (aws nuke).
 // A cli/alias path counts only in an .aws context: .aws in the command or the session's folder, or a move to a folder that is not
 // a plain written path (cd ~/.a*, cd -, popd), so git log -- cli/alias runs.
-// shortcut: only a command that names cli/alias; one written by the Write tool, or from inside the cli folder, is not seen.
+// A file tool's write to it is denied by its path (isAliasFile). shortcut: a file already there, or planted under a moved HOME, is
+// not read.
 const MOVE =
   /(?:^|[\s;&|({])(cd|chdir|pushd|popd|sl|set-location|push-location|pop-location|-C|--chdir|--directory|--cwd|-WorkingDirectory)(?=$|[\s;&|)}=])(?:(?:[ \t]+-\w+)*(?:[ \t]+|=)([^\s;&|)}]+))?/gi
 const PLAIN_DIR = /^[\w.~/\\:+-]+$/
@@ -1779,6 +1783,29 @@ const aliasFile = (command: string, cwd: string): string | undefined => {
 
   return isAws || isMoveUnknown ? 'a change to the AWS CLI alias file' : undefined
 }
+
+// A path a file tool writes that is the alias file, as Windows reads it too: a trailing dot or space and a :stream are dropped.
+// shortcut: a link to the folder is not followed; look it up with $.fs.stat if one is seen.
+const isAliasFile = (path: string, cwd: string): boolean => {
+  if (!/alias[^\\/]{0,60}$/i.test(path)) {
+    return false
+  }
+
+  const parts: string[] = []
+
+  for (const written of (/^([\\/~$%]|[a-z]+:)/i.test(path) ? path : `${cwd}/${path}`).split(/[\\/]+/)) {
+    const part = written === '.' || written === '..' ? written : written.replace(/:.*$/, '').replace(/(?<![. ])[. ]+$/, '')
+
+    if (part === '..') {
+      parts.pop()
+    } else if (part !== '.' && part !== '') {
+      parts.push(part)
+    }
+  }
+
+  return /(^|\/)(\.aws|aws~\d+)\/cli\/alias$/i.test(parts.join('/'))
+}
+const ALIAS_CHANGE = `\`a change to the AWS CLI alias file\` `
 
 // A request signed by hand (curl --aws-sigv4, awscurl) is any API call without the CLI. It runs only when it is plainly a read: every
 // method given (-X, --request, -sXDELETE; curl takes the last) a GET or HEAD, no body (-d, -dAction=..., -T, -F, --json, --url-query),
@@ -2056,6 +2083,11 @@ const callWith = (name: string, operation: string, input: readonly string[]) =>
     .map(one => [one, asOperation(operation)])
     .map(call => mutation([...call, ...(DENIED_WITH.has(call.join(' ')) ? input : [])], new Set(), 'code'))
     .find(Boolean)
+// An MCP tool named for a read, with no word that writes (read_and_replace), and the keys of the text a tool writes or sends: the alias
+// file's path there changes nothing.
+const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat)(_|$)/i
+const MCP_WRITE = /_(write|edit|create|replace|move|rename|set|update|put|patch|save|append|copy|upload|insert|make|new|modify|overwrite|add|rewrite|restore|download|apply)(_|$)/i
+const TEXT_KEY = /^(contents?|text|body|data|new_?string|old_?string|new_?text|old_?text|message|query|prompt|patch|diff|title|description|summary|comment|note|reason)$/i
 const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): [rule: string, reason: string] | undefined => {
   const isAws = /(?<![a-z])(aws|amazon)/i.test(server)
   const { lines, code: codes, isDeep } = commandLines(input)
@@ -2094,10 +2126,25 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 
   walk(input, '', 0)
 
+  const verb = name.replace(/^.*___/, '').replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/-/g, '_')
+
+  if (!MCP_READ.test(verb) || MCP_WRITE.test(verb)) {
+    const paths = strings.filter(([key]) => !TEXT_KEY.test(key)).map(([, path]) => path)
+    // A folder and a file name handed apart are read joined.
+    const isNamed = paths.some(path => /^alias$/i.test(path))
+
+    if (paths.some(path => isAliasFile(path, cwd) || (isNamed && isAliasFile(`${path}/alias`, cwd)))) {
+      return ['alias-file', `${ALIAS_CHANGE}${ASK_USER}`]
+    }
+  }
+
   // A service in the SDK's or a person's spelling (IAM, SSOAdmin, SSO Admin) is the CLI's.
-  const written = strings.find(([key]) => /^(service|svc|client)(_?name)?$/i.test(key))?.[1]
+  // Every key that can name a service or an operation counts, as which one the server reads is not known (method POST beside
+  // operation DeleteRole).
+  const valuesOf = (keys: RegExp) => [...new Set(strings.filter(([key]) => keys.test(key)).map(([, value]) => value))]
+  const services = valuesOf(/^(service|svc|client)(_?name)?$/i)
   // An action alone (iam:DeleteRole) may be one a policy simulation is asked about: it is read only beside a service.
-  const operation = strings.find(([key]) => /^(op|operation|api|method|action|command|cmd|verb)(_?name)?$/i.test(key))?.[1]
+  const operations = valuesOf(/^(op|operation|api|method|action|command|cmd|verb)(_?name)?$/i)
   // Past the maker's name in front and the client class's end (aws-iam, IAMClient).
   const guarded = (spelled: string) => {
     const bare = spelled
@@ -2107,27 +2154,40 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 
     return [...GUARDED, ...Object.keys(CLI_SERVICES)].find(one => one.replace(/-/g, '') === bare)
   }
-  const known = written === undefined ? undefined : guarded(written)
-  const judged = (name: string, operation: string) => callWith(name, operation, codeArguments(JSON.stringify(input)))
   const refused = (call: string | undefined): [rule: string, reason: string] | undefined =>
     call === undefined ? undefined : ['mcp-call', `\`${call}\` ${ASK_USER}`]
 
   // On another server a guarded service beside a denied operation is enough. Where every word but a read is denied
-  // (organizations), only a write in AWS's form is: another product's organizations has an update or a get_member too.
-  if (!isAws) {
-    const isCall = known !== undefined && operation !== undefined && (!ANY_WRITE.has(known) || WRITE_VERB.test(asOperation(operation)))
+  // (organizations), only a write in AWS's form is: another product's organizations has an update or a get_member too, and an AWS
+  // server's second key may be the HTTP method. An AWS server's first pair is read strictly.
+  const calls = services.flatMap((written, n) => {
+    const service = guarded(written) ?? (isAws ? written.toLowerCase() : undefined)
 
-    return refused(isCall ? judged(known, operation) : undefined)
+    return service === undefined
+      ? []
+      : operations
+          .filter((operation, m) => (isAws && n + m === 0) || !ANY_WRITE.has(service) || WRITE_VERB.test(asOperation(operation)))
+          .map(operation => [service, operation] as const)
+  })
+
+  if (calls.length > MOST) {
+    return ['unreadable', `the tool's input is ${TOO_LONG}. ${ASK_USER}`]
   }
 
-  const service = known ?? written?.toLowerCase()
+  const given = isAws || calls.length > 0 ? codeArguments(JSON.stringify(input)) : []
+  const judged = (service: string, operation: string) => callWith(service, operation, given)
+  const named = calls.map(([service, operation]) => judged(service, operation)).find(Boolean)
+
+  if (named !== undefined || !isAws) {
+    return refused(named)
+  }
+
   // A tool named for a service and its operation (iam_DeleteRole, iam-delete-role, s3_delete_bucket, aws_iam_delete_role,
   // sso_admin_delete_permission_set) is read as that call, and by the operation alone, as s3api's delete-bucket is not s3's:
   // the service is the name's first part or two, past a leading aws_ or call_.
   const tool = name.replace(/^.*___/, '').replace(/-/g, '_')
   const parts = tool.replace(/^((aws|amazon|call|invoke|run|execute|api)_)+/i, '').split('_')
   const call =
-    (service === undefined || operation === undefined ? undefined : judged(service, operation)) ??
     [1, 2]
       .map(size => [guarded(parts.slice(0, size).join('')), parts.slice(size).join('_')] as const)
       .map(([prefixed, rest]) => (prefixed === undefined || rest === '' ? undefined : (judged(prefixed, rest) ?? deniedIdentifier(rest))))
@@ -2138,6 +2198,29 @@ const mcpRefusal = (server: string, name: string, input: unknown, cwd: string): 
 }
 
 export const register: Register = on => {
+  // The alias file written by a file tool, which no command names.
+  on('tool.call', { tool: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] }, async ($, e, next) => {
+    const input = e as { file_path?: unknown; notebook_path?: unknown }
+    const file = String((e.tool === 'NotebookEdit' ? input.notebook_path : input.file_path) ?? '')
+
+    if (!isAliasFile(file, await $.session.cwd())) {
+      return next(e)
+    }
+
+    const reason = `${ALIAS_CHANGE}needs the user's explicit confirmation. Give them the exact change to make themselves.`
+    const out = await settle($, { tool: e.tool, rule: 'alias-file', decision: 'deny', reason, input: file })
+
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command. A terminal's own folder (run_in_terminal's cwd) goes before it as a cd.

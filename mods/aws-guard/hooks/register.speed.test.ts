@@ -47,3 +47,21 @@ test('python with many -w flags is read quickly', async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: `python${' -w -'.repeat(5_000)}!` })
   expect(Date.now() - started).toBeLessThan(5_000)
 })
+
+// A status' long run of blanks and zeros, a long path handed to a file tool, and many service and operation pairs beside a long input.
+for (const [name, input] of [
+  ['a long status', { tool: 'PowerShell', command: `Update-SHUBFindingsBatchV2 -StatusId ${'0 '.repeat(30_000)}` }],
+  ['many statuses', { tool: 'PowerShell', command: `Update-SHUBFindingsBatchV2 ${'-StatusId 0 '.repeat(5_000)}` }],
+  ['a long path', { tool: 'mcp__files__write', path: `${'. '.repeat(30_000)}/${'alias'.repeat(12_000)}` }],
+  ['a deep path', { tool: 'mcp__files__write', path: `${'a. ./'.repeat(12_000)}alias` }],
+  ['many operations', { tool: 'mcp__aws__call_api', service: 's3', calls: Array.from({ length: 60 }, (_, n) => ({ operation: `PutObjectAcl${'_'.repeat(n)}` })), body: "A='a', ".repeat(8_000) }],
+] as const) {
+  test(`${name} near 64 KB is judged quickly`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    const started = Date.now()
+    await $.tool.call(input as never)
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+}
