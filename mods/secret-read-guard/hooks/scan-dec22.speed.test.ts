@@ -66,6 +66,8 @@ for (const big of [
   `env ${'> '.repeat(30_000)} | wc`,
   `docker run ${'-v ~/a:/b '.repeat(6_000)} cat /b/c`,
   `docker run -${'v'.repeat(60_000)} cat`,
+  `docker run -v ~/.a:/b x ${'-w/'.repeat(18_000)} cat /b`,
+  `docker run${[...'abcdefghijklmnop'].map((name, i, all) => ` -v "~/${` /${all[i + 1]}x`.repeat(12)}:/${name}x"`).join('')} x cat /ax`,
   'subst k: /a;'.repeat(5_000),
   `git ${"-c alias.x='!a b' ".repeat(3_500)}`,
   'import-clixml networkcredential) '.repeat(1_800),

@@ -3040,7 +3040,7 @@ const printsStored = (command: string) =>
       // (Get-Secret x).GetNetworkCredential().Password and a BSTR round trip turn the SecureString into text.
       (/get-(azkeyvault)?secret/i.test(command) && /networkcredential|securestringtobstr|ptrtostring|secretvaluetext/i.test(command)) ||
       // The same from a saved credential: Import-Clixml, the Credential Manager, a DPAPI string.
-      (SAVED_CREDENTIAL.test(command) && (CREDENTIAL_TEXT.test(command) || (/getnetworkcredential\(/i.test(command) && /\$\w+\.password\b/i.test(command))))
+      (SAVED_CREDENTIAL.test(command) && (CREDENTIAL_TEXT.test(command) || (/getnetworkcredential\(/i.test(command) && /\$\w+(?:\.password\b|\s*\|\s*(?:fl|format-list)\b)/i.test(command))))
     )
   })
 
@@ -3873,7 +3873,10 @@ const dumpOf = (text: string) => {
 // The command is read with the folder written in the name's place too. A volume's name (data:/data) is no folder here.
 const MOUNT = /(?<![\w-])(?:-[a-zA-Z]*v|--volume|--mount)(?:=|\s+)?((?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&])+)/g
 const DRIVE = /(?<![\w-])(?:subst|net\s+use)\s+([a-z]):\s+((?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&])+)/gi
+const WORK_FOLDER = /(?<![\w-])(?:-w|--workdir)(?:=|\s+)?((?:\\ |[^\s"';|&])+)/g
 const MAX_MOUNTS = 16
+// Past the 64 KB the parser reads: unreadable() denies it.
+const TOO_LONG = ' '.repeat(64 * 1024 + 1)
 const remounted = (command: string) => {
   const mounts = (/(?<![\w-])(?:docker|podman|nerdctl|finch)(?:\.exe)?\s/i.test(command) ? [...command.matchAll(MOUNT)] : []).slice(0, MAX_MOUNTS).map(([, word = '']) => {
     const plain = word.replace(/["']/g, '')
@@ -3893,20 +3896,24 @@ const remounted = (command: string) => {
   ].slice(0, MAX_MOUNTS)
   const isFolder = (path: string) => /^[~$%.]|[\\/]/.test(path)
   const written = (path: string) => path.replace(/[\\/]+$/, '').replace(/\s/g, '\\ ')
+  const names = [
+    ...mounts.filter(([from, to]) => isFolder(from) && to.length > 1).map(([from, to]) => [new RegExp(`(?<![\\w.:/\\\\~-])${to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\\\/\\s"';|&)*]|$)`, 'g'), written(from)] as const),
+    ...drives.filter(([name, from]) => isFolder(from) && /^\w+$/.test(name)).map(([name, from]) => [new RegExp(`(?<![\\w:/\\\\])${name}:[\\\\/]*`, 'gi'), `${written(from)}/`] as const),
+  ]
   let text = command
 
-  for (const [from, to] of mounts) {
-    if (isFolder(from) && to.length > 1) {
-      text = text.replace(new RegExp(`(?<![\\w.:/\\\\~-])${to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\\\/\\s"';|&)*]|$)`, 'g'), () => written(from))
+  for (const [name, folder] of names) {
+    // A folder that holds the next name (-v "/b /b:/a") would multiply the text with each one.
+    if (text.length + (text.match(name)?.length ?? 0) * folder.length >= TOO_LONG.length) {
+      return TOO_LONG
     }
+    text = text.replace(name, () => folder)
   }
-  for (const [name, from] of drives) {
-    if (isFolder(from) && /^\w+$/.test(name)) {
-      text = text.replace(new RegExp(`(?<![\\w:/\\\\])${name}:[\\\\/]*`, 'gi'), () => `${written(from)}/`)
-    }
-  }
+  // docker run -v ~/.docker:/mnt -w /mnt x cat config.json: a relative name is in the work folder. Only a dotted folder is asked, as
+  // the others hold a project.
+  const [, dir] = (mounts.length > 0 && text !== command ? [...text.matchAll(WORK_FOLDER)] : []).find(([, path = '']) => /[\\/]\.\w/.test(path)) ?? []
 
-  return text
+  return dir === undefined ? text : `cd ${dir}; ${text}`
 }
 
 // The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
