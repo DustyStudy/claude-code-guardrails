@@ -2093,7 +2093,10 @@ const ASK_USER = "needs the user's explicit confirmation. Give them the exact co
 const TARGET =
   /(^|[;{}(\n|&"'])([ \t]*(?:\[[\w.]{1,60}\])?\$(?:[\w:.$\]]|\{[^}\n]{0,100}\}|\[[^\]\n]{0,100}\]|"[^"\n]{0,100}"|'[^'\n]{0,100}'|,[ \t]*){1,60}[ \t]*)(?:[-+*/%]|\?\?)?=(?![=~]|[ \t]*["'@])[ \t]*/g
 const PLAIN_TARGET = /^\s*(\[[\w.]+\])?\$[\w:.{}[\]]*\s*$/
-const withoutTargets = (command: string) => command.replace(TARGET, (all, before: string, target: string) => (PLAIN_TARGET.test(target) ? all : `${before} `))
+// bash's test of a quoted variable ([ "$MODE" = aws ], [ -n "$A" ] || ...), which sets nothing.
+const TESTED = /\[[ \t]+(?:(?:!|-[a-zA-Z])[ \t]+)*$/
+const withoutTargets = (command: string) =>
+  command.replace(TARGET, (all, before: string, target: string, at: number) => (PLAIN_TARGET.test(target) || (/["']/.test(before) && TESTED.test(command.slice(Math.max(0, at - 16), at))) ? all : `${before} `))
 
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
 const refusal = (command: string, cwd: string): [rule: string, reason: string] | undefined => {

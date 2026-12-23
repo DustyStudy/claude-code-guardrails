@@ -3166,7 +3166,7 @@ const MAY_GUARD =
   /(?<![\w-])(?:rm|ri|rd|del|erase|rmdir|rmtree|rmsync|rm_rf|remove_tree|unlink|shred|srm|truncate|git|hub|gh|g?find|fd|fdfind|robocopy|rsync|mv|move|cp|copy|tee|install|ln|dd|dcfldd|dc3dd|mk[a-z\d]+|newfs\w*|wipefs|blkdiscard|[lpv]v[a-z]+|\w*disk\w*|c?gdisk|parted|badblocks|hdparm|mdadm|cryptsetup|sgdisk|nvme|zpool|zfs|vssadmin|wbadmin|bcdedit|reagentc|wmic|wsl(?:config)?|format|chmod|psql|mysql\w*|mariadb\w*|sqlite3|sqlcmd|sqlplus|duckdb|\w+cli|usql|cqlsh|snowsql|clickhouse|bq|pg_restore|mongo\w*|dropdb|claude)(?:\.exe)?(?![\w-])|\b(?:git|redis|valkey|keydb|remove|clear|set|out|format|initialize|move|rename|copy|new)-[a-z]|>\s*\S*(?:\/dev\/|\.git\b)/i
 // SQL or a wipe a database library runs in inline code: cur.execute('DROP TABLE x'), $pdo->exec(...), db.run(...), r.flushall().
 const SQL_CALL =
-  /\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bsql\s*[(\x60]|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
+  /\.\s*exec\s*\(\s*["'\x60]|\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bsql\s*[(\x60]|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
 const MONGO_CALL = /\bdrop_?(?:database|collection)\s*\(|\.\s*drop\s*\(\s*\)|\.\s*(?:delete_?many|remove|update_?many)\s*\(\s*\{\s*\}\s*[,)]/i
 // The strings of a code, each with those it is joined to: 'DELETE FROM x ' 'WHERE a = 1' (over a line's end only in brackets or after a \),
 // 'a' + 'b', 'a' + name + 'b', and q = 'a' with q += 'b' right after it. One that is only printed is left out.
@@ -3198,11 +3198,16 @@ const joinedStrings = (code: string) => {
 }
 // Code whose only database is one in memory (sqlite3.connect(':memory:')), with no other attached and nothing imported that could bring one.
 const MEMORY_MODULES = /^(?:(?:better-|node:)?sqlite3?|duckdb|Database(?:Sync)?|json|os|sys|re|time|datetime|pathlib|Path|fs|path|require|import|from|const|:memory:|)$/
+// An opener under another name (f = sqlite3.connect, getattr, D = require('better-sqlite3') called without new) can open any file.
+const RENAMED_OPENER = /\.\s*(?:connect(?:ion)?|Database(?:Sync)?|open\w*)\b(?!\s*\()|\bgetattr\b|\[\s*["'\x60](?:connect|Database|open)|:\s*\w+\s*[,}][^=;\n]*=\s*require\b/i
+const isRenamed = (code: string) =>
+  RENAMED_OPENER.test(code) || [...code.matchAll(/\b(\w+)\s*=\s*require\s*\(/g)].some(([, name = '']) => new RegExp(String.raw`(?<!\bnew\s{1,9})(?<![\w.])${name}\s*(?:\(|[,;)\]}]|$)`).test(code))
 const isInMemory = (code: string) => {
-  const opened = [...code.matchAll(/(?:\b(?:connect|Database(?:Sync)?|open\w*|\w*engine|\w*client|pool)|\brequire\(\s*["'][^"'()]*["']\s*\))\s*\(\s*([^,()\n]*)/gi)].map(match => match[1] ?? '')
+  const opened = [...code.matchAll(/(?:\b(?:connect(?:ion)?|Database(?:Sync)?|open\w*|\w*engine|\w*client|pool)|\bnew\s+(?!(?:Date|Map|Set|Error|Array|Promise|RegExp|URL)\b)\w+|\brequire\(\s*["'][^"'()]*["']\s*\))\s*\(\s*([^,()\n]*)/gi)].map(match => match[1] ?? '')
 
   return (
     opened.length > 0 &&
+    !isRenamed(code) &&
     opened.every(name => /^["'\x60]:memory:["'\x60]\s*$/.test(name)) &&
     !/\battach\b|\bvacuum\b|__import__|importlib|\bBun\b/i.test(code) &&
     [...code.matchAll(/(?:\brequire|\bimport|(?:^|[;\n}])\s*from)\b([^\n;]*)/g)].every(match => (match[1] ?? '').split(/[\s,{}()"'=]+/).every(word => MEMORY_MODULES.test(word)))

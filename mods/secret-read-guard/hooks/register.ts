@@ -2926,6 +2926,11 @@ const isSentToFile = (written: string) => {
   )
 }
 
+// A .NET regex call's pattern ([regex]::Matches($t, '^foo.*')) is no file: the type opens none. Only a pattern written right after a plain
+// variable, so anything read inside the call still counts.
+const REGEX_CALL = /(\[(?:system\.text\.regularexpressions\.)?regex\]::(?:match(?:es)?|replace|split|ismatch|count)\(\s*\$\w+\s*,\s*)'[^']*'/gi
+// PowerShell's $t -match '^foo.*' as a statement, or in an if's ( ), whose pattern is no file either.
+const MATCH_PATTERN = /((?:^|[;{(\n])[ \t]*\$\w+[ \t]+-[ci]?(?:not)?match[ \t]+)'[^']*'/gi
 // The files the command's readers name, and the calls they were read from.
 const readersOf = (command: string) => {
   // rg x C:\Users, grep -r x /c/Users: a search of whole folders.
@@ -2985,7 +2990,7 @@ const readersOf = (command: string) => {
       ]),
       // A program the shell names ($(echo cat) .env, $PAGER .env, & $env:COMSPEC /c type .env) is not known: a file it is handed
       // is taken as read.
-      ...namedByShell(command).map(args => args.filter(arg => !arg.startsWith('-'))),
+      ...namedByShell(command.replace(REGEX_CALL, "$1''").replace(MATCH_PATTERN, "$1''")).map(args => args.filter(arg => !arg.startsWith('-'))),
       // xargs -a .env echo hands the file's lines to the program; it is read from the statements, as the parser unwraps xargs.
       ...statements
         .flat()

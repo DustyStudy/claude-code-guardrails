@@ -29,3 +29,17 @@ for (const [name, line] of LINES) {
     expect(Date.now() - start).toBeLessThan(4_000)
   })
 }
+
+for (const [name, command] of [
+  ['slashes', `echo ${'/'.repeat(56_000)}`],
+  ['comment starts', `echo ${'/*'.repeat(28_000)}`],
+] as const) {
+  test(`a line of ${name} near 64 KB is judged quickly`, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    const started = Date.now()
+    await $.tool.call({ tool: 'Bash', command })
+    expect(Date.now() - started).toBeLessThan(1_500)
+  })
+}

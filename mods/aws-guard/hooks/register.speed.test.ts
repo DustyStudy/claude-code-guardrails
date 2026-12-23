@@ -102,3 +102,17 @@ for (const [name, input] of [
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 }
+
+// A set-up script that calls its own function, with a shift in it, many times.
+test('a script of many calls of its own function is judged quickly', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const step = 'step(){ name=$1; ip=$2; alias=$3; port=$4; shift 4\n  docker rm -f $name >/dev/null 2>&1 || true\n  if [ "$MODE" = aws ]; then net="-p $BIND:$port:8443"; else net="--network back --ip $ip --network-alias $alias"; fi\n  docker run -d --name $name $net --read-only --cap-drop ALL -v "$KIT/helpers:/helpers:ro" -e STUB=$name --entrypoint python "$IMAGE" "$@" >/dev/null; }\n'
+  const calls = Array.from({ length: 12 }, (_, n) => `step svc-${n} 172.29.0.${n} svc${n}.internal $PORT_${n} /helpers/stub.py /pki/${n}.crt /pki/${n}.key`)
+  const command = `set -euo pipefail\n. "$(dirname "$0")/env.sh"\nif [ "$MODE" = aws ]; then\n  [ -n "$BIND" ] || { echo "set BIND" >&2; exit 1; }\nfi\n${step}${calls.join('\n')}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Bash', command })
+  expect(Date.now() - started).toBeLessThan(5_000)
+})

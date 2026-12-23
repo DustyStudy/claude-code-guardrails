@@ -364,8 +364,12 @@ const expandVariables = (command: string) => {
     }
   }
 
+  // PowerShell's $p[0] of a value written here is that value too: Get-Process[0].Id would be a program's name with a wildcard.
+  const isPs = (name: string) => new RegExp(String.raw`\$${name}\s*=`, 'i').test(command)
+  const unindexed = [...values.keys()].filter(isPs).reduce((all, name) => all.replace(new RegExp(String.raw`(\$${name})\[(?:-?\d+|\$\w+)\]`, 'gi'), '$1'), joined)
+
   // The assignments themselves go, so only where a variable is used shows.
-  return [...values].reduce((all, [name, value]) => all.replace(use(name), () => value), joined.replace(ASSIGNMENT, (_, lead: string) => lead))
+  return [...values].reduce((all, [name, value]) => all.replace(use(name), () => value), unindexed.replace(ASSIGNMENT, (_, lead: string) => lead))
 }
 
 // A command line's words, quoted runs kept whole (a path can hold spaces), as written paths: -Path:x and of=x name x, and a,b is two.
@@ -1929,7 +1933,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
   if (changes || changesLive) {
-    return judged($, e, 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
+    return judged($, e, 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file, a place the system starts programs from, or a git, ssh or AWS CLI config, which can name a program to run, ${DENY}`, command, () => next(e))
   }
 
   // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.

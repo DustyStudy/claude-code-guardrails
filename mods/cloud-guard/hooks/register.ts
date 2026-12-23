@@ -740,7 +740,7 @@ const surelyBefore = (args: readonly string[], pod?: string) => {
 
   return ends.length > 0 ? args.slice(0, Math.min(...ends)) : args
 }
-const OR_UNKNOWN = '(or a namespace the shell fills in: write its name, or start the command with NS=name;)'
+const OR_UNKNOWN = '(or a namespace the shell fills in: write its name or, in bash only, start the command with NS=name;)'
 const isRoleGranted = (_: readonly string[], __: string, { firsts }: More) => firsts.some(one => isFilled(one) || /^cluster-admin$/i.test(one))
 
 // A binding to cluster-admin written in the command as YAML or JSON: a heredoc, a here-string, a piped echo, a file made just before.
@@ -1698,7 +1698,9 @@ export const register: Register = on => {
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const input = e as Parameters<typeof commandOf>[0]
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
-    const [rule, reason] = refusal(command, await environment($)) ?? ['allow', '']
+    // NS=web sets nothing in PowerShell, which a terminal tab may be too: behind a ; it is no first assignment (SET_FIRST).
+    const isBash = e.tool !== 'PowerShell' && e.tool !== 'mcp__terminal__run_in_terminal'
+    const [rule, reason] = refusal(isBash ? command : command.replace(/^\s*(?=(?:export[ \t]+)?[a-z]\w*=)/i, ';'), await environment($)) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 

@@ -126,8 +126,9 @@ const settled = (word: string, shell: Shell) =>
         .join('')
 
 // A word quoted in part is quoted whole: PowerShell tells 'text' from a name.
-const quoted = (word: string, wasQuoted: boolean) => {
-  const [, lead = '', value = word] = /^(-{0,2}\$?[\w:.-]*=)([\s\S]*)$/.exec(word) ?? []
+const quoted = (word: string, wasQuoted: boolean, isWhole = false) => {
+  // A script quoted whole that starts with an assignment (bash -c 'v=1; echo $v') is one string, not v='1; echo $v'.
+  const [, lead = '', value = word] = isWhole && /^\w+=[^;&|\n]*[;&|\n]/.test(word) ? [] : (/^(-{0,2}\$?[\w:.-]*=)([\s\S]*)$/.exec(word) ?? [])
 
   return word === '' ? "''" : wasQuoted || /[\s;|&<>()"'`#\\]/.test(value) ? `${lead}'${value.replace(/'/g, '"')}'` : word
 }
@@ -256,6 +257,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
     let word = ''
     let isOpen = false
     let wasQuoted = false
+    let isWhole = false
     let isTarget = false
     let isGit: boolean | undefined
     let said: string[] = []
@@ -277,7 +279,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         const value = settled(one, shell)
 
         if (isTarget) targets.push(value)
-        out += `${i === 0 ? '' : ' '}${quoted(value, wasQuoted)}`
+        out += `${i === 0 ? '' : ' '}${quoted(value, wasQuoted, isWhole)}`
 
         if (POSIX_SHELL.test(value)) inner.add('bash')
         if (POWERSHELL.test(value)) inner.add('powershell')
@@ -297,6 +299,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
       word = ''
       isOpen = false
       wasQuoted = false
+      isWhole = false
       isTarget = false
     }
 
@@ -315,6 +318,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         const body = text.slice(at + (isAnsi ? 2 : 1), end)
 
         wasQuoted = true
+        isWhole ||= !isOpen
 
         // One never closed is dropped, so what follows it is still read.
         if (end < text.length) add(isAnsi ? ansi(body) : isPs ? body.replace(/''/g, "'") : body, end + 1)
@@ -326,6 +330,7 @@ export const spelled = (source: string, shell: Shell, strings = 0): Reading => {
         if (!isPs && strings === 0 && end >= text.length && (text.match(/\\"/g) ?? []).length > MOST_ESCAPED) throw new Unreadable('a quote is never closed')
 
         wasQuoted = true
+        isWhole ||= !isOpen
         add(body, end + 1)
       } else if (isPs && char === '@' && /['"]/.test(next) && /^[ \t]*\r?\n/.test(text.slice(at + 2, at + 260))) {
         // A here-string.
