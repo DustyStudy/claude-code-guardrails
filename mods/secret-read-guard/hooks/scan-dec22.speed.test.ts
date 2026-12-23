@@ -108,6 +108,8 @@ for (const big of [
   `http -${'f'.repeat(60_000)} $A_TOKEN`,
   `git rebase -${'x'.repeat(60_000)}`,
   // Fifth batch.
+  'x=$(jq a); echo $x > b; '.repeat(2_400),
+  `x=$(jq a); echo ${'> '.repeat(30_000)}`,
   'eval '.repeat(7_000),
   `eval ${'$A_TOKEN '.repeat(6_000)}`,
   '$(git ls-files) '.repeat(2_000),

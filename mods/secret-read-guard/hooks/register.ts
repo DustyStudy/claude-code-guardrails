@@ -2045,7 +2045,8 @@ const PWD = /^["']?(\$\{?pwd\}?|\$\(\s*pwd\s*\)|\$\{?env:pwd\}?)["']?(?=[\\/]|$)
 const isFolderLike = (word: string) => /(^|[\\/])\.{0,2}$|[\\/]$/.test(word) || !/\.[^\\/]*$/.test(word)
 const MAYBE = '\u0002'
 const asFolder = (word: string) => (isFolderLike(word) ? word : MAYBE + word)
-const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false) => {
+// isHanded: each name goes to a program that opens it (find docs | xargs cat), a link's too. grep -r and Grep pass over the links they meet.
+const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string) => boolean = () => false, isHanded = false) => {
   // A long command repeats its words (git grep git grep ...): each is resolved once.
   const pathsIn = (words: readonly string[], asked: World['asked']) => words.flatMap(word => pathsOf(word.replace(PWD, '.'), world).map(path => [path, asked] as const))
   const words = [...new Set(dirs)]
@@ -2057,7 +2058,7 @@ const heldIn = (dirs: readonly string[], world: World, isLeftOut: (name: string)
     if (!isWild(dir)) {
       asked.set(dir, world.cased.get(dir) ?? dir)
 
-      const file = (world.files?.get(dir) ?? []).find(name => (isSecretFile(`${dir}/${name.toLowerCase()}`, world) || world.links?.has(`${dir}/${name.toLowerCase()}`)) && !isLeftOut(name))
+      const file = (world.files?.get(dir) ?? []).find(name => (isSecretFile(`${dir}/${name.toLowerCase()}`, world) || (isHanded && world.links?.has(`${dir}/${name.toLowerCase()}`))) && !isLeftOut(name))
 
       if (file !== undefined) {
         return `${dir}/${file}`
@@ -3738,7 +3739,7 @@ const finding = (command: string, world: World, tool = 'Bash', isFilesOnly = fal
     return searchDeny(searched)
   }
 
-  const walked = readers.length > 0 ? parts.walks.map(([named, isLeftOut]) => heldIn(named, world, isLeftOut)).find(Boolean) : undefined
+  const walked = readers.length > 0 ? parts.walks.map(([named, isLeftOut]) => heldIn(named, world, isLeftOut, true)).find(Boolean) : undefined
 
   if (walked !== undefined) {
     return fileDeny(walked)
