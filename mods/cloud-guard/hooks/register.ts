@@ -69,7 +69,7 @@ const valuesOf = (args: readonly string[], names: RegExp, list = false): string[
     }
 
     const rest = args.slice(i + 1)
-    const end = rest.findIndex(isOption)
+    const end = rest.findIndex(list ? isNamed : isOption)
     const taken = rest.slice(0, end < 0 ? rest.length : end)
 
     return list ? taken : taken.slice(0, 1)
@@ -136,23 +136,27 @@ const ungroup = (args: readonly string[], valued: RegExp): string[] => {
 }
 
 // A word of the command path. `isMaybe`: it follows an option the tool's lists do not hold, so it may be that option's value.
-type Place = { word: string; isMaybe: boolean }
+// `isPart`: it follows one of the tool's `split` options, so it may be a piece of that option's value.
+type Place = { word: string; isMaybe: boolean; isPart: boolean }
 
 // The words that are not options, the values of the `valued` options left out: a tool's command path comes first.
 const positional = (args: readonly string[], tool: Tool): Place[] => {
   const out: Place[] = []
   let isMaybe = false
+  let isPart = false
 
   for (let i = 0; i < args.length; i++) {
     const word = args[i] ?? ''
 
     if (word === '--') {
-      out.push(...args.slice(i + 1).map(one => ({ word: one, isMaybe: false })))
+      out.push(...args.slice(i + 1).map(one => ({ word: one, isMaybe: false, isPart })))
       break
     }
 
+    isPart ||= tool.split?.test(nameOf(word)) === true
+
     if (!isOption(word)) {
-      out.push({ word, isMaybe })
+      out.push({ word, isMaybe, isPart })
       isMaybe = false
     } else if (!word.includes('=') && tool.valued.test(word)) {
       i++
@@ -187,26 +191,26 @@ const sureWords = (args: readonly string[], tool: Tool): string[] => {
 }
 
 // A filled-in word that is no option's value ($FLAGS, not --name $NAME) may be any options at all. A switch takes no value, so the
-// word after one is such a word (--refresh $FLAGS).
+// word after one is such a word (--refresh $FLAGS), but for one with a name of its own (--yes --stack=$S).
 const hasLooseFilled = (args: readonly string[], switches?: RegExp) =>
   args.some((word, i) => {
     const before = args[i - 1] ?? ''
 
-    return isFilled(word) && !isOption(word) && !(isOption(before) && !before.includes('=') && switches?.test(before) !== true)
+    return isFilled(word) && !isOption(word) && !(isOption(before) && !before.includes('=') && (isNamed(word) || switches?.test(before) !== true))
   })
 
 // The same, for a call whose lists of a=b values are most often filled in (az deployment group create --parameters env=$ENV $MORE): the
 // words of a --parameters list, a value behind its own name (--name=$N, tag=$T) and one joined to the word before it
 // (-n web-$(date +%s), which the parser gives as two words) carry no option.
 const HAS_OWN_WORD = perCommand(command => /\s(\$\(|`)/.test(command))
-const mayCarryOption = (args: readonly string[], command: string, switches?: RegExp) => {
+const mayCarryOption = (args: readonly string[], command: string, switches?: RegExp, hasLists = true) => {
   const hasOwnWord = HAS_OWN_WORD(command)
   let isList = false
 
   return hasLooseFilled(
     args.map((word, i) => {
       if (isNamed(word)) {
-        isList = /^(-p|--param\w*)$/.test(word)
+        isList = hasLists && /^(-p|--param\w*)$/.test(word)
       }
 
       const isValue = (word.includes('=') && !isFilled(nameOf(word))) || (word === DYNAMIC && (!hasOwnWord || /[-_=.:/]$/.test(args[i - 1] ?? '')))
@@ -233,7 +237,8 @@ type Rule = {
   // Denies only when this holds of the call's words, the whole command, or the words after the path; without it the path alone denies.
   when?: (args: readonly string[], command: string, more: More) => boolean
   // A filled-in word that is no option's value may carry the option `when` looks for (az storage account update -n x $FLAGS).
-  loose?: boolean
+  // 'apart': a value behind its own name (--url=$URL) is not such a word.
+  loose?: true | 'apart'
   // The operation has no dry run, so a --dry-run in the call is another program's or ignored.
   noDryRun?: true
 }
@@ -242,7 +247,9 @@ type Rule = {
 // `bare`: an option that takes no option after it as its value, though a plain word after it is still read as one that may be.
 // `readsFiles`: @file, or --option=@file, stands for that file's content anywhere in the call, so it is read as a filled-in word.
 // `hasDryRun`: a --dry-run call only prints what it would do (kubectl --dry-run=client), so a literal match runs.
-type Tool = { name: string; binary: RegExp; valued: RegExp; switches?: RegExp; bare?: string; lead?: RegExp; hasDryRun?: true; readsFiles?: true; rules: readonly Rule[] }
+// `split`: options whose quoted value may hold blanks. After a wrapper (npx cdk --app "node x.js" deploy) the parser gives it as several
+// words, so any word after one may be a piece of it.
+type Tool = { name: string; binary: RegExp; valued: RegExp; split?: RegExp; switches?: RegExp; bare?: string; lead?: RegExp; hasDryRun?: true; readsFiles?: true; rules: readonly Rule[] }
 
 // --dry-run, --dry-run=client|server|true, or --dry-run client; a filled-in value is not taken for one. The last of several wins, so
 // every one must be a dry run, and one must surely be this call's own option.
@@ -360,7 +367,7 @@ const AZ: Tool = {
   readsFiles: true,
   rules: [
     // Any other call by hand: az rest sends any method to Resource Manager or Graph as the signed-in user, GET unless told.
-    { id: 'az-rest', path: words('rest'), what: 'az rest with a method other than GET', when: args => valueIs(args, /^(-m|--m\w*)$/, NOT_READ), loose: true },
+    { id: 'az-rest', path: words('rest'), what: 'az rest with a method other than GET', when: args => valueIs(args, /^(-m|--m\w*)$/, NOT_READ), loose: 'apart' },
     // Logging and detection turned off: diagnostic settings (the activity log's export is the subscription's), log profiles, the
     // Log Analytics workspace itself, Defender for Cloud's plans, auto-provisioning, workspace, contacts and settings.
     { id: 'az-logging', path: words('monitor', 'diagnostic-settings', 'delete|update'), what: 'az monitor diagnostic-settings delete or update' },
@@ -469,7 +476,7 @@ const AZ: Tool = {
         [/^-e$/, azOption('--enforcement-mode')].some(one => valueIs(args, one, /^donotenforce$/i)) ||
         valueIs(args, azOption('--not-scopes', 4), /./, true) ||
         writesRisky(args),
-      loose: true,
+      loose: 'apart',
     },
     // An NSG rule that opens SSH or RDP to the internet.
     { id: 'az-nsg', path: words('network', 'nsg', 'rule', 'create'), what: 'an NSG rule opening 22 or 3389 to the internet', when: nsgOpen(true), loose: true },
@@ -489,7 +496,7 @@ const AZ: Tool = {
       path: words('vm', 'open-port'),
       what: 'az vm open-port of 22 or 3389',
       when: args => valuesOf(args, azOption('--port', 4), true).some(one => isFilled(one) || coversManagement(one)),
-      loose: true,
+      loose: 'apart',
     },
     { id: 'az-nsg', path: words('vm', 'create'), what: 'a VM with SSH or RDP open to the internet', when: args => valueIs(args, azOption('--nsg-rule', 6), /^(ssh|rdp)$/i) },
   ],
@@ -506,7 +513,7 @@ const AZD: Tool = {
     path,
     what: 'azd down without a prompt, or with a purge',
     when: (args: readonly string[]) => isOn(args, /^--(force|purge|no-prompt)$/),
-    loose: true,
+    loose: 'apart' as const,
   })),
 }
 
@@ -615,7 +622,7 @@ const GCLOUD: Tool = {
       path: words('compute', '(network-)?firewall-policies', 'rules', isCreate ? 'create' : 'update'),
       what: 'a firewall policy rule opening 22 or 3389 to 0.0.0.0/0',
       when: firewallOpen(isCreate),
-      loose: true,
+      loose: 'apart' as const,
     })),
     // Security Command Center: notifications deleted, findings muted, a service or module disabled.
     {
@@ -876,6 +883,7 @@ const CDK: Tool = {
   name: 'cdk',
   // As a package a runner fetches it may carry a version: npx aws-cdk@2 destroy.
   binary: bin(r`(cdk|aws-cdk)(@[^\s\\/]*)?`),
+  split: /^(-a|--app|-c|--context|-t|--tags|--parameters)$/,
   valued:
     /^(-a|--app|-c|--context|-p|--plugin|--profile|--proxy|--ca-bundle-path|-r|--role-arn|-o|--output|--toolkit-stack-name|--require-?[aA]pproval|-O|--outputs-file|--progress|-m|--method|--concurrency|--asset-parallelism|-E|--build-exclude|--parameters|--change-set-name|--notification-arns|-t|--tags)$/,
   rules: [
@@ -917,6 +925,9 @@ const TOOLS: readonly Tool[] = [AZ, AZD, GCLOUD, GSUTIL, KUBECTL, HELM, PULUMI, 
 // Whole words, or with a hyphenated suffix (get-iam-policy): `logging` is a group, not a log read.
 const READ_VERB = /^(describe|list|show|get|exists|search|read|tail|wait|query|download|cat|ls|logs?|versions?|help)(-[\w-]+)?$/i
 
+// The operation of a gcloud call: what stands after it is a name or a value.
+const LEAF_VERB = /^(create|update|delete|deploy|submit)$/i
+
 // Where the words after the rule's path start, for each way it can be read, or 'filled' when a filled-in word stands where the rest of
 // the path would. A maybe-value is read both as a word of the path and as none.
 const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean): 'filled' | number[] => {
@@ -924,17 +935,25 @@ const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean
   // How many of the rule's words have been found, in each reading still open.
   let found = new Set([0])
   let seen = 0
+  let leads = 0
   let isLogging = false
+  let isPastVerb = false
+  // Whether a word that surely belongs to the path, or to a split value, has been read.
+  let isSettled = false
 
-  for (const [at, { word, isMaybe }] of path.entries()) {
+  for (const [at, { word, isMaybe, isPart }] of path.entries()) {
     // A filled-in word may be several words: the rest of the path (az $ARGS, kubectl $VERB ns x).
     // Not in gcloud's logging group, for an `anywhere` rule: a word there is most often a log or a sink (gcloud logging write $LOG x).
+    // Nor, for one, past the fifth word where it is an option's value or follows the operation (gcloud run deploy --image i --memory m $NAME).
+    // Nor after cdk --app x deploy, where it is a stack.
     if (isFilled(word)) {
-      if (wild && !isLogging) {
+      const isArgument = rule.anywhere === true ? at - leads >= 5 && (isMaybe || isPastVerb || isNamed(word)) : isPart && isSettled
+
+      if (wild && !isLogging && !isArgument) {
         return 'filled'
       }
 
-      if (isMaybe) {
+      if (isMaybe || isArgument) {
         continue
       }
 
@@ -946,7 +965,12 @@ const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean
         return [at + 1]
       }
 
-      if (isMaybe || tool.lead?.test(word)) {
+      if (isMaybe) {
+        continue
+      }
+
+      if (tool.lead?.test(word)) {
+        leads++
         continue
       }
 
@@ -955,14 +979,17 @@ const pathMatch = (path: readonly Place[], rule: Rule, tool: Tool, wild: boolean
       }
 
       isLogging ||= /^logging$/i.test(word)
+      isPastVerb ||= LEAF_VERB.test(word)
 
       continue
     }
 
+    isSettled ||= !isMaybe
+
     const next = new Set<number>()
 
     for (const count of found) {
-      if (isMaybe || (count === 0 && tool.lead?.test(word))) {
+      if (isMaybe || isPart || (count === 0 && tool.lead?.test(word))) {
         next.add(count)
       }
 
@@ -1020,7 +1047,9 @@ const toolRefusal = (tool: Tool, typed: readonly string[], command: string, wild
         return rule.when?.(args, command, { rest, firsts: first < 0 ? rest : rest.slice(0, first + 1), env })
       }
 
-      const mayCarry = rule.loose === true && (hasLooseFilled(args, tool.switches) || args.some(one => FLAGS_FILE.test(one)))
+      const mayCarry =
+        rule.loose !== undefined &&
+        ((rule.loose === true ? hasLooseFilled(args, tool.switches) : mayCarryOption(args, command, tool.switches, false)) || args.some(one => FLAGS_FILE.test(one)))
 
       if (rule.when === undefined || found.length > MOST_READINGS || found.some(isDenied) || mayCarry) {
         return [rule.id, `${rule.what} ${ASK_USER}`]
@@ -1414,14 +1443,17 @@ const servedBy = (tool: string) => {
   return SERVED.filter(([pattern]) => new RegExp(`(?<![a-z])(${pattern})`, 'i').test(name)).map(([, program]) => program)
 }
 
+// Programs that print, search or record text, none of them an operation of the CLIs above: a line that starts with one is a shell's.
+const TEXT_PROGRAM = bin('echo|printf|[efz]?grep|rg|ag|ack|findstr|select-string|sls|write-(output|host)|cat|sed|jq|git|gh')
+
 const mcpRefusal = (tool: string, { lines, listed }: ReturnType<typeof commandLines>, env: Env): [rule: string, reason: string] | undefined => {
   const programs = servedBy(tool)
   const given = [...lines, ...listed]
-  // A line that names a program, or starts with no plain word, is read as it stands.
+  // A line that names a program, a text one included, or starts with no plain word, is read as it stands.
   const bare = given.filter(line => {
     const first = /^\s*(\S*)/.exec(line)?.[1] ?? ''
 
-    return /^["'-]*[a-z]/i.test(first) && !isFilled(first) && !TOOLS.some(one => one.binary.test(first))
+    return /^["'-]*[a-z]/i.test(first) && !isFilled(first) && !TEXT_PROGRAM.test(first) && !TOOLS.some(one => one.binary.test(first))
   })
   const all = [...given, ...programs.flatMap(program => bare.map(line => `${program} ${line}`))]
 
