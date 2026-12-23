@@ -573,11 +573,16 @@ const inContainer = (args: readonly string[], isKube: boolean): string[][] => {
   const approved = firstVerb >= 0 && words.some(word => isApproval(word, 'apply')) ? [words.slice(firstVerb)] : []
   // So is a destroy, and a verb with TF_CLI_ARGS or an open stdin (-e TF_CLI_ARGS_destroy=..., echo yes | docker run -i img destroy,
   // img destroy -force): the call gets every check. For kubectl and oc only after the --, as kubectl apply is kubectl's own.
-  const houseAt = words.findIndex((word, i) => isChange(word) && (!isKube || (dashes >= 0 && i > dashes)))
+  const isRun = (i: number) => !isKube || (dashes >= 0 && i > dashes)
+  const houseAt = words.findIndex((word, i) => isChange(word) && isRun(i))
+  // Read from its first destroy too, which an apply before it would take for a plan file.
+  const destroyAt = words.findIndex((word, i) => word.startsWith('destroy') && VERB.test(word) && isRun(i))
   const house =
     houseAt >= 0 && (/^(destroy|init$)|-all$/.test(words[houseAt] ?? '') || words.some(word => /TF_CLI_ARGS|^-[a-z]*i[a-z]*$|^--interactive/i.test(word)))
       ? [words.slice(houseAt)]
       : []
+
+  if (destroyAt > houseAt) house.push(words.slice(destroyAt))
 
   return starts.length > MOST_STARTS ? [[DYNAMIC]] : [...lines, ...approved, ...house, ...starts.map(at => words.slice(at))]
 }
@@ -610,7 +615,7 @@ const isKnownCall = (args: readonly string[]) => {
   )
 }
 // tf's own calls: tf is a common folder, user and namespace name too (su tf -c 'make apply', ssh tf uptime).
-const isTfCall = (args: readonly string[]) => (args[0] === DYNAMIC || !/^-(?!-?(chdir|help|h|version|v)(=|$))/.test(args[0] ?? '')) && isKnownCall(args)
+const isTfCall = (args: readonly string[]) => !/^(-|-[cflmps]|--(command|session-command|login|shell|preserve-environment))$/.test(args[0] ?? '') && isKnownCall(args)
 
 // The command lines a word holds: itself, after a joined option (-a'terraform ...', --args=...) or socat's EXEC:, and a cmd= or "cmd": in it.
 const KEYED = /(?:^|[\s{,"'])(?:\w+_)?(?:cmd|command|c|script|exec|shell|argv)["']?\s*[:=]\s*(?:'([^']*)'|"([^"]*)"|\[([^\]]*)\]|([^\s"'[][^\n]*))/gi
@@ -651,7 +656,7 @@ const launchedOnce = (command: string): string[] => {
     lines.push(...starts.slice(0, MOST_STARTS).map(i => lineOf(args.slice(i))))
   }
 
-  return [...new Set(lines.filter(line => NAMES_PROGRAM.test(cooked(line))))]
+  return [...new Set(lines.map(line => line.replaceAll('\0', '$(x)')).filter(line => NAMES_PROGRAM.test(cooked(line))))]
 }
 
 // Every call of a terraform program: named itself, or after a launcher, whose quoted argument (npx -c "terraform ...") is split into words.
@@ -1376,7 +1381,7 @@ const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_ter
 // The command lines in an MCP tool's input: each string or list under a command-like key (command, cmd, commands, cli_command,
 // shell_command, script, code, input), with the arguments beside it (args, arguments, argv), and each item of a list alone too.
 // Read to 8 levels; past that, or past MOST_LINES lines, the input is too large to read (undefined). Each line with whether it is a
-// command: not one under a key that can hold prose (PROSE_KEY), in a tool not named for running things.
+// command: not one under a key that can hold prose (PROSE_KEY), with no arguments beside it, in a tool not named for running things.
 const COMMAND_KEY = /^((cli|shell|remote|ssh|bash)_?)?(command|cmd|script|code|source|input|exec|run|shell|bash|sh|program|process|executable|binary)s?(_?line)?$/i
 // Code named for its language (python_code, js_script).
 const CODE_KEY = /^(python|py|node|js|javascript|ts|typescript|ruby|perl)_?(code|script|source|input)$/i
@@ -1478,7 +1483,7 @@ const commandLines = (input: unknown, isRunner: boolean): Line[] | undefined => 
         const words = Array.isArray(value) ? value : []
 
         add(
-          isRunner || !PROSE_KEY.test(key),
+          isRunner || args.length > 0 || !PROSE_KEY.test(key),
           plain,
           ...(sets.length > 0 || fed !== '' ? [`${sets.join('')}${plain}${fed}`] : []),
           ...words.filter((one): one is string => typeof one === 'string'),
@@ -1663,7 +1668,7 @@ const mcpRefusal = (server: string, input: unknown, inherited: Inherited, name: 
   const subcommand = /(?:^|_)(init|state|workspace)$/i.exec(snaked(name))?.[1] ?? named
   const words = [...textOf(values, OPERATION_KEY), ...textOf(values, ARGS_KEY)].join(' ')
 
-  if (runsOperation && subcommand !== undefined && words !== '' && !VERB.test(words)) {
+  if (runsOperation && subcommand !== undefined && words !== '' && !words.split(/\s+/).some(word => VERB.test(word))) {
     const found = refusal(`terraform ${subcommand} ${words}`, env)
 
     if (found !== undefined && found[0] !== 'apply-without-plan') {
