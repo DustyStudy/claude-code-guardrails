@@ -47,3 +47,17 @@ test("the user's own deny rules hold in the engine, and a long command is matche
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('the level kubectl takes after -v does not hide the command behind it', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ccg-policy-'))
+  try {
+    mkdirSync(join(home, '.claude'))
+    const rules = ['kubectl delete', 'tool run'].map((command, i) => ({ id: `r${i}`, effect: 'deny', when: { command }, reason: 'no' }))
+    writeFileSync(join(home, '.claude', 'guardrails-policy.json'), JSON.stringify({ version: 1, rules }))
+    const call = async (command: string) => (await evaluate({ tool: 'Bash', input: { command }, cwd: home, env: { HOME: home, USERPROFILE: home } }, { mods: ['aws-guard'] })).decision
+    for (const command of ['kubectl -v 9 delete pod x', 'kubectl "-v" "9" delete pod x', 'kubectl -v=9 delete pod x', 'kubectl -v 9 -n prod delete pod x', 'kubectl -v delete pod x', 'tool -v run 9']) assert.equal(await call(command), 'deny', command)
+    for (const command of ['kubectl -v 9 get pods', 'kubectl -v 9 get delete']) assert.equal(await call(command), 'allow', command)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
