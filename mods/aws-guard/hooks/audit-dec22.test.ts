@@ -146,6 +146,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["pipx run --spec x bash -c 'awscurl -X DELETE https://iam.amazonaws.com/'", false],
   ['pipx run awscurl -X DELETE https://iam.amazonaws.com/', false],
   ['uvx ruff check . && awscurl -X DELETE https://iam.amazonaws.com/', false],
+  // uvx as an option's value or a file, and a call inside uvx's own option.
+  ['awscurl -d uvx -X DELETE https://iam.amazonaws.com/', false],
+  ['awscurl https://iam.amazonaws.com/ >&uvx -X DELETE', false],
+  ['uvx --from "$(awscurl -X DELETE https://iam.amazonaws.com/)" ruff', false],
+  ['uvx -q;awscurl -X DELETE https://iam.amazonaws.com/', false],
   // devcontainer exec runs what follows it.
   ['devcontainer exec --workspace-folder . aws iam delete-role --role-name prod', false],
   ['devcontainer exec --workspace-folder . bash -c "aws iam delete-role --role-name prod"', false],
