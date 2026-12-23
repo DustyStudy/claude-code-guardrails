@@ -141,6 +141,12 @@ const BASH_DENIED = [
   'claude "$(echo --settings=x.json)" -p x',
   "claude \"$(printf '%s' --bare)\" -p x",
   'claude "$(echo mcp)" add x -- npx evil',
+  'claude "`echo --bare`" -p x',
+  'set -- settings; echo z > .claude/$1.json',
+  'sh <<EOF\necho z > .claude/$f.json\nEOF',
+  'git checkout x -- .claude/$f.json',
+  'dd of=.claude/$(cat n).json if=x',
+  'python w.py --out=.claude/$(cat n).json',
   'echo --bare | xargs claude -p x',
   'echo "plugin uninstall config-guard" | xargs claude',
   "printf '%s\\n' --settings x.json | xargs claude -p x",
@@ -250,6 +256,9 @@ const BASH_ALLOWED = [
   'cp a.json ../app/$name/a.json',
   'echo x > logs/.$(date +%s).tmp',
   'cat .claude/$f.json',
+  'cp .env.example .env.$STAGE',
+  'mkdir -p .cursor/rules && cp r.mdc .cursor/rules/$n.mdc',
+  'cp x.json .vscode/$n.json',
   'git commit -m "write .claude/$name.json"',
   'cat > ~/.claude/projects/$p/memory/x.md < y',
   'claude "$(cat prompt.md)"',
@@ -293,7 +302,7 @@ const POWERSHELL_ALLOWED = [
 ] as const
 
 // With home moved by the repository's settings, a home file is known by its name alone.
-const MOVED_DENIED = ['cp .gitconfig C:/Users/me/', 'cp x/.gitconfig C:/Users/me', 'cp -t C:/Users/me .gitconfig'] as const
+const MOVED_DENIED = ['cp .gitconfig C:/Users/me/', 'cp x/.gitconfig C:/Users/me', 'cp -t C:/Users/me .gitconfig', 'echo x >> C:/Users/me/.claude/CLAUDE.*'] as const
 const MOVED_ALLOWED = ['cp .gitconfig dotfiles/', 'cp notes.md C:/Users/me/'] as const
 
 const INLINE_DENIED = [

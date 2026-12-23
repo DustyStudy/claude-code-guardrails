@@ -235,7 +235,8 @@ const pattern = (parts: readonly string[]) =>
   )
 
 // Where the repository's own settings move home or the mods, the real folders are not known: outside the project the same files are
-// guarded by name. shortcut: not through a wildcard; the names in NAMED are guarded either way.
+// guarded by name. A wildcard at the top of a .claude folder there may be any of them; the names in NAMED are guarded either way.
+// shortcut: a wildcard further down (~/.claude/ru*/x.md) is not read there; match STEERING's names against it if that is seen.
 const MOVED_STEERING = new RegExp(String.raw`/\.claude/(?:(?:${STEERING.map(name => name.replace('.', '\\.')).join('|')})(?:/|$)|${TOP_FILE.source.slice(1)})`)
 const MOVED_FILE = new RegExp(String.raw`/(?:${HOME_FILES.map(name => name.replace(/\./g, '\\.')).join('|')})(?:/|$)`)
 const isMoved = (path: string, guarded: Guarded, names: RegExp) => guarded.project !== undefined && names.test(path) && !isAt(path, guarded.project)
@@ -258,6 +259,7 @@ const isGuarded = (written: string, guarded: Guarded) => {
   const parts = path.split('/')
 
   return (
+    (guarded.project !== undefined && !isAt(path, guarded.project) && parts.at(-2) === '.claude' && /[*?[]/.test(parts.at(-1) ?? '')) ||
     SAMPLES.some(sample => {
       const size = sample.split('/').length
 
@@ -323,9 +325,10 @@ const fillings = (word: string, values: ReturnType<typeof valuesOf>) => {
 }
 // $(echo x) with plain words is those words.
 const PRINTED = /("?)\$\(\s*(?:echo|printf|Write-Output)\s+([^()|;&<>`$\n]*)\)("?)/gi
+const PRINTED_TICKS = /("?)`\s*(?:echo|printf)\s+([^()|;&<>`$\\\n]*)`("?)/gi
 const plainWords = (text: string) => text.split(/[\s"']+/).filter(word => word !== '' && !/^-[neE]+$|%/.test(word))
 const printed = (command: string) =>
-  command.replace(PRINTED, (_, before: string, text: string, after: string) => `${before}${plainWords(text).join(' ')}${after}`)
+  [PRINTED, PRINTED_TICKS].reduce((all, one) => all.replace(one, (_, before: string, text: string, after: string) => `${before}${plainWords(text).join(' ')}${after}`), command)
 
 const resolve = (path: string, cwd: string, home: string) => {
   const drive = /^[a-z]:/i.exec(cwd)?.[0] ?? ''
