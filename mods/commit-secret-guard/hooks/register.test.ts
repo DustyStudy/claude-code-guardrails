@@ -45,6 +45,8 @@ type Repo = {
   // Files committed before and unchanged: only a listing without the repo's git dir shows them.
   tracked?: Record<string, string>
   merge?: { head: string; isPushed: boolean }
+  // What a tree's own diff adds, by the name before ^{tree}.
+  trees?: Record<string, string>
   aliases?: Record<string, string>
   // What git diff hides without a flag: a -diff attribute without --text, a subfolder with diff.relative without --no-relative.
   hides?: 'binary' | 'relative'
@@ -66,20 +68,26 @@ const normal = (path: string) =>
     .replace(/(.)\/+$/, '$1')
 const join = (dir: string, more: string) => (/^([A-Za-z]:)?[\\/]/.test(more) ? normal(more) : normal(`${dir}/${more}`))
 
-type Git = { repos: Record<string, Repo>; calls: string[][]; cwd?: string; fail?: 'spawn' | 'truncated' | 'odd' }
+type Git = { repos: Record<string, Repo>; calls: string[][]; reads?: string[]; cwd?: string; fail?: 'spawn' | 'truncated' | 'odd' }
 
 // git as the guard runs it: -C chain, -c pairs, then the command.
 const fakeGit = (git: Git, argv: readonly string[]) => {
   const result = (stdout = '', exitCode = 0, stderr = '') => ({ exitCode, stdout, stderr, isStdoutTruncated: git.fail === 'truncated', isStderrTruncated: false })
   let dir = git.cwd ?? '/repo'
   let i = 1
+  let gitDir: string | undefined
+  let work: string | undefined
 
   for (; i < argv.length; i++) {
     const word = argv[i] ?? ''
 
     if (word === '-C') {
       dir = join(dir, argv[++i] ?? '')
-    } else if (/^(-c|--git-dir|--work-tree)$/.test(word)) {
+    } else if (word === '--git-dir') {
+      gitDir = argv[++i]
+    } else if (word === '--work-tree') {
+      work = join(dir, argv[++i] ?? '')
+    } else if (word === '-c') {
       i++
     } else {
       break
@@ -93,9 +101,12 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
     throw new Error('spawn git ENOENT')
   }
 
-  const top = Object.keys(git.repos)
+  const found = Object.keys(git.repos)
     .filter(key => dir === key || dir.startsWith(`${key}/`))
     .sort((a, b) => b.length - a.length)[0]
+  // A work tree of its own is the top, and the folder git runs in when it starts outside it.
+  const top = work ?? found
+  dir = work !== undefined && dir !== work && !dir.startsWith(`${work}/`) ? work : dir
   const repo = top === undefined ? undefined : git.repos[top]
 
   if (command === 'config') {
@@ -145,7 +156,7 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
       }
 
       return result([
-        args.includes('--absolute-git-dir') ? `${top}/.git\n` : '',
+        args.includes('--absolute-git-dir') ? `${gitDir ?? `${found}/.git`}\n` : '',
         args.includes('--show-toplevel') ? `${top}\n` : '',
         args.includes('--show-prefix') ? `${dir === top ? '' : `${dir.slice(top.length + 1)}/`}\n` : '',
       ].join(''))
@@ -157,6 +168,10 @@ const fakeGit = (git: Git, argv: readonly string[]) => {
         const file = Object.keys(repo.untracked ?? {}).find(one => normal(args.at(-1) ?? '').endsWith(`${top}/${one}`)) ?? ''
 
         return result(diff(file, repo.untracked?.[file] ?? ''), 1)
+      }
+
+      if (args.some(arg => arg.endsWith('^{tree}'))) {
+        return result(repo.trees?.[args.find(arg => arg.endsWith('^{tree}'))?.slice(0, -7) ?? ''] ?? '')
       }
 
       if (repo.hides === 'binary' && !args.includes('--text')) {
@@ -188,6 +203,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
   on('process.run', (_, e) => ({ value: fakeGit(git, e.argv) }))
   on('fs.stat', (_, e) => {
     const path = normal(e.path)
+    git.reads?.push(path)
 
     for (const [top, repo] of Object.entries(git.repos)) {
       for (const [file, text] of Object.entries({ ...repo.tracked, ...repo.untracked, ...repo.ignored })) {
@@ -201,6 +217,7 @@ const run = async ($: EngineInterface, on: On, tool: string, command: string, gi
   })
   on('fs.read', (_, e) => {
     const path = normal(e.path)
+    git.reads?.push(path)
 
     for (const repo of Object.values(git.repos)) {
       // A FIFO or device blocks on read: the guard must never open one.
@@ -826,6 +843,10 @@ const MCP_CASES: readonly (readonly [string, Record<string, unknown>, Record<str
   ['mcp__svn__commit', { path: '/workspace', message: 'x' }, clean, undefined],
   ['mcp__git__git_commit', { repo_path: '/repo', message: 'x', files: [''] }, NEW, undefined],
   ['mcp__github__get_commit', { owner: 'o', repo: 'r', sha: 'main' }, staged(AWS), undefined],
+  // Dec 22 scan, second list: content handed over in base64.
+  ['mcp__github__create_or_update_file', { path: 'a.ts', message: 'add', content_base64: B64 }, clean, /an AWS access key id/],
+  ['mcp__github__push_files', { branch: 'main', files: [{ path: 'a.csv', content: btoa(`name,ssn\njane doe,${['536', '22', '8741'].join('-')}\n`) }], message: 'add' }, clean, /a US Social Security number/],
+  ['mcp__github__create_file', { path: 'a.md', message: 'add', content: btoa('hello world, an ordinary readme line, and another one after it\n') }, clean, undefined],
 ]
 
 for (const [tool, input, repos, denial] of MCP_CASES) {
@@ -1119,3 +1140,174 @@ test('a header cell of 100 KB of spaces is read quickly', () => {
 test('a header of a thousand ssn columns over 4 MB of lines is read quickly', () => {
   expect(piiIn(`${'ssn,'.repeat(1000)}ssn${'\n'.repeat(4_000_000)}`)).toEqual([])
 })
+
+// Dec 22 scan, second list: tool, the session's folder, command, repos, deny.
+const KEYS: Repo = { untracked: { 'keys.ts': `k = '${AWS}'`, 'a.ts': 'const x = 1' } }
+const UNSTAGED: Record<string, Repo> = { '/repo': { unstaged: diff('a.ts', AWS) } }
+const TWO: Record<string, Repo> = { ...clean, '/other': staged(AWS)['/repo'] }
+const WIN: Record<string, Repo> = { 'C:/repos/app': clean['/repo'], 'C:/repos/other': staged(AWS)['/repo'] }
+const TREES: Record<string, Repo> = { '/repo': { ...clean['/repo'], trees: { '4b825dc': diff('t.ts', AWS), stash: diff('s.ts', AWS), 'stash@{0}': diff('s.ts', AWS), feature: diff('f.ts', 'ok') } } }
+const API = 'https://api.github.com/repos/o/r/contents/a.ts'
+const MUTATION = body('body.json', JSON.stringify({ query: 'mutation($i: X!) { createCommitOnBranch(input: $i) { x } }', variables: { c: B64 } }))
+const PUT = body('body.json', `{"content":"${B64}"}`)
+const FORM = 'https://gitlab.com/api/v4/projects/1/repository/files/a.ts'
+const FAR = /network share/
+const SCAN_CASES: readonly (readonly ['Bash' | 'PowerShell' | undefined, string, string, Record<string, Repo>, RegExp | undefined])[] = [
+  // git's variables set through .NET.
+  ['PowerShell', '/repo', "[Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', 'C:\\t\\i'); git commit -m x", clean, /GIT_INDEX_FILE/],
+  ['PowerShell', '/repo', '[System.Environment]::SetEnvironmentVariable("GIT_DIR","C:\\o\\.git","Process"); git commit -m x', clean, /GIT_DIR/],
+  ['PowerShell', '/repo', "[Environment]::SetEnvironmentVariable('NODE_ENV','test'); git commit -m x", clean, undefined],
+  // Patch and interactive mode stage from the working tree.
+  [undefined, '/repo', 'yes | git commit -p -m "update config"', UNSTAGED, /a\.ts: an AWS access key id/],
+  [undefined, '/repo', 'yes | git commit -vpm x', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', 'yes | git commit --patch -m x', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', 'yes | git commit --patc -m x', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', 'git commit --interactive -m x < answers.txt', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', 'git commit --interactive -m x < answers.txt', { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit -mp', UNSTAGED, undefined],
+  [undefined, '/repo', 'yes | git commit -p -m x', { '/repo': { unstaged: diff('a.ts', 'ok') } }, undefined],
+  // The files a list names.
+  [undefined, '/repo', 'git add --pathspec-from-file list.txt && git commit -m x', { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git add --pathspec-from-file=list.txt && git commit -m x', { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git add --pathspec-from-file list.txt && git commit -m x', { '/repo': { untracked: { 'a.ts': 'x' } } }, undefined],
+  // A commit a package manager runs.
+  [undefined, '/repo', 'pnpm exec git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'npm exec -- git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'bundle exec git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'bun x git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'pnpm git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'pnpm exec git commit -am x', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', 'bundle exec sh -c "cd /other && git commit -m x"', TWO, /an AWS access key id/],
+  [undefined, '/repo', 'pnpm -C /other exec git commit -m x', TWO, /an AWS access key id/],
+  [undefined, '/repo', `pnpm exec git commit -m "use ${NPM}"`, clean, /an npm token/],
+  [undefined, '/repo', 'pnpm exec git commit -m "it\'s done"', clean, undefined],
+  [undefined, '/repo', 'pnpm exec git status', staged(AWS), undefined],
+  [undefined, '/repo', 'npm run commit', staged(AWS), undefined],
+  [undefined, '/repo', 'npm exec -- prettier --check . && git commit -m x', clean, undefined],
+  // An add by a git the shell names.
+  [undefined, '/repo', '$GIT add -A && $GIT commit -m x', { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', '$GIT add -A && git commit -m x', { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  ['PowerShell', '/repo', "$git = 'C:\\Program Files\\Git\\cmd\\git.exe'; & $git add -A; & $git commit -m x", { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', '$GIT init && $GIT add -A && $GIT commit -m x', FRESH, /config\.json: a GitHub token/],
+  [undefined, '/repo', '$GIT add -A && $GIT commit -m x', { '/repo': { untracked: { 'a.ts': 'x' } } }, undefined],
+  [undefined, '/repo', '$NPM add lodash && git commit -m x', { '/repo': KEYS }, undefined],
+  // Commands git runs.
+  [undefined, '/repo', "git rebase --exec 'git add -A && git commit -m wip' HEAD~1", { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', "git rebase --exec='git add -A && git commit -m wip' HEAD~1", { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', "git rebase -ix 'git add -A && git commit -m wip' HEAD~1", { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo/web', "git rebase -x 'git add . && git commit -m wip' HEAD~1", DEEP, /api\/keys\.ts: an AWS access key id/],
+  [undefined, '/repo', "git bisect run sh -c 'git add -A; git commit -m x'", { '/repo': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git bisect run git commit -am x', UNSTAGED, /an AWS access key id/],
+  [undefined, '/repo', "git rebase --exec 'npm test' main", staged(AWS), undefined],
+  [undefined, '/repo', "git rebase -x 'git commit --amend --no-edit --reset-author' main", clean, undefined],
+  [undefined, '/repo', 'git bisect run npm test', staged(AWS), undefined],
+  [undefined, '/repo', 'git cherry-pick -x 1a2b3c4', staged(AWS), undefined],
+  // The tree git commit-tree names, and a message that is all a commit adds.
+  [undefined, '/repo', 'git commit-tree 4b825dc -p HEAD -m x', TREES, /t\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit-tree stash^{tree} -p HEAD -m x', TREES, /s\.ts: an AWS access key id/],
+  [undefined, '/repo', "git commit-tree 'stash@{0}^{tree}' -p HEAD -m x", TREES, /s\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git commit-tree "$(git rev-parse stash^{tree})" -p HEAD -m x', TREES, /s\.ts: an AWS access key id/],
+  [undefined, '/repo', `git commit-tree HEAD^{tree} -m "use ${NPM}"`, clean, /an npm token/],
+  [undefined, '/repo', 'git commit-tree HEAD^{tree} -F msg.txt', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  [undefined, '/repo', `git merge -m "use ${NPM}" feature`, clean, /an npm token/],
+  [undefined, '/repo', 'git merge -F msg.txt feature', { '/repo': { ...clean['/repo'], untracked: { 'msg.txt': `token ${NPM}` } } }, /msg\.txt: an npm token/],
+  [undefined, '/repo', 'git commit-tree feature^{tree} -p main -m squash', TREES, undefined],
+  [undefined, '/repo', 'git merge -m "merge feature" feature', staged(AWS), undefined],
+  [undefined, '/repo', 'cd "$D" && git merge --no-ff -m "merge feature" feature', staged(AWS), undefined],
+  [undefined, '/repo', 'git submodule foreach git merge -m x origin/main', staged(AWS), undefined],
+  // An add from another work tree.
+  [undefined, '/repo', 'git --work-tree=/data add -A && git commit -m x', { ...clean, '/data': KEYS }, /keys\.ts: an AWS access key id/],
+  [undefined, '/repo', 'git --git-dir=/home/me/.cfg --work-tree=/home/me add .npmrc && git --git-dir=/home/me/.cfg commit -m x', { ...clean, '/home/me': { untracked: { '.npmrc': `t=${NPM}` } } }, /\.npmrc: an npm token/],
+  [undefined, '/repo', 'git --work-tree="$W" add -A && git commit -m x', clean, /folder the shell fills in/],
+  [undefined, '/repo', 'git --work-tree=/data add -A && git commit -m x', { ...clean, '/data': { untracked: { 'a.ts': 'x' } } }, undefined],
+  // GraphQL's address by another spelling.
+  ['PowerShell', '/repo', 'irm -Uri:https://api.github.com/graphql -Method Post -InFile body.json', MUTATION, /an AWS access key id/],
+  [undefined, '/repo', 'curl -X POST https://api.github.com:443/graphql -d @body.json', MUTATION, /an AWS access key id/],
+  [undefined, '/repo', 'curl -X POST api.github.com/graphql -d @body.json', MUTATION, /an AWS access key id/],
+  [undefined, '/repo', 'curl -X POST https://gitlab.com:443/api/graphql -d @body.json', MUTATION, /an AWS access key id/],
+  [undefined, '/repo', 'curl -X POST https://example.com:443/graphql -d @body.json', MUTATION, undefined],
+  // Windows PowerShell's curl and wget.
+  ['PowerShell', '/repo', `curl -Method PUT -Uri ${API} -Headers $h -InFile body.json`, PUT, /an AWS access key id/],
+  ['PowerShell', '/repo', `wget ${API} -Method PUT -InFile body.json`, PUT, /an AWS access key id/],
+  ['PowerShell', '/repo', `curl -Method PUT -Uri ${API} -Body $json`, clean, /cannot read/],
+  ['PowerShell', '/repo', `Get-Content body.json -Raw | curl -Method PUT -Uri ${API}`, clean, /cannot read/],
+  ['PowerShell', '/repo', `curl -Uri ${API} -OutFile a.json`, clean, undefined],
+  [undefined, '/repo', `curl -s -b "$COOKIES" ${API}`, clean, undefined],
+  [undefined, '/repo', `curl -X PUT ${API} -d @body.json`, body('body.json', '{"content":"aGVsbG8="}'), undefined],
+  // Two methods: the last one counts.
+  [undefined, '/repo', `gh api -X GET -X PUT repos/o/r/contents/a.ts -f message=x -f content=${B64}`, clean, /an AWS access key id/],
+  [undefined, '/repo', `gh api -XGET --method=PUT repos/o/r/contents/a.ts -f content=${B64}`, clean, /an AWS access key id/],
+  [undefined, '/repo', `curl -X GET -X PUT ${API} -d @body.json`, PUT, /an AWS access key id/],
+  [undefined, '/repo', `curl -A -XGET ${FORM} -d @body.json`, PUT, /an AWS access key id/],
+  [undefined, '/repo', 'gh api --paginate -X GET repos/o/r/contents/a -f ref=main', clean, undefined],
+  // A form body's percent escapes.
+  [undefined, '/repo', `curl -X POST ${FORM} -d 'branch=main&commit_message=x&content=%${AWS.charCodeAt(0).toString(16)}${AWS.slice(1)}'`, clean, /an AWS access key id/],
+  [undefined, '/repo', `curl -X POST ${FORM} -d @body.txt`, body('body.txt', `encoding=base64&content=${encodeURIComponent(btoa(`\xfb\xff\xbf k = '${AWS}'`))}`), /an AWS access key id/],
+  [undefined, '/repo', `curl -X POST ${FORM} -d @body.txt`, body('body.txt', `content=k%3D%${AWS.charCodeAt(0).toString(16)}${AWS.slice(1)}`), /an AWS access key id/],
+  [undefined, '/repo', `curl -X POST ${FORM} -d 'branch=main&content=hello%20world'`, clean, undefined],
+  // Another machine, a container, WSL's own folders.
+  [undefined, '/repo', "ssh box 'cd /srv/app && git commit -am wip'", clean, /another machine or in a container/],
+  [undefined, '/repo', 'docker exec app git commit -am wip', clean, /another machine or in a container/],
+  [undefined, '/repo', 'docker compose exec app sh -c "git commit -am wip"', clean, /another machine or in a container/],
+  [undefined, '/repo', 'kubectl exec pod -- git commit -am wip', clean, /another machine or in a container/],
+  [undefined, '/repo', "wsl -e bash -c 'cd ~/app && git commit -am wip'", clean, /WSL's own/],
+  [undefined, '/repo', 'wsl --cd /home/me/app git commit -m x', clean, /WSL's own/],
+  [undefined, '/repo', 'wsl git -C /srv/app commit -m x', clean, /WSL's own/],
+  [undefined, '/repo', 'wsl git commit -m "fix ~/x and /srv/y"', clean, undefined],
+  [undefined, '/repo', 'wsl git commit -m x', staged(AWS), /an AWS access key id/],
+  [undefined, '/repo', 'docker exec app git status && git commit -m x', clean, undefined],
+  [undefined, '/repo', 'git commit -m "fix the ssh box git commit" && ssh box "cd /srv/app && git pull"', clean, undefined],
+  [undefined, '/repo', 'docker build -t app . && git commit -m x', clean, undefined],
+  // A launcher's own folder option, and PowerShell's -Path:.
+  ['PowerShell', 'C:\\repos\\app', "Start-Process git -ArgumentList 'commit','-m','x' -WorkingDirectory C:\\repos\\other -Wait", WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', "Start-Process -WorkingDir:C:\\repos\\other -FilePath git -ArgumentList 'commit -m x'", WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'pwsh -WorkingDirectory C:\\repos\\other -Command "git commit -m x"', WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'pwsh -wd C:\\repos\\other -c "git commit -m x"', WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'pwsh -wd $dir -c "git commit -m x"', WIN, /folder the shell fills in/],
+  ['PowerShell', 'C:\\repos\\app', 'pwsh -WindowStyle Hidden -NoProfile -c "git commit -m x"', WIN, undefined],
+  ['PowerShell', 'C:\\repos\\app', 'Set-Location -Path:C:\\repos\\other; git commit -am update', WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'Set-Location -LiteralPath:C:\\repos\\other; git commit -m x', WIN, /an AWS access key id/],
+  ['PowerShell', 'C:\\repos\\app', 'Set-Location -Path:$dir; git commit -m x', WIN, /folder the shell fills in/],
+  ['PowerShell', 'C:\\repos\\app', 'Set-Location -Path:C:\\repos\\app; git commit -m x', WIN, undefined],
+  // A cd undone before two more.
+  [undefined, '/repo', '(cd api && npm test); cd services && cd web && git commit -m x', { ...clean, '/repo/services/web': staged(AWS)['/repo'] }, /an AWS access key id/],
+  [undefined, '/repo', '(cd api && npm test); cd services && cd web && git commit -m x', { ...clean, '/repo/services/web': clean['/repo'] }, undefined],
+  [undefined, '/repo', 'cd a; cd b; cd c; cd d; cd e; cd f; git commit -m x', clean, undefined],
+  // A patch or message file that is there and cannot be read.
+  [undefined, '/repo', 'git am mails', { '/repo': { untracked: { mails: '' }, stats: { mails: { kind: 'dir' } } } }, /could not read mails/],
+  [undefined, '/repo', 'git am big.patch', { '/repo': { untracked: { 'big.patch': 'x' }, stats: { 'big.patch': { size: 5_000_000 } } } }, /could not read big\.patch/],
+  [undefined, '/repo', 'git commit -F missing.txt', clean, undefined],
+  // On a Windows host a share is not opened; the session's own server, WSL's shares and \\?\C:\ are read.
+  [undefined, 'C:\\repos\\app', 'git commit -F //files.example/s/t.txt', WIN, FAR],
+  ['PowerShell', 'C:\\repos\\app', 'git commit -F \\\\files.example\\s\\t.txt', WIN, FAR],
+  ['PowerShell', 'C:\\repos\\app', 'git am \\\\?\\UNC\\files.example\\s\\t.patch', WIN, /shell fills in/],
+  [undefined, 'C:\\repos\\app', 'git commit -m "$(cat //files.example/s/t.txt)"', WIN, FAR],
+  [undefined, 'C:\\repos\\app', 'git -C //files.example/s commit -m x', WIN, FAR],
+  [undefined, 'C:\\repos\\app', 'git -C //files.example/s ci -m x', { 'C:/repos/app': { ...clean['/repo'], aliases: { ci: 'commit' } } }, FAR],
+  [undefined, 'C:\\repos\\app', 'cd //files.example/s && git commit -m x', WIN, FAR],
+  [undefined, 'C:\\repos\\app', 'git add //files.example/s/k.ts && git commit -m x', WIN, FAR],
+  [undefined, 'C:\\repos\\app', `gh api -X PUT repos/o/r/contents/a.ts --input //files.example/s/b.json`, WIN, FAR],
+  [undefined, 'C:\\repos\\app', 'git -C //files.example/s status', WIN, undefined],
+  [undefined, 'C:\\repos\\app', 'git -C //wsl.localhost/Ubuntu/app commit -m x', { ...WIN, '//wsl.localhost/Ubuntu/app': staged(AWS)['/repo'] }, /an AWS access key id/],
+  [undefined, '\\\\nas\\repos\\app', 'cd //nas/repos/lib && git commit -m x', { '//nas/repos/app': clean['/repo'], '//nas/repos/lib': clean['/repo'] }, undefined],
+]
+
+for (const [only, cwd, command, repos, denial] of SCAN_CASES) {
+  for (const tool of only === undefined ? (['Bash', 'PowerShell'] as const) : [only]) {
+    test(`scan 2: ${tool} in ${cwd} ${denial === undefined ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
+      const git: Git = { repos, calls: [], reads: [], cwd }
+      const { deny, hasRun } = await run($, on, tool, command, git)
+
+      if (denial === undefined) {
+        expect(deny).toBeUndefined()
+        expect(hasRun).toBe(true)
+      } else {
+        expect(deny ?? '').toMatch(denial)
+        expect(hasRun).toBe(false)
+      }
+
+      // No git run and no read ever reaches the share.
+      expect([...git.calls.flat(), ...(git.reads ?? [])].filter(one => /files\.example/.test(one))).toEqual([])
+    })
+  }
+}

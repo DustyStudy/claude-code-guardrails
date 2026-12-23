@@ -20,6 +20,14 @@ const DASHED = ['commit', 'commit-tree', 'am', 'merge', 'rebase', 'cherry-pick',
 const CHDIR = /^(.*[\\/])?(env|sudo|wsl)(\.exe)?$/i
 // Their options that take the next word as a value, alone or ending a cluster (-iC dir): the word after is not the program.
 const CHDIR_VALUED = /^-[A-Za-z0]*[CDSaughpRTUrtd]$|^--(cd|distribution|chdir|unset|argv0|split-string|user|group|host|prompt|chroot|role|type|other-user|close-from|command-timeout)$/
+// Programs that start the command in the folder their own option names: -WorkingDirectory dir, -wd dir, cmd's start /D dir.
+const LAUNCHER = /^(.*[\\/])?(start-process|saps|start|pwsh|powershell)(\.exe)?$/i
+// Package managers that run a program (pnpm exec git, bundle exec git, bun x git), and their options that name its folder.
+const PACKAGE_RUNNER = /^(.*[\\/])?(npm|pnpm|yarn|bun|bundler?)(\.exe|\.cmd)?$/i
+const PACKAGE_DIR = /^(?:-C|--(?:dir|cwd|prefix))(?:=([\s\S]*))?$/
+// Programs whose command runs on another machine or in a container; wsl shares the drives of this one.
+const REMOTE = /^(.*[\\/])?(ssh|sshpass|autossh|mosh|plink|vagrant|distrobox(-enter)?|toolbox|multipass|limactl|lima|docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose|apptainer|singularity)(\.exe)?$/i
+const WSL = /^(.*[\\/])?wsl(\.exe)?$/i
 // cd and PowerShell's Set-Location, by each name it has.
 const CD = /^(.*[\\/])?(cd|pushd|chdir|set-location|sl|push-location)(\.exe)?$/i
 // Git's own commands: git never lets an alias hide one, so these need no alias lookup.
@@ -62,9 +70,10 @@ const filled = (word: string) => unread(word) || /[$`%*?[]/.test(word)
 // A path only the shell or find knows ($f, ~/x, {}), which git would take as a file's literal name. A glob is one to git too.
 const filledPath = (word: string) => unread(word) || /[$`%]|^~|\{\}/.test(word)
 // Variables that move git to another repo or index: the check would read the wrong one.
-// Set as VAR=x, $env:VAR = x, Env:VAR, or by export, declare and the like; only named in a message is no setting.
+// Set as VAR=x, $env:VAR = x, Env:VAR, by export, declare and the like, or by .NET's SetEnvironmentVariable; only named in a
+// message is no setting.
 const MOVED = String.raw`GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES)\b`
-const MOVES_GIT = new RegExp(String.raw`\b${MOVED}\s*\+?=|Env:\\?${MOVED}|\b(?:export|declare|typeset|readonly|printf\s+-v)\b[^;&|\n]*\b${MOVED}`, 'i')
+const MOVES_GIT = new RegExp(String.raw`\b${MOVED}\s*\+?=|Env:\\?${MOVED}|\b(?:export|declare|typeset|readonly|printf\s+-v)\b[^;&|\n]*\b${MOVED}|\bSetEnvironmentVariable\b[^;&|\n]{0,80}?\b${MOVED}`, 'i')
 
 // What a commit will hold, beyond the index: the tracked files' changes (-a, paths) over these pathspecs ('all' for every one),
 // and the files read whole: a message file (-F) and the patches git am commits.
@@ -76,23 +85,50 @@ const asText = (text: string) => ((text.slice(0, 4096).match(/\0/g)?.length ?? 0
 
 // A folder as git and this guard's own reads take it: ~ is home, and on a Windows host Git Bash's /c/x (Cygwin's /cygdrive/c,
 // WSL's /mnt/c) is C:/x and its /tmp the TEMP folder. PowerShell's own /c/x is a folder on the drive it is in.
-type Place = (dir: string) => string
+// A folder on a share is never opened: it is noted in `shares`, which denies the commit, and read as one that is not there.
+type Place = ((dir: string) => string) & { shares: string[] }
+const NO_FOLDER = '/dev/null/share'
 async function placesOf($: Engine, tool: string, command: string): Promise<Place> {
+  const isShare = await sharesOf($)
+  const shares: string[] = []
   const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
   const isGitBash = /^([A-Za-z]:|\\\\)/.test(await $.session.cwd()) && (tool !== 'PowerShell' || /\b(?:(?:ba)?sh|wsl)\b/i.test(command))
   const temp = (isGitBash && (await $.env.get('TEMP').catch(() => undefined))) || '/tmp'
 
-  return dir => {
+  const placed = (dir: string) => {
+    if (isShare(dir)) {
+      shares.push(dir)
+
+      return NO_FOLDER
+    }
+
     const place = dir.replace(/^~(?=$|[\\/])/, () => home)
 
     return isGitBash ? place.replace(/^\/(?:(?:mnt|cygdrive)\/)?([a-z])(?:\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`).replace(/^\/tmp(?=\/|$)/, () => temp) : place
+  }
+
+  return Object.assign(placed, { shares })
+}
+
+// Whether a path is on another machine's share (\\host\x, //host/x) on a Windows host: opening one, before anybody approved the
+// command, hands that host the user's network login. WSL's own shares and the server the session's folder is on are none.
+async function sharesOf($: Engine) {
+  const hostOf = (path: string) => /^[\\/]{2}(?:[?.][\\/]unc[\\/])?([^\\/]+)/i.exec(path)?.[1]?.toLowerCase()
+  const cwd = await $.session.cwd()
+  const known = ['wsl$', 'wsl.localhost', hostOf(cwd)]
+
+  return (path: string) => {
+    // \\?\C:\x is a folder of this machine.
+    const host = /^([A-Za-z]:|[\\/]{2})/.test(cwd) && !/^[\\/]{2}[?.][\\/][a-z]:/i.test(path) ? hostOf(path) : undefined
+
+    return host !== undefined && !known.includes(host)
   }
 }
 
 const widen = (now: string[] | 'all' | undefined, more: string[]): string[] | 'all' =>
   now === 'all' || more.length === 0 ? 'all' : [...(now ?? []), ...more]
 
-type GitCall = { globals: string[]; aliases: Map<string, string>; isUnread: boolean; isDirUnread: boolean; isAtTop?: boolean; command?: string; rest: string[] }
+type GitCall = { globals: string[]; aliases: Map<string, string>; isUnread: boolean; isDirUnread: boolean; isTreeUnread?: boolean; isAtTop?: boolean; command?: string; rest: string[] }
 
 // A git call read: its global options to replay (-C, --git-dir, --work-tree, inline aliases) and its command.
 const readGit = (args: string[]): GitCall => {
@@ -112,7 +148,9 @@ const readGit = (args: string[]): GitCall => {
 
     if (isDir) {
       // A folder the shell fills in: the command is still read, and a commit there is denied.
-      filled(value ?? '') ? (call.isDirUnread = true) : call.globals.push(option, value ?? '')
+      const isFilled = filled(value ?? '')
+      isFilled ? (call.isDirUnread = true) : call.globals.push(option, value ?? '')
+      call.isTreeUnread ||= isFilled && option === '--work-tree'
     } else if (value !== undefined && unread(value)) {
       return { ...call, isUnread: true }
     } else if (option === '-c') {
@@ -138,6 +176,8 @@ const commitScope = (rest: string[]): Scope => {
     return long ? [long[1] ?? rest[i + 1] ?? ''] : at > 0 && word[at] === 'F' ? [word.slice(at + 1) || (rest[i + 1] ?? '')] : []
   })
   let isAll = false
+  // --interactive can stage new files too.
+  let isInteractive = false
 
   for (let i = 0; i < rest.length; i++) {
     const word = rest[i] ?? ''
@@ -153,13 +193,16 @@ const commitScope = (rest: string[]): Scope => {
     }
 
     // git takes a long option by any unique prefix (--pathspec-f).
-    if (word === '--all' || word.startsWith('--pathspec')) {
+    if (word === '--all' || word.startsWith('--pathspec') || abbreviates(word, '--patch', 6)) {
       isAll = true
+    } else if (abbreviates(word, '--interactive', 5)) {
+      isAll = isInteractive = true
     } else if (COMMIT_VALUED.test(word)) {
       i++
     } else if (/^-[^-]/.test(word)) {
       for (const letter of word.slice(1)) {
-        if (letter === 'a') {
+        // -p stages hunks of the tracked files, its answers piped in.
+        if (letter === 'a' || letter === 'p') {
           isAll = true
         }
 
@@ -178,7 +221,7 @@ const commitScope = (rest: string[]): Scope => {
 
   isAll ||= paths.some(filledPath)
 
-  return { ...(isAll ? { tracked: 'all' } : paths.length > 0 ? { tracked: paths } : {}), read }
+  return { ...(isAll ? { tracked: 'all' } : paths.length > 0 ? { tracked: paths } : {}), ...(isInteractive && { untracked: 'all' }), read }
 }
 
 // A pathspec that is not one to leave out (:!dist, :(exclude)dist).
@@ -189,7 +232,8 @@ const andFolder = (list: string[] | 'all' | undefined) => (Array.isArray(list) ?
 // What git add will stage: its pathspecs, tracked and untracked; -u only tracked; -f ignored files too.
 const addScope = (rest: string[]): Scope => {
   const paths = rest.filter(word => !word.startsWith('-') || unread(word))
-  const isUnread = paths.some(filledPath)
+  // --pathspec-from-file names its paths in a file, which git reads later.
+  const isUnread = paths.some(filledPath) || rest.some(word => word.startsWith('--paths'))
   const isWide = paths.includes('.') || rest.some(word => /^(-A|--all)$/.test(word))
   // With no path, or only ones to leave out (:!dist), git stages from the top of the repo, not only the folder it runs in.
   const kept = paths.filter(isKept)
@@ -270,6 +314,7 @@ const addedLines = (diff: string): Found[] => {
 }
 
 class Refusal extends Error {}
+const ON_SHARE = "it names a path on a network share, which this guard does not open, as that hands the user's login to its server. Use a path on this machine"
 
 // git run in one folder, reached by `target` (git's -C chain and the call's own --git-dir and --work-tree).
 const gitIn = ($: Engine, target: string[]) => async (...args: string[]) => {
@@ -409,7 +454,7 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
 }
 
 // Words after which the next git call may run in another folder.
-const MOVES = /\b(?:cd|pushd|popd|chdir|set-location|sl|push-location|pop-location|env|sudo|wsl)\b/i
+const MOVES = /\b(?:cd|pushd|popd|chdir|set-location|sl|push-location|pop-location|env|sudo|wsl|start-process|saps|pwsh|powershell)\b/i
 // Whether each of the `count` cds in a text is a plain step of its line (cd a && cd b): the shell is then in the last one's folder.
 // After a subshell, a popd, a nested shell's cd or a cd that may be skipped, it may be in any of them.
 const isStraight = (text: string, count: number) => {
@@ -460,11 +505,44 @@ async function scanNewRepo($: Engine, target: string[], scope: Scope, isDropped:
 }
 
 // The git calls of a command line, git's dashed programs and a program the shell names included.
+// Of those, the ones that may be git: a call that commits, and one that stages for it ($GIT add -A && $GIT commit).
 const gitCallsIn = (command: string) => [
   ...invocations(command, GIT, true),
   ...DASHED.flatMap(([name, binary]) => invocations(command, binary, true).map(args => [name, ...args])),
-  ...namedByShell(command).filter(args => args.some(word => /commit|--con/.test(word))),
+  ...namedByShell(command).filter(args => args.some(word => /commit|--con/.test(word)) || /^(add|stage|update-index|init|am)$/.test(readGit(args).command ?? '')),
 ]
+
+// Words back as a command line the parser reads again, behind a wrapper (nohup), so any word of it may be the program.
+const lineOf = (words: string[]) => `nohup ${words.map(word => (unread(word) ? '"$X"' : `'${word.replace(/'/g, "'\\''")}'`)).join(' ')}`
+// The command lines a package manager runs (pnpm exec git commit), which the parser takes for its arguments.
+const packageLines = (command: string) =>
+  invocations(command, PACKAGE_RUNNER, true)
+    .filter(args => args.some(word => /^(?:exec|x|dlx|run)$/.test(word) || GIT.test(word)))
+    .map(args => {
+      const dirs = args.flatMap((word, i) => {
+        const [found, glued] = PACKAGE_DIR.exec(word) ?? []
+
+        return found === undefined ? [] : [glued ?? args[i + 1] ?? DYNAMIC]
+      })
+
+      return `${dirs.map(dir => `cd ${unread(dir) ? '"$X"' : `'${dir}'`} && `).join('')}${lineOf(args)}`
+    })
+// The command lines git itself runs, from the top of the repo: rebase -x and --exec (by its prefixes, glued or in a cluster), and
+// bisect run. Another git command's -x hands on a word that is no command.
+const gitLines = (command: string) =>
+  gitCallsIn(command).flatMap(args => {
+    const { command: name = '', rest } = readGit(args)
+
+    if (name === 'bisect' || name === 'commit' || BUILTIN.has(name)) {
+      return name === 'bisect' && rest[0] === 'run' ? [lineOf(rest.slice(1))] : []
+    }
+
+    return rest.flatMap((word, i) => {
+      const [found, long, short] = /^(?:--exe?c?(?:=([\s\S]*))?|-[a-zA-Z]*?x([\s\S]*))$/.exec(word) ?? []
+
+      return found === undefined ? [] : [long ?? (short || (rest[i + 1] ?? ''))]
+    }).filter(text => text !== '' && !unread(text))
+  })
 
 // Every way a git call can run once its aliases are expanded: from the call's own -c first, then the config of each folder the
 // command reaches, where the same name may mean different things (PR review: an alias only `cd other` reaches). An alias may
@@ -488,8 +566,11 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
   const inline = call.aliases.get(name)
   const meanings = new Set<string>(inline === undefined ? [] : [inline])
 
+  // A folder that is not opened still has the user's own aliases.
+  const globals = call.globals.includes(NO_FOLDER) ? [] : call.globals
+
   for (const base of inline === undefined ? bases : []) {
-    const ran = await $.process.run(['git', ...base, ...call.globals, ...SAFE, 'config', '--get', `alias.${name}`], { timeoutMs: GIT_MS }).catch(() => {
+    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', `alias.${name}`], { timeoutMs: GIT_MS }).catch(() => {
       throw new Refusal(`could not read git's alias ${name}`)
     })
     ran.exitCode === 0 && meanings.add(ran.stdout.trim())
@@ -508,6 +589,7 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
       globals: [...call.globals, ...own.globals],
       aliases: new Map([...call.aliases, ...own.aliases]),
       isDirUnread: call.isDirUnread || own.isDirUnread,
+      isTreeUnread: call.isTreeUnread || own.isTreeUnread,
       isAtTop: call.isAtTop,
     })
 
@@ -534,12 +616,13 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
 // A tree named as a commit's (HEAD^{tree}), in each spelling the parser hands back (HEAD^, HEAD{tree): it adds nothing from the index.
 // The name may be a tree's own instead (the id git write-tree printed, a tag or ref set to it), which ^{tree} leaves as it is:
 // git is asked whether it names a commit, in each folder the call may run in.
+const TREE_OF = /^([\s\S]+?)(?:\^(?:\{?tree\}?)?|\{tree\}?)$/
 async function isCommitTree($: Engine, tree: string, command: string, bases: string[][], globals: string[]) {
   if (unread(tree)) {
     return /\^\{tree\}/.test(command) && !/write-tree/.test(command)
   }
 
-  const [, of] = /^([\s\S]+?)(?:\^(?:\{?tree\}?)?|\{tree\}?)$/.exec(tree) ?? []
+  const of = TREE_OF.exec(tree)?.[1]
 
   if (of === undefined || bases.length === 0) {
     return false
@@ -558,11 +641,46 @@ async function isCommitTree($: Engine, tree: string, command: string, bases: str
   return true
 }
 
-// The commits a command makes, and where: undefined when it makes none.
-async function plan($: Engine, command: string, bases: string[][], isAnyAlias: boolean, placed: Place) {
+// A tree git commit-tree commits, by the name before its ^{tree}, and the commit it goes on (-p).
+type Tree = { globals: string[]; tree: string; parent: string }
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+const treesOf = (call: GitCall, tree: string, command: string): Tree[] => {
+  const parent = call.rest.find((word, i) => call.rest[i - 1] === '-p' && !filled(word)) ?? call.rest.find(word => /^-p./.test(word) && !filled(word))?.slice(2) ?? 'HEAD'
+  // One in a substitution is named by the text: $(git rev-parse stash^{tree}).
+  const names = tree === '' || filled(tree) ? [...command.matchAll(/([\w./@{}~-]{1,200})\^\{tree\}/g)].map(([, name = '']) => name) : [TREE_OF.exec(tree)?.[1] ?? tree]
+
+  // HEAD's tree is committed already.
+  return names.filter(name => !filled(name) && !/^(?:HEAD|@|)$/.test(name)).map(name => ({ globals: call.globals, tree: name, parent }))
+}
+
+// What that commit adds to its parent, or to HEAD with none named. A tree this folder's repo does not hold is not there yet.
+async function scanTree($: Engine, target: string[], { tree, parent }: Tree): Promise<Found[]> {
+  const git = gitIn($, target)
+  const isThere = async (name: string) => (await git('rev-parse', '--verify', '--quiet', name)).exitCode === 0
+
+  if (!(await isThere(`${tree}^{tree}`))) {
+    return []
+  }
+
+  const from = (await isThere(`${parent}^{commit}`)) ? parent : (await isThere('HEAD^{commit}')) ? 'HEAD' : EMPTY_TREE
+  const ran = await git('diff', ...DIFF, from, `${tree}^{tree}`, '--')
+
+  if (ran.exitCode !== 0) {
+    throw new Refusal(`git diff of the tree git commit-tree names failed in ${target.at(-1)} (exit ${ran.exitCode})`)
+  }
+
+  return addedLines(ran.stdout)
+}
+
+// The commits a command makes, and where: undefined when it makes none. `atTop` holds the lines git runs from the repo's top.
+// `says` is where a commit is made that adds a message only (a merge's -m, commit-tree of HEAD's tree).
+async function plan($: Engine, command: string, bases: string[][], isAnyAlias: boolean, placed: Place, atTop: string[] = []) {
   let scope: Scope = {}
   let isCommit = false
   let isDirUnread = false
+  let isAddUnread = false
+  const says: string[][] = []
+  const trees: Tree[] = []
   const globals: string[][] = []
   const adds: string[][] = []
   const inits: string[][] = []
@@ -578,11 +696,19 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
   // How many aliases that other aliases name are followed: past it the commit is denied, as each is looked up in every folder.
   const budget = { left: 16 }
 
-  for (const args of gitCallsIn(command)) {
-    const own = readGit(args)
+  const calls = [...gitCallsIn(command).map(readGit), ...atTop.flatMap(gitCallsIn).map(args => ({ ...readGit(args), isAtTop: true }))]
 
+  for (const own of calls) {
     for (const meant of await expand($, { ...own, globals: own.globals.map(placed) }, bases, mayAlias, budget)) {
       const call = { ...meant, globals: meant.globals.map(placed) }
+      const tree = call.command === 'commit-tree' ? (call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '') : undefined
+
+      if (tree !== undefined) {
+        // Its message is committed whatever its tree is.
+        trees.push(...treesOf(call, tree, command))
+        says.push(call.globals)
+        scope = merge(scope, { read: commitScope(call.rest).read })
+      }
 
       if (call.isUnread || call.command === 'commit' || (call.command !== undefined && CONTINUES.test(call.command) && call.rest.some(word => abbreviates(word, '--continue', 5)))) {
         isCommit = true
@@ -590,9 +716,9 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         globals.push(call.globals)
         scope = merge(scope, call.command === 'commit' ? placedIn(commitScope(call.rest)) : call.isUnread ? { tracked: 'all' } : {})
       } else if (
-        call.command === 'commit-tree' &&
+        tree !== undefined &&
         // Any tree but HEAD's (or another commit's, x^{tree}) may be one write-tree made from the index, in this call or an earlier one.
-        !(await isCommitTree($, call.rest.find((word, i) => !word.startsWith('-') && !/^-[pmF]$/.test(call.rest[i - 1] ?? '')) ?? '', command, bases, call.globals))
+        !(await isCommitTree($, tree, command, bases, call.globals))
       ) {
         // commit-tree of the tree write-tree makes from the index commits the index: git commit-tree $(git write-tree) -p HEAD.
         isCommit = true
@@ -615,9 +741,13 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         call.rest.includes('foreach') &&
         // Its command is read as one of its own too: an alias (git ci), a dashed program, a word the shell fills in.
         (call.rest.some(word => filled(word) || /commit|--con|\bam\b/.test(word)) ||
-          (await plan($, call.rest.slice(call.rest.indexOf('foreach') + 1).filter(word => !word.startsWith('--')).join(' '), bases, isAnyAlias, placed)) !== undefined)
+          (await plan($, call.rest.slice(call.rest.indexOf('foreach') + 1).filter(word => !word.startsWith('--')).join(' '), bases, isAnyAlias, placed))?.isCommit === true)
       ) {
         throw new Refusal('git submodule foreach commits in each submodule, folders this guard does not read. Commit in each one with git -C <submodule> commit')
+      } else if (call.command === 'merge' && call.rest.some(word => /^(?:-[a-zA-Z]*[mF]|--(?:mes|fil))/.test(word))) {
+        // A merge that commits on its own: the message it is given is new.
+        says.push(call.globals)
+        scope = merge(scope, { read: commitScope(call.rest).read })
       } else if (call.command === 'init') {
         const dir = call.rest.find((word, i) => !word.startsWith('-') && !INIT_VALUED.test(call.rest[i - 1] ?? ''))
         inits.push([...call.globals, ...(dir === undefined ? [] : ['-C', placed(dir)])])
@@ -625,9 +755,12 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
         // git update-index --add stages a new file as git add -f does, ignored or not.
         const added = placedIn({ ...addScope(call.rest), ...(call.command === 'update-index' && { ignored: true }) })
 
+        isAddUnread ||= call.isTreeUnread === true
+
         if (call.isDirUnread || call.isAtTop) {
           // In a folder this guard does not know, every file counts.
           scope = merge(scope, { ...added, tracked: 'all', untracked: added.untracked && 'all' })
+          adds.push(call.globals)
         } else {
           // An add in its own folder (git -C sub add key.txt) names paths from there, not from the commit's: that folder is read too.
           adds.push(call.globals)
@@ -637,7 +770,7 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
     }
   }
 
-  return isCommit ? { scope, globals, adds, isDirUnread, inits } : undefined
+  return isCommit || says.length > 0 ? { scope, globals, adds, isDirUnread: isDirUnread || (isCommit && isAddUnread), inits, says, trees, isCommit: isCommit || trees.length > 0 } : undefined
 }
 
 export const register: Register = on => {
@@ -682,7 +815,8 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const names = sensitiveIn(asText(stringsOf(input).join('\n')))
+    // Content handed over in base64 is committed decoded.
+    const names = [...new Set([asText(stringsOf(input).join('\n')), ...stringsOf(input).map(decoded)].flatMap(sensitiveIn))]
     const [what, fix] = whatIn(names)
     const denial: Denial | undefined =
       names.length > 0
@@ -748,6 +882,10 @@ async function mcpGitCommit($: Engine, tool: string, input: Record<string, unkno
   const scope: Scope = isAll ? { tracked: 'all', untracked: 'all' } : files.length > 0 ? { tracked: files, untracked: files } : {}
   const target = ['-C', await $.session.cwd(), ...(named === undefined ? [] : ['-C', named])]
 
+  if ([named ?? '', ...files].some(await sharesOf($))) {
+    throw new Refusal(ON_SHARE)
+  }
+
   if (named !== undefined && (await gitIn($, target)('rev-parse', '--absolute-git-dir')).exitCode !== 0) {
     // A folder of another version control system's (svn).
     if (!/git/i.test(tool)) {
@@ -767,7 +905,13 @@ async function mcpGitCommit($: Engine, tool: string, input: Record<string, unkno
 // a pipe into Invoke-RestMethod, a splat or a curl config file cannot be read, so it denies.
 const API_COMMIT = /\/contents\/|\/git\/(?:blobs|trees|commits)\b|\/repository\/(?:files|commits)\b|\/2\.0\/repositories\/\S*\/src\b|createCommitOnBranch/i
 // GraphQL commits too, on gh, hub or glab api graphql, or GitHub's or GitLab's own GraphQL URL: another site's /graphql is not one.
-const HOST_GRAPHQL = /^https?:\/\/(?:api\.github\.com|[^/]*(?:github|gitlab)[^/]*\/api)\/graphql\b/i
+// The URL may stand glued to its parameter (-Uri:https://..., --url=...), name a port, or leave its scheme out.
+const GRAPHQL_URL = /^(?:-\w+:|--url=)?(?:https?:\/\/)?([^/]+)\/+(api\/+)?graphql\b/i
+const isHostGraphql = (word: string) => {
+  const [, host = '', api] = GRAPHQL_URL.exec(word) ?? []
+
+  return api === undefined ? /(?:^|@)api\.github\.com\.?(?::\d*)?$/i.test(host) : /github|gitlab/i.test(host) && (host.includes('.') || word.includes('://'))
+}
 const HOST_API = /^(.*[\\/])?(gh|hub|glab)(\.exe)?$/i
 const CLIENTS: readonly (readonly [string, RegExp])[] = [
   ['host', HOST_API],
@@ -776,15 +920,22 @@ const CLIENTS: readonly (readonly [string, RegExp])[] = [
   ['httpie', /^(.*[\\/])?(http|https|xh|xhs)(\.exe)?$/i],
   ['ps', /^(Invoke-RestMethod|irm|Invoke-WebRequest|iwr)$/i],
 ]
+// Windows PowerShell 5.1's curl and wget are Invoke-WebRequest: a call with one of its parameters, or a splat, is read as that too.
+const PS_ALIAS = /^(curl|wget)$/i
+const isPsCall = (args: readonly string[]) => /^@\w+$/.test(args[0] ?? '') || args.some(word => /^-(?:uri?|me(?:t(?:h(?:od?)?)?)?|inf(?:i(?:le?)?)?|bo(?:dy?)?)(?::|$)/i.test(word))
 const STDIN = /^(-|\/dev\/(stdin|fd\/\d+)|\/proc\/self\/fd\/\d+|con:?)$/i
 const isUnread = (word: string) => unread(word) || /[$`]/.test(word)
 
+// curl's and gh's common options that take the next word as their value.
+const TAKES_WORD = /^(?:-[a-zA-Z]*[AHebuowxmcEdFT]|--(?:user-agent|header|referer|user|cookie|cookie-jar|output|write-out|proxy|max-time|connect-timeout|jq|template|hostname|preview|cache|data(?:-\w+)?|json|form|field|raw-field))$/
 // What one call sends: whether it writes, the inline values and the files of its body, and whether any of it is unreadable.
 const bodyOf = (kind: string, args: readonly string[]) => {
   const values: string[] = []
   const files: string[] = []
   let isWrite = false
+  // Whether a method that reads is named, and none that writes: gh and curl take the last of two.
   let isRead = false
+  let isWriteNamed = false
   let isUnreadable = false
   const value = (text: string) => {
     isWrite = true
@@ -813,9 +964,11 @@ const bodyOf = (kind: string, args: readonly string[]) => {
 
     if (/^(-X|--method|--request)$/.test(flag) || isParam('-method', 3)) {
       const method = word.includes(':') && !word.startsWith('--') && flag !== '-X' ? word.split(':')[1] ?? '' : after
+      isWriteNamed ||= !/^(GET|HEAD)$/i.test(method)
       isWrite ||= /^(PUT|POST|PATCH)$/i.test(method)
-      // An explicit GET or HEAD reads: its fields go in the query string (gh api -X GET ... -f ref=x).
-      isRead ||= /^(GET|HEAD)$/i.test(method)
+      // An explicit GET or HEAD reads: its fields go in the query string (gh api -X GET ... -f ref=x). The value of another option
+      // (-A -XGET) names none.
+      isRead ||= /^(GET|HEAD)$/i.test(method) && !TAKES_WORD.test(args[i - 1] ?? '')
     } else if (/^-X(PUT|POST|PATCH)$/i.test(word)) {
       isWrite = true
     }
@@ -884,13 +1037,16 @@ const bodyOf = (kind: string, args: readonly string[]) => {
   // httpie with a method that writes and no body named reads it from stdin.
   isUnreadable ||= kind === 'httpie' && isWrite && values.length === 0 && files.length === 0
 
-  return { isWrite: isWrite && !isRead, values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
+  return { isWrite: isWrite && (!isRead || isWriteNamed), values, files, isUnreadable: isUnreadable || files.some(file => file === '' || isUnread(file) || STDIN.test(file)) }
 }
 
 const unescaped = (text: string) =>
   text.replace(/\\(?:u([0-9a-fA-F]{4})|([^u]))/g, (_, hex: string | undefined, one: string) =>
     hex === undefined ? (({ n: '\n', r: '\r', t: '\t' }) as Record<string, string>)[one] ?? one : String.fromCharCode(parseInt(hex, 16)),
   )
+
+// A form body's percent escapes undone, byte by byte.
+const unpercent = (text: string) => text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 
 // Base64 runs, whitespace and \n escapes inside them taken out, the URL-safe alphabet read as the standard one.
 const decoded = (text: string): string =>
@@ -910,8 +1066,9 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
   const calls = CLIENTS.flatMap(([kind, binary]) =>
     invocations(command, binary).map(args => ({ kind, args: kind === 'host' ? args.slice(args.indexOf('api') + 1) : args, isApi: kind !== 'host' || args.includes('api') })),
   )
+  calls.push(...invocations(command, PS_ALIAS).filter(isPsCall).map(args => ({ kind: 'ps', args, isApi: true })))
   const unreadable: Denial = ['check-failed', 'could not check the commit for secrets: this API call to a git host commits a body or endpoint the shell fills in, reads from stdin, a pipe, a splat or a config file, which this guard cannot read. Write the body to a file and pass it by name (--input body.json).']
-  const isPiped = /\|\s*(Invoke-RestMethod|irm|Invoke-WebRequest|iwr)\b/i.test(command)
+  const isPiped = /\|\s*(Invoke-RestMethod|irm|Invoke-WebRequest|iwr|curl|wget)\b/i.test(command)
   // httpie sends its stdin as the body, by POST when no method is named: a redirect, a here-document or a pipe into it.
   const isHttpFed = /<|\|\s*(?:\S*[\\/])?(?:https?|xhs?)\b/.test(command)
   // The parser puts a substitution's output apart from the word it fills, so a body value holding one is found in the text:
@@ -929,7 +1086,7 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     const isSplat = kind === 'ps' && API_COMMIT.test(command) && !args.some(word => API_COMMIT.test(word)) && args.some(word => unread(word) || /^@\w/.test(word))
     const isEndpoint =
       isSplat ||
-      args.some(word => API_COMMIT.test(word) || HOST_GRAPHQL.test(word)) ||
+      args.some(word => API_COMMIT.test(word) || isHostGraphql(word)) ||
       (kind === 'host' && args.includes('graphql')) || (kind === 'host' && args.some(word => !word.startsWith('-') && isUnread(word)))
 
     const isFed = kind === 'httpie' && isHttpFed && !args.some(word => /^(GET|HEAD|DELETE|OPTIONS)$/i.test(word))
@@ -955,6 +1112,7 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
   const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
   const cwd = await $.session.cwd()
   const isMoved = invocations(command, CD, true).length > 0
+  const isShare = await sharesOf($)
 
   for (const file of files) {
     const isAbsolute = /^([A-Za-z]:)?[\\/]|^~(?=$|[\\/])/.test(file)
@@ -962,6 +1120,10 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     // A cd before the call moves a relative path from the folder read here.
     if (isMoved && !isAbsolute) {
       return unreadable
+    }
+
+    if (isShare(file)) {
+      return ['check-failed', `could not check the commit for secrets: ${ON_SHARE}.`]
     }
 
     const path = isAbsolute ? file.replace(/^~/, home) : `${cwd}/${file}`
@@ -981,7 +1143,7 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     texts.push(asText(text))
   }
 
-  const names = [...new Set(texts.flatMap(text => [text, unescaped(text)]).flatMap(text => [...sensitiveIn(text), ...sensitiveIn(decoded(text))]))]
+  const names = [...new Set(texts.flatMap(text => [text, unescaped(text), unpercent(text)]).flatMap(text => [...sensitiveIn(text), ...sensitiveIn(decoded(text))]))]
 
   const [what, fix] = whatIn(names)
 
@@ -990,9 +1152,37 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
     : [names.every(isPii) ? 'pii-in-api-commit' : 'secret-in-api-commit', `this API call to a git host would commit ${what} (${names.join(', ')}). ${fix}`]
 }
 
+// A commit in a container, on another machine, or in WSL's own folders is made from files this guard's git does not see: the
+// folder it would read here is another one.
+async function refuseRemote($: Engine, command: string, bases: string[][], placed: Place) {
+  const commits = async (words: string[]) => (await plan($, lineOf(words), bases, false, placed))?.isCommit === true
+
+  for (const words of invocations(command, REMOTE, true)) {
+    if (await commits(words)) {
+      throw new Refusal('it commits on another machine or in a container, whose files this guard does not read. Commit in a folder of this machine')
+    }
+  }
+
+  for (const words of invocations(command, WSL, true)) {
+    // Its /mnt/c is this machine's C:\, and a folder without a / at its start is one from there.
+    const line = lineOf(words)
+    const moves = invocations(line, CD, true).map(args => args.find(word => !word.startsWith('-')) ?? '~')
+    const named = words.flatMap((word, i) => (word === '~' || words[i - 1] === '--cd' ? [word] : /^--cd=/.test(word) ? [word.slice(5)] : []))
+    const isOwn = [...moves, ...named, ...gitCallsIn(line).flatMap(args => readGit(args).globals)].some(dir => /^~|^\/(?!mnt\/[a-z](?:\/|$))/i.test(dir))
+
+    if (isOwn && (await commits(words))) {
+      throw new Refusal("it commits in a folder of WSL's own, which this guard does not read. Commit in a folder under /mnt, or from a WSL session")
+    }
+  }
+}
+
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
-async function check($: Engine, tool: string, command: string): Promise<Denial | undefined> {
-  const placed = await placesOf($, tool, command)
+async function check($: Engine, tool: string, given: string): Promise<Denial | undefined> {
+  const placed = await placesOf($, tool, given)
+  // The lines package managers and git run stand after the command, so their folders, calls and messages are read as its own.
+  const run = [given, ...packageLines(given)].join('\n\n')
+  const atTop = gitLines(run)
+  const command = [run, ...atTop].join('\n\n')
   // The folders the commit may run in: the session's, each cd on its own and each after the ones before it (a cd that fails
   // leaves the shell where it was), and in each the call's -C chain, which git resolves itself.
   const session = ['-C', await $.session.cwd()]
@@ -1013,11 +1203,19 @@ async function check($: Engine, tool: string, command: string): Promise<Denial |
       return glued === undefined ? [] : [[glued || (args[i + 1] ?? DYNAMIC)]]
     })
   })
+  const launchedIn = (text: string) => invocations(text, LAUNCHER, true).flatMap(args => args.flatMap((word, i) => {
+    const [, name = '', glued] = /^(?:--?|\/)([a-z]+)(?::([\s\S]*))?$/i.exec(word) ?? []
+    const isDir = name.toLowerCase() === 'wd' || abbreviates(name.toLowerCase(), 'workingdirectory', 2) || /^\/d$/i.test(word)
+
+    return isDir ? [[glued || (args[i + 1] ?? DYNAMIC)]] : []
+  }))
   // The parser hands calls back last first: turned round, so each cd is read after the ones before it.
-  const cdsIn = (text: string) => [...invocations(text, CD, true).reverse(), ...chdirsIn(text)]
+  const cdsIn = (text: string) => [...invocations(text, CD, true).reverse(), ...chdirsIn(text), ...launchedIn(text)]
   const cds = cdsIn(command)
   const isKnown = (dir: string) => !filled(dir) && !/^~[^\\/]/.test(dir)
-  const foldersOf = (args: string[]) => {
+  const foldersOf = (all: string[]) => {
+    // PowerShell's -Path:C:\x is one word.
+    const args = all.map(word => /^-\w+:([\s\S]+)$/.exec(word)?.[1] ?? word)
     const named = args.filter((word, i) => !word.startsWith('-') || unread(word) || /^-(Path|LiteralPath)$/i.test(args[i - 1] ?? ''))
 
     // A bare cd goes home. cd - and ~user (~root, ~-) are folders only the shell knows.
@@ -1041,17 +1239,23 @@ async function check($: Engine, tool: string, command: string): Promise<Denial |
 
   // Past the cap, aliases are not looked up folder by folder: any alias is taken for a commit, which the cap then denies.
   const isTooMany = bases.length > MOST_REPOS
-  const planned = await plan($, command, isTooMany ? [] : bases, isTooMany, placed)
+  const planned = await plan($, command, isTooMany ? [] : bases, isTooMany, placed, atTop)
 
   if (planned === undefined) {
     return undefined
   }
 
-  if (isTooMany) {
+  await refuseRemote($, command, bases, placed)
+
+  if (planned.isCommit && placed.shares.length > 0) {
+    throw new Refusal(ON_SHARE)
+  }
+
+  if (isTooMany && planned.isCommit) {
     return ['too-many-folders', `this command names too many folders to check for secrets before a commit (over ${MOST_REPOS}). Run the commit as a command of its own, from inside the repo.`]
   }
 
-  if (MOVES_GIT.test(command)) {
+  if (planned.isCommit && MOVES_GIT.test(command)) {
     return ['git-moved', 'this command commits with a GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or like variable set, so the repo and index it commits from cannot be checked for secrets. Run the commit without them, or with git -C <folder>.']
   }
 
@@ -1059,13 +1263,23 @@ async function check($: Engine, tool: string, command: string): Promise<Denial |
     return ['dir-unread', 'this command commits in a folder the shell fills in (git -C with a variable, substitution or glob), so the repo cannot be checked for secrets. Write the folder out.']
   }
 
-  if (isCdUnread) {
+  if (planned.isCommit && isCdUnread) {
     return ['cd-unread', 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.']
   }
 
   // A git add's paths are the folder's it ran in, which a cd may have changed: past one, they are read in each folder the
   // command reaches, with that folder's own files.
   let scope: Scope = cds.length === 0 ? planned.scope : { ...planned.scope, tracked: planned.scope.tracked && 'all', untracked: andFolder(planned.scope.untracked) }
+
+  // A cd that failed, or whose subshell ended, leaves the ones after it to start from the session's folder: (cd api && npm test);
+  // cd services && cd web. The chains that end last come first; an absolute step starts one anew.
+  // shortcut: only as many as the cap leaves room for; read the shell's nesting if a longer line needs it.
+  const steps = chainOf(dirsOf(cds)).slice(2)
+  const partial = Array.from({ length: steps.length / 2 }, (_, i) => steps.length - 2 * i)
+    .flatMap(end => Array.from({ length: Math.max(0, end / 2 - 2) }, (_, i) => [...session, ...steps.slice(2 * (i + 1), end)]))
+    .filter(chain => !chain.slice(4).some(dir => /^([A-Za-z]:)?[\\/]/.test(dir)))
+  const room = Math.floor(MOST_REPOS / Math.max(1, new Set(planned.globals.map(own => JSON.stringify(own))).size)) - bases.length
+  bases.push(...partial.slice(0, Math.max(0, room)))
 
   const targetsOf = (owns: string[][]) => new Map(bases.flatMap(base => owns.map(own => [...base, ...own])).map(target => [JSON.stringify(target), target]))
   const targets = targetsOf(planned.globals)
@@ -1091,6 +1305,12 @@ async function check($: Engine, tool: string, command: string): Promise<Denial |
 
   for (const target of addTargets) {
     found.push(...(await scanRepo($, target, scope, seen, true)))
+  }
+
+  for (const tree of planned.trees) {
+    for (const base of bases) {
+      found.push(...(await scanTree($, [...base, ...tree.globals], tree)))
+    }
   }
 
   const inNew: Found[] = []
@@ -1166,14 +1386,29 @@ async function check($: Engine, tool: string, command: string): Promise<Denial |
     return ['file-unread', 'this command commits a message or patch file whose path the shell fills in or that is a device, so it cannot be checked for secrets. Write the path of a plain file out.']
   }
 
+  if (read.some(await sharesOf($))) {
+    throw new Refusal(ON_SHARE)
+  }
+
   for (const file of new Set(read)) {
-    const dirs = [...targets.values()].map(folderOf)
+    const dirs = [...targets.values(), ...targetsOf(planned.says).values()].map(folderOf)
     const paths = /^([A-Za-z]:)?[\\/]|^~/.test(file) ? [placed(file)] : [...new Set(dirs)].map(dir => `${dir}/${file}`)
 
-    // shortcut: a file that cannot be read is taken as missing (git fails too); stat it if a guard-unreadable file is seen.
     for (const path of paths) {
-      const text = await $.fs.read(path).then(String, () => undefined)
-      const names = text === undefined ? [] : sensitiveIn(asText(text))
+      const stat = await $.fs.stat(path).catch(() => undefined)
+
+      // One that is not there fails git too. git am takes a folder of patches; a word of a message's $(cat x) that is one is no file.
+      if (stat === undefined || (stat.kind !== 'file' && !(scope.read ?? []).includes(file))) {
+        continue
+      }
+
+      const text = stat.kind === 'file' && stat.size <= MOST_BYTES ? await $.fs.read(path).then(String, () => undefined) : undefined
+
+      if (text === undefined) {
+        throw new Refusal(`could not read ${sensitiveIn(file).length > 0 ? 'its message or patch file' : file} (not a plain file, or over 4 MB)`)
+      }
+
+      const names = sensitiveIn(asText(text))
       names.length > 0 && found.push({ file, names })
     }
   }
