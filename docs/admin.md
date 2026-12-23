@@ -324,7 +324,8 @@ file must be a plain file at that path: a link or junction is refused.
   `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `HOME` or `USERPROFILE`, or `~/.aws/config` names the profile twice.
 - An exemption lifts one rule. In egress-guard a call that breaks a second rule stays denied: exempt both.
 - `"mode": "observe"` logs each deny as `observe` and lets the call run (see [observe-mode rollout](#observe-mode-rollout)).
-  config-guard's denies still deny.
+  config-guard's denies still deny, and so does a deny rule of your own that applies to config-guard. A rule with no `mods`
+  list applies to every mod, config-guard included.
 - `egress.allow` adds destinations to egress-guard, as `EGRESS_GUARD_ALLOW` does. `registries.npm` and `registries.pip` name
   package-firewall registries that supply-chain-guard accepts in place of a lockfile for a plain `npm`, `pnpm` or `pip`
   install of named packages. That exemption is refused when the guard cannot read where the registry comes from: an
@@ -347,7 +348,9 @@ To measure a rollout before it blocks anyone:
 1. Install the mods through managed settings as above, with `GUARDRAILS_LOG=1` and, if you collect centrally,
    `GUARDRAILS_LOG_SHIP_URL` in the managed `env`.
 2. Set `"mode": "observe"` in the managed policy. Each deny is logged as `observe` and the call runs. config-guard's denies
-   are never observed: they keep the guards and their settings in place.
+   are never observed: they keep the guards and their settings in place. This covers your own deny rules too, since
+   config-guard judges every shell command: while you test a rule, give it a `mods` list without config-guard
+   (`"mods": ["aws-guard"]`), or it blocks at once.
 3. Read the would-denies on the [console](#the-console) or in your SIEM. Turn false positives into narrow exemptions
    (rule id plus profile, account or command), or report them.
 4. Switch to `"mode": "enforce"` (or remove `mode`).

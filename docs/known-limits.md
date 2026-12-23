@@ -316,8 +316,11 @@ when it would be worth lifting.
   `git grep` and the Grep tool without a glob are read the same way:
   `.gitignore` is not trusted, since the folder may be no git work tree, the
   file may be tracked, or `.gitignore` may not name it. So `rg TODO` in a
-  folder that holds `.env` is denied; name a subfolder (`rg TODO src`), add
-  `-g '!.env'`, or give Grep a glob. `rg -t`/`--type` and Grep's `type` are
+  folder that holds `.env` is denied; name a subfolder (`rg TODO src`), or
+  say which files to read (`-g '*.md'`, or a glob for Grep). A filter that
+  leaves files out by a credential file's name (`-g '!.env'`,
+  `--exclude=.env`, `':!.env'`) is denied: the name in it is read as a file
+  to open. `rg -t`/`--type` and Grep's `type` are
   not read as filters (`terraform` takes in `*.tfvars`), and `git grep x main`
   with no `--` is denied, since `main` may be a folder: write
   `git grep x main -- src`. `git -C dir grep` and `--work-tree` are followed.
@@ -484,8 +487,20 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 
 - **All command guards.** Files a command runs are not read, nor is a value an earlier command, a profile or a file
   supplies. Several checks stop at a count (files, folders, statements): past it most deny, and the exceptions are named here.
+  A program that wraps another command is looked through when the parser knows it; one off that list is not, nor is a command
+  handed to an MCP tool under an unusual field name. Command text that another program prints and a shell then runs is read
+  only in the common forms.
+- **Files that run something later.** Editor and tmux startup files, `.vscode/tasks.json`, a project's git hooks and `.envrc`
+  stay writable, because projects edit them every day. Review changes to them as you would code. A container that mounts your
+  whole home folder is not checked for what it writes there.
+- **secret-read-guard.** A recursive read is denied when `.env` stands in the folder itself, not when it is only in a
+  subfolder. `docker inspect` and `aws lambda get-function-configuration` run, and can print a credential kept in a
+  container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
+  credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere.
+  *Harmless but denied:* `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
+  `tar` with `--exclude` after the folder (put it first), and listing all of `HKCU:`.
 - **destructive-guard.** A `cd` that fails before a `;` is taken to have worked: join with `&&`. A delete whose list comes from
-  a file or another program is not checked. A SQL file is checked only when the same command writes it, and not when it is
+  a file or another program is not checked. A bare `hg push` or `svn commit` and `make --eval` are not checked. A SQL file is checked only when the same command writes it, and not when it is
   copied or renamed in between. In inline code, only the first 200 delete calls are read, and a path kept in a variable
   is not followed everywhere. The body of a GitHub GraphQL call is not read from a file. *Harmless but denied:* any
   `diskshadow /s` script, `git repack -a -d` in a shallow or fresh clone, and `include.path` set for one command.
@@ -496,12 +511,14 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **aws-guard.** A definition file that cannot be read, that the same command changes, or that a variable or another program
   supplies is not checked for task, job, build and state machine definitions: review those, and hold the role to least
   privilege. An S3 access logging status read from a file runs. In SDK code a value held in a variable is not read. AWS's own
-  SSM documents that install or configure run. An alias file already on disk, or reached through a link, is not read. On an
+  SSM documents that install or configure run, and so does a package install through a State Manager association or a
+  maintenance window. An alias file already on disk, or reached through a link, is not read. On an
   MCP server without `aws` in its name, a delete tool for a service off the list runs: deny such a tool by name. *Harmless
   but denied:* an unquoted extra-arguments variable on a delete, and `aws configure set role_arn` or `source_profile`.
 - **cloud-guard.** `az vm create` opens SSH or RDP to the internet by default and runs: pass `--nsg-rule NONE`. Properties given
   to `az resource` from a file, a manifest given to `kubectl delete -f`, and the list `kubectl apply --prune` uses by default
-  are not read. A package script under another name (`npm run deploy`) is not opened. *Harmless but denied:* a binding and the
+  are not read. A package script under another name (`npm run deploy`) is not opened. A Pulumi or CDK destroy whose prompt is
+  answered through a pipe runs. *Harmless but denied:* a binding and the
   word cluster-admin in one manifest that do not belong together, and `--yes false`.
 - **supply-chain-guard.** Proxy settings are not checked. A file fetched by a client off its list, or inside a whole folder, and
   then run is not seen as a download. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
@@ -527,7 +544,8 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **config-pin.** A name that leads to no file in the project (`python -m` of an installed package) is not pinned or reported.
 - **tf-lint.** An encoded secret wrapped in lines of under 16 characters is not joined.
 - **Organization policy.** A deny rule does not match a word that stands only in a variable's value from an earlier command. A
-  repository rule knows the origin from the first call a mod judges, and at most 32 of them. Test a rule in observe mode.
+  repository rule knows the origin from the first call a mod judges, and at most 32 of them. Test a rule in
+  [observe mode](admin.md#observe-mode-rollout), with a `mods` list that leaves config-guard out.
 - **Other agents.** Text sent to a shell that is already running is judged on its own, as if in the project folder. The fields the
   adapters read come from each agent's documentation and source, not from live runs. On Windows and macOS the MCP proxy can
   continue the state of an older client process, which only makes it stricter: pass `--session`.

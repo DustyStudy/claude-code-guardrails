@@ -102,7 +102,16 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - console: new settings: `GUARDRAILS_CONSOLE_READ_TOKEN` (a separate token for the dashboard), `GUARDRAILS_CONSOLE_BEHIND_TLS_PROXY` (needed to serve plain http off loopback behind a TLS proxy) and `GUARDRAILS_CONSOLE_MAX_MB` (1,024 by default; a full store refuses lines and removes nothing). A chain whose first lines are missing shows as `INCOMPLETE`.
 - scripts: `ocsf-export.mjs` exits 2 when a line or file could not be exported, exits 1 for a log with unhashed lines too, and marks events from such a log with `log_chain: unverified`. **Action**: check a scheduled job that reads the exit code.
 - release: the source archive also holds `package.json`, so an unpacked copy runs the same under any parent folder.
-- docs: rules, admin, integrations and known limits cover the changes above.
+- secret-read-guard 0.24.0: now denied: copying a folder that holds `.env` with `docker cp`, `kubectl cp` or `gcloud compute scp`; a credential variable piped or here-stringed to a program that sends (`curl`, `gh`, `wget`, `ssh`); filter output (`jq`, `awk`) that holds one; file names found by a loop and handed to an uploader; an MCP content search of a folder that holds `.env`; `.envrc.local`; listing or exporting all of `HKCU`; the console's token file.
+- secret-read-guard: **Action**: put `tar --exclude=.env` before the folder it packs. Where a repository's root holds `.env`, use `git grep` with a path in place of `git ls-files -co | xargs grep`.
+- shell parser (aws-guard, cloud-guard, commit-secret-guard, config-guard, destructive-guard, done-check, egress-guard, secret-read-guard, supply-chain-guard, terraform-guard): reads more ways one line can run another: functions that pass their arguments on, arrays and `set --`, aliases, scripts written and run in the same command (by a wildcard, a variable or in a loop too), commands piped to `parallel`, PowerShell splatting and `Start-Process` lists, and more launchers (`pulumi env run`, `esc run`, `lerna`, `nx` and `turbo exec`, `gum spin`).
+- shell parser: a python or node heredoc that prints an indexed value (`print(rows[0])`) is still denied. The message now says what to do: give the value a name first.
+- all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off.
+- config-guard: guards the console's data folder (`~/.claude/guardrails-console`), `~/.ssh/config` and the global instruction files of Codex and Gemini CLI, and denies a container that mounts `~/.claude` writable.
+- aws-guard, cloud-guard, config-guard, destructive-guard, terraform-guard: commands handed to an MCP tool are read in more field names, and structured Kubernetes, Helm and Pulumi MCP tools are judged by their fields.
+- cloud-guard: now denied: `New-AzVm` with `-OpenPorts` 22 or 3389, and `azd down` with an answer piped to it. Allowed again: `NS=web; kubectl exec -n $NS ...` in Bash.
+- config-guard: allowed again: common global git setup lines, among them an alias made of a function around everyday git commands.
+- docs: rules, admin, integrations and known limits cover the changes above. Corrected: excluding `.env` by name does not make a search run, and observe mode does not cover a deny rule that applies to config-guard.
 
 ## 0.16.0 (2026-12-19)
 
