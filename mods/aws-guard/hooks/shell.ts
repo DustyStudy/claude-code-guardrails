@@ -256,7 +256,7 @@ const LAUNCH_VALUED = /^(-p|--package|-w|--workspace|-C|--dir|--prefix|--filter)
 // A program word that is nothing, or a wrapper, where its variable is not set as the line hopes (${DRY_RUN:+echo} prog verb,
 // ${SUDO:-env} prog verb, "${RUNNER[@]}" prog verb): the words after it are the command.
 // shortcut: another default (${TOOL:-docker} rm x) is taken for the program itself; the words after it are not read as a call.
-const MAYBE_PREFIX = /^\$\{\w+(?:\[[@*]\](?::?[-+][^{}]*)?|:?\+[^{}]*|:?-(?:|echo|env|command|builtin|exec|sudo|doas|time|nohup|nice)(?:[ \t][^{}]*)?)\}$/
+const MAYBE_PREFIX = /^\$\{\w+(?:\[[@*]\](?::?[-+][^{}]*)?|:?\+[^{}]*|:?[-=](?:|echo|env|command|builtin|exec|sudo|doas|time|nohup|nice)(?:[ \t][^{}]*)?)\}$/
 // The command with such a launch gone, its program in the tool's place (sudo bundle exec prog a is sudo prog a too), or undefined.
 const launched = (command: Command): Command | undefined => {
   const { raw, words } = command
@@ -472,7 +472,7 @@ const RUNS_FOUND =
 // A file whose text the shell runs as a command: eval "$(cat x)", $(cat x) or $(<x) where a command starts, and a loop that reads
 // x and runs each line (while read -r l; do $l; done < x). Matched in the line as written names are, its quotes gone.
 // shortcut: `cat x` where a command starts is not told from cat x; $(...) is.
-const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command)[ \t]+)?`
+const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command|if|elif|while|until|time|!)[ \t]+){0,3}`
 const isEvaluatedFile = (source: string, name: string) => {
   const file = String.raw`(?<![\w.-])${name.replace(/[^\w]/g, '\\$&')}(?![\w-]|\.\w)`
 
@@ -2343,9 +2343,11 @@ const scriptPlace = (words: readonly string[], at: number): number => {
 
   return i
 }
-// pipx starts a program only by its run (pipx install x, pipx list start none).
+// pipx's own verbs start no program (pipx install x); any other word may (pipx run x, pipx $VERB x).
+const PIPX = /^(.*[\\/])?pipx(\.exe)?$/i
+const PIPX_ONLY = /^(install|install-all|inject|uninject|upgrade|upgrade-all|uninstall|uninstall-all|reinstall|reinstall-all|list|ensurepath|environment|interpreter|completions)$/
 const runsAnother = (words: readonly string[]) =>
-  (WRAPPER_NAME.test(words[0] ?? '') && !(/^(.*[\\/])?pipx(\.exe)?$/i.test(words[0] ?? '') && !words.includes('run'))) ||
+  (WRAPPER_NAME.test(words[0] ?? '') && !(PIPX.test(words[0] ?? '') && !words.includes('run') && PIPX_ONLY.test(words.slice(1).find(word => !word.startsWith('-')) ?? ''))) ||
   (CONTAINER.test(words[0] ?? '') && (words.slice(1, 6).some(word => /^(exec|run|debug|rsh)$/i.test(word)) || containerRuns(words)))
 // PowerShell calls that take a string as code: [scriptblock]::Create('...'), [scriptblock]::Create.Invoke('...'),
 // $ExecutionContext.InvokeCommand.NewScriptBlock('...').
