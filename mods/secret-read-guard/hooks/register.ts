@@ -326,12 +326,41 @@ const unbacked = (path: string) => {
 const isSecretFile = (path: string, world: World) =>
   (isNamed(path, world) || unbacked(path).some(one => isNamed(one, world))) && !world.allow.some(one => one.test(path))
 
-// A [set] of a wildcard, as bash and ripgrep read it: a ] that comes first is a member, and so is what a [:class:] holds.
-const SET = String.raw`\[[!^]?\]?(?:\[([:=.])[^\]/]*\1\]|[^\]/])*\]`
-const SETS = new RegExp(SET, 'g')
+// A wildcard with each [set] in it written as ?, one character of a name. A set is read as bash and ripgrep read it: a ] that comes
+// first is a member, and so is what a [:class:] holds. Undefined where a line of [ would be walked over and over.
+const withoutSets = (glob: string): string | undefined => {
+  let steps = 64 * glob.length + 4096
+  const endOf = (from: number) => {
+    let at = from + (/[!^]/.test(glob[from + 1] ?? '') ? 2 : 1)
+
+    for (const first = at; at < glob.length && glob[at] !== '/' && steps > 0; at++, steps--) {
+      if (glob[at] === ']' && at > first) {
+        return at
+      }
+
+      // A class's name is short: [:alnum:], [.hyphen-minus.].
+      const close = glob[at] === '[' && /[:=.]/.test(glob[at + 1] ?? '') ? glob.slice(at + 2, at + 34).indexOf(`${glob[at + 1]}]`) : -1
+
+      at += close < 0 ? 0 : close + 3
+    }
+
+    // [] with nothing after it is a set of none to PowerShell's reading, as it was here.
+    return glob[from + 1] === ']' ? from + 1 : -1
+  }
+  let found = ''
+
+  for (let at = 0; at < glob.length; at++) {
+    const end = glob[at] === '[' ? endOf(at) : -1
+
+    found += end < 0 ? glob[at] : '?'
+    at = Math.max(at, end)
+  }
+
+  return steps > 0 ? found : undefined
+}
 // A wildcard as tokens: a character, ? (one character of a name; a [set] is read as one), * (any run of them) or ** (any run).
-const TOKENS = new RegExp(String.raw`\*\*+|${SET}|[\s\S]`, 'g')
-const tokensOf = (glob: string) => (glob.match(TOKENS) ?? []).map(one => (one.startsWith('**') ? '**' : one.length > 1 ? '?' : one))
+const tokensOf = (glob: string) =>
+  ((glob.includes('[') ? withoutSets(glob) : undefined) ?? glob).match(/\*\*+|[\s\S]/g)?.map(one => (one.startsWith('**') ? '**' : one)) ?? []
 // A * in a listed credential name stands for one character or more: `~/.ssh/*` is tried against a key, not the bare folder.
 const listedTokens = (glob: string) => tokensOf(glob).flatMap(one => (one === '*' ? ['?', '*'] : [one]))
 const takes = (token: string | undefined, char: string) => token === char || token === '**' || ((token === '?' || token === '*') && char !== '/')
@@ -543,8 +572,7 @@ const pathVar = (word: string, { home }: World) => {
 }
 // A set is one character, read before the word is split: it may hold a comma or a :. One with a comma is read as written too.
 const pathsOf = (word: string, world: World) =>
-  [word, ...(/\[[^\]]*,/.test(word) ? [word.replace(SETS, '?')] : [])]
-    .map((one, i, all) => (all.length > 1 && i === 0 ? one : one.replace(SETS, '?')))
+  (word.includes('[') ? [...(word.includes(',') ? [word] : []), withoutSets(word) ?? '.env'] : [word])
     .flatMap(one => braced(one.replace(/["']/g, '').replace(SEQUENCE, '*').replace(HOME_VAR, world.home)))
     .flatMap(one => one.split(','))
     .flatMap(one => [one, ...(REMOTE_NAME.exec(one)?.slice(1) ?? [])])
