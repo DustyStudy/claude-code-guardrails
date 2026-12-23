@@ -24,7 +24,7 @@ for (const big of [
   `${'git rm -f $(x);'.repeat(4_200)}`,
   `${'git-push -f o x;'.repeat(3_900)}`,
   `${'cd a;rm -r b;'.repeat(4_800)}`,
-  `cd /;${'rm -r b'.repeat(1)}${' b'.repeat(31_000)}`,
+  `cd /;rm -r b${' b'.repeat(31_000)}`,
   `${'cd /srv/a;rm -r b;'.repeat(3_500)}`,
   `git x ${'GIT_CONFIG_KEY_0=core.pager '.repeat(2_300)}`,
   `git x ${'"GIT_CONFIG_GLOBAL='.repeat(3_300)}`,
