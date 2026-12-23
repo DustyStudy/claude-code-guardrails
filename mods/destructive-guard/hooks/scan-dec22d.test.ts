@@ -80,6 +80,7 @@ const DENIED: string[] = [
   "(crontab -l 2>/dev/null; echo '@reboot rm -rf ~') | crontab -",
   "crontab - <<'EOF'\n*/5 * * * 1-5 rm -rf ~\nEOF",
   "crontab <<< '* * * * * rm -rf ~'",
+  "echo '* * * * * rm -rf ~' | crontab /dev/stdin",
   "echo 'rm -rf ~' | at now",
   "echo 'rm -rf ~' | at now + 1 minute",
   'at now <<EOF\nrm -rf ~\nEOF',
@@ -97,6 +98,7 @@ const DENIED: string[] = [
   'Get-Item .git -Force | Remove-Item -Recurse -Force',
   "'.git' | Remove-Item -Recurse -Force",
   'Resolve-Path .git | ri -r -fo',
+  'Get-Item build,.git -Force | ri -r -fo',
   'for d in .git; do rm -rf "$d"; done',
   'Get-ChildItem .git -Force | Remove-Item -Recurse',
   // F382
@@ -105,6 +107,7 @@ const DENIED: string[] = [
   // F493, F498
   'Get-CimInstance Win32_ShadowCopy | rcim',
   'Get-WmiObject Win32_ShadowCopy | rwmi',
+  'Get-CimInstance Win32_ShadowCopy | Invoke-CimMethod -MethodName Delete',
   'wmic path Win32_ShadowCopy delete',
   'wmic path win32_shadowcopy where "ID=1" delete',
   "echo 'delete shadows all' | diskshadow",
@@ -130,6 +133,7 @@ const DENIED: string[] = [
   `perl -MDBI -e '$dbh->do("DROP TABLE users")'`,
   `ruby -e 'ActiveRecord::Base.connection.execute("DROP TABLE users")'`,
   `Rscript -e 'dbExecute(con, "DROP TABLE users")'`,
+  `python3 -c "import duckdb; duckdb.sql('DROP TABLE users')"`,
   `python3 -c "import redis; redis.Redis().flushall()"`,
   `python3 -c "import redis; redis.Redis().execute_command('FLUSHDB')"`,
   `python3 -c "from pymongo import MongoClient; MongoClient().drop_database('prod')"`,
@@ -208,6 +212,7 @@ const ALLOWED: string[] = [
   'Get-ChildItem .git -Filter *.lock | Remove-Item',
   'ls .git | grep lock',
   'echo build | xargs rm -rf',
+  'Get-Item build,dist | Remove-Item -Recurse',
   'git clone https://h/x.git && ls build/*.tmp | xargs rm',
   // F382, F493, F498
   'diskutil quiet mount disk2',

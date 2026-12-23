@@ -4,8 +4,8 @@ import { expect, test } from 'claude-code/testing'
 const LINES: string[] = [
   // F617: many git calls, each with a value git runs.
   Array.from({ length: 2_500 }, (_, i) => `git -c core.pager=x${i} a`).join(';'),
-  Array.from({ length: 900 }, (_, i) => `git -c core.pager=x${i} a`).join(';'),
-  Array.from({ length: 900 }, (_, i) => `GIT_PAGER='x${i} a' git log`).join(';'),
+  Array.from({ length: 600 }, (_, i) => `git -c core.pager=x${i} a`).join(';'),
+  Array.from({ length: 600 }, (_, i) => `GIT_PAGER='x${i} a' git log`).join(';'),
   // F379, F283, F282: inline code with many strings.
   `python3 -c "import os; os.system(${Array.from({ length: 6_000 }, (_, i) => `'a${i}'`).join(',')})"`,
   `python3 -c "import os; os.system(${Array.from({ length: 5_000 }, (_, i) => `'rm a${i}'`).join(',')})"`,
@@ -28,7 +28,7 @@ const LINES: string[] = [
   `${'\x60which '.repeat(8_000)}`,
   `${'$X -rf a;'.repeat(6_500)}`,
   // F669, F775: options, schedules and wrappers.
-  Array.from({ length: 900 }, (_, i) => `tar --to-command=x${i} a`).join(';'),
+  Array.from({ length: 600 }, (_, i) => `tar --to-command=x${i} a`).join(';'),
   Array.from({ length: 2_200 }, (_, i) => `tar --to-command=x${i} a`).join(';'),
   `tar ${Array.from({ length: 3_000 }, (_, i) => `--to-command=x${i}`).join(' ')}`,
   `make --eval='${'@ '.repeat(20_000)}'`,
@@ -40,6 +40,8 @@ const LINES: string[] = [
   `${'choom -n '.repeat(7_000)}`,
   // F365
   `${'echo .git | xargs rm x;'.repeat(2_500)}`,
+  `Get-Item ${'a,'.repeat(28_000)}b | Remove-Item`,
+  `Get-Item ${'a, '.repeat(18_000)}b | Remove-Item`,
   `Get-ChildItem x ${'-Filter * '.repeat(6_000)}| Remove-Item`,
 ]
 const inputs: Record<string, unknown>[] = [

@@ -2107,7 +2107,7 @@ const standIns = (command: string) => {
 
   // What crontab reads on stdin runs later: read as a shell's input, each line without its time.
   if (/\bcrontab\b/.test(read)) {
-    read = read.replace(CRON_TIME, '').replace(/(^|[\s;&|(])crontab(?:\s+-u\s+\S+)?(?:\s+-)?(?=\s*(?:$|[\n;&|)<]))/g, '$1sh')
+    read = read.replace(CRON_TIME, '').replace(/(^|[\s;&|(])crontab(?:\s+-u\s+\S+)?(?:\s+(?:-|\/dev\/stdin))?(?=\s*(?:$|[\n;&|)<]))/g, '$1sh')
   }
 
   const moves = [...read.matchAll(CD)].map(match => (match[1] ?? '').replace(/["']/g, ''))
@@ -2763,7 +2763,7 @@ const MAY_GUARD =
   /(?<![\w-])(?:rm|ri|rd|del|erase|rmdir|rmtree|rmsync|rm_rf|remove_tree|unlink|shred|srm|truncate|git|hub|gh|g?find|fd|fdfind|robocopy|rsync|mv|move|cp|copy|tee|install|ln|dd|dcfldd|dc3dd|mk[a-z\d]+|newfs\w*|wipefs|blkdiscard|[lpv]v[a-z]+|\w*disk\w*|c?gdisk|parted|badblocks|hdparm|mdadm|cryptsetup|sgdisk|nvme|zpool|zfs|vssadmin|wbadmin|bcdedit|reagentc|wmic|wsl(?:config)?|format|chmod|psql|mysql\w*|mariadb\w*|sqlite3|sqlcmd|sqlplus|duckdb|\w+cli|usql|cqlsh|snowsql|clickhouse|bq|pg_restore|mongo\w*|dropdb|claude)(?:\.exe)?(?![\w-])|\b(?:git|redis|valkey|keydb|remove|clear|set|out|format|initialize|move|rename|copy|new)-[a-z]|>\s*\S*(?:\/dev\/|\.git\b)/i
 // SQL or a wipe a database library runs in inline code: cur.execute('DROP TABLE x'), $pdo->exec(...), db.run(...), r.flushall().
 const SQL_CALL =
-  /\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
+  /\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bsql\s*[(\x60]|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
 const MONGO_CALL = /\bdrop_?(?:database|collection)\s*\(|\.\s*drop\s*\(\s*\)|\.\s*(?:delete_?many|remove|update_?many)\s*\(\s*\{\s*\}\s*[,)]/i
 const sqlInCode = (code: string) =>
   SQL_CALL.test(code)
@@ -3063,7 +3063,8 @@ const refusalOf = (command: string): Refusal => {
     // Get-ChildItem .git -Filter *.lock lists no history.
     const isPicked = words.some((word, i) => /^-(filt\w*|i\w*)$/i.test(word) && !/^[*.?]*$/.test(words[i + 1] ?? ''))
 
-    for (const path of paths.length > 0 ? paths : ['.']) {
+    // PowerShell takes a comma list of paths: Get-Item .git,build.
+    for (const path of new Set(paths.length > 0 ? paths.flatMap(path => (path.includes(',') ? [path, ...path.split(',').filter(part => part !== '')] : [path])) : ['.'])) {
       const why = placeRefusal(path, false) ?? folderRefusal(path, cwd) ?? (isPicked ? undefined : gitDirRefusal(path))
 
       if (why !== undefined) {
@@ -3210,7 +3211,7 @@ const refusalOf = (command: string): Refusal => {
     // vssadmin resize shadowstorage to a small size drops the copies too.
     calls(/^(.*[\\/])?remove-computerrestorepoint$/i).length > 0 ||
     calls(/^(.*[\\/])?vssadmin(\.exe)?$/i).some(args => /^(delete|resize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
-    (/Win32_ShadowCopy/i.test(command) && /\b(Remove-(CimInstance|WmiObject)|rcim|rwmi)\b|\.Delete\s*\(/i.test(command)) ||
+    (/Win32_ShadowCopy/i.test(command) && /\b(Remove-(CimInstance|WmiObject)|rcim|rwmi)\b|\.Delete\s*\(|-MethodName[\s:]+["']?Delete\b/i.test(command)) ||
     calls(/^(.*[\\/])?wbadmin(\.exe)?$/i).some(args => /^delete$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?bcdedit(\.exe)?$/i).some(
       args => (args.some(word => /^recoveryenabled$/i.test(word)) && args.some(word => /^(no|off|false|0)$/i.test(word))) || args.some(word => /^ignoreallfailures$/i.test(word)),
