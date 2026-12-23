@@ -1848,10 +1848,12 @@ const regexGlobs = (regex: string) =>
     return /^[\w.*?-]+$/.test(glob) ? [glob] : []
   })
 type Filter = readonly [isExclude: boolean, glob: string]
+// {a,b} is several globs, and so is azcopy's a;b. An include of **/x is read as taking in x too; an exclude of it leaves x in.
 const filtersOf = (args: readonly string[], flag: RegExp, isExclude: boolean): Filter[] =>
   fileOf(args, flag)
-    .flatMap(value => value.replace(/^--?[\w-]+[=:]/, '').replace(/["']/g, '').replace(/^\{([^{}]*)\}$/, (_, names: string) => names.replace(/,/g, ';')).split(';'))
-    .map(glob => [isExclude, glob.replace(/^(\*\*)?\//, '')])
+    .map(value => value.replace(/^--?[\w-]+[=:]/, '').replace(/["']/g, ''))
+    .flatMap(value => /^\{([^{}]*)\}$/.exec(value)?.[1]?.split(',') ?? (flag.source.includes('pattern') ? value.split(';') : [value]))
+    .map(glob => [isExclude, isExclude ? glob : glob.replace(/^(\*\*)?\//, '')])
 // The first filter that matches a name decides. One this does not read (a file of filters, a [set], a path, --filter beside
 // --include) leaves nothing out: the folder is judged as if it were sent whole.
 const leftOutFirst = (filters: readonly Filter[]) => {
@@ -1869,11 +1871,10 @@ const rcloneFilters = (args: readonly string[]): Filter[] => {
   const given = included(args, /^--include(=|$)/, /^--exclude(=|$)/)
   const filters = fileOf(args, /^(-f|--filter)(=|$)/).map(value => /^\s*([-+]) (.*)$/.exec(value.replace(/^--filter=/, '').replace(/["']/g, '')))
 
-  return filters.length === 0
-    ? given
-    : given.length > 0 || filters.includes(null)
-      ? []
-      : filters.map(found => [found?.[1] === '-', (found?.[2] ?? '').replace(/^(\*\*)?\//, '')] as const)
+  const read = filters.length === 0 ? given : given.length > 0 || filters.includes(null) ? [] : filters.map(found => [found?.[1] === '-', found?.[2] ?? ''] as const)
+
+  // /x is x in the folder itself.
+  return read.map(([isExclude, glob]) => [isExclude, glob.replace(isExclude ? /^\// : /^(\*\*)?\//, '')])
 }
 type FolderSend = readonly [folders: readonly string[], isLeftOut: (name: string) => boolean]
 // az storage blob upload-batch -s web, blob sync -s web and storage copy -s web --recursive too.
@@ -1881,12 +1882,16 @@ const FOLDER_SENDERS = [bin('gsutil|gcloud'), bin('azcopy'), bin('rclone'), bin(
 const folderSends = (command: string): FolderSend[] => {
   const [gs = [], az = [], rc = [], cli = [], s5 = [], s3 = []] = FOLDER_SENDERS.map(program => invocations(command, program))
   const plain = (args: readonly string[]) => args.filter(arg => !arg.startsWith('-'))
-  // In a call with a filter, a number after an option is the option's value (--transfers 8, --bwlimit 5M).
-  // shortcut: without a filter it is taken for a folder, which is not there, and denied; read it here too if that gets in the way.
-  const unnumbered = (args: readonly string[]) =>
-    args.some(arg => /^--((ex|in)clude|filter)[\w-]*(=|$)/.test(arg)) ? args.filter((arg, i) => !(/^\d[\d.]*[a-z]?$/i.test(arg) && takesValue(args[i - 1]))) : args
+  // A number after an option is the option's value (--transfers 8, --bwlimit 5M), and what stands before the command is no folder.
+  const unnumbered = (args: readonly string[]) => args.filter((arg, i) => !(/^\d[\d.]*[a-z]?$/i.test(arg) && takesValue(args[i - 1])))
+  // shortcut: read so only in a call with a filter. In one without, such a value is taken for a folder that is not there, and
+  // denied; read every call so if that gets in the way.
+  const trimmed = (args: readonly string[]) =>
+    args.some(arg => /^(-x|--((ex|in)clude|filter)[\w-]*)(=|$)/.test(arg))
+      ? unnumbered(args.slice(Math.max(0, args.findIndex(arg => /^(cp|mv|rsync|sync|bisync|copy|copyto|move|moveto)$/.test(arg)))))
+      : args
   const patterns = (args: readonly string[]) => included(args, /^--(include-)?pattern(=|$)/, /^--exclude-pattern(=|$)/)
-  const toS3 = (args: readonly string[]) => plain(beforeBucket(args.slice(args.findIndex(arg => /^(cp|mv|sync|put)$/.test(arg)) + 1), /^s3:\/\//i)).filter(isFolderLike)
+  const toS3 = (args: readonly string[]) => plain(beforeBucket(unnumbered(args.slice(args.findIndex(arg => /^(cp|mv|sync|put)$/.test(arg)) + 1)), /^s3:\/\//i)).filter(isFolderLike)
 
   return [
     ...gs
@@ -1894,16 +1899,16 @@ const folderSends = (command: string): FolderSend[] => {
       .map(
         args =>
           [
-            beforeBucket(args, /^gs:\/\//i).filter(arg => !arg.startsWith('-') && !/^(storage|cp|mv|rsync)$/.test(arg)),
+            beforeBucket(trimmed(args), /^gs:\/\//i).filter(arg => !arg.startsWith('-') && !/^(storage|cp|mv|rsync)$/.test(arg)),
             leftOutFirst(says(args, / rsync /) ? fileOf(args, /^(-x|--exclude)(=|$)/).flatMap(value => regexGlobs(value.replace(/^(-x|--exclude)=/, '').replace(/["']/g, ''))).map(glob => [true, glob]) : []),
           ] as const,
       ),
     ...az
       .filter(args => says(args, / sync /) || args.some(arg => /^--recursive(=true)?$/.test(arg)))
-      .map(args => [plain(beforeBucket(args, REMOTE)).slice(1), leftOutFirst(patterns(args))] as const),
+      .map(args => [plain(beforeBucket(trimmed(args), REMOTE)).slice(1), leftOutFirst(patterns(args))] as const),
     ...rc
       .filter(args => says(args, / (copy|copyto|move|moveto|sync|bisync) /))
-      .map(args => [plain(beforeBucket(unnumbered(args), REMOTE)).slice(1).filter(word => !says(args, / (copyto|moveto) /) || isFolderLike(word)), leftOutFirst(rcloneFilters(args))] as const),
+      .map(args => [plain(beforeBucket(trimmed(args), REMOTE)).slice(1).filter(word => !says(args, / (copyto|moveto) /) || isFolderLike(word)), leftOutFirst(rcloneFilters(args))] as const),
     ...cli
       .filter(args => says(args, / storage ((blob|file) (upload-batch|sync)|copy) /) && (!says(args, / copy /) || args.some(arg => /^(-r|--recursive)$/.test(arg))))
       .map(args => [fileOf(args, /^(-s|--source)([=:]|$)/), leftOutFirst(patterns(args))] as const),
