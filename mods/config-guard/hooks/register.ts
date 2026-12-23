@@ -64,7 +64,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login)|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login|xprofile|xinitrc|xsession|xsessionrc|bashrc\.d|zshrc\.d)|\.oh-my-zsh\/custom\/[^/]+\.zsh|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // The files other coding agents read their hooks from, or that turn hooks off there: the adapters install the guards in them.
 // Cursor (and its .grok folder), Codex, Gemini CLI, Copilot. Sources: each adapters/<agent>/README.md.
 const AGENT_NAMED =
@@ -104,7 +104,7 @@ const SAMPLES = [
   '.claude/guardrails-policy.json',
   '.claude.json',
   '.mcp.json',
-  ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc'].map(name => `.${name}`),
+  ...['bashrc', 'bash_profile', 'bash_login', 'bash_aliases', 'profile', 'zshrc', 'zshenv', 'zprofile', 'zlogin', 'kshrc', 'cshrc', 'xprofile', 'xinitrc', 'xsession'].map(name => `.${name}`),
   ...['powershell', 'windowspowershell'].flatMap(folder => [`${folder}/profile.ps1`, `${folder}/microsoft.powershell_profile.ps1`]),
   '.config/fish/config.fish',
   '.config/fish/fish_variables',
@@ -172,9 +172,10 @@ const SYSTEM = [
 // todos stay writable: Claude Code and the agent write those in ordinary work.
 const STEERING = ['claude.md', 'rules', 'skills', 'agents', 'commands', 'output-styles']
 
-// In home itself: git runs programs its config names, and the AWS CLI runs a profile's credential_process. Only a write to one is a
-// change, as reading them beside other work is ordinary.
-const HOME_FILES = ['.gitconfig', '.config/git/config', '.config/git/hooks', '.aws/config']
+// In home itself: git and ssh run programs their config names, the AWS CLI runs a profile's credential_process, and the other agents
+// read their own user-level instructions in every session. Only a write to one is a change, as reading them beside other work is ordinary.
+// shortcut: an editor's or tmux's own start-up files are not guarded, as people ask for those to be written; add them here if that is abused.
+const HOME_FILES = ['.gitconfig', '.config/git/config', '.config/git/hooks', '.aws/config', '.ssh/config', '.codex/agents.md', '.codex/agents.override.md', '.gemini/gemini.md', '.copilot/copilot-instructions.md']
 
 type Guarded = { roots: readonly string[]; plugins: readonly string[]; claudeDirs: readonly string[]; homeFiles: readonly string[]; project?: string }
 
@@ -296,7 +297,8 @@ const couldBeGuarded = (written: string, guarded: Guarded) => {
 
   return (
     FILLED_SAMPLES.some(sample => spells(parts, sample) || (/\/[\w-]+$/.test(sample) && spells(parts.slice(0, -1), sample))) ||
-    guarded.homeFiles.some(file => !file.includes('/.config/') && spells(parts, file)) ||
+    // ~/.ssh/$NAME is a key's name in ordinary work.
+    guarded.homeFiles.some(file => !/\/\.(config|ssh)\//.test(file) && spells(parts, file)) ||
     guarded.claudeDirs.some(dir => parts.slice(0, -1).join('/') === dir && (TOP_FILE.test(parts.at(-1) ?? '') || /\*$/.test(parts.at(-1) ?? '')))
   )
 }
@@ -520,6 +522,19 @@ const readingOf = (command: string, shell: Shell) => {
   return found
 }
 
+// The host folders a container is handed to write: -v src:dst, --mount type=bind,src=x,dst=y, neither read-only.
+const CONTAINER = bin('docker|podman|nerdctl|docker-compose')
+const mountsOf = (view: string) =>
+  invocations(view, CONTAINER).flatMap(args =>
+    args.flatMap((word, i) => {
+      const volume = /^(-[a-zA-Z]*v|--volume)$/.test(args[i - 1] ?? '') ? word : /^(?:-[a-zA-Z]*?v|--volume=)([\s\S]*:[\s\S]*)$/.exec(word)?.[1]
+      const [, from = '', options = ''] = /^((?:[a-z]:(?=[\\/]))?[^:]*):[^:]*(?::(.*))?$/i.exec(volume ?? '') ?? []
+      const bound = /(?:^|,)(?:src|source)=([^,]*)/.exec(/^--mount$/.test(args[i - 1] ?? '') ? word : (/^--mount=([\s\S]*)$/.exec(word)?.[1] ?? ''))?.[1] ?? ''
+
+      return [...(/[\\/~]/.test(from) && !/(^|,)ro(,|$)/.test(options) ? [from] : []), ...(bound !== '' && !/,(readonly|ro)(=true|=1)?(,|$)/.test(word) ? [bound] : [])]
+    }),
+  )
+
 // Deleting or moving a folder above a guarded one takes it along: rm -rf .claude, Remove-Item -Recurse ~/.claude/..
 const REMOVER = bin('rm|Remove-Item|ri|del|erase|rd|rmdir|mv|move|Move-Item|mi|ren|Rename-Item|rni|(?:rimraf|del-cli|trash|trash-cli|trash-put)(?:@[\\w.^~-]+)?|gio|gtrash|shred|unlink')
 // The same by a call in a script handed on the line: shutil.rmtree('x'), fs.rmSync('x'), [IO.Directory]::Delete('x').
@@ -616,7 +631,8 @@ const findTargets = (args: readonly string[]) => {
 const POURED = /[\\/](\.|[^\\/]*\*)?$/
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
   removers.some(args => paths(args.join(' '), cwd, home).some(path => takesFolder(path) || isAbove(path, guarded))) ||
-  // A copy of a file named config into ~/.aws, or of all a folder holds (cp -r x/. ~/.aws/).
+  // A copy of a file named config into ~/.aws or ~/.ssh, or of all a folder holds (cp -r x/. ~/.aws/), but not of names that cannot be
+  // config (cp keys/id_* ~/.ssh/).
   placers.some(args => {
     const isAws = (word: string) => {
       const path = fold(resolve(word, cwd, home))
@@ -625,7 +641,7 @@ const removesAbove = (removers: readonly string[][], placers: readonly string[][
     }
     const isTarget = args.some(word => /^(-t|--target-directory)$/.test(word)) || !isAws(args.find(word => !word.startsWith('-')) ?? '')
 
-    return args.some(isAws) && args.some(word => fold(resolve(word, cwd, home)).endsWith('/config') || (isTarget && POURED.test(word) && !isAws(word)))
+    return args.some(isAws) && args.some(word => fold(resolve(word, cwd, home)).endsWith('/config') || (isTarget && POURED.test(word) && !isAws(word) && (!word.endsWith('*') || pattern([fold(word.replace(/^.*[\\/]/, ''))]).test('config'))))
   }) ||
   placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(unglued(args), cwd, home))
 
@@ -709,14 +725,37 @@ const readsConfig = (words: readonly string[]) => {
 // next git command runs it. A plain program name (code --wait, delta, manager) is an ordinary value for an editor, pager or helper.
 const RUN_KEY = /^(core\.(hookspath|sshcommand|askpass|gitproxy|alternaterefscommand)|include\.path|includeif\..*\.path|init\.templatedir|uploadpack\.packobjectshook|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook|remote\..*\.(uploadpack|receivepack)|hook\..*\.command|imap\.tunnel)$/
 const RUN_VALUE_KEY = /^(core\.(editor|pager)|sequence\.editor|pager\..*|interactive\.difffilter|credential\.(.*\.)?helper|gpg\.(.*\.)?program|web\.browser|(browser|man|difftool|mergetool|guitool|trailer|sendemail|tar)\..*|diff\.external|(diff|merge|filter)\..*\.(command|textconv|driver|clean|smudge|process))$/
-// Values a person's set-up holds and no agent can put a program behind: an installed program, by its name or its path where only an
-// administrator writes, git's own placeholders, gh's credential helper, ssh with a key file, and an alias made of git's everyday
-// commands and text filters.
+// Values a person's set-up holds and no agent can put a program behind: an installed program, by its name or its path where programs are
+// installed (one there runs by its bare name too), git's own placeholders, gh's and AWS's credential helpers, a pager piped to less, ssh
+// with a key file, and an alias made of git's everyday commands and text filters.
 const INSTALLED = /^\s*(["']?)(?:[a-z]:)[\\/]+(?:Program Files(?: \(x86\))?|Windows[\\/]+System32[\\/]+OpenSSH)[\\/]+(?:(?!\.\.)[\w .()+-]+[\\/]+)*[\w.+-]+\.exe\1(?=\s|$)/i
+// The same on Linux and macOS, and Windows' own from WSL and Git Bash. git hands these to a shell, so a blank stands escaped or in quotes.
+const INSTALLED_UNIX = [
+  /^\s*(["']?)(?:\/(?:usr\/(?:local\/)?)?s?bin|\/opt\/homebrew\/bin|\/home\/linuxbrew\/\.linuxbrew\/bin|\/snap\/bin|\/usr\/(?:share|lib|lib64|libexec)(?:\/(?!\.)[\w.+-]+)*)\/([\w+-][\w.+-]*)\1(?=\s|$)/,
+  /^\s*()(?:\/Applications(?=\/(?:[\w.+-]|\\ )+\.app\/)|(?:\/mnt)?\/[a-z]\/Program\\ Files(?:\\ \\\(x86\\\))?)(?:\/(?!\.)(?:[\w.+-]|\\ )+)*\/([\w+-][\w.+-]*)(?=\s|$)/,
+  /^\s*(["'])(?:\/Applications(?=\/[\w. +-]+\.app\/)|(?:\/mnt)?\/[a-z]\/Program Files(?: \(x86\))?)(?:\/(?!\.)[\w. +-]+)*\/([\w+-][\w.+-]*)\1(?=\s|$)/,
+]
+// A value with the path of its installed program, after a ! too, cut to the program's name.
+const byName = (value: string) => {
+  const [, start = '', rest = ''] = /^(\s*!?)([\s\S]*)$/.exec(value) ?? []
+
+  return start + INSTALLED_UNIX.reduce((all, one) => all.replace(one, '$2'), rest.replace(INSTALLED, 'x'))
+}
+const HELPER = /^\s*!\s*(?:gh auth git-credential|aws(?:\s+--(?:profile|region)[\s=][\w-]+){0,2}\s+codecommit\s+credential-helper(?:\s+--(?:profile|region)[\s=][\w-]+){0,2}(?:\s+"?\$@"?)?)\s*$/
+const TO_LESS = /\s*\|\s*less(?:\s+(?:--tabs=\d+|-[RFXSx\d]+))*\s*$/
 const SSH_KEY = /^\s*(?:ssh|[a-z]:[\\/]+Windows[\\/]+System32[\\/]+OpenSSH[\\/]+ssh\.exe)(?:\s+-i\s+["']?[~\w.:\\/-]+["']?|\s+-[46]|\s+-p\s+\d+|\s+-o\s+["']?(?:IdentitiesOnly|StrictHostKeyChecking|ServerAlive\w+|ConnectTimeout|BatchMode|AddKeysToAgent)=[\w-]+["']?)*\s*$/i
 const ALIAS_STEP =
-  /^\s*(?:(?:xargs(?:\s+(?:-r|-n\s*\d+|--no-run-if-empty))*\s+)?git\s+(?:branch|log|status|fetch|diff|show|checkout|switch|stash|rev-parse|for-each-ref|merge-base|describe|shortlog|remote\s+(?:-v|prune|show))|grep|egrep|sort|head|tail|cut|wc|tr|uniq)(?:\s+[\w./*:=@^+%'"-]+)*\s*$/
-const isOrdinaryAlias = (value: string) => /^\s*!/.test(value) && !/\n|::|(^|\s)-(-(output|upload-pack|receive-pack|exec|config)|[coO])/.test(value) && value.replace(/^\s*!/, '').split(/\|\|?|&&|;/).every(step => ALIAS_STEP.test(step))
+  /^\s*(?:(?:xargs(?:\s+(?:-r|-n\s*\d+|--no-run-if-empty))*\s+)?git\s+(?:add|commit|push|pull|merge|reset|branch|log|status|fetch|diff|show|checkout|switch|stash|rev-parse|for-each-ref|merge-base|describe|shortlog|remote\s+(?:-v|prune|show))|grep|egrep|sort|head|tail|cut|wc|tr|uniq|gitk|tig)(?:\s+(?:[\w./*:=@^+%'"-]+|"?\$[1-9@]"?))*\s*$/
+// f() { ...; }; f, as an alias takes the words it is given (the parser also gives its body alone, after a blank step), and a
+// substitution that only prints the branch it is on.
+const ALIAS_FUNCTION = /^\s*(\w+)\s*\(\)\s*\{\s([^{}]*);\s*\}\s*;\s*\1\s*$/
+const OWN_BRANCH = /\$\(git (?:branch --show-current|rev-parse --abbrev-ref HEAD|symbolic-ref --short HEAD)\)/g
+// git and gitk run what these options name, and git takes any prefix of one that no other option has.
+const isOrdinaryAlias = (value: string) => {
+  const line = value.replace(/^\s*!/, '')
+
+  return /^\s*!/.test(value) && !/\n|::|(^|[\s"'])-(-(ou|up|rece|e(x(ec?)?)?(?=[=\s"']|$)|config|argscmd)|[coO])/.test(value) && (ALIAS_FUNCTION.exec(line)?.[2] ?? line).split(/\|\|?|&&|;/).every(step => step.trim() === '' || ALIAS_STEP.test(step))
+}
 const setsRunKey = (args: readonly string[], isInHome: (file: string) => boolean) => {
   if (gitVerb(args) !== 'config') return false
 
@@ -739,7 +778,7 @@ const setsRunKey = (args: readonly string[], isInHome: (file: string) => boolean
       (RUN_KEY.test(key) && !(key === 'core.sshcommand' && SSH_KEY.test(value))) ||
       (key === 'core.fsmonitor' && !/^(true|false)$/i.test(value)) ||
       (/^alias\./.test(key) && !isOrdinaryAlias(value) && /^\s*!|(^|\s)(-c|--config-env|--exec-path)|[$`\0]/.test(value)) ||
-      (RUN_VALUE_KEY.test(key) && !/^\s*!gh auth git-credential\s*$/.test(value) && (/[;&|`$()\\/<>!\0\n]/.test(value.replace(INSTALLED, 'x').replace(/(?<=\S\s+["']?)\$(?:MERGED|LOCAL|REMOTE|BASE)\b/g, '')) || RUNNER.test(value))))
+      (RUN_VALUE_KEY.test(key) && !HELPER.test(byName(value)) && (/[;&|`$()\\/<>!\0\n]/.test(byName(value).replace(TO_LESS, '').replace(/(?<=\S\s+["']?)\$(?:MERGED|LOCAL|REMOTE|BASE)\b/g, '')) || RUNNER.test(value))))
   )
 }
 const changesShared = (args: readonly string[]) => {
@@ -1285,7 +1324,37 @@ const DENY = 'which changes the guardrails or instructions Claude Code loads in 
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash']
 // The browser pane's preview_start runs the command a .claude/launch.json configuration names: read as a shell line.
 const PREVIEW_TOOLS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
-// shortcut: any other MCP tool that runs a command is not read; deny it by name in managed settings (permissions.deny) or add it here.
+// Any other MCP tool's command lines, as destructive-guard reads them: under a command-like key, with the arguments and folder beside it.
+// shortcut: a list of names, so a command under another key (text, code, input) passes; add the key when a server is seen to use it.
+const COMMAND_KEY = /^(\w+_|cli|shell|bash)?(command|cmd|script)s?(_?(line|string))?$/i
+const ARGS_KEY = /^(args|arguments|argv)$/i
+const FOLDER_KEY = /^(cwd|(work|working|current)_?(dir|directory|folder))$/i
+const MOST_LINES = 64
+const lineOf = (value: unknown): string => (Array.isArray(value) ? value.map(lineOf).join(' ') : value === null || value === undefined || typeof value === 'object' ? '' : String(value))
+const mcpLines = (input: unknown) => {
+  const found = new Map<string, { command: string; cwd: unknown }>()
+  const walk = (node: unknown, depth: number) => {
+    if (node === null || typeof node !== 'object' || depth > 8) return
+
+    const entries = Array.isArray(node) ? [] : Object.entries(node).map(([key, value]) => [key.replace(/([a-z\d])([A-Z])/g, '$1_$2'), value] as const)
+    const args = lineOf(entries.find(([key]) => ARGS_KEY.test(key))?.[1])
+    const cwd = entries.find(([key]) => FOLDER_KEY.test(key))?.[1]
+
+    for (const [key, value] of entries.filter(([key]) => COMMAND_KEY.test(key))) {
+      // A list is one command's words, or commands in a row.
+      for (const command of [`${lineOf(value)} ${args}`.trim(), ...(Array.isArray(value) ? [value.map(lineOf).join('\n')] : [])]) {
+        // A script in another language (AppleScript, a page's) that reads as no shell line is left.
+        if (command !== '' && !(/script/i.test(key) && unreadable(command) !== undefined)) found.set(`${lineOf(cwd)}\0${command}`, { command, cwd })
+      }
+    }
+
+    Object.values(node).forEach(value => walk(value, depth + 1))
+  }
+
+  walk(input, 0)
+
+  return [...found.values()]
+}
 // A read verb first and no write word anywhere in the name: search_and_replace, get_or_create, find_and_modify,
 // read_and_overwrite and get_file_and_truncate write. A write word is found in camelCase too (find_andModify).
 const MCP_READ = /^(get|list|read|search|fetch|query|describe|show|find|view|stat|info|tree|directory)([_-]|$)/i
@@ -1419,15 +1488,15 @@ const writesArgument = (by: readonly string[], at: number, word: string) => {
   if (program === '' || READER.test(program) || /^(for|foreach|export|local|declare|readonly|typeset|case|select)$/.test(program) || (/^\w+=/.test(word) && !/^of=/.test(word))) return false
   if (GIT.test(program)) return !isGitRead(args) && !isGitAdd(args)
 
-  return !HOME_COPIER.test(program) || args.some(one => /^(-t|--target|-des)/i.test(one)) || !by.slice(at + 1).some(one => !one.startsWith('-'))
+  return !(HOME_COPIER.test(program) || bin('scp').test(program)) || args.some(one => /^(-t|--target|-des)/i.test(one)) || !by.slice(at + 1).some(one => !one.startsWith('-'))
 }
 const MOST_BASES = 16
 // Every folder those can make: each cd's three, and each program's folder option from every one of them.
 const MOST_REACHED = (3 * MOST_BASES + 1) * (MOST_BASES + 1)
 // Programs that read, or only hand on, a home file an argument names, and those that write only the last one, or only with an option.
 // What sudo, ssh and the like run is a call of its own.
-const HOME_READER = String.raw`git|docker|podman|nerdctl|docker-compose|aws|terraform|terragrunt|tofu|kubectl|helm|cdk|sam|bat|yq|chmod|touch|mkdir|code|cursor|open|xdg-open|notepad|sudo|doas|ssh`
-const HOME_COPIER = bin('cp|copy|Copy-Item|cpi|install|rsync|scp')
+const HOME_READER = String.raw`git|docker|podman|nerdctl|docker-compose|aws|terraform|terragrunt|tofu|kubectl|helm|cdk|sam|bat|yq|chmod|touch|mkdir|code|cursor|open|xdg-open|notepad|sudo|doas|ssh|sftp`
+const HOME_COPIER = bin('cp|copy|Copy-Item|cpi|install|rsync')
 const HOME_EDITOR = bin('sed|gsed|awk|gawk|mawk')
 // Programs whose option takes prose (a title, a body, a test's name), and zip, which only writes its first file unless it moves the rest.
 const HOME_PROSE: readonly (readonly [RegExp, RegExp])[] = [
@@ -1435,10 +1504,12 @@ const HOME_PROSE: readonly (readonly [RegExp, RegExp])[] = [
   [bin('npm|npx|pnpm|yarn|bun|vitest|jest|mocha|playwright|pytest'), /^(-[tkg]|--testNamePattern|--grep)$/],
 ]
 const ZIP = bin('zip')
-const NOT_HOME_READER = new RegExp(`^(?!${READER.source.slice(1)}|${[bin(HOME_READER), HOME_COPIER, HOME_EDITOR, ZIP, ...HOME_PROSE.map(([program]) => program)].map(one => one.source.slice(1)).join('|')})`, 'i')
-const NAMES_HOME_FILE = /config|[*?[]/
+const NOT_HOME_READER = new RegExp(`^(?!${READER.source.slice(1)}|${[bin(HOME_READER), HOME_COPIER, bin('scp'), HOME_EDITOR, ZIP, ...HOME_PROSE.map(([program]) => program)].map(one => one.source.slice(1)).join('|')})`, 'i')
+const NAMES_HOME_FILE = /config|agents|gemini|copilot|[*?[]/
 // The paths a line may write, as far as a home file goes.
-const homeWrites = (view: string, shells: readonly Shell[], home: string) => {
+const homeWrites = (line: string, shells: readonly Shell[], home: string) => {
+  // ssh reads the file its own -F names; what it runs is a call the parser gives without ssh's name.
+  const view = line.replace(/((?:^|[;&|(\n])\s*ssh\s(?:-[^\s"']+\s+(?:[\w.~/-]+\s+)?){0,8}?-F\s+)["']?[\w.~/$:\\-]+["']?(?=\s)/g, '$1x')
   const remote = invocations(view, bin('ssh')).map(args => args.join('\0'))
   const calls = [
     // The host's name reads as a program to the parser: ssh host cat x.
@@ -1446,7 +1517,7 @@ const homeWrites = (view: string, shells: readonly Shell[], home: string) => {
     ...invocations(view, HOME_EDITOR).filter(args => args.some(word => /^(-[a-zA-Z]*i|--in-place|inplace$)/.test(word))),
     ...HOME_PROSE.flatMap(([program, option]) => invocations(view, program).map(args => args.filter((word, i) => !option.test(args[i - 1] ?? '') && !option.test(word.replace(/=[\s\S]*$/, '')) && !/^(title|body|message|description|notes)=/.test(word)))),
     ...invocations(view, ZIP).map(args => (args.some(word => /^(-[a-zA-Z]*m|--move)/.test(word)) ? args : args.filter(word => !word.startsWith('-')).slice(0, 1))),
-    ...invocations(view, HOME_COPIER).map(args => {
+    ...[...invocations(view, HOME_COPIER), ...invocations(view, bin('scp')).map(args => args.filter((_, i) => args[i - 1] !== '-F'))].map(args => {
       const named = args.filter(word => !word.startsWith('-'))
       const folders = args.flatMap((word, i) => (/^(-t|-des\w*|--target-directory)$/i.test(word) ? [args[i + 1] ?? ''] : /^(-des\w*:|-t.|--target)/i.test(word) ? [word.replace(/^(-des\w*:|-t|--target[a-z-]*=)/i, '')] : []))
       const into = [...folders, ...(folders.length === 0 && named.length > 1 ? [named.at(-1) ?? ''] : [])]
@@ -1590,6 +1661,347 @@ async function judged<T>($: EngineInterface, tool: string, rule: string, reason:
   return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
 }
 
+// What a shell tool, or a command line another tool is handed, runs: the deny, or what `next` gives.
+const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, next: (e: E) => T) => {
+  const env = await envOf($)
+  // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
+  const launch = PREVIEW_TOOLS.includes(String(e.tool))
+    ? launchCommandOf(e as { name?: unknown }, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
+    : undefined
+
+  if (launch === '') {
+    return next(e)
+  }
+
+  // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
+  // The terminal tool runs in the folder its cwd names: read as a cd before the command.
+  const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
+  const placed = launch ?? commandOf({ ...input, command: input.command ?? '' })
+  // A reused tab, no cwd, or one the guard cannot spell ($TERMINAL_CWD) is a folder not known here.
+  const unplaced =
+    inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
+  const command = placed
+    .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
+    .replace(/\$\{?(?:env:)?(?:ProgramData|ALLUSERSPROFILE)(?:\}|(?!\w))|%(?:ProgramData|ALLUSERSPROFILE)%/gi, 'C:/ProgramData')
+    .replace(/\$\{?(?:env:)?(?:ProgramFiles|ProgramW6432)(?:\}|(?![\w(]))|%(?:ProgramFiles|ProgramW6432)%/gi, 'C:/ProgramFiles')
+    // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
+    .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
+  // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
+  // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
+  if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
+    return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  }
+
+  // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
+  const why = unreadable(command)
+  const refused = (reason: string) =>
+    judged($, String(e.tool), 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+
+  if (why !== undefined) {
+    return refused(why)
+  }
+
+  const tool = String(e.tool)
+  const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || (tool.startsWith('mcp__') && tool !== 'mcp__workspace__bash') ? ['bash', 'powershell'] : ['bash']
+  const unmessaged = [...new Set(shells.map(shell => withoutMessages(command, shell)))]
+  const encoded = decodedScripts(command)
+  const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
+  const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
+  const cwd = await $.session.cwd()
+  // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
+  const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
+
+  if (
+    claudeRuns(command).some(isConfigChange) ||
+    (printed(command) !== command && claudeRuns(printed(command)).some(isConfigChange)) ||
+    (FEEDS.test(command) && claudeRuns(command).some(args => isFedChange(args, fedWords(command)))) ||
+    (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange)) ||
+    // $(which claude) plugin uninstall x: a program the shell names on a line that names claude.
+    (CLAUDE_NAMED.test(command) && namedByShell(command).some(isConfigChange)) ||
+    invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
+  ) {
+    return judged($, String(e.tool), 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
+  }
+
+  if ((claudeRuns(command).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded].some(text => movesHome(text) || emptiesEnv(text))) {
+    return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
+  }
+
+  // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
+  const agents = (/codex|copilot|gemini|cursor-agent|grok/i.test(command) ? [command, expandVariables(command)] : []).flatMap(text => [
+    ...invocations(text, AGENT_CLI),
+    ...(AGENT_SCRIPT.test(text) ? invocations(text, /./) : []),
+    ...invocations(text, bin('gh')).filter(args => args[0] === 'copilot'),
+  ])
+
+  // A prompt that mentions sudo or HOME moves nothing.
+  const prompts = agents.flat().filter(word => /\s/.test(word))
+  const unprompted = unmessaged.map(one => prompts.reduce((text, word) => text.replaceAll(word, ''), one))
+
+  if (agents.some(isUnhook) || (agents.length > 0 && (/\s--disable[=\s]+["']?[$`]|\benv\s+(-i|-|--ignore-environment)\s/.test(command) || unprompted.some(text => movesHome(text) || emptiesEnv(text))))) {
+    return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
+  }
+
+  const asWritten = [...unmessaged.flatMap(text => [text, expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)])]
+  const persistsAsWritten = [...new Set(asWritten)].map(persistenceOf).find(found => found !== undefined)
+
+  // The line written out as the shell that runs it reads it, and as it reads with its variables filled in and each encoded script
+  // (spelled.ts): a letter range is any one character, and a heredoc handed on as data is not read. A terminal tab and a launch
+  // configuration may be either shell's. After the checks of the line as written, as the parser keeps only the last line it read.
+  const plainly = (text: string, as: readonly Shell[]) => {
+    const one = withoutDataHeredocs(withoutHeredocMessages(text), cwd, home, guarded, preloads).replace(PROJECT_ROOTS, '.').replace(/\{[A-Za-z\d]\.\.[A-Za-z\d]\}/g, '?')
+
+    return as.flatMap(shell => readingOf(one, shell).texts)
+  }
+  let plain: string[] = []
+  let unreadPlain: string | undefined
+
+  try {
+    plain = isPlain(command) ? [] : [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, ['powershell']))])]
+    unreadPlain = plain.map(unreadable).find(reason => reason !== undefined)
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+
+    unreadPlain = error.message
+  }
+
+  if (unreadPlain !== undefined) {
+    return refused(unreadPlain)
+  }
+
+  // A setting or registry key is looked for in the plain spellings and encoded scripts too, but for text a heredoc hands on as data.
+  const lines = [
+    ...new Set([...asWritten, ...plain.map(text => withoutMessages(withoutDataHeredocs(text, cwd, home, guarded, preloads)))]),
+  ]
+
+  if (lines.some(setsSetting) || lines.some(setsPersistently) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
+    return judged($, String(e.tool), 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
+  }
+
+  const persists = persistsAsWritten ?? lines.filter(text => !asWritten.includes(text)).map(persistenceOf).find(found => found !== undefined)
+
+  if (persists !== undefined) {
+    return judged($, String(e.tool), 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
+  }
+
+  // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
+  const expanded = command.replace(/(?<!\S)(\S*)\{([^{}\s]*,[^{}\s]*)\}(\S*)/g, (_, pre: string, alternatives: string, post: string) =>
+    alternatives.split(',').map(one => `${pre}${one}${post}`).join(' '),
+  )
+  const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
+  // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
+  const views = [...new Set([command, expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command))])]
+
+  const tooManyFolders = () =>
+    judged($, String(e.tool), 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+
+  // Counted in the text, as the parser reads a repeated call once.
+  if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
+    return tooManyFolders()
+  }
+
+  const moves = (view: string) =>
+    [...invocations(view, MOVER), ...invocations(view, GIT).filter(args => gitVerb(args) === 'mv').map(args => args.slice(args.indexOf('mv') + 1))].filter(args => {
+      const named = args.filter(word => !word.startsWith('-'))
+
+      return named.length > 1 && GITHUB.test(resolve(named.at(-1) ?? '', cwd, home)) && !named.slice(0, -1).some(word => takesFolder(resolve(word, cwd, home)))
+    })
+  // Each view's checks stand together, the plain spelling just read first, as the parser keeps only the last line it read.
+  const readView = (view: string, bases = [...new Set(basesOf(view, cwd, home))]) => ({
+    view,
+    bases,
+    isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
+    // A move into .github takes nothing away: it is read as a copy into it.
+    removers: [
+      ...invocations(view, REMOVER).filter(args => !moves(view).some(move => move.join('\0') === args.join('\0'))),
+      ...invocations(view, bin('find')).flatMap(findTargets),
+      ...invocations(view, RUNS_PACKAGE).flatMap(args => (args.some(word => REMOVER_PACKAGE.test(word)) ? [args.slice(args.findIndex(word => REMOVER_PACKAGE.test(word)) + 1)] : [])),
+      ...pipedAway(view),
+      ...invocations(view, GIT).filter(args => /^(rm|mv|clean)$/.test(gitVerb(args) ?? '') && !moves(view).some(move => args.join('\0').endsWith(move.join('\0')))),
+    ],
+    placers: [...invocations(view, PLACER), ...moves(view)],
+    // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
+    unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
+    gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],
+    // A script's own call that removes a folder, and the words it may name it by.
+    removed: REMOVE_CALL.test(view) ? words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word)) : [],
+    homeWrites: homeWrites(view, shells, home),
+    mounts: mountsOf(view),
+    setsAwsProgram: /credential_process/i.test(view) && invocations(view, bin('aws')).some(args => args.includes('configure') && args.includes('set') && args.some(word => /(^|\.)credential_process$/i.test(word))),
+    written: writtenPaths(view, shells, NOT_READER, home),
+    // From a folder a cd reaches; git add and git rm of an agent file write none.
+    placed: bases.length > 1 ? writtenPaths(view, shells, NOT_READER_OR_GIT, home) : [],
+  })
+  const read = [...views].reverse().flatMap(view => (plain.includes(view) || unreadable(view) === undefined ? [readView(view)] : [])).reverse()
+
+  if (read.some(({ bases }) => bases.length > MOST_REACHED)) {
+    return tooManyFolders()
+  }
+
+  // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
+  const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
+    read.some(({ view, bases, isReadOnly, removers, placers, unpacks }) =>
+      folders(bases).some(
+        base =>
+          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
+          (!isReadOnly && unpacks && isAbove(base, guarded)) ||
+          removesAbove(removers, placers, base, home, guarded),
+      ),
+    )
+  // Home as written, Git Bash's /c/Users/me included.
+  const homeSpellings = [env.userProfile, env.home].filter((one): one is string => Boolean(one)).flatMap(one => [norm(one), norm(one).replace(/^([a-z]):/, '/$1')])
+  const namesHome = (text: string) =>
+    NAMES_HOME.test(text) || NAMES_HOME_WORD.test(text) || homeSpellings.some(one => text.toLowerCase().replace(/\\/g, '/').includes(one))
+  // A word the shell fills in part of, where it is written to or handed to a program that may write it.
+  const told = [printed(command), ...encoded.map(printed)]
+  const fills = told.flatMap(text => {
+    const values = valuesOf(text)
+
+    const filled = isPlain(text) ? [] : (encoded.length > 0 && text !== told[0] ? (['powershell'] as const) : shells).flatMap(shell => readingOf(text, shell).filled)
+    const changed = new Set(filled.filter(({ word, by, at }) => by === undefined || writesArgument(by, at, word)).map(({ word }) => word))
+
+    return [...changed].flatMap(word => fillings(word, values)).flatMap(word => asPaths(word, home))
+  })
+  const reachedBases = [...new Set(read.flatMap(({ bases }) => bases))]
+  const changes =
+    [...new Set(fills)].some(word => reachedBases.some(base => (word.includes('*') ? couldBeGuarded : isGuarded)(resolve(word, base, home), guarded))) ||
+    changesFrom(bases => bases) ||
+    read.some(
+      ({ view, bases, gits, isReadOnly, removed, homeWrites: paths, mounts, setsAwsProgram }) =>
+        bases.some(base => mounts.map(from => resolve(from, base, home)).some(path => isGuarded(path, guarded) || AGENT_FOLDER.test(path))) ||
+        bases.some(base => paths.some(word => NAMES_HOME_FILE.test(fold(word)) && isHomeFile(resolve(word, base, home), guarded)) || ((view === command || view !== unescaped) && gits.some(args => setsRunKey(args, one => isHomeFile(resolve(one, base, home), guarded))))) ||
+        (!isReadOnly && removed.some(word => isAbove(resolve(word, cwd, home), guarded))) ||
+        setsAwsProgram,
+    ) ||
+    read.some(({ view, isReadOnly, unpacks }) => {
+      const text = flatten(withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads))
+
+      return !isReadOnly && (writesSteering(text, namesHome(text)) || (unpacks && (namesHome(text) || invocations(view, MANAGES_HOME).length > 0)))
+    })
+
+  // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
+  // denied until the folder is named.
+  if (
+    !changes &&
+    unplaced &&
+    (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
+  ) {
+    return judged($, String(e.tool), 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
+  }
+
+  // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
+  const exists = (path: string) => $.fs.exists(path)
+  const spelledGits = read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home)))
+  // Where a link or short name leads too (git -C C:/repos/GUARDS~1 pull).
+  const landedGits = await Promise.all(
+    spelledGits.map(async ({ dir, args }) => {
+      const real = await landing(lookup, dir)
+
+      return real === undefined || norm(real.path) === norm(dir) ? [] : [{ dir: real.path, args }]
+    }),
+  )
+  const gits = [...spelledGits, ...landedGits.flat()]
+  const readFile = (path: string) => $.fs.read(path).then(String)
+  const live = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
+  // Any change in the live worktree; in another worktree of its repository, only a change to what they share.
+  const isLiveGit = async ({ dir, args }: { dir: string; args: readonly string[] }) => {
+    const repo = await repoOf(exists, dir, readFile)
+
+    return (
+      guarded.plugins.some(plugin => isAt(plugin, norm(dir))) ||
+      repo === TOO_DEEP ||
+      (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
+    )
+  }
+  // git that writes a work tree holding a user-level folder, or a repository kept in home itself (a dotfiles one: its own
+  // config can name home as its work tree).
+  const homeParents = guarded.claudeDirs.map(dir => dir.slice(0, dir.lastIndexOf('/')))
+  const overUser = gits.some(({ dir }) => {
+    const at = norm(dir)
+
+    return guarded.claudeDirs.some(user => isAt(user, at)) || homeParents.some(parent => at.startsWith(`${parent}/.`) && !at.slice(parent.length + 1).includes('/'))
+  })
+  const changesLive = overUser || (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+
+  // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
+  if (changes || changesLive) {
+    return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
+  }
+
+  // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.
+  const placesAgent = read.some(
+    ({ view, bases, isReadOnly, gits, placed }) =>
+      !isReadOnly &&
+      ((AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length) ||
+        placed.some(word => bases.some(base => base !== cwd && AGENT_PATH.test(fold(resolve(word, base, home)))))),
+  )
+
+  if (placesAgent) {
+    return judged($, String(e.tool), 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
+  }
+
+  if (read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
+    return judged($, String(e.tool), 'allow', '', command, () => next(e))
+  }
+
+  // A command that writes: its paths are looked up where they land, through a link or short name.
+  // A message or heredoc body the plain spelling writes out is still only text, and a plain spelling that only reads names no file to change.
+  const all = [...new Set(read.flatMap(({ view, isReadOnly }) => plain.includes(view) && view !== command && isReadOnly ? [] : words(plain.includes(view) && view !== command ? withoutMessages(withoutDataHeredocs(view, cwd, home, guarded, preloads)) : view, home)))]
+  const written = all.slice(0, MOST_LOOKUPS)
+
+  const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, 3 * MOST_BASES)
+  // The files the command writes and the arguments of its programs, from every folder a cd reaches, wherever they stand in the line.
+  const changed = [...new Set(read.flatMap(({ isReadOnly, written: paths }) => (isReadOnly ? [] : paths)))]
+  // A cd to the session's own folder, spelled another way, is not a second one.
+  const from = [cwd, ...reached.filter(base => norm(base) !== norm(cwd))]
+  const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : from).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
+
+  if (writes.length > MOST_WRITTEN) {
+    return judged($, String(e.tool), 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  }
+
+  // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
+  if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
+    return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  }
+  if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
+    return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  }
+
+  const landed = await Promise.all(reached.map(base => lookup(base).then(stat => stat.realPath, () => undefined)))
+
+  if (
+    landed.some(
+      (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
+    )
+  ) {
+    return judged($, String(e.tool), 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
+  }
+
+  const linked = await Promise.all([...writes, ...written.map(word => [word, cwd] as const)].map(([word, base]) => landsGuarded(lookup, word, resolve(word, base, home), guarded)))
+  // A link in the project to a home file, written through.
+  const toHome = new Set(read.flatMap(({ homeWrites: paths }) => paths))
+  const homeLinked = await Promise.all(
+    writes.filter(([word]) => toHome.has(word)).map(async ([word, base]) => isHomeFile((await landing(lookup, resolve(word, base, home)))?.path ?? '', guarded)),
+  )
+  // What is removed, moved or copied into a folder: a folder above a guarded one, reached by a link or short name, takes it along.
+  const taken = [...new Set(read.flatMap(({ bases, removers, placers }) => bases.flatMap(base => [...removers, ...placers.map(unglued)].flatMap(args => paths(args.join(' '), base, home)))))]
+  const above = await Promise.all(taken.slice(0, MOST_WRITTEN).map(path => landsAbove(lookup, path, guarded)))
+
+  const leads = linked.some(Boolean) || homeLinked.some(Boolean) || above.some(Boolean)
+
+  return judged(
+    $,
+    String(e.tool),
+    leads ? 'linked-path' : 'allow',
+    leads
+      ? `this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`
+      : '',
+    command,
+    () => next(e),
+  )
+}
+
 export const register: Register = on => {
   // The settings-secret scan (formerly secret-allow-guard): it warns, it never denies. Its rescan after a call runs from the one
   // tool.call hook below that has no matcher, the only one the engine allows.
@@ -1636,6 +2048,20 @@ export const register: Register = on => {
       // The desktop app's own session tool can raise a session's permission mode; nothing else of its tools writes a file.
       if (tool === 'mcp__ccd_session_mgmt__set_session_permission_mode' && /bypass/i.test(JSON.stringify(input))) {
         return judged($, tool, 'bypass-mode', `this turns permission checks off for a session, ${DENY}`, tool, () => next(e))
+      }
+
+      if (tool.startsWith('mcp__') && !SHELL_TOOLS.includes(tool) && !PREVIEW_TOOLS.includes(tool)) {
+        const commands = mcpLines(input)
+
+        if (commands.length > MOST_LINES) {
+          return judged($, tool, 'unreadable', `${tool} is handed more than ${MOST_LINES} command lines, too many to check, so it is not run unread. Split it up.`, tool, () => next(e))
+        }
+
+        for (const line of commands) {
+          const denied = await shellCall($, { tool, ...line }, () => undefined)
+
+          if (denied !== undefined) return denied
+        }
       }
 
       if (!tool.startsWith('mcp__') || tool.startsWith('mcp__ccd_') || SHELL_TOOLS.includes(tool) || isMcpRead(tool.split('__').slice(2).join('_'))) {
@@ -1714,341 +2140,5 @@ export const register: Register = on => {
     return result
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
-  on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
-    const env = await envOf($)
-    // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
-    const launch = PREVIEW_TOOLS.includes(String(e.tool))
-      ? launchCommandOf(e as { name?: unknown }, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
-      : undefined
-
-    if (launch === '') {
-      return next(e)
-    }
-
-    // A Monitor that opens a WebSocket has no command. $PROFILE is PowerShell's profile script; $CLAUDE_CONFIG_DIR is the folder it names.
-    // The terminal tool runs in the folder its cwd names: read as a cd before the command.
-    const input = e as { command?: unknown; cwd?: unknown; tab_id?: unknown }
-    const placed = launch ?? commandOf({ ...input, command: input.command ?? '' })
-    // A reused tab, no cwd, or one the guard cannot spell ($TERMINAL_CWD) is a folder not known here.
-    const unplaced =
-      inUnknownFolder(input) || (e.tool === 'mcp__terminal__run_in_terminal' && (!(typeof input.cwd === 'string' && input.cwd.trim() !== '') || placed.includes('$TERMINAL_CWD')))
-    const command = placed
-      .replace(/\$\{?profile\}?(\.\w+)?(?!\w)/gi, '~/Documents/PowerShell/profile.ps1')
-      .replace(/\$\{?(?:env:)?(?:ProgramData|ALLUSERSPROFILE)(?:\}|(?!\w))|%(?:ProgramData|ALLUSERSPROFILE)%/gi, 'C:/ProgramData')
-      .replace(/\$\{?(?:env:)?(?:ProgramFiles|ProgramW6432)(?:\}|(?![\w(]))|%(?:ProgramFiles|ProgramW6432)%/gi, 'C:/ProgramFiles')
-      // $CLAUDE_CONFIG_DIR, ${CLAUDE_CONFIG_DIR}, ${CLAUDE_CONFIG_DIR:-x}, $env:..., ${env:...}, $($env:...), %...%.
-      .replace(/\$\(\s*\$env:CLAUDE_CONFIG_DIR\s*\)|\$\{(env:)?CLAUDE_CONFIG_DIR([:]?[-=?+][^}]*)?\}|\$(env:)?CLAUDE_CONFIG_DIR(?!\w)|%CLAUDE_CONFIG_DIR%/gi, all => env.configDir || all)
-    // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
-    // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
-    if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
-      return judged($, String(e.tool), 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-    }
-
-    // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
-    const why = unreadable(command)
-    const refused = (reason: string) =>
-      judged($, String(e.tool), 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-
-    if (why !== undefined) {
-      return refused(why)
-    }
-
-    const tool = String(e.tool)
-    const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || tool === 'mcp__terminal__run_in_terminal' ? ['bash', 'powershell'] : ['bash']
-    const unmessaged = [...new Set(shells.map(shell => withoutMessages(command, shell)))]
-    const encoded = decodedScripts(command)
-    const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
-    const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
-    const cwd = await $.session.cwd()
-    // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
-    const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
-
-    if (
-      claudeRuns(command).some(isConfigChange) ||
-      (printed(command) !== command && claudeRuns(printed(command)).some(isConfigChange)) ||
-      (FEEDS.test(command) && claudeRuns(command).some(args => isFedChange(args, fedWords(command)))) ||
-      (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange)) ||
-      // $(which claude) plugin uninstall x: a program the shell names on a line that names claude.
-      (CLAUDE_NAMED.test(command) && namedByShell(command).some(isConfigChange)) ||
-      invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
-    ) {
-      return judged($, String(e.tool), 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
-    }
-
-    if ((claudeRuns(command).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded].some(text => movesHome(text) || emptiesEnv(text))) {
-      return judged($, String(e.tool), 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
-    }
-
-    // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
-    const agents = (/codex|copilot|gemini|cursor-agent|grok/i.test(command) ? [command, expandVariables(command)] : []).flatMap(text => [
-      ...invocations(text, AGENT_CLI),
-      ...(AGENT_SCRIPT.test(text) ? invocations(text, /./) : []),
-      ...invocations(text, bin('gh')).filter(args => args[0] === 'copilot'),
-    ])
-
-    // A prompt that mentions sudo or HOME moves nothing.
-    const prompts = agents.flat().filter(word => /\s/.test(word))
-    const unprompted = unmessaged.map(one => prompts.reduce((text, word) => text.replaceAll(word, ''), one))
-
-    if (agents.some(isUnhook) || (agents.length > 0 && (/\s--disable[=\s]+["']?[$`]|\benv\s+(-i|-|--ignore-environment)\s/.test(command) || unprompted.some(text => movesHome(text) || emptiesEnv(text))))) {
-      return judged($, String(e.tool), 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
-    }
-
-    const asWritten = [...unmessaged.flatMap(text => [text, expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)])]
-    const persistsAsWritten = [...new Set(asWritten)].map(persistenceOf).find(found => found !== undefined)
-
-    // The line written out as the shell that runs it reads it, and as it reads with its variables filled in and each encoded script
-    // (spelled.ts): a letter range is any one character, and a heredoc handed on as data is not read. A terminal tab and a launch
-    // configuration may be either shell's. After the checks of the line as written, as the parser keeps only the last line it read.
-    const plainly = (text: string, as: readonly Shell[]) => {
-      const one = withoutDataHeredocs(withoutHeredocMessages(text), cwd, home, guarded, preloads).replace(PROJECT_ROOTS, '.').replace(/\{[A-Za-z\d]\.\.[A-Za-z\d]\}/g, '?')
-
-      return as.flatMap(shell => readingOf(one, shell).texts)
-    }
-    let plain: string[] = []
-    let unreadPlain: string | undefined
-
-    try {
-      plain = isPlain(command) ? [] : [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, ['powershell']))])]
-      unreadPlain = plain.map(unreadable).find(reason => reason !== undefined)
-    } catch (error) {
-      if (!(error instanceof Unreadable)) throw error
-
-      unreadPlain = error.message
-    }
-
-    if (unreadPlain !== undefined) {
-      return refused(unreadPlain)
-    }
-
-    // A setting or registry key is looked for in the plain spellings and encoded scripts too, but for text a heredoc hands on as data.
-    const lines = [
-      ...new Set([...asWritten, ...plain.map(text => withoutMessages(withoutDataHeredocs(text, cwd, home, guarded, preloads)))]),
-    ]
-
-    if (lines.some(setsSetting) || lines.some(setsPersistently) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
-      return judged($, String(e.tool), 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
-    }
-
-    const persists = persistsAsWritten ?? lines.filter(text => !asWritten.includes(text)).map(persistenceOf).find(found => found !== undefined)
-
-    if (persists !== undefined) {
-      return judged($, String(e.tool), 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
-    }
-
-    // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
-    const expanded = command.replace(/(?<!\S)(\S*)\{([^{}\s]*,[^{}\s]*)\}(\S*)/g, (_, pre: string, alternatives: string, post: string) =>
-      alternatives.split(',').map(one => `${pre}${one}${post}`).join(' '),
-    )
-    const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
-    // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
-    const views = [...new Set([command, expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command))])]
-
-    const tooManyFolders = () =>
-      judged($, String(e.tool), 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-
-    // Counted in the text, as the parser reads a repeated call once.
-    if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
-      return tooManyFolders()
-    }
-
-    const moves = (view: string) =>
-      [...invocations(view, MOVER), ...invocations(view, GIT).filter(args => gitVerb(args) === 'mv').map(args => args.slice(args.indexOf('mv') + 1))].filter(args => {
-        const named = args.filter(word => !word.startsWith('-'))
-
-        return named.length > 1 && GITHUB.test(resolve(named.at(-1) ?? '', cwd, home)) && !named.slice(0, -1).some(word => takesFolder(resolve(word, cwd, home)))
-      })
-    // Each view's checks stand together, the plain spelling just read first, as the parser keeps only the last line it read.
-    const readView = (view: string, bases = [...new Set(basesOf(view, cwd, home))]) => ({
-      view,
-      bases,
-      isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
-      // A move into .github takes nothing away: it is read as a copy into it.
-      removers: [
-        ...invocations(view, REMOVER).filter(args => !moves(view).some(move => move.join('\0') === args.join('\0'))),
-        ...invocations(view, bin('find')).flatMap(findTargets),
-        ...invocations(view, RUNS_PACKAGE).flatMap(args => (args.some(word => REMOVER_PACKAGE.test(word)) ? [args.slice(args.findIndex(word => REMOVER_PACKAGE.test(word)) + 1)] : [])),
-        ...pipedAway(view),
-        ...invocations(view, GIT).filter(args => /^(rm|mv|clean)$/.test(gitVerb(args) ?? '') && !moves(view).some(move => args.join('\0').endsWith(move.join('\0')))),
-      ],
-      placers: [...invocations(view, PLACER), ...moves(view)],
-      // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
-      unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
-      gits: [...invocations(view, GIT), ...ghGits(view)],
-      // A script's own call that removes a folder, and the words it may name it by.
-      removed: REMOVE_CALL.test(view) ? words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word)) : [],
-      homeWrites: homeWrites(view, shells, home),
-      setsAwsProgram: /credential_process/i.test(view) && invocations(view, bin('aws')).some(args => args.includes('configure') && args.includes('set') && args.some(word => /(^|\.)credential_process$/i.test(word))),
-      written: writtenPaths(view, shells, NOT_READER, home),
-      // From a folder a cd reaches; git add and git rm of an agent file write none.
-      placed: bases.length > 1 ? writtenPaths(view, shells, NOT_READER_OR_GIT, home) : [],
-    })
-    const read = [...views].reverse().flatMap(view => (plain.includes(view) || unreadable(view) === undefined ? [readView(view)] : [])).reverse()
-
-    if (read.some(({ bases }) => bases.length > MOST_REACHED)) {
-      return tooManyFolders()
-    }
-
-    // A folder a cd reaches through an 8.3 name (cd CLAUDE~1) is not looked up, so a command that writes there is denied.
-    const changesFrom = (folders: (bases: readonly string[]) => readonly string[]) =>
-      read.some(({ view, bases, isReadOnly, removers, placers, unpacks }) =>
-        folders(bases).some(
-          base =>
-            (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
-            (!isReadOnly && unpacks && isAbove(base, guarded)) ||
-            removesAbove(removers, placers, base, home, guarded),
-        ),
-      )
-    // Home as written, Git Bash's /c/Users/me included.
-    const homeSpellings = [env.userProfile, env.home].filter((one): one is string => Boolean(one)).flatMap(one => [norm(one), norm(one).replace(/^([a-z]):/, '/$1')])
-    const namesHome = (text: string) =>
-      NAMES_HOME.test(text) || NAMES_HOME_WORD.test(text) || homeSpellings.some(one => text.toLowerCase().replace(/\\/g, '/').includes(one))
-    // A word the shell fills in part of, where it is written to or handed to a program that may write it.
-    const told = [printed(command), ...encoded.map(printed)]
-    const fills = told.flatMap(text => {
-      const values = valuesOf(text)
-
-      const filled = isPlain(text) ? [] : (encoded.length > 0 && text !== told[0] ? (['powershell'] as const) : shells).flatMap(shell => readingOf(text, shell).filled)
-      const changed = new Set(filled.filter(({ word, by, at }) => by === undefined || writesArgument(by, at, word)).map(({ word }) => word))
-
-      return [...changed].flatMap(word => fillings(word, values)).flatMap(word => asPaths(word, home))
-    })
-    const reachedBases = [...new Set(read.flatMap(({ bases }) => bases))]
-    const changes =
-      [...new Set(fills)].some(word => reachedBases.some(base => (word.includes('*') ? couldBeGuarded : isGuarded)(resolve(word, base, home), guarded))) ||
-      changesFrom(bases => bases) ||
-      read.some(
-        ({ view, bases, gits, isReadOnly, removed, homeWrites: paths, setsAwsProgram }) =>
-          bases.some(base => paths.some(word => NAMES_HOME_FILE.test(fold(word)) && isHomeFile(resolve(word, base, home), guarded)) || ((view === command || view !== unescaped) && gits.some(args => setsRunKey(args, one => isHomeFile(resolve(one, base, home), guarded))))) ||
-          (!isReadOnly && removed.some(word => isAbove(resolve(word, cwd, home), guarded))) ||
-          setsAwsProgram,
-      ) ||
-      read.some(({ view, isReadOnly, unpacks }) => {
-        const text = flatten(withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads))
-
-        return !isReadOnly && (writesSteering(text, namesHome(text)) || (unpacks && (namesHome(text) || invocations(view, MANAGES_HOME).length > 0)))
-      })
-
-    // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
-    // denied until the folder is named.
-    if (
-      !changes &&
-      unplaced &&
-      (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
-    ) {
-      return judged($, String(e.tool), 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
-    }
-
-    // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
-    const exists = (path: string) => $.fs.exists(path)
-    const spelledGits = read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home)))
-    // Where a link or short name leads too (git -C C:/repos/GUARDS~1 pull).
-    const landedGits = await Promise.all(
-      spelledGits.map(async ({ dir, args }) => {
-        const real = await landing(lookup, dir)
-
-        return real === undefined || norm(real.path) === norm(dir) ? [] : [{ dir: real.path, args }]
-      }),
-    )
-    const gits = [...spelledGits, ...landedGits.flat()]
-    const readFile = (path: string) => $.fs.read(path).then(String)
-    const live = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
-    // Any change in the live worktree; in another worktree of its repository, only a change to what they share.
-    const isLiveGit = async ({ dir, args }: { dir: string; args: readonly string[] }) => {
-      const repo = await repoOf(exists, dir, readFile)
-
-      return (
-        guarded.plugins.some(plugin => isAt(plugin, norm(dir))) ||
-        repo === TOO_DEEP ||
-        (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
-      )
-    }
-    // git that writes a work tree holding a user-level folder, or a repository kept in home itself (a dotfiles one: its own
-    // config can name home as its work tree).
-    const homeParents = guarded.claudeDirs.map(dir => dir.slice(0, dir.lastIndexOf('/')))
-    const overUser = gits.some(({ dir }) => {
-      const at = norm(dir)
-
-      return guarded.claudeDirs.some(user => isAt(user, at)) || homeParents.some(parent => at.startsWith(`${parent}/.`) && !at.slice(parent.length + 1).includes('/'))
-    })
-    const changesLive = overUser || (await Promise.all(gits.map(isLiveGit))).some(Boolean)
-
-    // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
-    if (changes || changesLive) {
-      return judged($, String(e.tool), 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file or a place the system starts programs from, ${DENY}`, command, () => next(e))
-    }
-
-    // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.
-    const placesAgent = read.some(
-      ({ view, bases, isReadOnly, gits, placed }) =>
-        !isReadOnly &&
-        ((AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length) ||
-          placed.some(word => bases.some(base => base !== cwd && AGENT_PATH.test(fold(resolve(word, base, home)))))),
-    )
-
-    if (placesAgent) {
-      return judged($, String(e.tool), 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
-    }
-
-    if (read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
-      return judged($, String(e.tool), 'allow', '', command, () => next(e))
-    }
-
-    // A command that writes: its paths are looked up where they land, through a link or short name.
-    // A message or heredoc body the plain spelling writes out is still only text, and a plain spelling that only reads names no file to change.
-    const all = [...new Set(read.flatMap(({ view, isReadOnly }) => plain.includes(view) && view !== command && isReadOnly ? [] : words(plain.includes(view) && view !== command ? withoutMessages(withoutDataHeredocs(view, cwd, home, guarded, preloads)) : view, home)))]
-    const written = all.slice(0, MOST_LOOKUPS)
-
-    const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, 3 * MOST_BASES)
-    // The files the command writes and the arguments of its programs, from every folder a cd reaches, wherever they stand in the line.
-    const changed = [...new Set(read.flatMap(({ isReadOnly, written: paths }) => (isReadOnly ? [] : paths)))]
-    // A cd to the session's own folder, spelled another way, is not a second one.
-    const from = [cwd, ...reached.filter(base => norm(base) !== norm(cwd))]
-    const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : from).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
-
-    if (writes.length > MOST_WRITTEN) {
-      return judged($, String(e.tool), 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-    }
-
-    // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
-    if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-      return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-    }
-    if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-      return judged($, String(e.tool), 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
-    }
-
-    const landed = await Promise.all(reached.map(base => lookup(base).then(stat => stat.realPath, () => undefined)))
-
-    if (
-      landed.some(
-        (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
-      )
-    ) {
-      return judged($, String(e.tool), 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
-    }
-
-    const linked = await Promise.all([...writes, ...written.map(word => [word, cwd] as const)].map(([word, base]) => landsGuarded(lookup, word, resolve(word, base, home), guarded)))
-    // A link in the project to a home file, written through.
-    const toHome = new Set(read.flatMap(({ homeWrites: paths }) => paths))
-    const homeLinked = await Promise.all(
-      writes.filter(([word]) => toHome.has(word)).map(async ([word, base]) => isHomeFile((await landing(lookup, resolve(word, base, home)))?.path ?? '', guarded)),
-    )
-    // What is removed, moved or copied into a folder: a folder above a guarded one, reached by a link or short name, takes it along.
-    const taken = [...new Set(read.flatMap(({ bases, removers, placers }) => bases.flatMap(base => [...removers, ...placers.map(unglued)].flatMap(args => paths(args.join(' '), base, home)))))]
-    const above = await Promise.all(taken.slice(0, MOST_WRITTEN).map(path => landsAbove(lookup, path, guarded)))
-
-    const leads = linked.some(Boolean) || homeLinked.some(Boolean) || above.some(Boolean)
-
-    return judged(
-      $,
-      String(e.tool),
-      leads ? 'linked-path' : 'allow',
-      leads
-        ? `this command changes a path that leads to Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, a shell startup file or a place the system starts programs from, ${DENY}`
-        : '',
-      command,
-      () => next(e),
-    )
-  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+  on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, ($, e, next) => shellCall($, e, next)).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 }

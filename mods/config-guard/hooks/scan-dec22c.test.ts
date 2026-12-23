@@ -377,7 +377,8 @@ calls(
     { tool: 'Write', file_path: 'C:/Users/me/.claude/projects/app/memory/MEMORY.md', content: 'x' },
     ...bash('cat C:/Users/me/.claude/CLAUDE.md', 'npm test', 'echo x > out/config'),
   ],
-  { env: {}, repoEnv: { HOME: '/tmp/h', userprofile: '/tmp/h' , USERPROFILE: '/tmp/h' } },
+  // One home folder is still known, though not the one these paths are in: with none, the policy denies every call.
+  { env: { USERPROFILE: 'C:\\Users\\other' }, repoEnv: { HOME: '/tmp/h' } },
 )
 
 test("a live mod's own folder stays guarded when the repository's settings name other mod folders", async ($, on) => {
