@@ -41,6 +41,16 @@ const PROJECT_DIR =
 const RUNNER = /^(?:(?:ba|z|da|k|fi)?sh|nu|source|\.|node(?:js)?|bun|deno|tsx|ts-node|uv|py|pypy[\d.]*|python[\d.]*|pwsh|powershell|ruby|perl|php|lua|rscript)(?:\.exe)?$/i
 // ${VAR:-default}, and the shell's other forms that fall back to a default.
 const DEFAULT = /\$\{\w+:?[-=]([^}]*)\}/g
+// What an interpreter opens for a name that is no file as written: `node server` and `node tools/mcp` (Node's, Bun's and Deno's
+// extensions, then the folder's index), and a folder handed to Python.
+const EXTENSIONS = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'tsx', 'jsx']
+const targetsOf = (ref: string) => [...EXTENSIONS.map(ext => `${ref}.${ext}`), ...EXTENSIONS.map(ext => `${ref}/index.${ext}`), `${ref}/__main__.py`]
+// What `python -m a.b` runs: the module or the package's __main__, and the __init__ of each package on the way.
+const moduleFilesOf = (name: string) => {
+  const parts = name.split('.')
+
+  return [`${parts.join('/')}.py`, `${parts.join('/')}/__main__.py`, ...parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}/__init__.py`)]
+}
 const CD = /^(?:cd|pushd|chdir|sl|set-location|push-location)$/i
 
 // The walk stops after this many entries and says so: past it a file would go unchecked.
@@ -218,11 +228,15 @@ const stringsOf = (text: string, max: number) => {
 // The files a JSON setting's strings name (a hook's script, an MCP server's entry point), inside the project: the agent runs
 // them. A ${VAR:-default} is read as its default, as .mcp.json fills it when VAR is unset. The project's folder is read before
 // the quotes go: Claude Code's docs write "$CLAUDE_PROJECT_DIR"/scripts/x.sh, and `pwd` is spelled with them.
+// `packages`: the package.json of each folder handed to an interpreter, whose "main" names the file that runs.
+// shortcut: a name that leads to no project file (python -m of an installed package) is not reported, say so if that is wanted.
 const scriptsOf = (strings: readonly string[], root: string) => {
   const found: string[] = []
+  const packages: string[] = []
   // Kept from one string to the next: {"command": "python3", "args": ["server"]}.
   let runs = false
   let flagged = false
+  let isModule = false
 
   for (const value of strings) {
     // The folder a `cd` in this command moved to: a relative path after it is tried from there as well ("cd hooks && ./run.sh").
@@ -242,16 +256,30 @@ const scriptsOf = (strings: readonly string[], root: string) => {
       .filter(Boolean)
 
     for (const word of words) {
-      if (/[\\/]/.test(word) || SCRIPT.test(word) || (runs && /^[\w-]+$/.test(word))) {
-        for (const ref of moved === undefined || isAbsolute(word) ? [word] : [word, `${moved}/${word}`]) {
-          const id = placeOf(root, 'x', ref, false)
+      const flag = word.startsWith('-')
+      const place = (ref: string, to = found) => {
+        for (const one of moved === undefined || isAbsolute(ref) ? [ref] : [ref, `${moved}/${ref}`]) {
+          const id = placeOf(root, 'x', one, false)
 
-          if (id !== undefined) found.push(id)
+          if (id !== undefined) to.push(id)
         }
       }
 
+      if (/[\\/]/.test(word) || SCRIPT.test(word) || (runs && /^[\w-]+$/.test(word))) place(word)
+
+      // -m may be glued to its module (-mserver) or last in a cluster (-um server).
+      const module = !runs ? undefined : isModule ? word : /^-m(.+)/.exec(word)?.[1]
+
+      if (module !== undefined && /^\w[\w.]*$/.test(module)) moduleFilesOf(module).forEach(ref => place(ref))
+
+      if (runs && !flag && !SCRIPT.test(word)) {
+        targetsOf(word).forEach(ref => place(ref))
+        place(`${word}/package.json`, packages)
+      }
+
+      isModule = runs && /^-[A-Za-z]*m$/.test(word)
+
       // A flag between is passed over ("cd -- hooks", cmd's "cd /d"); a second cd starts from the first.
-      const flag = word.startsWith('-')
       const option = flag || /^\/d$/i.test(word)
 
       if (CD.test(before) && !option) moved = moved === undefined || isAbsolute(word) ? word : `${moved}/${word}`
@@ -265,7 +293,7 @@ const scriptsOf = (strings: readonly string[], root: string) => {
     }
   }
 
-  return found
+  return { found, packages }
 }
 
 // The files an instruction file imports with @path (Claude Code's form; ~/ is the user's home, read only when it is known).
@@ -293,6 +321,18 @@ export const userDirOf = async ($: Engine) => {
   const home = (await $.env.get('USERPROFILE').then(set, () => undefined)) ?? (await $.env.get('HOME').then(set, () => undefined))
 
   return { home, user: configDir ?? (home === undefined ? undefined : `${slash(home)}/.claude`) }
+}
+
+// The "main" of a package.json, when there is one to read.
+const mainOf = async ($: Engine, path: string) => {
+  try {
+    const stat = await $.fs.stat(path)
+    const main = stat.kind === 'file' && stat.size <= MAX_NAMED_BYTES ? (JSON.parse(String(await $.fs.read(path))) as { main?: unknown } | null)?.main : undefined
+
+    return typeof main === 'string' && main !== '' ? main : undefined
+  } catch {
+    return undefined
+  }
 }
 
 // A walk: the folder, its path from the walk's top, and for the user-level folder its absolute path (its files are named by
@@ -505,8 +545,10 @@ export const scanTree = async (
   let chars = MAX_NAME_CHARS
   let words = MAX_NAME_WORDS
   // What one file names, out of the shared allowance; past it the rest are named as not checked, and the scan cannot be pinned.
-  // The third member says the name is an import: an imported file is read for its own imports whatever its type.
-  const namesOf = (id: string, text: string, depth: number, follow = importing(id)): [string, number, boolean][] => {
+  // The third member says how it is named. An imported file is read for its own imports whatever its type. A package.json is read
+  // for its "main" and not pinned itself, or every dependency bump would be a change.
+  type Named = [id: string, depth: number, how: 'script' | 'import' | 'package']
+  const namesOf = (id: string, text: string, depth: number, follow = importing(id)): Named[] => {
     // By the name as an agent opens it: ".mcp.json" with a character macOS drops still names its scripts.
     const json = /\.jsonc?$/.test(fold(id))
 
@@ -524,20 +566,23 @@ export const scanTree = async (
 
     if (words < 0) scan.problems.set(NAMED, `over ${MAX_NAME_CHARS} characters or ${MAX_NAME_WORDS} names: the rest were not checked`)
 
+    const scripts = scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root)
+
     return [
-      ...scriptsOf(strings.slice(0, Math.max(0, words + strings.length)), root).map(ref => [ref, depth, false] as [string, number, boolean]),
-      ...imports.map(ref => [ref, depth, true] as [string, number, boolean]),
+      ...scripts.found.map(ref => [ref, depth, 'script'] as Named),
+      ...scripts.packages.map(ref => [ref, depth, 'package'] as Named),
+      ...imports.map(ref => [ref, depth, 'import'] as Named),
     ]
   }
-  const queue: [string, number, boolean][] = [...scan.texts].flatMap(([id, text]) => namesOf(id, text, 1))
+  const queue: Named[] = [...scan.texts].flatMap(([id, text]) => namesOf(id, text, 1))
   const expanded = new Set([...scan.texts.keys()].filter(importing))
   // The queue is breadth first, so an id's first place is its shallowest: a repeat is skipped (once as a script, once as an import).
   const tried = new Set<string>()
   let named = 0
 
   for (let at = 0; at < queue.length; at += 1) {
-    const [id, depth, imported] = queue[at] ?? ['', 0, false]
-    const key = `${imported}\0${id}`
+    const [id, depth, how] = queue[at] ?? ['', 0, 'script']
+    const key = `${how}\0${id}`
 
     if (tried.has(key)) continue
 
@@ -546,6 +591,15 @@ export const scanTree = async (
     if (await late(stop)) {
       scan.problems.set(NAMED, 'the scan ran out of time: the rest were not checked')
       break
+    }
+
+    if (how === 'package') {
+      const main = await mainOf($, pathOf(id))
+      const file = main === undefined ? undefined : placeOf(root, id, main, false)
+
+      if (file !== undefined) queue.push(...[file, ...targetsOf(file)].map(ref => [ref, depth, 'script'] as Named))
+
+      continue
     }
 
     if (!scan.items.has(id)) {
@@ -569,7 +623,7 @@ export const scanTree = async (
 
     const text = scan.texts.get(id)
 
-    if (text === undefined || expanded.has(id) || depth >= 5 || !(imported || /\.md$/.test(fold(id)))) continue
+    if (text === undefined || expanded.has(id) || depth >= 5 || !(how === 'import' || /\.md$/.test(fold(id)))) continue
 
     expanded.add(id)
     queue.push(...namesOf(id, text, depth + 1, true))
