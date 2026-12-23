@@ -287,8 +287,9 @@ const setsNoLock = (rest: Args) =>
   })
 
 // The lines npm explore handed on in one command, and whether each is refused: each is read once, as refusal() reads a command several
-// ways and one explore inside another would multiply them. Past 8 of them the command is denied unread.
+// ways and one explore inside another would multiply them. Past 8 of them, or 8,000 characters in all, the next is denied unread.
 const explored = new Map<string, boolean>()
+let exploredLength = 0
 // A package named on the command line comes from the registry as it is today, not from a lockfile.
 // Only npm's -c is --call (and --cal its start), with a command line as its value; pnpm's -c is --shell-mode, a flag.
 const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false, no = RUNNER_NO, call = '', selfUpdate = /^self-update$/) => {
@@ -331,11 +332,12 @@ const js = (valuedNames: string, installs: RegExp, runs: RegExp, isCamel = false
         const key = `${isIndexFromEnv} ${isJsIndexFromEnv} ${isGoModFromEnv} ${line}`
         const known = explored.get(key)
 
-        if (known !== undefined || explored.size >= 8) {
+        if (known !== undefined || explored.size >= 8 || exploredLength > 8_000) {
           return known ?? true
         }
 
         explored.set(key, true)
+        exploredLength += line.length
         const isRefused = refusal(line) !== undefined
         explored.set(key, isRefused)
 
@@ -1560,7 +1562,8 @@ const copyOption = (tool: string) => (tool === 'scp' || tool === 'sftp' ? /^-[34
 // What a copying tool reads and writes, in order: its words past the verb, without its options and their values.
 const operands = (program: string, after: Args) => {
   const tool = baseName(program).replace(/\.\w+$/, '')
-  const list = after.slice(after.findIndex(word => COPY_VERB.test(word)) + 1)
+  // scp, sftp and rsync take no verb: there cp can be the file's name.
+  const list = COPIER.test(program) ? after : after.slice(after.findIndex(word => COPY_VERB.test(word)) + 1)
 
   return list.filter((word, n) => !word.startsWith('-') && !COPY_OPTION.test(list[n - 1] ?? '') && !copyOption(tool).test(list[n - 1] ?? ''))
 }
@@ -2182,6 +2185,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
 const judged = (command: string) => {
   explored.clear()
+  exploredLength = 0
 
   return refusal(command)
 }

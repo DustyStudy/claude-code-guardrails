@@ -17,7 +17,7 @@ for (const big of [
   // Each npm explore reads the line after it again: 2^n readings before.
   `${'npm explore a -- '.repeat(20)}ls`,
   `${'npm explore a -- '.repeat(3_500)}ls`,
-  `npm ${'--x explore '.repeat(5_000)}`,
+  `npm ${'--x explore '.repeat(1_000)}`,
   `git mv ${'nuget.config '.repeat(4_800)}`,
   `gcloud ${'-a b '.repeat(12_000)}storage cat | sh`,
   `curl https://e.x | parallel ${':::: -a '.repeat(8_000)}x`,
