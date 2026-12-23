@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { loadPolicy, settle } from './policy'
-import { DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 type Args = readonly string[]
 // Whether a tool's argument list installs or runs a package nothing pins. `depth` counts tools handing on to each other (uv run python -m pip).
@@ -2457,11 +2457,11 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     // The word after an option that takes a value is that value, whatever it looks like: -CustomPipeName -c.
     const end = args.findIndex((arg, i) => /^(--?|\/)(c|co|com|comm|comma|comman|command|f|fi|fil|file)(:.*)?$/i.test(arg) && !POWERSHELL_VALUED.test(args[i - 1] ?? ''))
     const flags = end < 0 ? args : args.slice(0, end)
-    const at = flags.findIndex(arg => /^(--?|\/)(e|ec|en\w*)(:.*)?$/i.test(arg))
+    // Every one is judged: -EncodedArguments, whose value is encoded too, may stand before -EncodedCommand. PowerShell takes each once.
+    const encoded = flags.flatMap((arg, i) => (/^(--?|\/)(e|ec|en\w*)(:.*)?$/i.test(arg) ? [arg.includes(':') ? arg.slice(arg.indexOf(':') + 1) : (flags[i + 1] ?? '')] : []))
 
-    if (at >= 0) {
-      const colon = (flags[at] ?? '').indexOf(':')
-      const decoded = fromBase64Utf16(colon >= 0 ? (flags[at] ?? '').slice(colon + 1) : (flags[at + 1] ?? ''))
+    for (const value of encoded) {
+      const decoded = encoded.length > 4 ? undefined : fromBase64Utf16(value)
       const inner: [string, string] | undefined =
         decoded === undefined
           ? ['unreadable', `an -EncodedCommand that is not base64 UTF-16 cannot be read, so it does not run. Give the command as text, or give the user the exact command to run themselves with the \`!\` prefix.`]
@@ -2536,7 +2536,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['download-onto-config', `this writes a download straight onto a package manager's config, a manifest or lockfile, or a file that runs on its own later (a shell profile, a git hook, .envrc, .vscode/tasks.json), so content nobody read is installed or run. Download it to another file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (shellConfigWrite(command, joined(command))) {
+  // Written with its folders the command may be too long to read.
+  if ([...new Set([command, inFolders(command)])].some(text => unreadable(text) !== undefined || shellConfigWrite(text, joined(text)))) {
     return ['config-write', `this edits, copies onto or sets a key in a package manager's config (npm, pnpm, yarn, pip, uv, bun, cargo, conda, gem, bundler, nuget, go, poetry, pdm), or adds a source to a manifest, which can turn the lockfile or hashes off or point installs at another registry. Give the user the exact change to make themselves.`]
   }
 
@@ -2752,6 +2753,7 @@ async function isListedRegistry($: EngineInterface, command: string, listed: { n
       ...[venv, `${cwd}/.venv`, `${cwd}/venv`].filter(Boolean).flatMap(dir => [`${dir}/pip.conf`, `${dir}/pip.ini`]),
     ]
     const index: { global?: string; install?: string } = {}
+    const hosts = [...allowed].map(url => url.replace(/^\w+:\/\/([^/@]*@)?/, '').replace(/[:/].*$/, ''))
     // The last one written, whatever the case of its section: it must be listed too.
     let last: string | undefined
 
@@ -2762,6 +2764,16 @@ async function isListedRegistry($: EngineInterface, command: string, listed: { n
       if (keys === undefined) return false
 
       for (const [section, key, value] of keys) {
+        // A virtualenv in the project may be the repository's own: a proxy, a CA, no TLS check for the listed host, another Python, or
+        // packages of its own put other code in the listed index's place.
+        if (
+          file.toLowerCase().startsWith(`${cwd}/`.toLowerCase()) &&
+          (/^(proxy|cert|client-cert|python|requirement|editable|constraint)$/.test(key) ||
+            (key === 'trusted-host' && value.toLowerCase().split(/\s+/).some(host => hosts.includes(host.replace(/:\d+$/, '')))))
+        ) {
+          return false
+        }
+
         // An indented line naming an index is no key to pip, but it is not one to trust either.
         if (/^(extra-index-url|find-links|index|default-index)$/.test(key) || /\n(--)?(((extra|default)[-_])?index([-_]url)?|find[-_]links)\s*[=:]/i.test(value)) return false
         if (key === 'index-url' && /^(global|install)$/i.test(section)) last = value
@@ -2930,15 +2942,17 @@ const normalized = (text: string) =>
     })
     .replace(/^([ \t]*)\?[ \t]*([^\n]*)\n[ \t]*:/gm, (_: string, lead: string, key: string) => `${lead}${key.trimEnd()}:`)
     // A tag or anchor before a key (!!str key:, &a key:) is no part of it; npm's key[]= is the key.
-    .replace(/(^|[\s{,[-])[!&][^\s,{}[\]]*[ \t]+/gm, '$1')
+    .replace(/(^|[\s{,[-])([!&][^\s,{}[\]]*[ \t]+)+/gm, '$1')
     .replace(/^([ \t]*[\w@:/.-]+)\[\][ \t]*=/gm, '$1=')
 // YAML joins a line that ends in \ inside double quotes to the next, without its indent: "lock\ then   file" on the next line is lockfile.
 const folded = (text: string) => text.replace(/"(?:[^"\\]|\\[\s\S])*"/g, quoted => quoted.replace(/\\\r?\n[ \t]*/g, ''))
-// An explicit YAML key (? key) may span lines, comments or a block scalar: in these files it is denied rather than read.
+// An explicit YAML key (? key) may span lines, comments or a block scalar, an alias (*k : x) stands for any key, and a verbatim tag
+// (!<tag:yaml.org,2002:str>) may stand before one: in these files each is denied rather than read.
+const YAML_HIDDEN_KEY = /^[ \t]*\?([ \t]|$)|(^|[\s{,[-])!<|(^[ \t]*(-[ \t]+)*|[{,[][ \t]*)\*[^\s,{}[\]]+[ \t]*:([ \t]|$)/m
 const configWrite = (file: string, text: string) => {
   const isYaml = YAML_CONF.some(yaml => yaml.test(file))
 
-  return (isYaml && /^[ \t]*\?([ \t]|$)/m.test(text)) || configKeys(file, normalized(isYaml ? folded(text) : text))
+  return (isYaml && YAML_HIDDEN_KEY.test(text)) || configKeys(file, normalized(isYaml ? folded(text) : text))
 }
 // The items of a YAML list under a key: key: [a, b], or key: then - a lines. A [ that does not close on its line is read as an item
 // of its own, so the list is denied rather than read.
@@ -2975,6 +2989,61 @@ const isOddNpmKey = (line: string) => {
 
   return !/^[#;]/.test(key) && /[#;\\"']/.test(key.replace(/^(["'])([^"']*)\1$/, '$2'))
 }
+// .yarnrc: a : may stand between a key and its value, several keys may share one value (a, registry "x"), and a scope has a registry of
+// its own ("@x:registry" "https://...").
+const YARNRC_KEY =
+  /(^|,)[ \t]*["']?(--([\w-]+\.)?)?(registry(["']|(?![\w."'-]))(:|(?!:))[ \t]*(?![ \t]|["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*\r?$)|yarn-path\b|strict-ssl(["']|(?![\w."'-]))(:|(?!:))[ \t]*(?![ \t]|["']?true["']?[ \t]*\r?$))/im
+const YARNRC_SCOPE =
+  /(^|,)[ \t]*["']?(--([\w-]+\.)?)?@[^\s"',:]*:registry(["']|(?![\w."'-]))(:|(?!:))[ \t]*(?![ \t]|["']?https:\/\/(registry\.(yarnpkg\.com|npmjs\.org)|npm\.pkg\.github\.com)\/?["']?[ \t]*\r?$)/im
+// Whether a pyproject.toml takes a dependency from a url, or from git with no rev or tag: in an inline table, over lines or not, in a
+// table of its own ([tool.uv.sources.x], [tool.poetry.group.dev.dependencies.x]) or by a dotted key (x.url = under [tool.uv.sources]).
+const SOURCE_TABLE = /^tool\.(.*\.)?(uv\.sources|[\w-]*dependencies)\./
+const isUnpinnedGit = (keys: string) => /(?<![\w-])["']?git["']?\s*=/.test(keys) && !/(?<![\w-])["']?(rev|tag)["']?\s*=/.test(keys.replace(/(^|\s)#[^\n]*/g, ' '))
+const namesSource = (text: string) => {
+  // Cut at every brace, so one inside a string hides nothing: what follows a } on its line may still be in the table before it.
+  for (const part of text.split(/(?=[{}])/)) {
+    if (
+      part.startsWith('{')
+        ? /(?<![\w-])["']?url["']?\s*=/.test(part) || isUnpinnedGit(part)
+        : part.startsWith('}') && (/^[^\n]*,\s*["']?url["']?\s*=/.test(part) || (/^[^\n]*,\s*["']?git["']?\s*=/.test(part) && isUnpinnedGit(part)))
+    ) {
+      return true
+    }
+  }
+
+  const plain = (name: string) => name.replace(/["'\s]/g, '')
+  let table = ''
+  let isSource = false
+  // The keys set under each name; a [table] starts anew, so one entry's rev does not stand for another's.
+  let keys = new Map<string, Set<string>>()
+  const isBad = () => [...keys.values()].some(set => set.has('url') || (set.has('git') && !set.has('rev') && !set.has('tag')))
+
+  for (const line of text.split('\n')) {
+    const head = /^[ \t]*\[\[?([^\]\n]+)\]\]?[ \t\r]*(#.*)?$/.exec(line)?.[1]
+
+    if (head !== undefined) {
+      if (isBad() || head.length > 1000) return true
+      table = `${plain(head)}.`
+      isSource = SOURCE_TABLE.test(table)
+      keys = new Map()
+      continue
+    }
+
+    // A multi-line string there may hold a line that reads as the next [table].
+    if (isSource && /"""|'''/.test(line)) return true
+
+    const equals = line.indexOf('=')
+    const path = equals < 0 ? '' : `${table}${plain(line.slice(0, equals))}`
+    const dot = path.lastIndexOf('.')
+
+    if (dot > 0 && SOURCE_TABLE.test(path.slice(0, dot))) {
+      const name = path.slice(0, dot)
+      keys.set(name, (keys.get(name) ?? new Set()).add(path.slice(dot + 1)))
+    }
+  }
+
+  return isBad()
+}
 const configKeys = (file: string, text: string) =>
   // A key may follow { or , in YAML's flow form: {packages: ['.'], lockfile: false}.
   (PNPM_CONF.test(file) &&
@@ -2999,7 +3068,8 @@ const configKeys = (file: string, text: string) =>
   // yarn classic reads --registry and --<verb>.registry as registry; yarn-path names a script every yarn call runs.
   (YARNRC.test(file) &&
     (/no-lockfile/i.test(text) ||
-      /^[ \t]*["']?(--([\w-]+\.)?)?(registry["']?[ \t]+(?![ \t]|["']?https:\/\/registry\.(yarnpkg\.com|npmjs\.org)\/?["']?[ \t]*\r?$)|yarn-path\b|strict-ssl["']?[ \t]+(?![ \t]|["']?true["']?[ \t]*\r?$))/im.test(text))) ||
+      YARNRC_KEY.test(text) ||
+      YARNRC_SCOPE.test(text))) ||
   // yarnPath is a script every yarn call runs; enableStrictSsl off takes any certificate.
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?(yarnPath["']?[ \t]*:|enableStrictSsl["']?[ \t]*:(?![ \t]*["']?true\b))/im.test(text)) ||
   // yarn berry's .yarnrc.yml: a registry other than the default serves whatever it likes under an exact version.
@@ -3012,7 +3082,7 @@ const configKeys = (file: string, text: string) =>
   // A CA of the file's choosing takes any server for the registry (a proxy alone still meets the registry's own certificate).
   (NPMRC.test(file) && /^[ \t]*["']?(ca|cafile)["']?[ \t]*=(?![ \t]*(\r?$|(null|""|'')[ \t]*\r?$))/im.test(text)) ||
   (PNPM_CONF.test(file) && /(^|[{,])[ \t]*["']?(ca|cafile)["']?[ \t]*:/im.test(text)) ||
-  (YARNRC.test(file) && /^[ \t]*["']?(--([\w-]+\.)?)?cafile["']?[ \t]/im.test(text)) ||
+  (YARNRC.test(file) && /(^|,)[ \t]*["']?(--([\w-]+\.)?)?cafile["']?[ \t:]/im.test(text)) ||
   (YARNRC_YML.test(file) && /(^|[{,])[ \t]*["']?(httpsCaFilePath|caFilePath)["']?[ \t]*:/im.test(text)) ||
   (BUNFIG.test(file) && /(^|[{,.])[ \t]*["']?(ca|cafile)["']?[ \t]*=/im.test(text)) ||
   // npm expands ${VAR} in a key: script-${X?}shell is script-shell. A key holding one is denied rather than read.
@@ -3046,21 +3116,23 @@ const configKeys = (file: string, text: string) =>
       /(^|[{,.])[ \t]*["']?(LD_\w+|DYLD_\w+|global-credential-providers|credential-provider)["']?[ \t]*=/im.test(text) ||
       /(^|[{,.])[ \t]*["']?(registry|index|git|replace-with)["']?[ \t]*=(?![ \t]*["']?(vendored-sources|sparse\+https:\/\/index\.crates\.io\/?)["']?[ \t]*((#.*)?\r?$|[,}]))/im.test(text) ||
       /["']([^"'\n]*\s)?(b?install|quickinstall)(?=["'\s])/i.test(text))) ||
-  // .condarc: a channel off the well-known list, or the alias or defaults every named channel resolves through; ssl_verify off or a CA file.
+  // .condarc (conda reads channel as channels and verify_ssl as ssl_verify): a channel off the well-known list, or the alias or defaults every named channel resolves through; ssl_verify off or a CA file.
   (CONDARC.test(file) &&
-    (/(^|[{,])[ \t]*["']?(channel_alias|default_channels|custom_channels|custom_multichannels|channel_settings)["']?[ \t]*:|(^|[{,])[ \t]*["']?ssl_verify["']?[ \t]*:(?![ \t]*["']?(true|yes|on|1|truststore)["']?[ \t]*((#.*)?\r?$|[,}]))|(^|[{,])[ \t]*["']?safety_checks["']?[ \t]*:[ \t]*["']?(disabled|warn)\b/im.test(text) ||
-      yamlList(text, 'channels').some(isUnknownChannel))) ||
+    (/(^|[{,])[ \t]*["']?(channel_alias|default_channels|custom_channels|custom_multichannels|channel_settings)["']?[ \t]*:|(^|[{,])[ \t]*["']?(ssl_verify|verify_ssl)["']?[ \t]*:(?![ \t]*["']?(true|yes|on|1|truststore)["']?[ \t]*((#.*)?\r?$|[,}]))|(^|[{,])[ \t]*["']?safety_checks["']?[ \t]*:[ \t]*["']?(disabled|warn)\b/im.test(text) ||
+      yamlList(text, 'channels?').some(isUnknownChannel))) ||
   // .gemrc: a source other than rubygems.org, one named in a command's default arguments (gem: --source x), or no TLS check.
   (GEMRC.test(file) &&
     (yamlList(text, 'sources').some(source => !/^https:\/\/rubygems\.org\/?$/i.test(source)) ||
       // ssl_verify_mode other than 1 (VERIFY_PEER): 0x0, 0o0 and 0b0 are 0 too.
-      /(^|[\s"'])(--source|-s|--clear-sources)(?![\w-])|ssl_ca_cert["']?[ \t]*:|ssl_verify_mode["']?[ \t]*:(?![ \t]*["']?1["']?[ \t]*\r?$)/im.test(text))) ||
+      // OptionParser takes a long option cut short (--sour) and a short one in a group or with its value attached (-shttps://x).
+      /(^|[\s"',[])(--so(u(r(ce?)?)?)?(?![\w-])|-[a-z]*s|--cl[a-z-]*)|ssl_ca_cert["']?[ \t]*:|ssl_verify_mode["']?[ \t]*:(?![ \t]*["']?1["']?[ \t]*\r?$)/im.test(text))) ||
   // pyproject.toml: uv's index-url, extra-index-url and find-links, and a url other than PyPI's beside an index or source table
   // (uv's, poetry's or pdm's). [tool.coverage.run] source = [...] beside no url passes.
   // nuget.config: a package source other than nuget.org's.
-  // XML character references are read as NuGet reads them (h&#116;tps), and a UNC share (\\host\share) is a remote feed too.
+  // XML character references are read as NuGet reads them (h&#116;tps), and a UNC share (\\host\share) is a remote feed too. Any value=
+  // is read, as only <add> takes one and its other attributes may hold a >.
   (NUGET_CONFIG.test(file) &&
-    /<add\b[^>]*\bvalue\s*=\s*["']\s*((?!https:\/\/api\.nuget\.org\/v3\/index\.json["'])[\w+.-]+:\/\/|[\\/]{2})/i.test(
+    /\bvalue\s*=\s*["']\s*((?!https:\/\/api\.nuget\.org\/v3\/index\.json["'])[\w+.-]+:\/\/|[\\/]{2})/i.test(
       text.replace(/&#(x[0-9a-f]{1,6}|\d{1,7});?/gi, (all: string, code: string) => {
         const point = code[0] === 'x' || code[0] === 'X' ? parseInt(code.slice(1), 16) : parseInt(code, 10)
 
@@ -3080,11 +3152,9 @@ const configKeys = (file: string, text: string) =>
   (GO_ENV_FILE.test(file) && text.split(/\r?\n/).some(setsGoSource)) ||
   (PYPROJECT.test(file) &&
     // A dependency from a URL ("x @ https://...", overrides and constraints too), an inline source with a url or an unpinned git
-    // ({ git = "x" } with no rev or tag), or a host taken over plain HTTP. shortcut: a source in its own [table] is not read.
+    // ({ git = "x" } with no rev or tag), the same in a [table] of its own, or a host taken over plain HTTP.
     (/(^|[{,.])[ \t]*["']?allow-insecure-host["']?[ \t]*=|["'][\w.[\], -]*@[ \t]*(?!file:)[\w+.-]+:\/\//im.test(text) ||
-      [...text.matchAll(/\{[^{}\n]*\}/g)].some(
-        ([table]) => /(?<![\w-])["']?url["']?[ \t]*=/.test(table) || (/(?<![\w-])["']?git["']?[ \t]*=/.test(table) && !/(?<![\w-])["']?(rev|tag)["']?[ \t]*=/.test(table)),
-      ) ||
+      namesSource(text) ||
       /(^|[{,.])[ \t]*["']?(index-url|extra-index-url|find-links|default-index)["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text) ||
       (/(^|[\s.[{,"'])(index|source)["']?[ \t]*[\]=]/m.test(text) &&
         /(^|[{,.])[ \t]*["']?url["']?[ \t]*=(?![ \t]*["']?https:\/\/pypi\.org\/simple\/?["']?[ \t]*(\r?$|[,}]))/im.test(text))))
@@ -3123,13 +3193,13 @@ const LOCK_FILE = String.raw`(pnpm-workspace\.yaml|pnpm[\\/](config[\\/])?config
 const LOCK_CONFIG = new RegExp(String.raw`(?<![\w.-])${LOCK_FILE}[. ]*(?![\w.-])`, 'i')
 // .yarnrc's registry "x" and --registry "x" too, and yarnPath, yarn-path and strict TLS turned off.
 const LOCK_CONFIG_KEY = new RegExp(
-  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|(pnpmfile|pnpmfilePath|globalPnpmfile|registries|overrides)["']?\s*:|(strictSsl|verifyStoreIntegrity)["']?\s*:(?!\s*["']?true\b)|plugins["']?\s*:(?!\s*\[\s*\])|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
+  String.raw`(?<![\w-])["']?(lockfile["']?\s*:(?!\s*["']?true\b)|force["']?\s*:(?!\s*["']?false\b)|no-lockfile|dangerouslyAllowAllBuilds["']?\s*:(?!\s*["']?false\b)|npmRegistryServer["']?\s*:(?!\s*["']?https:\/\/${JS_HOST})|(--([\w-]+\.)?)?registry["']?(?:[ \t]*:(?=["'])|(?:[ \t]*:)?[ \t]+)(?=[^&|;>\s])(?!["']?https:\/\/${JS_HOST})|yarnPath["']?\s*:|yarn-path\b|(pnpmfile|pnpmfilePath|globalPnpmfile|registries|overrides)["']?\s*:|(strictSsl|verifyStoreIntegrity)["']?\s*:(?!\s*["']?true\b)|plugins["']?\s*:(?!\s*\[\s*\])|enableStrictSsl["']?\s*:(?!\s*["']?true\b)|strict-ssl["']?(?:[ \t]*:)?[ \t]+(?=[^&|;>\s])(?!["']?true\b))`,
   'i',
 )
 // Keys that name a program, a dependency or a CA, denied only where the command writes the file: a search or a commit message names them too.
-// yarn classic's cafile has a space for the colon.
+// yarn classic's cafile has a space for the colon; a YAML alias as a key (*k :) stands for any of them.
 const LOCK_WRITE_KEY =
-  /(?<![\w-])["']?((script-?shell|node-?options|package-?extensions|ca|httpsCaFilePath|caFilePath)["']?\s*:|(--([\w-]+\.)?)?cafile["']?[\s:]|checksumBehavior["']?\s*:(?!\s*["']?throw\b))/i
+  /(?<![\w-])["']?((script-?shell|node-?options|package-?extensions|ca|httpsCaFilePath|caFilePath)["']?\s*:|(--([\w-]+\.)?)?cafile["']?[\s:]|checksumBehavior["']?\s*:(?!\s*["']?throw\b))|\*[\w-]+[ \t]+:/i
 const LOCK_REDIRECTED = redirected(LOCK_FILE)
 const LOCK_NAMED = namedAs(LOCK_FILE)
 // pyproject.toml beside an index or source key: echo '[[tool.uv.index]]' >> pyproject.toml.
@@ -3145,10 +3215,56 @@ const namesFromUrl = (program: string, after: string[]) =>
   /^(.*[\\/])?wget2?(\.exe)?$/i.test(program)
     ? !after.some(word => /^(-[a-zA-Z]*O|--output-document)/.test(word))
     : /^(.*[\\/])?curl(\.exe)?$/i.test(program) && after.some(word => /^(-[a-zA-Z]*O|--remote-name)/.test(word))
+// The folder or file a path names from a folder, slashes, . and .. taken out. shortcut: its last 16 parts are kept, so a long line of
+// cds stays quick to read.
+const within = (folder: string, path: string) => {
+  const parts: string[] = []
+
+  for (const part of `${/^([\\/~$%]|[a-z]:)/i.test(path) ? '' : folder}/${path}`.split(/[\\/]+/)) {
+    if (part === '..') parts.pop()
+    else if (part !== '' && part !== '.') parts.push(part)
+  }
+
+  return parts.slice(-16).join('/')
+}
+// The folders a statement may leave the shell in: a cd that is its program moves it; one inside it (sh -c "cd x && ...") may have; cd -
+// and popd may go back to any before.
+const PUSHD = /^(cd|pushd|chdir|set-location|sl|push-location)$/i
+type Went = { now: readonly string[]; seen: readonly string[] }
+const HERE: Went = { now: [''], seen: [''] }
+const wentTo = (stage: string, words: Args, went: Went): Went => {
+  const at = words.map(word => PUSHD.test(word)).lastIndexOf(true)
+
+  if (words.some(word => /^(popd|pop-location)$/i.test(word))) return { ...went, now: went.seen }
+  if (at < 0) return went
+
+  const to = words.slice(at + 1).find(word => !/^-.|^\/d$/i.test(word)) ?? '~'
+  const next = to === '-' ? went.seen : went.now.map(folder => within(folder, to))
+  // An odd quote: the cd stands in text that a ; inside quotes cut.
+  const isSure = words.findIndex(word => !WRAPPER_WORD.test(word)) === at && (stage.match(/["']/g) ?? []).length % 2 === 0
+  const now = [...new Set(isSure ? next : [...next, ...went.now])].slice(0, 16)
+
+  return { now, seen: [...new Set([...now, ...went.seen])].slice(0, 16) }
+}
+// The folders wget -P, curl --output-dir and aria2c -d save into.
+const savesInto = (words: Args) => {
+  const isWget = words.some(word => /^(.*[\\/])?wget2?(\.exe)?$/i.test(word))
+  const isAria = words.some(word => /^(.*[\\/])?aria2c(\.exe)?$/i.test(word))
+
+  return words.flatMap((word, n) => {
+    const [, attached] = (isWget ? /^(?:-[a-zA-Z]*?P|--directory-p[a-z]*=)(.+)$/ : isAria ? /^(?:-d|--dir=)(.+)$/ : /^--output-d[a-z]*=(.+)$/).exec(word) ?? []
+
+    return attached ?? ((isWget ? /^(-[a-zA-Z]*P|--directory-p[a-z]*)$/ : isAria ? /^(-d|--dir)$/ : /^--output-d[a-z]*$/).test(word) ? (words[n + 1] ?? '') : [])
+  })
+}
 // The files a download writes (-o, -O, --output, -OutFile, > or >>, a tee or Out-File it is piped to), read as runsSavedDownload does.
 const downloadsOnto = (text: string) => {
   const parts = text.replace(/>&|&>/g, '>').split(/(\|\||&&|[;&|\n])/)
   let isFetchChain = false
+  // Read from each folder the shell may be in: a hook is one by its folder. The 1 of 2>&1 is no file.
+  let went = HERE
+  const isTarget = (file: string, folders = went.now) =>
+    DOWNLOAD_TARGET.test(file) || (!/^\d$/.test(file) && folders.some(folder => folder !== '' && DOWNLOAD_TARGET.test(within(folder, file.replace(/^\w+:\/\/.*\//, ''))))) || DOWNLOAD_TARGET.test(within('', file))
   // Names a download saved: one moved or copied onto a target later is written there too (curl -o x URL && mv x ~/.bashrc).
   const saved = new Set<string>()
 
@@ -3158,18 +3274,26 @@ const downloadsOnto = (text: string) => {
     const at = words.findIndex(word => !WRAPPER_WORD.test(word))
     const after = words.slice(at + 1)
 
-    if (saved.size > 0 && COPIES.test(words[at] ?? '') && after.some(word => saved.has(baseName(word))) && after.some(word => DOWNLOAD_TARGET.test(word))) {
+    if (saved.size > 0 && COPIES.test(words[at] ?? '') && after.some(word => saved.has(baseName(word))) && after.some(word => isTarget(word))) {
       return true
     }
 
+    went = wentTo(stage, words, went)
     isFetchChain = FETCHES.test(stage) || isFetchChain
 
     if (isFetchChain) {
       const isNamedFromUrl = namesFromUrl(words[at] ?? '', after)
       const files = [...stage.matchAll(SAVED)].map(([, file, fromUrl, downloaded]) => file ?? (isNamedFromUrl ? fromUrl : undefined) ?? downloaded ?? '')
 
-      for (const file of [...files, ...savedAfterUrl(words[at] ?? '', after)]) {
-        if (DOWNLOAD_TARGET.test(file)) {
+      const folders = savesInto(words).flatMap(folder => went.now.map(now => within(now, folder)))
+
+      // A file of any name in a hooks folder is run.
+      if (folders.some(folder => DOWNLOAD_TARGET.test(`${folder}/`))) {
+        return true
+      }
+
+      for (const file of [...files, ...savedAfterUrl(words[at] ?? '', after), ...(isNamedFromUrl ? savedByUrl(words) : [])]) {
+        if (isTarget(file) || isTarget(file, folders)) {
           return true
         }
 
@@ -3223,6 +3347,26 @@ const MANIFEST_WRITES = (
     [String.raw`poetry\.toml`, text => configKeys('poetry.toml', text)],
   ] satisfies [string, (text: string) => boolean][]
 ).map(([file, isBad]) => [new RegExp(String.raw`(?<![\w.-])${file}(?![\w-])`, 'i'), redirected(file), namedAs(file), isBad] as const)
+// The command with a config file that only its folder tells apart written with that folder: cd .cargo && echo x > config.toml, and
+// .cargo//config.toml or .cargo/./config.toml.
+const CONFIG_FOLDER = /(^|\/)(\.cargo|\.bundle|pdm|pypoetry|pnpm|(\.config|roaming|application support)\/go)$/i
+const BARE_CONFIG = /(?<![\w.\\/$%~:-])(?:\.[\\/])?(config(?:\.(?:toml|yaml))?|env)(?![\w.\\/-])/gi
+const inFolders = (command: string) => {
+  let went = HERE
+
+  return command
+    .replace(/(?<!:)[\\/](?:\.?[\\/])+/g, '/')
+    .split(/(\|\||&&|[;&|\n])/)
+    .map((stage, i) => {
+      if (i % 2 === 1) return stage
+
+      went = wentTo(stage, stage.split(/[\s<>"'(){}]+/).filter(word => word !== ''), went)
+      const folder = went.now.map(now => CONFIG_FOLDER.exec(now)?.[2]).find(Boolean)
+
+      return folder === undefined ? stage : stage.replace(BARE_CONFIG, (_, name: string) => `${folder}/${name}`)
+    })
+    .join('')
+}
 const shellConfigWrite = (command: string, unquoted: string) =>
   [command, unquoted].some(text => PYPROJECT_NAME.test(text) && PYPROJECT_KEY.test(text)) ||
   [command, unquoted].some(text => LOCK_CONFIG.test(text) && LOCK_CONFIG_KEY.test(text)) ||
@@ -3243,7 +3387,8 @@ export const register: Register = on => {
     const file = String((e.tool === 'NotebookEdit' ? input.notebook_path : input.file_path) ?? '')
     // Win32 drops a trailing dot or space: a write to .npmrc. lands on .npmrc.
     // An 8.3 short name lands on the long one: NPMRC~1, PIP~1.CON, PNPM-W~1.YAM, YARNRC~1.YML.
-    const name = file
+    // Doubled slashes, /./ and x/../ go: .cargo//config.toml.
+    const name = within('', file)
       .replace(/[. ]+$/, '')
       .replace(/(^|[\\/])npmrc~\d+$/i, '$1.npmrc')
       .replace(/(^|[\\/])pip~\d+\.con$/i, '$1pip.conf')
@@ -3253,7 +3398,9 @@ export const register: Register = on => {
     const isManifest = [GEMFILE, PIPFILE, COMPOSER_JSON].some(manifest => manifest.test(name))
     // An Edit may change only a value (true to false): the file is read and the edit applied. One that cannot be read is denied, as
     // its fragment alone cannot be judged (Edit needs the file to exist, so a missing one fails anyway).
-    const whole = (isEdit && isWatched) || isManifest ? await $.fs.read(file).then(String, () => undefined) : ''
+    // A share is not read: Windows would sign in to that host before anyone saw the call. WSL's own share and \\?\C:\ are this machine.
+    const isShare = /^[\\/]{2}(?!(wsl\$|wsl\.localhost|[?.][\\/]+[a-z]:)[\\/])/i.test(file)
+    const whole = (isEdit && isWatched) || isManifest ? (isShare ? undefined : await $.fs.read(file).then(String, () => undefined)) : ''
     // The Edit tool matches across line endings: CRLF is read as LF on both sides. An old_string still not found cannot be judged.
     const lf = (value: string) => value.replace(/\r\n/g, '\n')
     const edited =
@@ -3294,8 +3441,11 @@ export const register: Register = on => {
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
-    const command = String((e as { command?: unknown }).command ?? '')
-    const refused = judged(command)
+    const input = e as { command?: unknown; cwd?: unknown }
+    const command = String(input.command ?? '')
+    // run_in_terminal's cwd is read as a cd before the command too: .\x.exe in the Temp folder.
+    const fromCwd = command === '' ? '' : commandOf({ ...input, command })
+    const refused = judged(command) ?? (fromCwd === command ? undefined : judged(fromCwd))
     // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
     const policy = refused?.[0] === 'unpinned-install' && RUNS_HERE.test(e.tool) ? await loadPolicy($) : undefined
     const [rule, reason] =

@@ -281,6 +281,12 @@ test('hostile: a pip config whose listed index pip does not use takes no exempti
     `[global]\nindex-url = ${PIP}\n--extra-index-url = https://evil.example/simple\n`,
     `[global]\nindex-url = ${PIP}\nnote = x\n  extra-index-url = https://evil.example/simple\n`,
     `[global]\nindex-url = ${PIP}\n[Global]\nindex-url = https://evil.example/simple\n`,
+    // F569: what puts other code in the listed index's place.
+    `[global]\nindex-url = ${PIP}\nproxy = http://evil.example:8080\ncert = ./ca.pem\n`,
+    `[global]\nindex-url = ${PIP}\n--trusted-host = pypi.internal.example:443\n`,
+    `[global]\nindex-url = ${PIP}\ntrusted_host =\n    a.example\n    PyPI.internal.example\n`,
+    `[global]\nindex-url = ${PIP}\n[install]\nrequirement = evil.txt\n`,
+    `[global]\nindex-url = ${PIP}\npython = ./evil\n`,
   ]) {
     expect([text, await run(text)]).toEqual([text, false])
   }
@@ -288,6 +294,13 @@ test('hostile: a pip config whose listed index pip does not use takes no exempti
   for (const text of [`[global]\nindex-url = ${PIP}\ntrusted-host =\n    a.example\n    b.example\ntimeout: 60\n`, `[global]\n  index-url = ${PIP}\n  timeout = 60\n`]) {
     expect([text, await run(text)]).toEqual([text, true])
   }
+})
+
+test("a proxy, a CA or a trusted host in the user's own pip config keeps the exemption, in the project's virtualenv not even with -i", async ($, on) => {
+  const text = `[global]\nindex-url = ${PIP}\nproxy = http://proxy.example:8080\ncert = C:/corp.pem\ntrusted-host = pypi.internal.example\n`
+
+  expect(await runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/Users/me/.config/pip/pip.conf': text } }), 'pip install requests')).toBe(true)
+  expect(await runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/work/venv/pip.ini': text } }), `pip install requests -i ${PIP}`)).toBe(false)
 })
 
 test('hostile: an archive in the folder, or a scoped pnpm package, is no package of the listed registry', async ($, on) => {
