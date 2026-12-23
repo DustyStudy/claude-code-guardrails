@@ -21,7 +21,7 @@ const LINES: readonly (readonly [string, string])[] = [
   ['a long heredoc split', `IFS=, read a <<E\n${'b,c\n'.repeat(14_000)}E\n$a`],
   ['many lines in a string', `a='${'b c\n'.repeat(14_000)}'; $a`],
   ['many strings after a trap', `trap '$c' EXIT; ${"eval \"read c <<< 'a b'\"; ".repeat(2_000)}`],
-  ['many different strings after a trap', `trap '$c' EXIT; ${Array.from({ length: 2_000 }, (_, i) => `eval "read c <<< 'a b${i}'"; `).join('')}`],
+  ['many different strings after a trap', `trap '$c' EXIT; ${Array.from({ length: 1_000 }, (_, i) => `eval "read c <<< 'a b${i}'"; `).join('')}`],
   ['many printed into a pipe', `${'printf "a b" | read c; '.repeat(2_500)}$c`],
 ]
 

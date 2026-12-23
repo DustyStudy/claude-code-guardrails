@@ -39,3 +39,30 @@ for (const tool of ['Bash', 'PowerShell']) {
     })
   }
 }
+
+// A launch configuration's ${workspaceFolder}: the project's folder, or nothing where it is not filled in.
+const WS = '${workspaceFolder}'
+
+for (const [config, isAllowed] of [
+  [{ cwd: `${WS}/web`, runtimeExecutable: 'rm', runtimeArgs: ['-rf', '*'] }, false],
+  [{ cwd: `${WS}/..`, runtimeExecutable: 'rm', runtimeArgs: ['-rf', '*'] }, false],
+  [{ runtimeExecutable: 'rm', runtimeArgs: ['-rf', WS] }, false],
+  [{ cwd: 'web', runtimeExecutable: 'rm', runtimeArgs: ['-rf', WS] }, false],
+  [{ cwd: 'web', runtimeExecutable: 'rm', runtimeArgs: ['-rf', `${WS}/dist`] }, true],
+  [{ cwd: `${WS}/web`, runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }, true],
+] as const) {
+  test(`a launch configuration ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(config)}`, async ($, on) => {
+    on('session.cwd', () => ({ value: '/home/me/app' }))
+    on('fs.read', (_, e) => (String(e.path).endsWith('launch.json') ? { value: JSON.stringify({ configurations: [{ name: 'dev', ...config }] }) } : { deny: 'ENOENT' }))
+    let hasRun = false
+
+    on('tool.call', { tool: ['mcp__Claude_Browser__preview_start'] }, () => {
+      hasRun = true
+
+      return { result: 'started' }
+    })
+
+    await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', name: 'dev' } as never)
+    expect(hasRun).toBe(isAllowed)
+  })
+}

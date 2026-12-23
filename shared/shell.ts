@@ -4251,14 +4251,20 @@ export const launchCommandOf = (input: { name?: unknown; url?: unknown }, launch
   }
   const values = Object.entries(env as Record<string, string>).map(([key, value]) => [key, placed(value)] as const)
   const words = [runtimeExecutable, ...(runtimeArgs as string[])].map(placed)
-  const line = `${values.map(([key, value]) => `${key}=${shellWord(value)} `).join('')}${words.map(shellWord).join(' ')}`
-  const quoted = folder === '' ? line : `cd ${shellWord(folder)} && ${line}`
+  const lineOf = (at: string, set: readonly (readonly [string, string])[], run: readonly string[]) =>
+    `${at === '' ? '' : `cd ${shellWord(at)} && `}${set.map(([key, value]) => `${key}=${shellWord(value)} `).join('')}${run.map(shellWord).join(' ')}`
+  const quoted = lineOf(folder, values, words)
   // Where the app starts it through cmd.exe (a .cmd such as npm), the words are joined as they are and cmd reads the line, with
   // the config's env in %NAME%: that reading is given too, on a line of its own, so an argument holding & | ^ is not hidden in a
   // quote.
   const joined = values.reduce((text, [key, value]) => text.replace(new RegExp(`%${key}%`, 'gi'), () => value), words.join(' '))
 
-  return `${quoted}\ncmd /c ${joined}`
+  // Before them the line as written, as a guard may deny a variable it does not know where it allows the folder: in a subshell, so its
+  // cd ends with it, and where the app starts, for a cwd it does not fill in.
+  const written = (at: string) => `(${lineOf(at, Object.entries(env as Record<string, string>), [runtimeExecutable, ...(runtimeArgs as string[])])})\n`
+  const isFilled = [cwd ?? '', ...Object.values(env as Record<string, string>), runtimeExecutable, ...(runtimeArgs as string[])].map(word => word.search(WORKSPACE) >= 0)
+
+  return `${isFilled[0] ? written('') : ''}${isFilled.includes(true) ? written(cwd ?? '') : ''}${quoted}\ncmd /c ${joined}`
 }
 
 /** Why `source` cannot be read (too long, nested too deeply, too complex), or undefined. A guard must deny a line that has a reason. */
@@ -4275,7 +4281,8 @@ export const unreadable = (source: string): string | undefined => {
 // shortcut: a variable, alias or function is followed only where the line itself sets it to written text (withNamesSet), or,
 // for a line that runs a variable as code (eval "$c", iex $c, $c), by reading every string the line holds; one from the
 // environment or a profile is not ($FLAG stays a word, @args and $args are DYNAMIC), and a heredoc body
-// is read only for its substitutions, unless a shell on its opening line or piped to after its end reads it all; a body saved to
+// is read only for its substitutions, unless a shell on its opening line or piped to after its end reads it all, or the line reads it
+// into a variable (FILLS) and runs one; a body saved to
 // a file and run by a later command is not followed (one the same line runs is: writtenNames), nor is input a shell reads from a file or a program (cat x | bash, source <(x)), and
 // what xargs or parallel add is only marked DYNAMIC, not read; it errs toward finding a call, so `echo '$(prog …)'`,
 // `bash -c echo prog …` and a quoted argument of any wrapper count as calls. Upgrade to a real shell parser if any of these bites.
