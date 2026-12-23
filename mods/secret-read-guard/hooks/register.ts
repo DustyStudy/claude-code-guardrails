@@ -1627,7 +1627,7 @@ const isTextFlag = (arg = '') => /^(-d|--desc|-f|--filename|-n|--notes|-t|--titl
 const beforeBucket = (args: readonly string[], bucket: RegExp) => {
   const at = args.findIndex(arg => bucket.test(arg))
 
-  return args.slice(0, Math.max(at, 0)).filter((arg, i, all) => !/^(-x|--(ex|in)clude(-\w+)?|--filter(-from)?|--files-from|--config|-h|--header|--kubeconfig|--transfers|--checkers|--log-level)$/.test(all[i - 1] ?? ''))
+  return args.slice(0, Math.max(at, 0)).filter((arg, i, all) => !/^(-x|--(ex|in)clude(-\w+)?|--filter(-from)?|--files-from|--config|-h|--header|--kubeconfig)$/.test(all[i - 1] ?? ''))
 }
 // rclone's remote:path and azcopy's URL: the words before one are what is sent; an option's value among them (--transfers 4)
 // is read too, which options take one not being known, and is no credential file. A download names the remote first.
@@ -1655,6 +1655,7 @@ const SENDERS: readonly (readonly [RegExp, (args: readonly string[]) => readonly
     args => [
       ...args.filter(arg => ATTACHED.test(arg)).flatMap(attached),
       ...args.flatMap(arg => /^[^=]*=[@<]([^;]*)/.exec(arg)?.[1] ?? []),
+      ...fileOf(args, /^--data-url\w*$/).flatMap(value => /^[^=@]*@([\s\S]+)$/.exec(value)?.[1] ?? []),
       ...fileOf(args, /^(-[a-zA-Z0-9#]*T|--upl[a-z-]*)([=:]|$)/),
       ...args.flatMap(arg => /^-[a-zA-Z0-9#]*?T([\s\S]+)$/.exec(arg)?.[1] ?? []),
     ],
@@ -1734,7 +1735,9 @@ const STORES: readonly (readonly [program: RegExp, copy: RegExp, cat: RegExp, ob
   [bin('gcloud'), / storage (cp|mv) /, / storage cat /, /^gs:\/\//i],
   [bin('s5cmd'), / (cp|mv) /, / cat /, /^s3:\/\//i],
   [bin('s3cmd'), / get /, /(?!)/, /^s3:\/\//i],
-  [bin('rclone'), / (copyto|moveto) /, / cat /, REMOTE],
+  [bin('rclone'), / (copyto|moveto) /, /(?!)/, REMOTE],
+  // rclone cat prints a local file too.
+  [bin('rclone'), /(?!)/, / cat /, /^[^-]/],
   [bin('mc|mcli'), /(?!)/, / (cat|head) /, /^[^-]/],
 ]
 const objectName = (word: string) => word.replace(/^(\w+:\/\/|[^\\/]*:)/, '')
@@ -1878,8 +1881,12 @@ const FOLDER_SENDERS = [bin('gsutil|gcloud'), bin('azcopy'), bin('rclone'), bin(
 const folderSends = (command: string): FolderSend[] => {
   const [gs = [], az = [], rc = [], cli = [], s5 = [], s3 = []] = FOLDER_SENDERS.map(program => invocations(command, program))
   const plain = (args: readonly string[]) => args.filter(arg => !arg.startsWith('-'))
+  // In a call with a filter, a number after an option is the option's value (--transfers 8, --bwlimit 5M).
+  // shortcut: without a filter it is taken for a folder, which is not there, and denied; read it here too if that gets in the way.
+  const unnumbered = (args: readonly string[]) =>
+    args.some(arg => /^--((ex|in)clude|filter)[\w-]*(=|$)/.test(arg)) ? args.filter((arg, i) => !(/^\d[\d.]*[a-z]?$/i.test(arg) && takesValue(args[i - 1]))) : args
   const patterns = (args: readonly string[]) => included(args, /^--(include-)?pattern(=|$)/, /^--exclude-pattern(=|$)/)
-  const toS3 = (args: readonly string[]) => plain(beforeBucket(args, /^s3:\/\//i)).slice(1).filter(isFolderLike)
+  const toS3 = (args: readonly string[]) => plain(beforeBucket(args.slice(args.findIndex(arg => /^(cp|mv|sync|put)$/.test(arg)) + 1), /^s3:\/\//i)).filter(isFolderLike)
 
   return [
     ...gs
@@ -1896,7 +1903,7 @@ const folderSends = (command: string): FolderSend[] => {
       .map(args => [plain(beforeBucket(args, REMOTE)).slice(1), leftOutFirst(patterns(args))] as const),
     ...rc
       .filter(args => says(args, / (copy|copyto|move|moveto|sync|bisync) /))
-      .map(args => [plain(beforeBucket(args, REMOTE)).slice(1).filter(word => !says(args, / (copyto|moveto) /) || isFolderLike(word)), leftOutFirst(rcloneFilters(args))] as const),
+      .map(args => [plain(beforeBucket(unnumbered(args), REMOTE)).slice(1).filter(word => !says(args, / (copyto|moveto) /) || isFolderLike(word)), leftOutFirst(rcloneFilters(args))] as const),
     ...cli
       .filter(args => says(args, / storage ((blob|file) (upload-batch|sync)|copy) /) && (!says(args, / copy /) || args.some(arg => /^(-r|--recursive)$/.test(arg))))
       .map(args => [fileOf(args, /^(-s|--source)([=:]|$)/), leftOutFirst(patterns(args))] as const),
@@ -2575,10 +2582,10 @@ const readParts = (command: string) => {
         (value ?? list ?? '').split(/\s+/),
       )
     : []
-  // sftp x <<< 'put .env', lftp -c 'open x; put .env': their commands may stand anywhere in the text.
+  // sftp x <<< 'put .env', lftp -c 'open x; put .env': their commands may stand anywhere in the text, printf's \n between them.
   const transferred =
     invocations(command, bin('sftp|lftp|ftp|tftp')).length > 0
-      ? [...command.matchAll(/(?<![\w-])(?:m?put|reput|send)[ \t]+([^\n;|&<>]*)/gi)].map(([, files = '']) => files.split(/\s+/).filter(word => !word.startsWith('-')))
+      ? [...command.matchAll(/(?:(?<![\w-])|(?<=\\n))(?:m?put|reput|send)[ \t]+([^\n;|&<>]*)/gi)].map(([, files = '']) => [...files.split(/\s+/), ...files.split(/\s+|\\n/)].filter(word => !word.startsWith('-')))
       : []
   const sends = [...SENDERS.flatMap(([program, files]) => invocations(command, program).map(files)), ...transferred]
   const stored = STORES.map(([program, copy, cat, object]) => ({ calls: invocations(command, program), copy, cat, object }))
@@ -2608,7 +2615,7 @@ const readParts = (command: string) => {
     bound,
     sends,
     downloads: stored.flatMap(({ calls, copy, object }) => calls.filter(args => says(args, copy)).flatMap(args => downloaded(args, object))),
-    objects: stored.flatMap(({ calls, cat, object }) => calls.filter(args => says(args, cat)).flatMap(args => args.filter(arg => object.test(arg)).map(objectName))),
+    objects: stored.flatMap(({ calls, cat, object }) => calls.filter(args => says(args, cat)).flatMap(args => args.filter(arg => object.test(arg)).flatMap(arg => [arg, objectName(arg)]))),
     awsCalls: invocations(command, bin('aws')),
     folderSends: folderSends(command),
     folders: [
