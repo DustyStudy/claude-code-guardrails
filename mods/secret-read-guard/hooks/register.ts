@@ -1046,7 +1046,12 @@ const PIPE_READER = /^(get-content|gc|select-string|sls|copy-item|cpi)$/
 const LISTER = /^(find|fd|fdfind|ls|dir|gci|get-childitem|get-item|gi|resolve-path|echo|printf|write-output)$/
 // What takes the names of files from its input: a loop's read, mapfile, parallel, and the archivers told to (tar -T -, zip -@, cpio -o).
 const NAME_READER = /^(read|mapfile|readarray|parallel)$/
-const archivesNames = ([program, ...args]: readonly string[]) => {
+const ARCHIVER = bin('(bsd|g)?tar|zip|cpio|rsync')
+const archivesNames = ([program = '', ...args]: readonly string[]) => {
+  if (!ARCHIVER.test(program)) {
+    return false
+  }
+
   const name = nameOf(program)
   const isFed = args.some(arg => /^(--files-from=)?(-|<|\/dev\/stdin)$/.test(arg))
 
@@ -2054,7 +2059,9 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [
     bin(
       'Get-SECSecretValue|Get-STSSessionToken|Get-STSFederationToken|Use-STSRole|Use-STSRoleWithSAML|Use-STSWebIdentityRole|Use-STSRoot|Get-ECRLoginCommand|Get-ECRAuthorizationToken|Get-CAAuthorizationToken|Get-SSORoleCredential|New-SSOOIDCToken|Invoke-KMSDecrypt|' +
-        'New-IAMAccessKey|New-IAMServiceSpecificCredential|Reset-IAMServiceSpecificCredential|New-EC2KeyPair|Get-EC2PasswordData|Get-RSClusterCredential|Get-RSClusterCredentialWithIAM|Get-RSSCredential|New-KMSDataKey|New-KMSDataKeyPair|Get-CGIICredentialForIdentity|Get-LSRelationalDatabaseMasterUserPassword',
+        'New-IAMAccessKey|New-IAMServiceSpecificCredential|Reset-IAMServiceSpecificCredential|New-EC2KeyPair|Get-EC2PasswordData|Get-RSClusterCredential|Get-RSClusterCredentialWithIAM|Get-RSSCredential|New-KMSDataKey|New-KMSDataKeyPair|Get-CGIICredentialForIdentity|Get-LSRelationalDatabaseMasterUserPassword|' +
+        // Azure's storage keys and access token.
+        'Get-AzStorageAccountKey|New-AzStorageAccountKey|Get-AzAccessToken',
     ),
     () => true,
   ],
@@ -2095,7 +2102,6 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   ],
   // Get-Secret x | ConvertFrom-SecureString -AsPlainText prints it as Get-Secret -AsPlainText does.
   [bin('Get-Secret|Get-AzKeyVaultSecret|ConvertFrom-SecureString'), args => args.some(arg => /^-a(s(p(l(a(i(n(t(e(xt?)?)?)?)?)?)?)?)?)?(:\$?true)?$/i.test(arg))],
-  [bin('Get-AzStorageAccountKey|New-AzStorageAccountKey|Get-AzAccessToken'), () => true],
   // bw get password x and bw list items print the vault's values, export --raw the whole of it, and unlock and login --raw the key
   // that opens it.
   // A global option may come first (bw --session x get ...); bw get template prints a blank item.
@@ -2268,8 +2274,6 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
         })),
   ],
   [bin('esc'), args => says(args, / (env )?open /) || args.some(arg => /^--show-secrets(=(?!(false|0)$)|$)/.test(arg))],
-  // view prints the decrypted file; decrypt only to stdout.
-  [bin('ansible-vault'), args => says(args, / view /) || (says(args, / decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))],
   [bin('age|rage'), args => args.some(arg => /^(-[a-zA-Z]*d[a-zA-Z]*|--decrypt)$/.test(arg)) && printsTo(outputsOf(args, /^(-o|--output)$/, /^(--output=|-o)./))],
   // infisical export and secrets (get) print the values; set and the example file do not.
   [
@@ -2377,6 +2381,7 @@ const readParts = (command: string) => {
   ]
     .map(args => operands(args))
   const statements = statementsOf(command)
+  const readsNames = (stage: readonly string[]) => NAME_READER.test(nameOf(stage[0])) || archivesNames(stage)
   const seds = invocations(command, SED).map(args => ({ args, ...sedFiles(args) }))
   const yqs = invocations(command, bin('yq')).filter(args => !isInPlace(args))
   // yq reads what it is piped or handed by <.
@@ -2670,18 +2675,19 @@ const readParts = (command: string) => {
   const substituted = [...command.matchAll(/(?:\$|\s)\(([^()]*)\)|`([^`]*)`/g)].flatMap(([, body, ticked]) => statementsOf(body ?? ticked ?? ''))
   // find ... | { read f; ... } and | (while read f ...): the group reads the pipe.
   const piped = /\|\s*[({]/.test(command) ? statementsOf(command.replace(/\|\s*[({]/g, '| ')) : []
+  const fedBy = [...command.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)]
   const listers = [
     ...[...statements, ...piped]
       // The names must be handed on as files: find | sort and ls | grep only read the list.
       .filter(
         stages =>
-          stages.some(stage => NAME_READER.test(nameOf(stage[0])) || archivesNames(stage)) ||
+          stages.some(readsNames) ||
           stages.flat().some(word => /^(-exec\w*|-ok(dir)?|xargs|%|foreach-object|foreach|\$_)$/i.test(word)) ||
           stages.some(([program]) => PIPE_READER.test(nameOf(program))),
       ),
     ...substituted,
     // mapfile -t a < <(find . -name .env), a read loop fed the same way, and tar -T <(find . -name .env).
-    ...(statements.flat().some(stage => NAME_READER.test(nameOf(stage[0])) || archivesNames(stage)) ? [...command.matchAll(/(?:<|T|--files-from=?)\s*<\(([^()]*)/g)].flatMap(([, body = '']) => statementsOf(body)) : []),
+    ...(fedBy.length > 0 && statements.flat().some(readsNames) ? fedBy.flatMap(([, body = '']) => statementsOf(body)) : []),
     // sudo -E echo, nohup echo: the lister a wrapper runs.
   ].flatMap(stages => stages.flatMap(programsOf).filter(([program]) => LISTER.test(nameOf(program))))
   // A search from above the home folder: gci -Recurse C:\ | sls x.
@@ -2824,6 +2830,22 @@ const decryptsInput = (args: readonly string[]) => {
 
   return says(args, / decrypt /) && !args.some(arg => /^(-h|--help|--output(=.*)?)$/.test(arg)) && (files.length === 0 || files.includes('-'))
 }
+// view prints the decrypted file, decrypt one sent to stdout. decrypt with no file, or -, prints what it is fed; one that xargs or
+// find runs is handed its file.
+const printsVault = (command: string) => {
+  const calls = invocations(command, bin('ansible-vault'))
+  const isHanded = (words: readonly string[]) => /^(xargs|parallel|find)$/.test(nameOf(words[0])) && words.some(word => nameOf(word) === 'ansible-vault')
+
+  return (
+    calls.some(args => says(args, / view /) || (says(args, / decrypt /) && outputsOf(args, /^--output$/, /^--output=/).some(isStdout))) ||
+    (calls.some(decryptsInput) &&
+      calls.filter(decryptsInput).length >
+        statementsOf(command)
+          .flat()
+          .filter(isHanded)
+          .flatMap(words => invocations(words.join(' '), bin('ansible-vault')).filter(decryptsInput)).length)
+  )
+}
 // A call that prints a stored credential: aws sts get-session-token, gh auth token, az keyvault secret show.
 const PRINTED = new Map<string, boolean>()
 const printsStored = (command: string) =>
@@ -2843,12 +2865,7 @@ const printsStored = (command: string) =>
       invocations(printable, CODE_RUNNER).some(args => args.some(arg => SDK_CREDENTIALS.test(arg) || fetchesSecret(arg))) ||
       (SETS_EDITOR.test(printable) &&
         EDITS.some(([program, opens]) => invocations(printable, program).some(opens) || runners.some(([name = '', ...args]) => program.test(name) && opens(args)))) ||
-      // ansible-vault decrypt with no file, or -, prints what it is fed; one xargs or find runs is handed its file.
-      invocations(printable, bin('ansible-vault')).filter(decryptsInput).length >
-        statementsOf(printable)
-          .flat()
-          .filter(words => /^(xargs|parallel|find)$/.test(nameOf(words[0])) && words.some(word => nameOf(word) === 'ansible-vault'))
-          .flatMap(words => invocations(words.join(' '), bin('ansible-vault')).filter(decryptsInput)).length ||
+      printsVault(printable) ||
       // python -m dotenv list|get is the dotenv CLI, python -m keyring get the keyring one; AWS Tools' Get-AWSCredential ... .GetCredentials() hands back the keys.
       invocations(printable, CODE_RUNNER).some(args => / -[a-zA-Z]*m (dotenv .*\b(list|get)|keyring(\.cli)? .*\bget)\b/.test(` ${args.join(' ')} `)) ||
       /get-awscredential[\s\S]*getcredentials\s*\(/i.test(printable) ||
