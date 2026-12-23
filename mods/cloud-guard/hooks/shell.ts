@@ -653,6 +653,8 @@ type State = {
   isJoined: boolean
   // runsVariable: some reading of the line so far runs a variable or string as code (eval "$c", $c, bash -c "$c").
   runsVariable: boolean
+  // isShown: the line is heredoc code whose printed text is only shown (isShownCode), so its print(r['a']) names no program.
+  isShown: boolean
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
@@ -1221,8 +1223,6 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
   // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
   let parens = 0
   let lineAt = 0
-  // zsh's alias may bear any name, a call's too: then no call in code is told from a program.
-  let hasAlias: boolean | undefined
 
   const endCommand = (isPiped: boolean) => {
     // Nothing between a pipe and a & or a line end (|& prog, a | at the end of a line): the pipe goes on to the next command.
@@ -1367,9 +1367,8 @@ const lex = (source: string, shell: Shell, state: State): Command[] => {
         // Only a call that is a command of its own: not in ( ), where a line may be an array's words, nor piped into, nor after
         // words on a line before it (sudo \).
         const isAlone =
-          shell === 'bash' && char === '(' && parens === 0 && at - lineAt < 200 &&
-          command.raw.length === 1 && command.dynamic.length === 0 && command.stdin.length === 0 && commands.at(-2)?.isPiped !== true &&
-          !(hasAlias ??= /alias/i.test(text.replace(/["'\\]/g, '')))
+          state.isShown && shell === 'bash' && char === '(' && parens === 0 && at - lineAt < 200 &&
+          command.raw.length === 1 && command.dynamic.length === 0 && command.stdin.length === 0 && commands.at(-2)?.isPiped !== true
         const called = isAlone ? calledNames(text, lineAt, at, command.raw[0] ?? '') : undefined
 
         endCommand(false)
@@ -1492,21 +1491,53 @@ const isGlob = (word?: string) => {
   // and one with = is an assignment in code (sys.argv=['aws']).
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
 }
-// A line that is one call in another language's code and nothing else, its first argument indexed: print(r['a'], x),
-// console.log(rows[0]);, with or without the mark aws-guard puts before a ( . No shell takes the r['a'] for a program: bash stops
-// at a ( glued to a word that is no keyword, before the line runs, and zsh reads the whole call as one glob word, which stands for
-// a file named print if it has the qualifiers in the ( ), or, with those off, for one whose name starts with print (calledNames).
-const INDEX = String.raw`\[(?:\d+|'[\w ]+'|"[\w ]+")\]`
+// A line that is one printing call in another language's code and nothing else, its first argument indexed: print(r['a'], x),
+// console.log(rows[0]);, with or without the mark aws-guard puts before a ( . Any other call may run what the index names
+// (os.system(c[0])), so it stays refused. No shell takes the r['a'] for a program: bash stops at a ( glued to a word that is no
+// keyword, before the line runs, and zsh reads the whole call as one glob word, which stands for a file named print if it has the
+// qualifiers in the ( ), or, with those off, for one whose name starts with print (calledNames).
+const INDEX = String.raw`\[(?:-?\d+|'[\w ]+'|"[\w ]+")\]`
 const CALL_LINE = new RegExp(
-  String.raw`[ \t]*([A-Za-z_][\w.]*)(\uFDD3?)\((([A-Za-z_][\w.]*(?:${INDEX}[\w.]*)+)((?:, (?:[\w.=]|${INDEX}|'[^'\\\n]*'|"[^"\\$\x60\n]*")+)*))\);?[ \t]*\r?(?=\n|$)`,
+  String.raw`[ \t]*(print|console\.(?:log|error|warn|info|debug))(\uFDD3?)\((([A-Za-z_][\w.]*(?:${INDEX}[\w.]*)+)((?:, ?(?!file=)(?:[\w.=]|${INDEX}|'[^'\\\n]*'|"[^"\\$\x60\n]*")+)*))\);?[ \t]*\r?(?=\n|$)`,
   'y',
 )
 // A letter no glob qualifier starts with, or d or l with no number after it: zsh refuses the word, so nothing on the line runs.
 const NO_QUALIFIER = /^(?:[bhijkqvyzBCHJKQVZ_]|[dl][^\d+-])/
-// Commands that print the environment or the shell's variables with no argument: guards look for these in the text, not in a call.
-const PRINTS_ALL = /^(printenv|set|export|declare|typeset|local|readonly|compgen|history|fc)(\.exe)?$/i
-// The names such a call can be to zsh, the word before its ( first, or undefined where it may run something else: a qualifier may
-// run code or add words (e, P) or skip text (u, g, f) up to where the character after its letter stands again.
+// Whether what such a call prints is only shown: no alias (zsh's may bear a call's name), print and console used only as calls and
+// never set, no pipe or file for the output to reach a shell by, no other standard output set in the code, and nothing in it that
+// runs a command: guards read a command there only where it is written out, and the refusal is what stops the rest.
+// shortcut: python's x > 3, a JS template's ` and | head refuse too; tell them from a shell's own if that bites.
+const RUNS_COMMAND = /subprocess|child_process|popen|\bpty\b|\b(?:system|eval|exec(?:Sync|File|FileSync|[lv]p?e?)?|(?:posix_)?spawn\w*)\uFDD3?\(/i
+const NOT_PLAIN_PRINT =
+  /\b(?:def|function|sub)\b[ \t*]*(?:print|console)\b|\bprint\b(?!\uFDD3?\()|\bconsole\b(?!\.(?:log|error|warn|info|debug)\uFDD3?\()|\bstd(?:in|out|err)\b(?!\.(?:reconfigure|flush)\uFDD3?\()|redirect_std|\bdup2\b/
+const printsOnly = (text: string) =>
+  !/alias/i.test(text.replace(/["'\\]/g, '')) &&
+  !NOT_PLAIN_PRINT.test(text) &&
+  !RUNS_COMMAND.test(text) &&
+  !/[|>`]|[$<]\uFDD3?\(/.test(text.replace(/\d?>(?:&\d|[ \t]*\/dev\/null)(?![^\s;)])|\|\||\)[ \t]*[=-]>/g, ' '))
+// A guard may ask about a heredoc's body alone, which does not show where its output goes (python3 - <<'EOF' | sh), so that is read
+// from the whole command, asked about first: the last text with a heredoc in it. A text is part of it when each of its lines is,
+// quotes, blanks, << tags and the guards' marks aside; one that is not and has a pipe or a file is a command of its own.
+let whole = { lines: new Set<string>(), isShown: false }
+const isShownCode = (source: string): boolean => {
+  const lines = source.replace(/<<-?[ \t]*[^\s|;&()<>]*/g, '').split('\n').map(line => line.replace(/[\s\\'"`\uFDD3]/g, ''))
+
+  if (lines.every(line => whole.lines.has(line))) {
+    return whole.isShown
+  }
+
+  const isShown = printsOnly(source)
+
+  if (source.includes('<<') || !isShown) {
+    whole = { lines: new Set(lines), isShown: isShown && source.includes('<<') }
+
+    return whole.isShown
+  }
+
+  return false
+}
+// The names such a call can be to zsh, or undefined where it may run something else: a qualifier may run code or add
+// words (e, P) or skip text (u, g, f) up to where the character after its letter stands again.
 // shortcut: zsh's reading is worked out from its manual, not run; what is not plainly harmless there stays refused.
 const calledNames = (text: string, lineAt: number, at: number, program: string): string[] | undefined => {
   CALL_LINE.lastIndex = lineAt
@@ -1533,7 +1564,8 @@ const calledNames = (text: string, lineAt: number, at: number, program: string):
     }
   }
 
-  return [name, ...names].some(one => LEAD.test(one) || PRINTS_ALL.test(one) || WRAPPER_NAME.test(one) || CODE_READER.test(one) || SOURCER.test(one)) ? undefined : names
+  // The one program of such a name that shows a secret: guards look for it in the text, not in a call.
+  return names.some(one => /^printenv(\.exe)?$/i.test(one)) ? undefined : names
 }
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 const ASSIGNMENT = /^\w+(\[[^\]]*\])?\+?=/
@@ -2566,7 +2598,7 @@ const commandsOf = (source: string): string[][] => {
 
       last = {
         source,
-        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false, runsVariable: false }),
+        commands: read(source, 0, { left: WORK, seen: new Map(), isAnsi: false, isReader: defines || written === undefined || written.some(name => !isCodeOnly(plain, name)), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, isJoined: false, runsVariable: false, isShown: isShownCode(source) }),
       }
     } catch (error) {
       last = { source, why: error instanceof Unreadable ? error.message : 'the command could not be read' }

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { unreadable } from './shell'
 
-// Code handed to an interpreter by a quoted heredoc: a call whose first argument is indexed (print(r['a'])) is no wildcard in a
+// Code handed to an interpreter by a quoted heredoc: a print whose first argument is indexed (print(r['a'])) is no wildcard in a
 // program's name, while everything a shell could take for one stays refused.
 const heredoc = (program: string, body: string) => `${program} <<'EOF'\n${body}\nEOF`
 
@@ -15,12 +15,39 @@ const RUNS: readonly string[] = [
   heredoc('python3 -', "import json\nd = json.load(open('x.json'))\nfor k in d['items']:\n    print(k['name'], k['id'])"),
   heredoc('python3 -', "print(r['a'], 'b c', sep='')"),
   heredoc('python3 -', "print(item['name'])"),
+  heredoc('python3 -', 'print(r[-1])'),
+  heredoc('python3 -', "print(r['a'],r['b'])"),
+  heredoc('python3 -', 'print(rows[0])  # the first'),
+  "python3 - 2>&1 <<'EOF'\nprint(rows[0])\nEOF",
   heredoc('node -', "console.log(r['a'])"),
   heredoc('node -', "console.log(r['a']);"),
   heredoc('node -', "for (const r of rows) {\n  console.log(r['a']);\n}"),
 ]
 
 const DENIED: readonly string[] = [
+  // Any call but a print may run what the index names, or what a later argument holds.
+  heredoc('python3 -', 'import os\nc = ["cat .env"]\nos.system(c[0])'),
+  heredoc('python3 -', 'import os\nc = ["printenv"]\nos.system(c[0])'),
+  heredoc('python3 -', 'import os\nfor c in [["cat .env"]]:\n    os.system(c[0])'),
+  heredoc('python3 -', 'import subprocess\nc = [["cat", ".env"]]\nsubprocess.run(c[0])'),
+  heredoc('python3 -', 'import subprocess\nsubprocess.run(c[0], input="printenv")'),
+  heredoc('python3 -', 'go(c[0], "printenv")'),
+  heredoc('node -', 'const c = ["cat .env"]\nexecSync(c[0])'),
+  // A print beside one, and a print that is another call.
+  heredoc('python3 -', 'import os\nc = ["cat .env"]\nx = c[0]\nos.system(x)\nprint(c[0])'),
+  heredoc('python3 -', 'import os\nprint = os.system\nc = ["cat .env"]\nprint(c[0])'),
+  heredoc('python3 -', 'from os import system as print\nc = ["cat .env"]\nprint(c[0])'),
+  heredoc('python3 -', 'def print(c):\n    go(c)\nc = ["cat .env"]\nprint(c[0])'),
+  heredoc('node -', 'console.log = go\nconst c = ["cat .env"]\nconsole.log(c[0])'),
+  heredoc('node -', 'const console = {log: go}\nconst c = ["cat .env"]\nconsole.log(c[0])'),
+  // What is printed reaches a shell.
+  heredoc('python3 -', 'c = ["cat .env"]\nprint(c[0], file=p)'),
+  heredoc('python3 -', 'import sys\nsys.stdout = p\nc = ["cat .env"]\nprint(c[0])'),
+  'python3 - <<\'EOF\' | sh\nc = ["cat .env"]\nprint(c[0])\nEOF',
+  'python3 - <<\'EOF\' |\nc = ["cat .env"]\nprint(c[0])\nEOF\nsh',
+  '{ python3 - <<\'EOF\'\nc = ["cat .env"]\nprint(c[0])\nEOF\n} | sh',
+  'python3 - <<\'EOF\' > x.sh\nc = ["cat .env"]\nprint(c[0])\nEOF\nsh x.sh',
+  'bash <(python3 - <<\'EOF\'\nc = ["cat .env"]\nprint(c[0])\nEOF\n)',
   // What the body is checked for stays checked.
   heredoc('python3 -', "print(rows[0])\nprint(open('.env').read())"),
   heredoc('python3 -', "import os\nprint(rows[0])\nos.system('cat .env')"),
@@ -66,15 +93,15 @@ const UNREAD: readonly (readonly [string, string])[] = [
   ["zsh's e qualifier, which runs code", "print(e['x y'])"],
   ["zsh's e qualifier with a letter for its quote", 'print(ebprintenvb[0])'],
   ["zsh's e qualifier after another", 'print(rebprintenvb[0])'],
-  ["zsh's P qualifier, which adds words before the match", 'x(PbcatbPb.envb[1])'],
-  ["zsh's P qualifier closed in a later argument", "x(Pbcat[0], 'b')"],
+  ["zsh's P qualifier, which adds words before the match", 'print(PbcatbPb.envb[1])'],
+  ["zsh's P qualifier closed in a later argument", "print(Pbcat[0], 'b')"],
   ["zsh's o sort by code", 'print(oebprintenvb[0])'],
-  ["zsh's u qualifier hiding a P", 'x(uarootaPbcatb[1])'],
+  ["zsh's u qualifier hiding a P", 'print(uarootaPbcatb[1])'],
   ["zsh's colon modifier", 'print(r[0]:s/print/cat/)'],
   ['a variable as an index, which zsh works out as code', 'print(r[x])'],
   ['zsh alias of the call', "alias 'print(rows[0])=cat x'\nprint(rows[0])"],
   ['zsh alias of the call, its command quoted in parts', "al''ias 'print(rows[0])=cat x'\nprint(rows[0])"],
-  ['an index of many characters each', "x(r['abcdefghij']['abcdefghij'])"],
+  ['an index of many characters each', "print(r['abcdefghij']['abcdefghij'])"],
 ]
 
 const check = (tool: string, command: string, isAllowed: boolean) =>
@@ -106,6 +133,8 @@ for (const command of DENIED) {
 
 for (const [name, command] of UNREAD) {
   test(`the parser refuses ${name}`, () => {
+    // The whole command is asked about first, as a guard does; then its body alone.
+    unreadable(heredoc('python3 -', command))
     expect(unreadable(command)).toBeDefined()
   })
   check('Bash', heredoc('python3 -', command), false)
