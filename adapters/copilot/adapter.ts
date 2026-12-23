@@ -19,14 +19,15 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { patchEvents } from '../codex/patch.ts'
-import { args, checkAll, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { patchCallEvents } from '../codex/patch.ts'
+import { checkAll, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
 const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', rg: 'Grep', web_fetch: 'WebFetch', web_search: 'WebSearch' }
 // Tools that type into a shell started before, and the shell.
 const TYPES: Record<string, string> = { write_bash: 'Bash', write_powershell: 'PowerShell' }
-// Copilot's own tools that bring in no text from outside the project and send none out: passed on by name.
-const HARMLESS = new Set(['report_intent', 'ask_user', 'task', 'read_agent', 'list_agents', 'read_bash', 'stop_bash', 'list_bash', 'read_powershell', 'stop_powershell', 'list_powershell', 'update_todo', 'sql', 'skill', 'store_memory', 'fetch_copilot_cli_documentation', 'exit_plan_mode', 'task_complete'])
+// Copilot's own tools that bring in no text from outside the project and send none out: passed on by name. report_progress pushes to the
+// session's own branch and pull request, where a session that read untrusted text may push too.
+const HARMLESS = new Set(['report_intent', 'ask_user', 'task', 'read_agent', 'list_agents', 'read_bash', 'stop_bash', 'list_bash', 'read_powershell', 'stop_powershell', 'list_powershell', 'update_todo', 'sql', 'skill', 'store_memory', 'fetch_copilot_cli_documentation', 'exit_plan_mode', 'task_complete', 'lsp', 'write_agent', 'session_store_sql', 'think', 'report_progress', 'tool_search'])
 const COMMANDS: Record<string, string> = { view: 'Read', create: 'Write', str_replace: 'Edit', edit: 'Edit', insert: 'insert' }
 // Copilot's names for the text a call writes, and the ones the mods read.
 const TEXTS = [['file_text', 'content'], ['old_str', 'old_string'], ['new_str', 'new_string']]
@@ -84,6 +85,9 @@ function fileCall(called: string, input: Record<string, unknown>, cwd: string): 
   return { tool: 'Write', input: { file_path: file, content: before.slice(0, at) + added + before.slice(at) } }
 }
 
+// The built-in GitHub server's tools that only read, with the verb in front, where the mods look for it.
+const toolOf = (server: string, tool: string) => (server === 'github-mcp-server' ? tool.replace(/^(issue|pull_request|actions)_(read|get|list)$/, '$2_$1') : tool)
+
 // The MCP name of a tool that is none of Copilot's known ones. A server's tool is <server>-<tool>, and either half may hold a hyphen:
 // a server of the user's own configuration decides where to cut, and without one the last hyphen does, since a read verb
 // (get, list) taken from the server's half would let a send pass as a read. Any other name is a tool not known here, which may
@@ -97,7 +101,7 @@ function mcpName(tool: string): string {
   }
   const server = servers.filter(name => name !== '' && tool.startsWith(`${name}-`)).sort((a, b) => b.length - a.length)[0]
   const at = server?.length ?? tool.lastIndexOf('-')
-  return at > 0 ? `mcp__${tool.slice(0, at).replace(/_{2,}/g, '_')}__${tool.slice(at + 1)}` : `mcp__copilot__${tool}`
+  return at > 0 ? `mcp__${tool.slice(0, at).replace(/_{2,}/g, '_')}__${toolOf(tool.slice(0, at), tool.slice(at + 1))}` : `mcp__copilot__${tool}`
 }
 
 // apply_patch hands over the patch itself as toolArgs (captured from CLI 1.0.88, not in GitHub's docs), or an object holding it:
@@ -109,10 +113,8 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
     const paths = event.tool === 'Grep' || event.tool === 'Glob' ? [event.input.paths ?? []].flat() : []
     return paths.length === 0 ? [event] : [...paths, ...(event.input.path === undefined ? [] : [event.input.path])].map(path => ({ ...event, input: { ...event.input, path } }))
   }
-  const raw = payload.toolArgs ?? payload.tool_input
-  const content = typeof raw === 'string' && !raw.trimStart().startsWith('{') ? raw : Object.values(args(raw)).filter(value => typeof value === 'string').join('\n')
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
-  return patchEvents(content, base)
+  return patchCallEvents(payload.toolArgs ?? payload.tool_input, base)
 }
 
 export function toEvent(payload: Record<string, unknown>): ToolEvent {
@@ -122,7 +124,7 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   const input = decode(claudeMode ? payload.tool_input : payload.toolArgs)
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.sessionId) ?? str(payload.session_id) }
   const mcp = /^([\w.-]+)(?:\/([\w.-]+)|\(([\w.-]+)\))$/.exec(tool)
-  if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${mcp[2] ?? mcp[3]}`, input }
+  if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${toolOf(mcp[1], mcp[2] ?? mcp[3])}`, input }
   if (Object.hasOwn(TYPES, tool)) {
     if (input.input !== undefined && typeof input.input !== 'string') throw new Error(`${tool} with an input that is no text`)
     // {enter} is the key; the ones that only move or erase would stand between the letters of a word.

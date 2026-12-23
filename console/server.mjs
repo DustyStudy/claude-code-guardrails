@@ -9,7 +9,7 @@
 //   GUARDRAILS_CONSOLE_HOST   the address to bind (default 127.0.0.1)
 //   GUARDRAILS_CONSOLE_PORT   the port (default 8787)
 //   GUARDRAILS_CONSOLE_TOKEN  a shared token: every /ingest and /api request must send it in x-guardrails-token. Required to bind
-//                             anything but loopback; there, with none set, one is made at the first start and kept in <data>/token.
+//                             anything but loopback; there, with none set, one is made at the first start and kept in <data>/.token.
 //                             The mods send GUARDRAILS_LOG_SHIP_TOKEN in that header.
 //   GUARDRAILS_CONSOLE_READ_TOKEN  a second token, for the dashboard: with it set, /api takes only this one and the shared token
 //                             only ingests, so a machine that ships lines cannot read every other host's summary.
@@ -242,7 +242,7 @@ export function createHandler({ dataDir, token, readToken, host = '127.0.0.1', m
   return (request, response) => guarded(response, () => handle(request, response))
 }
 
-// The token kept in the data folder, made the first time: any account on the machine can reach a loopback address, and a proxy opens it to more.
+// The token kept in the data folder, under a name no host's folder can have, made the first time: any account on the machine can reach a loopback address, and a proxy opens it to more.
 const ownToken = path => {
   try {
     writeFileSync(path, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: 'wx' })
@@ -285,7 +285,7 @@ export async function start({
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   if (!statSync(dataDir).isDirectory()) throw new Error(`${dataDir} is not a folder`)
 
-  const handler = createHandler({ dataDir, token: token || ownToken(join(dataDir, 'token')), readToken, host, maxBytes })
+  const handler = createHandler({ dataDir, token: token || ownToken(join(dataDir, '.token')), readToken, host, maxBytes })
   const server = cert ? createHttps({ cert: readFileSync(cert), key: readFileSync(key) }, handler) : createHttp(handler)
 
   return new Promise((done, fail) => {
@@ -299,7 +299,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const server = await start()
     const { address, port } = server.address()
     console.log(`guardrails console on ${server instanceof (await import('node:https')).Server ? 'https' : 'http'}://${address}:${port}/`)
-    if (!process.env.GUARDRAILS_CONSOLE_TOKEN) console.log('No GUARDRAILS_CONSOLE_TOKEN is set: the token every request needs is in the file named token in the data folder')
+    if (!process.env.GUARDRAILS_CONSOLE_TOKEN) console.log('No GUARDRAILS_CONSOLE_TOKEN is set: the token every request needs is in the file named .token in the data folder')
   } catch (error) {
     console.error(String(error?.message ?? error))
     process.exit(1)

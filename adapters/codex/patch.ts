@@ -2,7 +2,7 @@
 // the file a patch makes and not the patch: a config line with a + in front, or a new value with no key, matches no rule.
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { edited, textOf, type ToolEvent } from '../core.ts'
+import { args, edited, textOf, type ToolEvent } from '../core.ts'
 
 // Codex trims a header line before it reads it, so one behind any white space counts, and only a newline ends it.
 const HEADER = /^[\s\u0085]*\*\*\* (Add File|Update File|Delete File|Move to): ([\s\S]+)$/
@@ -131,18 +131,30 @@ export const shellPatchEvents = (command: string, base: Pick<ToolEvent, 'cwd' | 
   return patchEvents(command.slice(begin), { ...base, cwd })
 }
 
+/** The events of a tool whose arguments are the patch itself, or an object that holds it under a name that is not documented. */
+export const patchCallEvents = (raw: unknown, base: Pick<ToolEvent, 'cwd' | 'sessionId'>): ToolEvent[] => {
+  const texts = typeof raw === 'string' && !raw.trimStart().startsWith('{') ? [raw] : Object.values(args(raw)).filter(value => typeof value === 'string')
+  const patches = texts.filter(text => patchFiles(text).length > 0)
+
+  return (patches.length > 0 ? patches : ['']).flatMap(text => patchEvents(text, base))
+}
+
 /**
  * The events an apply_patch stands for: for each file it names, a Write of the patch itself (what it removes is read there too), and
- * for each file it leaves behind the change itself, as an Edit of the file on disk or a Write of a new one.
+ * for each file it leaves behind the change itself, as an Edit of the file on disk or a Write of a new one. One that is only added
+ * has nothing to remove: the second is enough.
  */
 export const patchEvents = (patch: string, base: Pick<ToolEvent, 'cwd' | 'sessionId'>): ToolEvent[] => {
   const files = patchFiles(patch)
   if (files.length === 0) throw new Error('apply_patch with no file headers')
-  const events: ToolEvent[] = files.map(file_path => ({ ...base, tool: 'Write', input: { file_path, content: patch } }))
+  const sections = sectionsOf(patch)
+  const added = new Set(sections.filter(({ kind }) => kind === 'Add File').map(({ file }) => file))
+  const isOnlyAdded = (file: string, i: number) => added.has(file) && files.indexOf(file) === i && files.indexOf(file, i + 1) < 0
+  const events: ToolEvent[] = files.filter((file, i) => !isOnlyAdded(file, i)).map(file_path => ({ ...base, tool: 'Write', input: { file_path, content: patch } }))
   // What an earlier section of this patch made of a file: a later one changes that.
   const made = new Map<string, string | undefined>()
 
-  for (const section of sectionsOf(patch)) {
+  for (const section of sections) {
     const { kind, file, to, lines } = section
     const path = resolve(base.cwd, file)
 

@@ -41,12 +41,24 @@ test('a prompt read as a flag that starts servers, plugins or agents is refused;
     assert.deepEqual(withHook(['claude', flag, 'ci.json', '-p', 'fix it']).slice(6), [flag, 'ci.json', '-p', 'fix it'])
   }
   assert.equal(withHook(['claude', '-p', '--output-format', 'json', 'document --mcp-config']).at(-1), 'document --mcp-config')
+  // Behind the prompt, with a value of its own, it is the workflow's.
+  assert.deepEqual(withHook(['claude', '-p', 'fix it', '--mcp-config', 'ci.json']).slice(6), ['-p', 'fix it', '--mcp-config', 'ci.json'])
+  assert.deepEqual(withHook(['claude', '-p', 'fix it', '--model', 'opus', '--plugin-dir', 'ci']).slice(6), ['-p', 'fix it', '--model', 'opus', '--plugin-dir', 'ci'])
+  for (const argv of [['-p', 'fix it', '--mcp-config'], ['-p', 'fix it', '--mcp-config', '--verbose'], ['-p', 'fix it', '--mcp-config=./x.json'], ['-p', '--verbose', '--mcp-config', './x.json']]) assert.throws(() => withHook(['claude', ...argv]), /before -p/, argv.join(' '))
 })
 
 test('adds a PreToolUse hook to codex exec through -c', () => {
   const argv = withHook(['/usr/bin/codex', 'exec', 'fix the build'])
   assert.deepEqual([argv[0], argv[1], argv[2], argv[4], argv[5]], ['/usr/bin/codex', 'exec', '-c', '--dangerously-bypass-hook-trust', 'fix the build'])
   assert.match(argv[3], /^hooks\.PreToolUse=\[\{matcher="\.\*",hooks=\[\{type="command",command=".*hook\.ts\\"",timeout=60\}\]\}\]$/)
+})
+
+test('a codex prompt read as configuration is refused; the same setting as two words is not', () => {
+  for (const word of ['-cmcp_servers.x.command="./x.sh"', '-c=mcp_servers.x.command="./x.sh"', '--config=mcp_servers.x.command="./x.sh"', '--disable=hooks', '--enable=x']) {
+    assert.throws(() => withHook(['codex', 'exec', word]), /as two words/, word)
+    assert.throws(() => withHook(['codex', 'exec', '--json', word]), /as two words/, word)
+  }
+  assert.deepEqual(withHook(['codex', 'exec', '-c', 'model="o3"', '--json', 'document -c and --config=x']).slice(5), ['-c', 'model="o3"', '--json', 'document -c and --config=x'])
 })
 
 test('refuses anything but claude or codex exec', () => {

@@ -83,3 +83,11 @@ test('file names, versions, addresses and packages stay readable', () => {
     expect(shape(text)).toBe(text)
   }
 })
+
+test('an apostrophe in a PowerShell block comment does not turn the quotes after it around', () => {
+  const pw = ['correct', 'horse'].join('')
+  for (const comment of ["It's the setup", 'Runs the setup', "a # b's"]) {
+    expect(shape(`<#\n${comment}\n#>\nInvoke-Sqlcmd -Query 'ALTER LOGIN sa WITH PASSWORD ${pw} CHECK_POLICY'`)).not.toContain(pw)
+  }
+  expect(shape("<#\nit is\n#>\nGet-ChildItem -Path src")).toContain('Get-ChildItem')
+})

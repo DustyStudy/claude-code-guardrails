@@ -110,3 +110,36 @@ test('preToolUse checks searches and web tools, and leaves shell and MCP calls t
     assert.equal(await send(`c-${name}`), 2, name)
   }
 })
+
+const preOf = (tool_name: string, tool_input: unknown, conversation_id = 'c-own') => ({ ...common, conversation_id, hook_event_name: 'preToolUse', cwd: PROJECT, tool_name, tool_input })
+const exitOf = async (...call: Parameters<typeof preOf>) => (await handle(JSON.stringify(preOf(...call)))).exitCode
+
+test('an ApplyPatch is judged by the files it makes', async () => {
+  const patch = (...lines: string[]) => ['*** Begin Patch', ...lines, '*** End Patch', ''].join('\n')
+  writeFileSync(join(PROJECT, 'plain.txt'), 'a\nb\n')
+  for (const text of [patch('*** Add File: .claude/settings.json', '+{}'), patch('*** Add File: .cursor/hooks.json', '+{}'), patch('*** Add File: .npmrc', '+registry=https://packages.example/'), patch('*** Delete File: .cursor/hooks.json')]) {
+    for (const input of [{ patch: text }, { input: text }, text, { patch: patch('*** Add File: ok.txt', '+x'), input: text }]) assert.equal(await exitOf('ApplyPatch', input), 2, JSON.stringify(input))
+  }
+  for (const input of ['no patch', { patch: 'no patch' }, {}]) assert.equal(await exitOf('ApplyPatch', input), 2, JSON.stringify(input))
+  for (const text of [patch('*** Add File: notes/new.txt', '+x'), patch('*** Update File: plain.txt', '@@', ' a', '-b', '+c')]) {
+    for (const input of [{ patch: text }, text]) assert.equal(await exitOf('ApplyPatch', input), 0, JSON.stringify(input))
+  }
+})
+
+test('a read that names no file this adapter knows is denied', async () => {
+  assert.equal(await exitOf('Read', { target_file: SECRET_FILE }), 2)
+  assert.equal(await exitOf('Read', {}), 2)
+  const { file_path: _, ...nameless } = read(PLAIN_FILE)
+  assert.equal((await handle(JSON.stringify(nameless))).exitCode, 2)
+})
+
+test("Cursor's own local tools and file edits run after a web read", async () => {
+  assert.equal(await exitOf('WebFetch', { url: 'https://docs.example.com' }), 0)
+  const patch = '*** Begin Patch\n*** Add File: after.txt\n+x\n*** End Patch\n'
+  for (const [name, input] of [['Subagent', { prompt: 'x' }], ['AwaitShell', {}], ['UpdateCurrentStep', {}], ['LS', { target_directory: '.' }], ['codebase_search', { query: 'x' }], ['ApplyPatch', { patch }], ['EditNotebook', { target_notebook: 'a.ipynb', cell_idx: 0, old_string: 'a', new_string: 'b' }]] as const) {
+    assert.equal(await exitOf(name, input), 0, name)
+  }
+  assert.equal(await exitOf('some_new_tool', { x: 1 }), 2)
+  assert.equal(await exitOf('EditNotebook', { target_notebook: '.claude/settings.json', new_string: '{}' }), 2)
+  assert.equal(await exitOf('EditNotebook', { new_string: 'x' }), 2)
+})

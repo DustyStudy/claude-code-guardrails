@@ -781,3 +781,20 @@ test('hostile: a parenthesis PowerShell runs first is a second command, so no ex
     expect([command, await denied($, command)]).toEqual([command, true])
   }
 })
+
+test('hostile: an exemption scoped by profile applies only to an AWS program the command starts itself', async ($, on) => {
+  setup(on, { files: { [MANAGED]: policy({ rules: [exemption({ command: '.*aws iam delete-role .*', awsProfile: '^sandbox$' })] }) }, env: { AWS_PROFILE: 'sandbox' } })
+  const call = 'aws iam delete-role --role-name x'
+  const elsewhere = [
+    'exec -c', 'docker-compose exec c', 'oc exec p --', 'pkexec', 'gsudo', 'systemd-run', 'setpriv --reset-env', 'lxc exec c --', 'plink host', 'mosh host', 'psexec \\\\h', 'doppler run --', 'aws-vault exec x --', 'dotenvx run --',
+  ]
+  for (const wrapper of elsewhere) expect([wrapper, await denied($, `${wrapper} ${call}`)]).toEqual([wrapper, true])
+  expect(await denied($, `nix-shell --pure --run "${call}"`)).toBe(true)
+  for (const lead of ['', 'timeout 30 ', 'time ', 'nohup ', 'command ', 'exec ', 'FOO=1 ', 'env FOO=1 ', '/usr/local/bin/', 'nice -n 5 ', 'stdbuf -oL ']) expect([lead, await denied($, `${lead}${call}`)]).toEqual([lead, false])
+
+  // A deny rule holds for the ones known to start a command elsewhere.
+  setup(on, { files: { [MANAGED]: policy({ rules: [{ id: 'on-prod', effect: 'deny', mods: ['*'], when: { awsProfile: '^prod$' }, reason: 'not in prod' }] }) }, env: { AWS_PROFILE: 'dev' } })
+  for (const wrapper of elsewhere.slice(0, -1)) expect([wrapper, await denied($, `${wrapper} aws s3 ls`)]).toEqual([wrapper, true])
+  expect(await denied($, 'Invoke-Command -ComputerName h {aws s3 ls}')).toBe(true)
+  for (const command of ['docker-compose up -d', 'oc get pods', 'exec aws s3 ls', 'systemd-run make']) expect([command, await denied($, command)]).toEqual([command, false])
+})

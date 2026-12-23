@@ -104,6 +104,12 @@ function markQuoted(text: string, escape: string, marks: Uint8Array) {
         if (text[i] === char) break
         if (isAnsi && text[i] === escape) marks[++i] = 1
       }
+    } else if (escape === '`' && char === '<' && next === '#') {
+      // PowerShell's block comment, whose apostrophes open nothing.
+      const end = text.indexOf('#>', i + 2)
+      const to = end < 0 ? text.length : end + 2
+      marks.fill(1, i, to)
+      i = to - 1
     } else if (char === '#' && /^$|[\s;|&()<>]/.test(text[i - 1] ?? '')) {
       while (i < text.length && text[i] !== '\n') marks[i++] = 1
     } else if ((char === '(' && inside === ')') || (char === '{' && inside === '}')) {

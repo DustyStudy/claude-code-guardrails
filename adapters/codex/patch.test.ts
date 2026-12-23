@@ -84,3 +84,12 @@ test('a file that already holds a key can still be edited elsewhere', async () =
   const { decision } = setup({ 'fixture.ts': `const key = '${['AKIA', 'QWERTYUIOPASDFGH'].join('')}'\n\n\n\nconst a = 1\n` })
   assert.equal(await decision('*** Update File: fixture.ts', '@@', '-const a = 1', '+const a = 2'), 'allow')
 })
+
+test('a file a patch adds is one event, and one the patch also names otherwise keeps the patch itself', async () => {
+  const { events, decision } = setup({ 'a.txt': 'x\n' })
+  assert.deepEqual(events('*** Add File: b.txt', '+b', '*** Add File: c.txt', '+c').map(event => event.input), [{ file_path: 'b.txt', content: 'b\n' }, { file_path: 'c.txt', content: 'c\n' }])
+  assert.equal(events('*** Add File: b.txt', '+b', '*** Delete File: b.txt').length, 3)
+  assert.equal(events('*** Update File: a.txt', '@@', '-x', '+y').length, 2)
+  assert.equal(await decision('*** Add File: b.txt', '+b', '*** Add File: .claude/settings.json', '+{}'), 'deny')
+  assert.equal(await decision('*** Add File: k.txt', `+aws_secret_access_key = ${SECRET}`), 'deny')
+})

@@ -20,7 +20,7 @@ test('reads the files an apply_patch touches', () => {
   assert.deepEqual(patchFiles('*** Add File: a\n\u00a0*** Add File: b\n\f*** Add File: c\r\n*** Add File: d\u2028/../e\n+*** Add File: text'), ['a', 'b', 'c', 'd\u2028/../e'])
   // Rust's trim() takes U+0085 off both ends of a name; JavaScript's does not.
   assert.deepEqual(patchFiles('*** Add File: a\u0085\n*** Move to: \u0085b \u0085\r'), ['a', 'b'])
-  assert.deepEqual(toEvents(patch('x.txt')).map(event => [event.tool, event.input.file_path]), [['Write', 'x.txt'], ['Write', 'x.txt']])
+  assert.deepEqual(toEvents(patch('x.txt')).map(event => [event.tool, event.input.file_path]), [['Write', 'x.txt']])
 })
 
 test('denies a risky shell command and allows a plain one', async () => {

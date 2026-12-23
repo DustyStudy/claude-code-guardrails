@@ -136,7 +136,7 @@ test('hostile: on loopback a token is required, and with none set the collector 
 
   const openDir = mkdtempSync(join(tmpdir(), 'ccg-console-open-'))
   const starts = [await start({ dataDir: openDir, host: '127.0.0.1', port: 0, token: '' }), await start({ dataDir: openDir, host: '127.0.0.1', port: 0, token: '' })]
-  const made = readFileSync(join(openDir, 'token'), 'utf8').trim()
+  const made = readFileSync(join(openDir, '.token'), 'utf8').trim()
 
   try {
     assert.match(made, /^[0-9a-f]{64}$/)
@@ -147,8 +147,11 @@ test('hostile: on loopback a token is required, and with none set the collector 
       assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': made }, line), 200)
       assert.equal(await raw(port, '/api/summary', { host: `127.0.0.1:${port}`, 'x-guardrails-token': made }), 200)
     }
+    // A host of that name has a folder of its own beside it.
+    const { port } = starts[0].address()
+    assert.equal(await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': made }, chain({ host: 'token', session_id: 'named' }, 1)[0]), 200)
     // An emptied file is no token.
-    writeFileSync(join(openDir, 'token'), '\n')
+    writeFileSync(join(openDir, '.token'), '\n')
     await assert.rejects(() => start({ dataDir: openDir, port: 0, token: '' }), /holds no token/)
   } finally {
     for (const open of starts) open.close()
@@ -187,9 +190,9 @@ test('the stored log and its folders are for the owner only', { skip: process.pl
   const port = own.address().port
 
   try {
-    await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': readFileSync(join(dir, 'token'), 'utf8').trim() }, chain({}, 1)[0])
+    await raw(port, '/ingest', { host: `127.0.0.1:${port}`, 'x-guardrails-token': readFileSync(join(dir, '.token'), 'utf8').trim() }, chain({}, 1)[0])
     assert.deepEqual([dir, join(dir, 'build-7')].map(mode), [0o700, 0o700])
-    assert.deepEqual([join(dir, 'token'), join(dir, 'build-7', 's1.aws-guard.jsonl')].map(mode), [0o600, 0o600])
+    assert.deepEqual([join(dir, '.token'), join(dir, 'build-7', 's1.aws-guard.jsonl')].map(mode), [0o600, 0o600])
   } finally {
     own.close()
     rmSync(dir, { recursive: true, force: true })

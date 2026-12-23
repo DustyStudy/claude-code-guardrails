@@ -60,7 +60,7 @@ test('hook.ts exits 2 with the deny JSON', () => {
 test('apply_patch hands over the patch itself: every file in it is checked', async () => {
   const patch = (file: string) => ({ ...pre('apply_patch', {}), toolArgs: `*** Begin Patch\n*** Add File: notes.txt\n+x\n*** Update File: ${file}\n+x\n*** End Patch\n` })
   file('a.ts', 'y\n')
-  assert.deepEqual(toEvents(patch('a.ts')).map(event => event.input.file_path), ['notes.txt', 'a.ts', 'notes.txt', 'a.ts'])
+  assert.deepEqual(toEvents(patch('a.ts')).map(event => event.input.file_path), ['a.ts', 'notes.txt', 'a.ts'])
   assert.equal(await decision(patch('a.ts')), 'allow')
   assert.equal(await decision(patch('.github/hooks/guard.json')), 'deny')
   assert.equal(await decision({ ...patch('a.ts'), toolArgs: 'no headers' }), 'deny')
@@ -297,4 +297,22 @@ test('a hyphenated MCP name is cut at a configured server, or else at its last h
   assert.equal(await inSession('h', 'github-mcp-server-issue_read', { issue: 1 }), 'allow')
   assert.equal(await inSession('h', 'github-mcp-server-get_file_contents', { repo: 'a' }), 'allow')
   assert.equal(await inSession('h', 'slack-post_message', { text: 'x' }), 'deny')
+})
+
+test('an issue, a pull request and a run are read again in a session that read one; a write is not', async () => {
+  assert.equal(toEvent(pre('github-mcp-server-issue_read', {})).tool, 'mcp__github-mcp-server__read_issue')
+  assert.equal(toEvent(pre('github-mcp-server/pull_request_read', {})).tool, 'mcp__github-mcp-server__read_pull_request')
+  for (const [name, input] of [['github-mcp-server-issue_read', { method: 'get' }], ['github-mcp-server-issue_read', { method: 'get_comments' }], ['github-mcp-server-pull_request_read', { method: 'get_diff' }], ['github-mcp-server-actions_get', {}], ['web_fetch', { url: 'https://docs.example.com' }], ['github-mcp-server-issue_read', { method: 'get' }]] as const) {
+    assert.equal(await inSession('gh-read', name, input), 'allow', name)
+  }
+  for (const name of ['github-mcp-server-issue_write', 'github-mcp-server-add_issue_comment', 'mail-thread_read', 'github-mcp-server-actions_run_trigger']) assert.equal(await inSession('gh-read', name, { body: 'x' }), 'deny', name)
+  assert.equal(await inSession('gh-read', 'bash', SEND), 'deny')
+})
+
+test("Copilot's own local tools run after a web read, and mark nothing", async () => {
+  for (const name of ['lsp', 'write_agent', 'session_store_sql', 'think', 'report_progress', 'tool_search']) {
+    assert.equal(await inSession(`own-${name}`, name, { x: 'y' }), 'allow', name)
+    assert.equal(await inSession(`own-${name}`, 'web_search', { query: 'x' }), 'allow', name)
+    assert.equal(await inSession(`own-${name}`, name, { x: 'y' }), 'allow', name)
+  }
 })

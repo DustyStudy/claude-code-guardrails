@@ -6,6 +6,7 @@
 // Cursor fails open on a crash or timeout unless the hook entry sets "failClosed": true, so the install snippet sets it.
 import { resolve } from 'node:path'
 import { args, checkAll, edited, fileOf, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { patchCallEvents } from '../codex/patch.ts'
 
 // The preToolUse tools that change a file.
 const WRITES = ['Write', 'StrReplace', 'Edit', 'MultiEdit', 'Delete']
@@ -14,7 +15,13 @@ const ELSEWHERE = /^(?:Shell$|MCP:)/
 // Cursor's tools that Claude Code has under the same name or this one.
 const NAMES: Record<string, string> = { Bash: 'Bash', PowerShell: 'PowerShell', Grep: 'Grep', Glob: 'Glob', WebFetch: 'WebFetch', WebSearch: 'WebSearch', FetchMcpResource: 'ReadMcpResourceTool', ListMcpResources: 'ListMcpResourcesTool' }
 // Cursor's own tools that bring in no text from outside the project and send none out: passed on by name.
-const HARMLESS = new Set(['Task', 'TodoRead', 'TodoWrite', 'ReadLints', 'SemanticSearch', 'AskQuestion', 'SwitchMode', 'CreatePlan', 'Await'])
+const HARMLESS = new Set(['Task', 'TodoRead', 'TodoWrite', 'ReadLints', 'SemanticSearch', 'AskQuestion', 'SwitchMode', 'CreatePlan', 'Await', 'Subagent', 'AwaitShell', 'UpdateCurrentStep', 'LS', 'codebase_search'])
+
+// The file a call names. Without one a guard would judge the project's folder.
+const named = (tool: string, file: string | undefined): string => {
+  if (!file) throw new Error(`${tool} without a file path`)
+  return file
+}
 
 // What a MultiEdit leaves of the file, as one edit of it: its edits apply in order, each to what the last one wrote.
 const multiEdit = (file_path: string, cwd: string, edits: Record<string, unknown>[]): Pick<ToolEvent, 'tool' | 'input'> => {
@@ -32,8 +39,7 @@ const multiEdit = (file_path: string, cwd: string, edits: Record<string, unknown
 
 // The events a file change stands for: one for each kind of text it carries, since which one Cursor writes is not documented.
 const changeOf = (tool: string, input: Record<string, unknown>, cwd: string): Pick<ToolEvent, 'tool' | 'input'>[] => {
-  const file_path = fileOf(input)
-  if (!file_path) throw new Error(`${tool} without a file path`)
+  const file_path = named(tool, fileOf(input))
   if (tool === 'Delete') return [{ tool: 'Write', input: { file_path, content: '' } }]
   const { old_string, new_string, edits } = input
   const events: Pick<ToolEvent, 'tool' | 'input'>[] = [input.content, input.contents, ...(tool === 'Write' ? [new_string] : [])]
@@ -60,13 +66,16 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
       return [{ tool: `mcp__${server}__${tool}`, input: args(payload.tool_input), cwd, sessionId }]
     }
     case 'beforeReadFile':
-      return [{ tool: 'Read', input: { file_path: str(payload.file_path) ?? '' }, cwd, sessionId }]
+      return [{ tool: 'Read', input: { file_path: named('beforeReadFile', str(payload.file_path)) }, cwd, sessionId }]
     case 'preToolUse': {
       const tool = str(payload.tool_name)
       if (!tool) throw new Error('preToolUse without tool_name')
+      // What models that write patches use in place of Write; its arguments are not documented.
+      if (tool === 'ApplyPatch') return patchCallEvents(payload.tool_input, { cwd, sessionId })
       const input = args(payload.tool_input)
+      if (tool === 'EditNotebook') return [{ tool: 'NotebookEdit', input: { ...input, notebook_path: named(tool, str(input.target_notebook)), new_source: input.new_string }, cwd, sessionId }]
       if (WRITES.includes(tool)) return changeOf(tool, input, cwd).map(change => ({ ...change, cwd, sessionId }))
-      if (tool === 'Read') return [{ tool, input: { file_path: fileOf(input) ?? '' }, cwd, sessionId }]
+      if (tool === 'Read') return [{ tool, input: { file_path: named(tool, fileOf(input)) }, cwd, sessionId }]
       if (tool === 'Glob') return [{ tool, input: { ...input, path: input.path ?? input.target_directory }, cwd, sessionId }]
       if (ELSEWHERE.test(tool) || HARMLESS.has(tool) || tool.startsWith('mcp__')) return [{ tool, input, cwd, sessionId }]
       // A tool not known here may bring in or send anything, so it is judged as an MCP server's: its paths are read and its answer is untrusted.

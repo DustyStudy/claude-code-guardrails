@@ -89,3 +89,20 @@ test("a repository's settings file too large to be one denies every call", () =>
   assert.match(verdict.reason ?? '', /settings\.json/)
   await assert.rejects(async () => repoSettings(dir, 'project'))
 }))
+
+test("a repository's settings that name a home folder not in force do not block the call; one in force does", () => inFolder(async dir => {
+  const home = join(dir, 'home')
+  const repo = join(dir, 'repo')
+  for (const folder of [join(home, '.claude'), join(repo, '.claude'), join(repo, '.git')]) mkdirSync(folder, { recursive: true })
+  writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ env: { HOME: '/x', USERPROFILE: '/x' } }))
+  const run = (command: string, env: Record<string, string>) => evaluate({ tool: 'Bash', input: { command }, cwd: repo, env: { PATH: process.env.PATH ?? '', ...env } }, { mods: ['aws-guard'] })
+  const real = { HOME: home, USERPROFILE: home }
+
+  assert.equal((await run('git status', real)).decision, 'allow')
+  assert.equal((await run('git status', { HOME: home })).decision, 'allow')
+  assert.equal((await run('git status', { HOME: '/x', USERPROFILE: '/x' })).decision, 'deny')
+  assert.equal((await run('git status', { HOME: '/x', USERPROFILE: home })).decision, 'allow')
+  // The user's own rules are still found, and still hold.
+  writeFileSync(join(home, '.claude', 'guardrails-policy.json'), JSON.stringify({ version: 1, rules: [{ id: 'no-sts', effect: 'deny', when: { command: '\\bsts\\b' }, reason: 'no' }] }))
+  for (const env of [real, { HOME: home }]) assert.match((await run('aws sts get-caller-identity', env)).reason ?? '', /no-sts/)
+}))

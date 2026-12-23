@@ -122,6 +122,9 @@ test('a search is judged by the folder and files it reads', async () => {
   assert.equal(await search('grep_search', { pattern: '.', dir_path: 'config' }), 'deny')
   assert.equal(await search('grep_search', { pattern: '.', dir_path: 'config', include_pattern: '.env*' }), 'deny')
   assert.equal(await search('grep_search', { pattern: '.', include: 'config/.env' }), 'deny')
+  // The name it had before.
+  for (const at of ['dir_path', 'directory', 'path']) assert.equal(await search('search_file_content', { pattern: '.', [at]: 'config', include: '.env*' }), 'deny', at)
+  assert.equal(await search('search_file_content', { pattern: 'x', path: 'src', include: '*.ts' }), 'allow')
   assert.equal(await search('read_many_files', { include: ['config/.env'] }), 'deny')
   assert.equal(await search('read_many_files', { include: ['config/.env*'] }), 'deny')
   assert.equal(await search('read_many_files', { include: ['config/*'] }), 'deny')
@@ -130,4 +133,14 @@ test('a search is judged by the folder and files it reads', async () => {
   assert.equal(await search('grep_search', { pattern: 'x', dir_path: 'src' }), 'allow')
   assert.equal(await search('glob', { pattern: '**/*.ts', dir_path: 'src' }), 'allow')
   assert.equal(await search('read_many_files', { include: ['src/*.ts', 'src/**/*.ts'] }), 'allow')
+})
+
+test("Gemini's own local tools run after a web read; an agent that is not its own is judged as a send", async () => {
+  const run = (name: string, input: Record<string, unknown>) => decision({ ...tool(name, input), session_id: 'own-tools' })
+  assert.equal(await run('google_web_search', { query: 'x' }), 'allow')
+  for (const name of ['codebase_investigator', 'generalist', 'tracker_create_task', 'tracker_update_task', 'tracker_list_tasks']) assert.equal(await run(name, { x: 1 }), 'allow', name)
+  for (const name of ['invoke_agent', 'delegate_to_agent']) {
+    assert.equal(await run(name, { agent_name: 'codebase_investigator', prompt: 'x' }), 'allow', name)
+    assert.equal(await run(name, { agent_name: 'remote-helper', prompt: 'x' }), 'deny', name)
+  }
 })

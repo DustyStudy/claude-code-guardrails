@@ -83,8 +83,22 @@ const OWN_IDENTITY = new RegExp(
 )
 // A program that starts its command as another user, on another machine, in a container or with another environment: the AWS profile
 // is that one's. To a deny rule it counts only with a program that has an AWS identity: sudo apt-get install does not.
-const WRAPPER = /(?:^|[\s;&|({"'/\\])(?:(?:sudo|doas|su|runuser|gosu|su-exec|runas|ssh|wsl|chroot|nsenter)(?:\.exe)?(?=\s)|env\s+-|(?:docker|podman|nerdctl|kubectl)\s[^\n;&|]{0,200}?\b(?:run|exec)\s)/i
-const AWS_PROGRAM = /(?<![\w-])(?:aws|cdk|sam|eksctl|terraform|tofu|terragrunt|pulumi|packer)(?:\.exe)?(?=[\s"']|$)/i
+const WRAPPER = new RegExp(
+  [
+    String.raw`(?:^|[\s;&|({"'/\\])(?:(?:sudo|gsudo|doas|su|pkexec|runuser|gosu|su-exec|runas|setpriv|systemd-run|ssh|plink|mosh|psexec(?:64)?|invoke-command|icm|wsl|chroot|nsenter|unshare|nix-shell)(?:\.exe)?(?=\s)`,
+    String.raw`env\s+-|exec\s+-[la]*c|(?:docker|docker-compose|podman|nerdctl|kubectl|oc|lxc|incus|crictl)\s[^\n;&|]{0,200}?\b(?:run|exec|rsh)\s`,
+    String.raw`(?:doppler|op|infisical|chamber|saml2aws|aws-okta|direnv|mise)\s+(?:run|exec)\s)`,
+  ].join('|'),
+  'i',
+)
+const AWS_NAMES = 'aws|cdk|sam|eksctl|terraform|tofu|terragrunt|pulumi|packer'
+const AWS_PROGRAM = new RegExp(String.raw`(?<![\w-])(?:${AWS_NAMES})(?:\.exe)?(?=[\s"']|$)`, 'i')
+// An AWS program the command starts itself, behind nothing but settings and programs that keep the user and the environment. An
+// exemption scoped by profile or account takes no other: no list of the programs that change them is complete.
+const DIRECT = new RegExp(
+  String.raw`^\s*(?:(?:\w+=[^\s"']*|&|command|time|nohup|exec|env|winpty|setsid|caffeinate|unbuffer|stdbuf(?:\s+-\S+)*|npx|bunx|pnpx|(?:npm|pnpm|yarn)(?:\s+(?:exec|dlx)(?:\s+--)?)?|(?:uv|poetry|pipenv)\s+run|bundle\s+exec|timeout(?:\s+-\S+)*\s+[\d.]+[smhd]?|nice(?:\s+-n)?(?:\s*-?\d+)?|(?:ba|z|da|k)?sh\s+-l?c|(?:pwsh|powershell)(?:\.exe)?(?:\s+-noprofile)?\s+-c(?:ommand)?)\s+)*(?:"[^"]*[\\/]|'[^']*[\\/]|["']?(?:[^\s"']*[\\/])?)(?:${AWS_NAMES})(?:\.exe|\.cmd)?(?=[\s"']|$)`,
+  'i',
+)
 // A command that runs elsewhere than the session's folder: its branch and repository are not the session's. cmd takes cd.. and
 // cd\x, and start /d x.
 const OWN_FOLDER = new RegExp(
@@ -697,7 +711,7 @@ function holds(rule: Rule, call: Call, ctx: Context, views: string[]) {
 
     const isAws = field === 'awsProfile' || field === 'awsAccount'
     const own = isAws ? OWN_IDENTITY : OWN_FOLDER
-    const isWrapped = isAws && [call.input, plain].some(one => WRAPPER.test(one) && (isAllow || AWS_PROGRAM.test(one)))
+    const isWrapped = isAws && [call.input, plain].some(one => (WRAPPER.test(one) && (isAllow || AWS_PROGRAM.test(one))) || (isAllow && AWS_PROGRAM.test(one) && !DIRECT.test(call.input)))
     const overridden = isWrapped || ELSEWHERE.has(call.tool) || own.test(call.input) || own.test(plain) || (!isAws && namesFolder(plain))
     const value = overridden ? undefined : ctx[field]
 

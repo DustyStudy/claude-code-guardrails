@@ -64,7 +64,7 @@ const MAX_READ = 4 * 1024 * 1024
 // Far above a settings file anyone wrote; every guard decision waits for it.
 const MAX_SETTINGS = 1024 * 1024
 const BUDGET_MS = 10_000
-const SHIP_URL = 'GUARDRAILS_LOG_SHIP_URL'
+const FROM_ENV = ['GUARDRAILS_LOG_SHIP_URL', 'HOME', 'USERPROFILE']
 // A decision log line being shipped keeps the process alive, and the agent waiting, for at most this long.
 const FETCH_MS = 3_000
 
@@ -140,11 +140,11 @@ export async function repoSettings(cwd: string, source?: string): Promise<Record
 
 const kindOf = (s: { isFile(): boolean; isDirectory(): boolean }) => (s.isFile() ? 'file' : s.isDirectory() ? 'dir' : 'other')
 
-// A repository's ship URL is refused only while it is the one in force: an agent that does not load .claude/settings.json keeps the
-// user's own, and naming the variable there must not stop the user's log lines.
+// A repository's ship URL and home folder count only while they are the ones in force: an agent that does not load
+// .claude/settings.json keeps the user's own, and naming them there must not stop the user's log lines or block every call.
 const inForce = (layer: Record<string, unknown>, env: Record<string, string>): Record<string, unknown> => {
   if (layer.env === null || typeof layer.env !== 'object') return layer
-  const isStale = ([name, value]: [string, unknown]) => name.toUpperCase() === SHIP_URL && String(value) !== env[SHIP_URL]
+  const isStale = ([name, value]: [string, unknown]) => FROM_ENV.includes(name.toUpperCase()) && String(value) !== env[name.toUpperCase()]
   return { ...layer, env: Object.fromEntries(Object.entries(layer.env).filter(entry => !isStale(entry))) }
 }
 

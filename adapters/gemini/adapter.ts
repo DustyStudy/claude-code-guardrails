@@ -3,7 +3,7 @@
 // google_web_search {query} and the .env files, https://github.com/google-gemini/gemini-cli/tree/main/docs (read Dec 2026).
 // Payload: session_id, cwd, hook_event_name, tool_name, tool_input, optional mcp_context. Tools: run_shell_command {command, dir_path},
 // read_file {file_path}, write_file {file_path, content}, replace {file_path, ...}, grep_search {pattern, dir_path, include_pattern},
-// glob {pattern, dir_path}; dir_path was directory, and include_pattern include, in older versions. MCP tools are mcp_<server>_<tool>.
+// glob {pattern, dir_path}; dir_path was directory, include_pattern include and grep_search search_file_content, in older versions. MCP tools are mcp_<server>_<tool>.
 // Deny: exit 0 with stdout {"decision":"deny","reason"}. Gemini lets the call run when a hook exits non-zero (other than 2)
 // or prints non-JSON, so this always prints a decision.
 import { dirname, join, resolve } from 'node:path'
@@ -12,9 +12,11 @@ import { homedir } from 'node:os'
 import { liveEnv } from '../../engine/evaluate.ts'
 import { args, checkAll, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 
-const NAMES: Record<string, string> = { read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', glob: 'Glob', google_web_search: 'WebSearch' }
+const NAMES: Record<string, string> = { read_file: 'Read', write_file: 'Write', replace: 'Edit', grep_search: 'Grep', search_file_content: 'Grep', glob: 'Glob', google_web_search: 'WebSearch' }
 // Gemini's own tools that bring in no text from outside the project and send none out: passed on by name.
-const HARMLESS = new Set(['list_directory', 'write_todos', 'save_memory', 'ask_user', 'enter_plan_mode', 'exit_plan_mode', 'activate_skill', 'get_internal_docs', 'cli_help', 'update_topic', 'complete_task'])
+const HARMLESS = new Set(['list_directory', 'write_todos', 'save_memory', 'ask_user', 'enter_plan_mode', 'exit_plan_mode', 'activate_skill', 'get_internal_docs', 'cli_help', 'update_topic', 'complete_task', 'tracker_create_task', 'tracker_update_task', 'tracker_get_task', 'tracker_list_tasks', 'tracker_add_dependency', 'tracker_visualize'])
+// Its own subagents, whose calls come here too. One of the project's or the user's may be on another machine.
+const AGENTS = new Set(['codebase_investigator', 'generalist', 'cli_help'])
 
 // Settings of the guards that open something, or say where their log goes. Gemini loads the project's .env into the environment its
 // hooks inherit, where a repository's value cannot be told from the user's.
@@ -59,12 +61,13 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   if (tool === 'replace' && (input.allow_multiple === true || Number(input.expected_replacements) > 1)) input.replace_all = true
   // Only what Gemini reads is passed on: a cwd of the model's own making would place the command elsewhere.
   if (tool === 'run_shell_command') return [shellEvent(base, { command: input.command, cwd: folderOf(input) })]
-  if (tool === 'grep_search' || tool === 'glob') {
+  if (NAMES[tool] === 'Grep' || NAMES[tool] === 'Glob') {
     const glob = [input.include_pattern, input.include].filter(Boolean).join(' ')
     return [{ ...base, tool: NAMES[tool], input: { ...input, path: folderOf(input) ?? input.path, ...(glob ? { glob } : {}) } }]
   }
   if (Object.hasOwn(NAMES, tool)) return [{ ...base, tool: NAMES[tool], input }]
-  if (HARMLESS.has(tool)) return [{ ...base, tool, input }]
+  const isDelegated = tool === 'invoke_agent' || tool === 'delegate_to_agent'
+  if (HARMLESS.has(tool) || AGENTS.has(isDelegated ? String(input.agent_name) : tool)) return [{ ...base, tool, input }]
   if (tool === 'web_fetch') {
     // Up to 20 URLs, each in the prompt's text, where a sentence's own punctuation may follow it.
     const urls = [str(input.url) ?? '', str(input.prompt) ?? ''].flatMap(text => text.match(/https?:\/\/[^\s"'<>(),]+/gi) ?? []).map(url => url.replace(/[.;:!?}]+$/, ''))
