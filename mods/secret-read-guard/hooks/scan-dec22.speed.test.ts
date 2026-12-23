@@ -72,6 +72,21 @@ for (const big of [
   `git ${"-c alias.x='!a b' ".repeat(3_500)}`,
   'import-clixml networkcredential) '.repeat(1_800),
   'convertto-securestring '.repeat(2_800),
+  // The review of the third batch.
+  'find . -type f | xargs wc -l; '.repeat(2_000),
+  Array.from({ length: 1_500 }, (_, i) => `find . -type f | xargs a${i} x; `).join(''),
+  `${'find|'.repeat(12_000)}xargs wc`,
+  `find . ${"| grep '.*a.*b' ".repeat(3_700)} | xargs cat`,
+  `find . | grep -E '${'(a|b)?'.repeat(33)}' | xargs cat`,
+  "grep 'a".repeat(7_500),
+  `find . ${'-exec wc {} \\; '.repeat(3_700)}`,
+  `find ${'$(pwd '.repeat(10_000)}`,
+  'cat $(find . -type f) '.repeat(2_500),
+  `Import-Clixml x; ${'$a='.repeat(20_000)}`,
+  `Import-Clixml x; $a = getnetworkcredential(); ${'fl $b '.repeat(9_000)}`,
+  `echo ${'\\"a'.repeat(20_000)} > .env`,
+  `export BW_SESSION=$(bw unlock ${'--raw '.repeat(9_000)})`,
+  `git rebase -${'x'.repeat(60_000)}`,
 ]) {
   test(`a long line is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
