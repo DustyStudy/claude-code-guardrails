@@ -2326,10 +2326,15 @@ const savedByCopy = (program: string, after: Args): string[] => {
   // sftp host:x/i.sh saves i.sh here with no second name.
   return from.length > 0 && (to.length > 0 || /sftp(\.exe)?$/i.test(program)) ? [...from.map(word => word.replace(/^[^:]*:/, '')), ...to].filter(word => !/^\.{1,2}$/.test(word)) : []
 }
+// The project's own script handed plain words: bash scripts/load.sh $F, sh ./restore.sh --db x back.tar.gz.
+const SCRIPT_CALL = /^\s*(?:do\s+|then\s+)?(?:ba|z|da|k)?sh\s+["']?([\w./-]+\.(?:sh|bash))["']?(?:\s+["']?[\w./:=@%+,$\{\}-]+["']?)+\s*$/
 const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
   const saved = new Set<string>()
+  // Those of them a copying tool saved, and every name an earlier stage holds, but a script call's.
+  const copied = new Set<string>()
+  const named = new Set<string>()
   const globs = new Map<string, RegExp>()
   // Folders a git clone made, and whether a cd went into one.
   const cloned = new Set<string>()
@@ -2366,6 +2371,15 @@ const runsSavedDownload = (text: string) => {
       })(`/${folder(word)}`) ||
       (isInClone && !/^([\\/~-]|[a-z]:)/i.test(word) && (/[\\/]/.test(word) || CODE_FILE.test(word)))
 
+    // A script of the project's own that no earlier stage names reads a copied file as its data, unless its name is
+    // that of code or has no ending. ${F} is split into $ and F.
+    const script = SCRIPT_CALL.exec(stage)?.[1]
+    const isData = script !== undefined && globs.size === 0 && !named.has(baseName(script)) ? (word: string) => copied.has(baseName(word)) && !CODE_FILE.test(word) && (/[.$]/.test(baseName(word)) || stage.includes(`\${${word}}`)) : () => false
+
+    if (script === undefined) {
+      words.forEach(word => named.add(baseName(word)))
+    }
+
     if (saved.size > 0 || globs.size > 0 || cloned.size > 0 || isUnpacked) {
       const next = (parts[i + 2] ?? '').split(/[\s<>"'(){}]+/).find(word => word !== '' && !isWrapper(word)) ?? ''
       const runs = (is: (word: string) => boolean) => {
@@ -2389,7 +2403,7 @@ const runsSavedDownload = (text: string) => {
       // shortcut: after an unpack, any path or code file counts, as its folder is not known (tar x && ./x/install, unzip && python x/i.py).
       // java -jar runs any file the command saved, whatever its name; make after an unpack runs the archive's Makefile.
       if (
-        (runs(isSaved) && !(isPage && /^\s*(start|start-process|saps)\s+["']?(\.[\\/])?index\.html["']?\s*$/i.test(stage))) ||
+        (runs(word => isSaved(word) && !isData(word)) && !(isPage && /^\s*(start|start-process|saps)\s+["']?(\.[\\/])?index\.html["']?\s*$/i.test(stage))) ||
         runs(isCloned) ||
         (isUnpacked && (runs(word => /[\\/]/.test(word) || CODE_FILE.test(word)) || /^(.*[\\/])?g?make(\.exe)?$/i.test(program))) ||
         (/^(.*[\\/])?javaw?(\.exe)?$/i.test(program) && after.some(isSaved))
@@ -2424,11 +2438,21 @@ const runsSavedDownload = (text: string) => {
     isFetchChain ||= FETCHES.test(stage)
 
     if (isFetchChain) {
+      const save = (name: string) => {
+        if (isWebChain) {
+          copied.delete(name)
+        } else if (!saved.has(name)) {
+          copied.add(name)
+        }
+
+        saved.add(name)
+      }
+
       for (const [, file, fromUrl, downloaded] of stage.matchAll(SAVED)) {
         const name = baseName(file ?? fromUrl ?? downloaded ?? '')
 
         if (isWebChain || !DATA_FILE.test(name)) {
-          saved.add(name)
+          save(name)
         }
       }
 
@@ -2438,7 +2462,7 @@ const runsSavedDownload = (text: string) => {
       const copier = words.findIndex(word => COPIER.test(word) || STORE.test(word))
 
       for (const word of [...savedAfterUrl(program, after), ...savedByUrl(words), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)).filter(word => !DATA_FILE.test(word)))]) {
-        saved.add(baseName(word))
+        save(baseName(word))
       }
 
       if (GH.test(program) && /^(release|run)$/.test(after[0] ?? '') && after[1] === 'download') {
@@ -2717,6 +2741,14 @@ const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:(?:${SHELL}|source|\.)(
 const SCRIPT_BLOCK = /(?:\[(?:[\w.]*\.)?scriptblock\]::create|\.invokescript|\.newscriptblock)\s*\(/i
 // What follows a variable that is compared, as in [[ a && "$x" != b ]] and (( $x == 1 || $x == 2 )): it is no command there.
 const COMPARED = /^[^\s;&|()]*[ \t]+(?:[=!]=|=~?|[<>]=|[<>](?=[ \t]\d)|-(?:eq|ne|[lg][te]))[ \t]/
+// Arithmetic and a [[ ]] test, closed on their own line, which run nothing: blanked where a variable is sought at a command's start. Only
+// plain names, numbers and operators stand inside: no parenthesis, other bracket, backslash or separator, and no quote but a whole word's.
+// A bare (( and [[ count only where a command may start: PowerShell's & (( $x )) runs $x, and echo \; [[ && $x ]] does.
+const TEST_WORD = String.raw`[\w \t:?!=<>+*/%.,^~@-]|&&|\|\||\$\w|\$\{\w+\}|"\$\{?\w+\}?"|""`
+const AT_STATEMENT = String.raw`(?:^|(?<!\\)(?:[;\n]|&&|\|\|))[ \t]*(?:(?:if|elif|while|until|then|do|else|!)[ \t]+)*`
+const ARITHMETIC = new RegExp(String.raw`((?<!&[ \t]*)\$|${AT_STATEMENT})\(\((?:${TEST_WORD})*\)\)`, 'g')
+const DOUBLE_TEST = new RegExp(String.raw`(${AT_STATEMENT})\[\[[ \t](?:${TEST_WORD})*(?<=[ \t])\]\](?![^\s;&|)])`, 'g')
+const withoutTests = (text: string) => text.replace(ARITHMETIC, '$1((1))').replace(DOUBLE_TEST, '$1[[ 1 ]]')
 const runsFetchedVariable = (command: string) => {
   // PowerShell reads a name in any case.
   const text = command
@@ -2786,7 +2818,7 @@ const runsFetchedVariable = (command: string) => {
         // echo "$x" | bash scripts/parse.sh: the script reads it as data.
         !(piped !== undefined && /(?:ba|z|da|k)?sh$/i.test(whole) && /^\s+[^\s;&|<>$-][^\s;&|<>$]*\.(?:sh|bash)(?=\s*(?:$|[;&|)]))/.test(text.slice(index + whole.length, index + whole.length + 300))),
     ) ||
-    runsFirst(/<<(?!<)/.test(text) ? '' : outsideQuotes(text), name => names.has(name)) ||
+    runsFirst(/<<(?!<)/.test(text) ? '' : withoutTests(outsideQuotes(text)), name => names.has(name)) ||
     [...text.matchAll(COMMAND_TEXT)].some(({ groups: { double, single = '' } = {} }) => runsFirst(double ?? single, isKept)) ||
     [...text.matchAll(CODE_TEXT)].some(([, name]) => isKept(name)) ||
     [...text.matchAll(PRINTED_FILE)].some(({ groups: { printed = '' } = {} }) => holds(printed)) ||
