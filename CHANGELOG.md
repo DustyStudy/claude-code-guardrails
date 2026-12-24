@@ -112,6 +112,9 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - shell parser: an option the line adds on a condition (`${F:+--force}`) is always read as given, so `git push ${F:+--force} origin main` is denied even when `F` is empty.
 - shell parser: a script written in the command and run many times with different arguments is refused as too complex. Write it in one call and run it in the next.
 - shell parser: a python or node heredoc that prints an indexed value (`print(rows[0])`) is still denied. The message now says what to do: give the value a name first.
+- shell parser: allowed again: a case pattern with a quoted part in an argument loop (`*'.sh')`), a message helper with `readonly msg=$1`, a label helper that prints through `tee`, a dated `$( )`, escaped quotes or a word such as `do` before its `shift`, a function named like a key of the JSON it posts, and longer PowerShell scripts refused as nested too deeply. Newly denied: a command handed to a helper whose `shift` runs in a pipe or stands in a heredoc's text.
+- aws-guard: `aws s3 rm s3://b/k ${R:+--dryrun}` runs again, read as without the dry run; with `--recursive` it is still denied.
+- aws-guard, config-guard, secret-read-guard: tens of thousands of line breaks in a row no longer take 4 to 12 seconds to judge.
 - approve 0.2.0, and all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off. Approve that one by its own id.
 - config-guard: guards the console's data folder (`~/.claude/guardrails-console`), `~/.ssh/config` and the global instruction files of Codex and Gemini CLI, and denies a container that mounts `~/.claude` writable.
 - aws-guard, cloud-guard, config-guard, destructive-guard, terraform-guard: commands handed to an MCP tool are read in more field names, and structured Kubernetes, Helm and Pulumi MCP tools are judged by their fields.

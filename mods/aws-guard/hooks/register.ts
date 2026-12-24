@@ -1257,10 +1257,11 @@ const VERBS =
     .toLowerCase()
     .split(' ')
 const WILD_LOOKUP = /(?<![\w-])(?:gcm|Get-Command)(?![\w-])([^;|)\n]*)/gi
-const INVOKED = /&|(^|[;{(|\n])\s*\.\s|\.Invoke\(|Invoke-(Command|Expression)|(?<![\w-])(iex|icm)(?![\w-])/i
+// [^\S\n]* after a line break, not \s*: a run of 60,000 breaks was read again from each of them.
+const INVOKED = /&|(^|[;{(|\n])[^\S\n]*\.\s|\.Invoke\(|Invoke-(Command|Expression)|(?<![\w-])(iex|icm)(?![\w-])/i
 // The call of what a lookup found, told from && and 2>&1: a lookup that names nothing (gcm -Module X | ? Name -like 'Rem*' | % { & $_ })
 // is denied only beside one, as its filter stands further on.
-const CALLS_FOUND = /(?<![&>])&\s*["']?[$({]|(^|[;{(|\n])\s*\.\s+\(?\s*["']?[$(]|\.Invoke\w*\(|Invoke-(Command|Expression)|(?<![\w-])(iex|icm)(?![\w-])/i
+const CALLS_FOUND = /(?<![&>])&\s*["']?[$({]|(^|[;{(|\n])[^\S\n]*\.\s+(?:\(\s*)?["']?[$(]|\.Invoke\w*\(|Invoke-(Command|Expression)|(?<![\w-])(iex|icm)(?![\w-])/i
 const LOOKUP_SWITCH = /^-(All?|L\w*|Sy\w*|Sh\w*|Use\w*)$/i
 const namesNothing = (rest: string) =>
   !rest
@@ -1306,7 +1307,7 @@ const wildcardLookup = (command: string): string | undefined => {
 // A call through a variable (& $c, & ($c), . $c) that the same command sets to a name: read again with the name written in its
 // place, so a cmdlet denied by its arguments (Stop-EC2Instance -Terminate) is read with them. An assignment's name the parser
 // already reads as a call. shortcut: a name only known at run time (& $cmd alone, a name built from parts) is not followed.
-const CALL_THROUGH = /&\s*\(?\s*["']?\$|(^|[;{\n])\s*\.\s+\(?\s*["']?\$/
+const CALL_THROUGH = /&\s*(?:\(\s*)?["']?\$|(^|[;{\n])[^\S\n]*\.\s+(?:\(\s*)?["']?\$/
 const ASSIGNED_NAME = /\$\{?([\w:]+)\}?\s*=\s*(["'])([\w.\\-]+)\2/g
 
 const throughVariables = (command: string): string | undefined => {
@@ -2112,8 +2113,11 @@ const refusal = (command: string, cwd: string): [rule: string, reason: string] |
 
 // ${P:+--profile "$P"} is that option or nothing: it is read as the option, whose quoted value stays one word.
 const GIVEN_OPTION = /\$\{(\w+):?\+(--(?:profile|region))[ =]"\$\{?\1\}?"\}/g
+// ${R:+--dryrun} is that option or nothing: read as nothing, so a delete that needs the dry run is still denied. Even beside R=1:
+// PowerShell sets no $R by it, and has no such expansion.
+const GIVEN_DRY_RUN = /(?<=[ \t])\$\{\w+:?\+--dryrun\}(?=[\s;&|]|$)/g
 const refusalOf = (written: string, cwd: string): [rule: string, reason: string] | undefined => {
-  const command = written.replace(GIVEN_OPTION, '$2 "$$$1"')
+  const command = written.replace(GIVEN_OPTION, '$2 "$$$1"').replace(GIVEN_DRY_RUN, '')
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
 

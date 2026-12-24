@@ -2909,7 +2909,8 @@ const printsHanded = (written: string, isScript: boolean) => {
 }
 
 // What writes to a stream that > leaves on the screen. $NAME as bash's program ends up in its error message.
-const WRITES_ELSEWHERE = /(?<![\w-])write-(?:warning|error|verbose|debug|progress)(?![\w-])|stderr|console\.(?:error|warn|trace)|^\s*["']?\$(?!\{?env:)|(?:^|[;{(\n])\s*throw(?![\w-])/i
+// [^\S\n]* after a line break, not \s*: a run of 60,000 breaks was read again from each of them.
+const WRITES_ELSEWHERE = /(?<![\w-])write-(?:warning|error|verbose|debug|progress)(?![\w-])|stderr|console\.(?:error|warn|trace)|^\s*["']?\$(?!\{?env:)|(?:^|[;{(\n])[^\S\n]*throw(?![\w-])/i
 // T=\"$T\" outside a string: a pair of escaped quotes with no > or # between them is text to bash, and a string or none of the > to
 // PowerShell.
 const ESCAPED_PAIR = /(?<!\\)\\"[^"'>#\x60\\\n]*\\"/g

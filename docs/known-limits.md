@@ -492,7 +492,11 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   only in the common forms. When a default value names the program (`${TOOL:-docker}`), the words after it are read as a command
   only where the default is empty, `echo` or a known wrapper. *Harmless but denied:* a risky option added on a condition
   (`${F:+--force}`, or a PowerShell `if`), as it is always read as given; a safety option added on a condition, which may be
-  missing (`aws s3 rm s3://b/k ${R:+--dryrun}`); inline code that prints a risky command into a shell, whatever its logic; and
+  missing (`aws s3 rm s3://b/x --recursive ${R:+--dryrun}`), even beside `R=1;`, as PowerShell sets no `$R` by that and would
+  delete; a helper that takes a label with a variable in it (`run "plan $ENV" terraform plan`) and has an `if` or
+  `echo ... &&` before its `shift`, as the shift may then not run; a case pattern `(?*)` with its opening parenthesis in a script
+  written and run in one command (aws-guard; write `?*)`); a PowerShell script of about 150 lines or more with many quotes and
+  escapes, refused as too complex because every reading of it would take longer than a hook has (run it from a file); inline code that prints a risky command into a shell, whatever its logic; and
   a script written in the command and run many times with different arguments (write it in one call, run it in the next).
 - **Files that run something later.** Editor and tmux startup files, `.vscode/tasks.json`, a project's git hooks and `.envrc`
   stay writable, because projects edit them every day. Review changes to them as you would code. A container that mounts your
