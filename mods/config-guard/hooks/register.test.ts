@@ -1437,4 +1437,6 @@ test("an MCP tool's script that is only too long to read is denied, not left", a
 
   await $.tool.call({ tool: 'mcp__shell__run', script: `${':;'.repeat(28_000)} {a}; echo x > ~/.claude/settings.json` } as never)
   expect(hasRun).toBe(false)
+  await $.tool.call({ tool: 'mcp__shell__run', script: `echo x > ~/.claude/settings.json # ${'x'.repeat(70_000)}` } as never)
+  expect(hasRun).toBe(false)
 })

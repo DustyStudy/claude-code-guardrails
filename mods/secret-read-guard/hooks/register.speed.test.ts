@@ -230,3 +230,14 @@ for (const command of [
     })
   }
 }
+
+test('cd words that are spellings of one name are judged quickly', async ($, on) => {
+  on('session.cwd', () => ({ value: '/srv' }))
+  on('fs.list', () => ({ value: [] }))
+  on('tool.call', { tool: ['Bash'] }, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  const names = Array.from({ length: 16 }, (_, i) => [...'libdeepx'].map((char, at) => ((i >> at) & 1 ? char.toUpperCase() : char)).join(''))
+  const began = Date.now()
+
+  await $.tool.call({ tool: 'Bash', command: `${Array.from({ length: 8 }, (_, i) => `cd ${names[2 * i]} ${names[2 * i + 1]}; `).join('')}cat Lib/a.ts` })
+  expect(Date.now() - began).toBeLessThan(4_000)
+})

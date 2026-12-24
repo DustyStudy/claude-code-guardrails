@@ -918,7 +918,7 @@ sets most of them up (sandbox, credential env vars denied, `permissions.deny`
 on credential files, MCP allowlist), and IAM, SCPs and branch protection are
 the real limits on what a command can do.
 
-- **Every command guard, shared parser.** A command over 64 KB, of more than about 14,000 commands, nested past 8
+- **Every command guard, shared parser.** A command over 64 KB, of more than about 14,000 commands (fewer where it calls its own functions), nested past 8
   levels, with a `case` inside `$( )`, a `'` inside a quoted `${ }` or a `${`
   never closed is denied as unreadable. A substitution is marked, not
   expanded, and aliases from a shell profile are not followed. Input handed

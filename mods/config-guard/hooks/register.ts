@@ -252,8 +252,8 @@ const patternOf = (parts: readonly string[]) =>
 // Where the repository's own settings move home or the mods, the real folders are not known: outside the project the same files are
 // guarded by name. A wildcard at the top of a .claude folder there may be any of them; the names in NAMED are guarded either way.
 // shortcut: a wildcard further down (~/.claude/ru*/x.md) is not read there; match STEERING's names against it if that is seen.
-const MOVED_STEERING = new RegExp(String.raw`/\.claude/(?:(?:${STEERING.map(name => name.replace('.', '\\.')).join('|')})(?:/|$)|${TOP_FILE.source.slice(1)})`)
-const MOVED_FILE = new RegExp(String.raw`/(?:${HOME_FILES.map(name => name.replace(/\./g, '\\.')).join('|')})(?:/|$)`)
+const MOVED_STEERING = new RegExp(String.raw`/\.claude/(?:(?:${STEERING.map(name => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})(?:/|$)|${TOP_FILE.source.slice(1)})`)
+const MOVED_FILE = new RegExp(String.raw`/(?:${HOME_FILES.map(name => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})(?:/|$)`)
 const isMoved = (path: string, guarded: Guarded, names: RegExp) => guarded.project !== undefined && names.test(path) && !isAt(path, guarded.project)
 
 const isGuarded = (written: string, guarded: Guarded) => {
@@ -1364,7 +1364,7 @@ const mcpLines = (input: unknown) => {
       // A list is one command's words, or commands in a row.
       for (const command of [`${lineOf(value)} ${args}`.trim(), ...(Array.isArray(value) ? [value.map(lineOf).join('\n')] : [])]) {
         // A script in another language (AppleScript, a page's) that reads as no shell line is left, but not for its size.
-        if (command !== '' && !(/script/i.test(key) && !/^$|too complex/.test(unreadable(command) ?? ''))) found.set(`${lineOf(cwd)}\0${command}`, { command, cwd })
+        if (command !== '' && !(/script/i.test(key) && !/^$|too complex|longer than/.test(unreadable(command) ?? ''))) found.set(`${lineOf(cwd)}\0${command}`, { command, cwd })
       }
     }
 

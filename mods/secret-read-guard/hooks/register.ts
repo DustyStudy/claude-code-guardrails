@@ -61,7 +61,6 @@ const HOME_VAR =
 // listed. maybe: words that may name a folder or a file. cased: each resolved path as written, for the listing: a case-sensitive
 // disk has no folder by the lower-case name.
 // spelled: every resolved path as written, two spellings of one path both kept.
-// spellings: each folder's spellings on a disk that minds case, where Config and config are two folders.
 // links: the paths that lead through a link to a credential file, once looked up.
 type World = {
   cwd: string
@@ -73,7 +72,6 @@ type World = {
   maybe: Map<string, string>
   cased: Map<string, string>
   spelled?: Set<string>
-  spellings: Map<string, Set<string>>
   links?: ReadonlySet<string>
   files?: ReadonlyMap<string, readonly string[]>
   // isListing: the words are a lister's own patterns (git ls-files '*.sh'): the folder they fall in may not be there.
@@ -82,7 +80,7 @@ type World = {
 
 // \\?\Volume{guid}\x and \\?\GLOBALROOT\Device\HarddiskVolume3\x name a drive by another name: read as the home folder's.
 const VOLUME = /^[\\/]{2}[?.][\\/](?:volume[^\\/]*|globalroot[\\/]device[\\/][^\\/]+)(?=[\\/]|$)/i
-const resolve = (path: string, { cwd, home, cased, spelled, spellings }: World) => {
+const resolve = (path: string, { cwd, home, cased, spelled }: World) => {
   // C:.env is .env in drive C's current folder: read as a name in this one.
   const expanded = path
     .replace(HOME_VAR, home)
@@ -94,13 +92,6 @@ const resolve = (path: string, { cwd, home, cased, spelled, spellings }: World) 
 
   cased.set(found, written)
   spelled?.add(written)
-
-  if (cwd.startsWith('/')) {
-    // The path as a folder, and the folder it is in: a wildcard's.
-    for (const [dir, one] of [[found, written], [found, written].map(path => path.slice(0, path.lastIndexOf('/')) || '/')] as [string, string][]) {
-      spellings.set(dir, (spellings.get(dir) ?? new Set()).add(one))
-    }
-  }
 
   return found
 }
@@ -3173,7 +3164,7 @@ const namesFilter = ([program, ...args]: readonly string[]) => {
     pattern.includes('\\\\') || (isFixed && /[?*^$\\]/.test(pattern))
       ? undefined
       : isFixed
-        ? pattern.replace(/[.|()+{}[\]]/g, '\\$&')
+        ? pattern.replace(/[.|()+{}[\]\\]/g, '\\$&')
         : /[EP]/.test(flags) || name === 'egrep'
           ? pattern
           : pattern.replace(/\\([|()?+{}])|([|()?+{}])/g, (_, operator?: string, char?: string) => operator ?? `\\${char}`)
@@ -3812,8 +3803,7 @@ const worldOf = (cwd: string, home: string, allowed = ''): World => ({
   globs: new Map(),
   asked: new Map(),
   maybe: new Map(),
-  cased: new Map(),
-  spellings: new Map(),
+  cased: new Map([[norm(cwd), norm(cwd, false)]]),
   allow: allowed
     .split(',')
     .map(glob => norm(glob.trim().replace(HOME_VAR, home)))
@@ -4335,8 +4325,8 @@ const CHDIR =
 const HOME_ANYWHERE = new RegExp(HOME_VAR.source.slice(1), 'gi')
 const MAX_MOVES = 8
 const worldsOf = (command: string, world: World): World[] => {
-  // A folder by each of its spellings: a disk that minds case has none by its name in lower case.
-  const inFolder = (dir: string): World[] => [...(world.spellings.get(dir) ?? [world.cased.get(dir) ?? dir])].slice(0, MAX_SPELLINGS + 1).map(cwd => ({ ...world, cwd }))
+  // A folder as it was written: a disk that minds case has no folder of its name in lower case to list.
+  const inFolder = (dir: string): World => ({ ...world, cwd: world.cased.get(dir) ?? dir })
   const moves = [
     ...invocations(command, MOVER),
     // A folder that cannot be resolved (env -C $DIR) is NOWHERE, as cd $DIR's is.
@@ -4360,7 +4350,7 @@ const worldsOf = (command: string, world: World): World[] => {
 
   // cd ~ && cd .aws: each move is tried from where the ones before it led, in any order for three moves.
   for (let round = 0; round < Math.min(moves.length, 3); round++) {
-    from = from.flatMap(cwd => targets.flatMap(args => args.flatMap(arg => inFolder(cwd).flatMap(one => pathsOf(arg, one))))).filter(dir => !dirs.has(dir))
+    from = from.flatMap(cwd => targets.flatMap(args => args.flatMap(arg => pathsOf(arg, inFolder(cwd))))).filter(dir => !dirs.has(dir))
     from.slice(0, 2 * MAX_MOVES - dirs.size).forEach(dir => dirs.add(dir))
   }
 
@@ -4370,14 +4360,14 @@ const worldsOf = (command: string, world: World): World[] => {
     let at = [world.cwd]
 
     for (const args of chain) {
-      const next = [...new Set(at.flatMap(cwd => args.flatMap(arg => inFolder(cwd).flatMap(one => pathsOf(arg, one)))))].slice(0, 4)
+      const next = [...new Set(at.flatMap(cwd => args.flatMap(arg => pathsOf(arg, inFolder(cwd)))))].slice(0, 4)
 
       at = next.length > 0 ? next : at
       at.forEach(dir => dirs.add(dir))
     }
   }
 
-  return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].flatMap(inFolder).map(one => ({ ...one, moved: true }))]
+  return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(dir => ({ ...inFolder(dir), moved: true }))]
 }
 
 // The most folders one level of a path with a wildcard in its folders may lead to; past it the read stays denied.
@@ -4432,39 +4422,76 @@ const zshGlobs = (text: string, isPowerShell: boolean, depth = 0): string => {
         .replace(/[@+!?*]?\u0001/g, '*')
         .replace(/\u0003/g, '*')
 }
+// The path a folder is listed by: the session's own as the host gave it, any other as written. On a disk that minds case a folder whose
+// name differs from the session's by case only is another one.
+const placeOf = (dir: string, written: string, cwd: string) => (dir === norm(cwd) && (!cwd.startsWith('/') || written === norm(cwd, false)) ? cwd : written)
+// Lists a folder by every spelling the call has for it: on a disk that minds case Config and config are two folders, and one must not
+// answer for the other. A spelling that names nothing there (scp -r docs/api host:Docs/Api) is passed over.
+const MAX_SPELLINGS = 32
+const allSpellings = ($: EngineInterface, world: World, list: (dir: string, written: string) => Promise<string[] | undefined>) => {
+  // Each folder the call names or passes through, by its name in lower case.
+  const found = new Map<string, Set<string>>()
+
+  if (world.cwd.startsWith('/')) {
+    // No system takes a path of more than 4096 characters.
+    for (const path of [norm(world.cwd, false), ...(world.spelled ?? [])].filter(path => path.length <= 4096)) {
+      for (let at = path.indexOf('/', 1); ; at = path.indexOf('/', at + 1)) {
+        const one = at < 0 ? path : path.slice(0, at)
+
+        found.set(one.toLowerCase(), (found.get(one.toLowerCase()) ?? new Set()).add(one))
+
+        if (at < 0) break
+      }
+    }
+  }
+
+  // Whether the first part of the path that is missing is missing from a folder that can be listed.
+  const isAbsent = async (path: string) => {
+    for (let rest = path; rest.lastIndexOf('/') >= 0 && rest !== '/'; ) {
+      const above = rest.slice(0, rest.lastIndexOf('/')) || '/'
+      const names = await $.fs.list(above).catch(() => undefined)
+
+      if (names !== undefined) {
+        return !names.some(({ name }) => name === rest.slice(rest.lastIndexOf('/') + 1))
+      }
+
+      rest = above
+    }
+
+    return false
+  }
+
+  return async (dir: string, written: string): Promise<string[] | undefined> => {
+    const spelled = new Set([written])
+
+    for (const one of [written, ...(found.get(dir) ?? [])]) {
+      for (let at = dir.length; at > 0; at = dir.lastIndexOf('/', at - 1)) {
+        for (const head of found.get(dir.slice(0, at)) ?? []) spelled.add(head + one.slice(at))
+      }
+    }
+
+    if (spelled.size === 1) {
+      return list(dir, written)
+    }
+    if (spelled.size > MAX_SPELLINGS) {
+      return undefined
+    }
+
+    const all = await Promise.all(
+      [...spelled].map(async one => {
+        const names = await list(dir, one)
+
+        return names === undefined && !isWild(dir) && (await isAbsent(one)) ? ('absent' as const) : names
+      }),
+    )
+
+    return all.includes(undefined) || all.every(names => names === 'absent') ? undefined : [...new Set(all.flatMap(names => (names === 'absent' ? [] : (names ?? []))))]
+  }
+}
+
 // The names in every folder a path with a wildcard in its folders takes in, or undefined where one cannot be listed. A ** is read as
 // one folder or none. The walk starts at the folder before the first wildcard; one that is not there holds nothing.
 // shortcut: a ** is not followed further down; walk on if zsh or globstar is seen in use.
-// The names in a folder, by each spelling the call has for it: on a disk that minds case Config and config are two folders, and one
-// must not answer for the other. A spelling that is not there (a word that is no path: grep -r config Config) is passed over.
-const MAX_SPELLINGS = 8
-const listAll = async ($: EngineInterface, dir: string, written: string, world: World, list: (dir: string, written: string) => Promise<string[] | undefined>) => {
-  const spelled = [...new Set([written, ...(world.spellings.get(dir) ?? [])])]
-
-  if (spelled.length === 1) {
-    return list(dir, written)
-  }
-  if (spelled.length > MAX_SPELLINGS) {
-    return undefined
-  }
-
-  const all = await Promise.all(
-    spelled.map(async one => {
-      const names = await list(dir, one)
-
-      if (names !== undefined || isWild(dir)) {
-        return names
-      }
-
-      const above = await $.fs.list(one.slice(0, one.lastIndexOf('/')) || '/').catch(() => undefined)
-
-      return above === undefined || above.some(({ name }) => name === one.slice(one.lastIndexOf('/') + 1)) ? undefined : ('none' as const)
-    }),
-  )
-
-  return all.includes(undefined) || all.every(names => names === 'none') ? undefined : all.flatMap(names => (names === 'none' ? [] : (names ?? [])))
-}
-
 const namesUnder = async ($: EngineInterface, written: string): Promise<string[] | undefined> => {
   const parts = written.split('/')
   const whole = (count: number) => parts.slice(0, count).join('/').replace(/^([a-z]:)?$/i, '$1/')
@@ -4846,7 +4873,7 @@ export const register: Register = on => {
       // is unchecked.
       // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
-        const path = dir === norm(cwd) && (!cwd.startsWith('/') || written === dir || written === norm(cwd, false)) ? cwd : written
+        const path = placeOf(dir, written, cwd)
 
         if (isWild(dir)) {
           return namesUnder($, written)
@@ -4864,7 +4891,8 @@ export const register: Register = on => {
           return stat?.kind === 'file' && stat.isLink === false ? [] : undefined
         }
       }
-      const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await listAll($, dir, written, world, list)] as const)))
+      const listAll = allSpellings($, world, list)
+      const files = new Map(await Promise.all([...world.asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
       const listed = { ...world, files: files as Map<string, string[]>, globs: new Map() }
 
       secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
@@ -4932,14 +4960,17 @@ export const register: Register = on => {
       heldIn(searched, world)
 
       // A file, or a path on another host, is no folder here: it lists as empty.
-      const list = async (path: string) => {
+      const list = async (dir: string, written: string) => {
+        const path = placeOf(dir, written, cwd)
+
         try {
           return (await $.fs.list(path)).map(entry => entry.name)
         } catch {
           return (await $.fs.stat(path).catch(() => undefined))?.kind === 'dir' ? undefined : []
         }
       }
-      const files = new Map(await Promise.all([...world.maybe].map(async ([dir, written]) => [dir, await list(dir === norm(cwd) ? cwd : written)] as const)))
+      const listAll = allSpellings($, world, list)
+      const files = new Map(await Promise.all([...world.maybe].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
 
       secret = [...files.values()].some(names => names === undefined || names.length > MAX_ENTRIES)
         ? UNLISTED
@@ -5030,7 +5061,7 @@ export const register: Register = on => {
       // spelled, for a case-sensitive filter, and judged in lower case.
       // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
       const list = async (dir: string, written: string) => {
-        const path = dir === norm(cwd) && (!cwd.startsWith('/') || written === dir || written === norm(cwd, false)) ? cwd : written
+        const path = placeOf(dir, written, cwd)
 
         if (isWild(dir)) {
           return namesUnder($, written)
@@ -5051,7 +5082,8 @@ export const register: Register = on => {
           return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
         }
       }
-      const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll($, dir, written, world, list)] as const)))
+      const listAll = allSpellings($, world, list)
+      const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
 
       files = names
 

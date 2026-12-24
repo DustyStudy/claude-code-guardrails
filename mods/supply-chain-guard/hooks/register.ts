@@ -1666,7 +1666,7 @@ const readCode = (code: string, isPython: boolean) => {
   let uncommented = ''
   let hasHole = false
 
-  if ((isPython ? /\r(?!\n)/ : /\r(?!\n)|[\u2028\u2029]|<!--|^[^\S\n]*-->|^#!/m).test(code)) return unsure
+  if ((isPython ? /\r(?!\n)/ : /\r(?!\n)|[\u2028\u2029]|<!--|^[^\S\n]*--!?>|^#!/m).test(code)) return unsure
 
   for (let i = 0; i < code.length; i++) {
     const char = code[i] ?? ''
@@ -2140,7 +2140,8 @@ const runsPiped = (groups: Record<string, string | undefined> = {}) =>
   groups['shell'] !== undefined || READS_STDIN[familyOf(groups)].test(groups['rest'] ?? '') || (groups['su'] !== undefined && runsShellBySu(groups['rest'] ?? ''))
 const familyOf = (groups: Record<string, string | undefined>) => (Object.keys(READS_STDIN) as (keyof typeof READS_STDIN)[]).find(name => groups[name]) ?? 'other'
 // sudo -s and sudo -i with no program start a shell, which reads the pipe (sudo -su bob too), as unshare, nsenter and chroot /mnt do.
-const SUDO_SHELL = /^[\s({]*(?:\S*[\\/])?(?:sudo|doas)((?:\s+(?:-[a-zA-Z]*[ugUCDRTrth]\s+[^-\s]\S*|-\S*|\w+=\S*))*)[\s)};]*$/
+// Each word is read one way only: with two, sudo -C 0= -C 0= ... took twice as long for each more.
+const SUDO_SHELL = /^[\s({]*(?:\S*[\\/])?(?:sudo|doas)((?:\s+(?:-\S*|\w+=\S*|(?!\w+=)[^-\s](?<=\s-[a-zA-Z]*[ugUCDRTrth]\s+\S)\S*))*)[\s)};]*$/
 const NO_COMMAND = new RegExp(String.raw`^[\s({]*(${WRAPPER})*(\S*[\\/])?((unshare|nsenter)(\s+-\S+(\s+\d\S*)?)*|chroot(\s+-\S+)*\s+[^-\s]\S*)[\s)};]*$`)
 const startsShell = (stage: string) => /\s(?:-[a-zA-Z]*[si][a-zA-Z]*|--shell|--login)(?=\s|$)/.test(SUDO_SHELL.exec(stage)?.[1] ?? '') || NO_COMMAND.test(stage)
 // Code that runs what it reads from the pipe: python3 -c "exec(sys.stdin.read())", node -e "eval(require('fs').readFileSync(0, 'utf8'))".

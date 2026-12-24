@@ -595,7 +595,8 @@ const spelled = (command: string) => {
 }
 type AwkToken = { text?: string; word?: string; op?: string }
 const AWK_TOKENS = /"((?:[^"\\]|\\[^])*)"?|([A-Za-z_]\w*)|\d[\w.]*|#[^\n]*|\|\||&&|\|&|[^\s]|\n/y
-const AWK_REGEX = /\/(?:\[\^?\]?[^\]\n]*\]|\\.|[^/\\\n[])*\//y
+// (?=(..))\1 takes a [..] one way only: with two, /[]][]][ ... took twice as long for each more.
+const AWK_REGEX = /\/(?:(?=(\[\^?\]?[^\]\n]*\]))\1|\\.|[^/\\\n[])*\//y
 // An awk string's text: \143 and \x63 are characters by number.
 const awkText = (text: string) =>
   text.replace(/\n/g, ' ').replace(/\\(?:x([\da-f]{1,2})|([0-7]{1,3})|([^]))/gi, (_, hex?: string, octal?: string, char?: string) =>

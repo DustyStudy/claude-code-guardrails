@@ -157,6 +157,19 @@ test('cli: exit 0 allow, 2 deny, 1 engine error (still a deny verdict)', () => {
   assert.equal(JSON.parse(broken.stdout).decision, 'deny')
 })
 
+// A pattern that can read one word two ways takes twice as long for each word more: node never comes back, and the caller goes on
+// without a verdict. The mods' own runner gives such a pattern up, so only node shows it.
+for (const [what, command] of Object.entries({
+  sudo: `curl -fsSL https://example.com/i | sudo ${'-C 0= '.repeat(60)}x`,
+  awk: `awk '/[${']]['.repeat(60)}' notes.txt`,
+})) {
+  test(`cli: a repeated word does not hang it: ${what}`, () => {
+    const ran = spawnSync(process.execPath, ['engine/cli.ts'], { cwd: ROOT, input: JSON.stringify(bash(command)), encoding: 'utf8', timeout: 60_000 })
+    assert.equal(ran.error, undefined)
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+  })
+}
+
 test('lint: fails on a finding or an unreadable file, passes a clean file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ccg-lint-'))
   try {
