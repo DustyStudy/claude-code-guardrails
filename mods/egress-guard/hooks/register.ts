@@ -275,22 +275,26 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('tailscale'), verbs('funnel|serve')],
 ]
 // bisync is none: it copies both ways.
-const CLOUD_COPY = /^(cp|mv|sync|rsync|copy|copyto|move|moveto|mirror|c|s|sc)$/
+// mc's paths (minio/b/x) look like local ones, so none of its copies is read as an upload.
+const CLOUD_COPY = /^(cp|put|mv|sync|rsync|copy|copyto|move|moveto|mirror|c|s|sc)$/
 // Their options whose value is the next word. Another's is read as a path, which only denies more.
-const COPY_VALUED = /^--(region|profile|endpoint-url|output|exclude|include|acl|sse|storage-class|cache-control|content-(type|encoding|disposition|language)|metadata-directive|expires|project|account)$/
+const COPY_VALUED = /^--(region|profile|output|exclude|include|acl|sse|storage-class|cache-control|content-(type|encoding|disposition|language)|metadata-directive|expires|project|account)$/
+// The only options an upload may have: another may run a command (rclone --password-command) or send elsewhere (--endpoint-url).
+const COPY_OPTION =
+  /^(?:-[admnqrRuvxzP]+|--(?:region|profile|output|exclude|include|acl|sse|sse-kms-key-id|storage-class|cache-control|content-(?:type|encoding|disposition|language)|metadata|metadata-directive|expires|project|account|recursive|delete|dryrun|dry-run|quiet|only-show-errors|no-progress|progress|size-only|exact-timestamps|(?:no-)?follow-symlinks|no-guess-mime-type|no-clobber|delete-unmatched-destination-objects|checksum|update|transfers|checkers|fast-list|verbose|put-md5|overwrite|(?:exclude|include)-(?:path|pattern)|delete-destination|acl-public|acl-private|delete-removed|mime-type|guess-mime-type|no-mime-magic)(?:=[^]*)?)$/
 // A path on this machine as written out: no variable, no remote (r:b, :s3:b, s3://b) and no share. C:\x is a drive.
 const LOCAL_PATH = /^(?!-|[\\/]{2})(?:[a-z]:(?=[\\/]))?[^:]+$/i
 // s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter.
 const REMOTE_PATH = /^[\w.-]{2,}:|^[a-z]:(?![\\/])/i
 const VARIABLE = /\$(?:[\w@*]+|\{[^{}]*\})/g
-/** Whether a cloud call is plainly an upload: a copy of paths on this machine to a remote written last, and behind no option (--source URL). */
+/** Whether a cloud call is plainly an upload: a copy of paths on this machine to a remote written last, behind no option (--source URL), with plain options. */
 const isPlainUpload = (args: string[]) => {
   const words = args.filter((arg, i) => arg === '-' || !(arg.startsWith('-') || COPY_VALUED.test(args[i - 1] ?? '')))
   const at = words.findIndex(word => CLOUD_COPY.test(word))
   const sources = words.slice(at + 1, -1)
   const to = words.at(-1) ?? ''
 
-  return at >= 0 && sources.length > 0 && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
+  return at >= 0 && sources.length > 0 && args.every(arg => !arg.startsWith('-') || COPY_OPTION.test(arg)) && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
 }
 // What may stand beside an upload: echo, or one of these handed plain words with no blank, host or share in them, so none is
 // handed a command line or an address. Any other program is refused, so a shell, a runner or an unknown downloader is too.
@@ -305,9 +309,10 @@ const PLAIN_UPLOAD = new RegExp(String.raw`^[ \t]*[a-z]\w*(?:[ \t]+(?:[\w./:=+,~
 // The cloud programs, and others that fetch from a bucket, anywhere in a statement.
 const NAMES_CLOUD = /aws|gsutil|gcloud|azcopy|rclone|s3cmd|s4cmd|s5cmd|ossutil|(?<![\w-])(?:az|bq|mc|mcli|b2|oci|tailscale)(?![\w-])/i
 /** Whether the line is flat, and each statement of it that names a cloud program is written out as a plain upload. */
-const onlyUploads = (command: string, calls: string[][]) => {
-  // The shell joins what stands on both sides of a continuation, so only one behind a blank ends a word; any other is not flat.
-  const statements = command.replace(/(?<=[ \t])\\\n/g, ' ').split(/&&|;|\r?\n/).filter(statement => /\S/.test(statement))
+const onlyUploads = (command: string, calls: string[][], tool: string) => {
+  // Bash joins what stands on both sides of a continuation, so only one behind a blank ends a word; any other is not flat.
+  // To PowerShell a backslash is a plain character, and the next line a command of its own.
+  const statements = (tool === 'Bash' ? command.replace(/(?<=[ \t])\\\n/g, ' ') : command).split(/&&|;|\r?\n/).filter(statement => /\S/.test(statement))
   const uploads = statements.filter(statement => NAMES_CLOUD.test(statement))
 
   return (
@@ -323,7 +328,7 @@ const onlyUploads = (command: string, calls: string[][]) => {
   )
 }
 /** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
-const mayBringAndSend = (command: string, calls: string[][]) => calls.length > 1 && !onlyUploads(command, calls)
+const mayBringAndSend = (command: string, calls: string[][], tool: string) => calls.length > 1 && !onlyUploads(command, calls, tool)
 // Downloads under a verb of their own.
 const CLOUD_GETS: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('aws'), verbs('s3api get-object')],
@@ -1974,7 +1979,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   isUpload && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
   // Two of them may be a copy from a bucket and one to it, so the first taints the second; uploads alone are not.
-  cloudCalls.length > 0 && mayBringAndSend(command, [...cloudCalls, ...callsOf(CLOUD_GETS)]) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
+  cloudCalls.length > 0 && mayBringAndSend(command, [...cloudCalls, ...callsOf(CLOUD_GETS)], tool) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
 
   // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
   const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))

@@ -549,8 +549,8 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   header the guard does not know pass, so keep the sandbox's network allowlist on. A name or redirect that leads to a metadata
   address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not
   seen. In a clean session a helper that downloads may be handed file or secret content in the same command, and so may a function that is given the program to run in a variable.
-  *Harmless but denied:* two cloud copies in one command unless each copies written-out local paths to a remote, and one cloud copy with a variable inside its path (`"s3://$B/x"`) beside another
-  command unless that is its quoted destination, where the line holds anything but plain statements split by `&&`, `;` or a new line (a pipe, a redirection, `$(...)`, `if`, `B=x;`, another variable), or a program other than
+  *Harmless but denied:* two cloud copies in one command unless each copies written-out local paths to a remote with plain options (not `--endpoint-url`, `--config` or one that runs a program); any two with MinIO's `mc`, whose remote paths look like local ones; and one cloud copy with a variable inside its path (`"s3://$B/x"`) beside another
+  command unless that is its quoted destination, where the line holds anything but plain statements split by `&&`, `;` or a new line (a pipe, a redirection, `$(...)`, `if`, `B=x;`, another variable, or, outside the Bash tool, a line continued with a backslash), or a program other than
   `echo`, `set`, `cd`, `ls`, `pwd`, `date`, `sleep`, `mkdir`, `cp`, `mv`, `rm`, `touch`, `tar`, `zip`, `unzip`, `gzip`, `gunzip`, `make`, `hugo`, `npm`/`pnpm`/`yarn` `run`, `ci`, `install`, `test` or `build`, `go`/`cargo`/`dotnet` `build` or `test`,
   `./x.sh`, or `bash`, `sh`, `python` or `node` with a script file (but for `echo`, their words may hold no blank, `:` or `//`): any other might be a download the guard does not know. Run the
   copy in a call of its own. A helper that posts to an allowed host and puts the message in a JSON body
