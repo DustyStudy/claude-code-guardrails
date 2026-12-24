@@ -277,8 +277,8 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
 // Calls that only send: a deploy, a build, a published message, a secret or a table load brings no file here. Written with the verb
 // first, behind no option but these, so no value is read as a verb; any other call may bring something.
 const SENDS_ONLY: [RegExp, RegExp][] = [
-  [bin('gcloud'), /^(?:--(?:project|region|account)[ =]\S+ |--quiet |-q )*(?:(?:alpha|beta) )?(?:builds submit|(?:run|functions|app|run jobs) deploy|pubsub (?:lite-)?topics publish|logging write|secrets create|secrets versions add)(?: |$)/],
-  [bin('bq'), /^(?:--(?:project_id|location)=\S+ )*(?:load|insert) /],
+  [bin('gcloud'), /^(?:--(?:project|region|account|verbosity)[ =]\S+ |--quiet |-q )*(?:(?:alpha|beta) )?(?:builds submit|(?:run|functions|app|run jobs) deploy|pubsub (?:lite-)?topics publish|logging write|secrets create|secrets versions add)(?: |$)/],
+  [bin('bq'), /^(?:--(?:project_id|location)[ =]\S+ )*(?:load|insert) /],
   [bin('az'), /^acr build /],
 ]
 // bisync is none: it copies both ways.
@@ -288,7 +288,7 @@ const CLOUD_COPY = /^(cp|put|mv|sync|rsync|copy|copyto|move|moveto|mirror|c|s|sc
 const COPY_VALUED = /^--(region|profile|output|exclude|include|acl|sse|storage-class|cache-control|content-(type|encoding|disposition|language)|metadata-directive|expires|project|account)$/
 // The only options an upload may have: another may run a command (rclone --password-command) or send elsewhere (--endpoint-url).
 const COPY_OPTION =
-  /^(?:-[admnqrRuvxzP]+|--(?:region|profile|output|exclude|include|acl|sse|sse-kms-key-id|storage-class|cache-control|content-(?:type|encoding|disposition|language)|metadata|metadata-directive|expires|project|account|recursive|delete|dryrun|dry-run|quiet|only-show-errors|no-progress|progress|size-only|exact-timestamps|(?:no-)?follow-symlinks|no-guess-mime-type|no-clobber|delete-unmatched-destination-objects|checksum|update|transfers|checkers|fast-list|verbose|put-md5|overwrite|(?:exclude|include)-(?:path|pattern)|delete-destination|acl-public|acl-private|delete-removed|mime-type|guess-mime-type|no-mime-magic)(?:=[^]*)?)$/
+  /^(?:-[adhmnqrRuvxzP]+|--(?:region|profile|output|exclude|include|acl|sse|sse-kms-key-id|storage-class|cache-control|content-(?:type|encoding|disposition|language)|metadata|metadata-directive|expires|project|account|recursive|delete|dryrun|dry-run|quiet|only-show-errors|no-progress|progress|size-only|exact-timestamps|(?:no-)?follow-symlinks|no-guess-mime-type|no-clobber|delete-unmatched-destination-objects|checksum|update|transfers|checkers|fast-list|verbose|put-md5|overwrite|(?:exclude|include)-(?:path|pattern)|delete-destination|acl-public|acl-private|delete-removed|mime-type|guess-mime-type|no-mime-magic)(?:=[^]*)?)$/
 // A path on this machine as written out: no variable, no remote (r:b, :s3:b, s3://b) and no share. C:\x is a drive.
 const LOCAL_PATH = /^(?!-|[\\/]{2})(?:[a-z]:(?=[\\/]))?[^:]+$/i
 // s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter.
@@ -328,7 +328,8 @@ const onlyUploads = (command: string, calls: string[][], tool: string) => {
       const [program = '', ...args] = [...statement.matchAll(/"([^"]*)"|'([^']*)'|[^\s"']+/g)].map(([word, double, single]) => double ?? single ?? word)
 
       // A variable stands only in the last word that is a remote: where the upload goes.
-      return CLOUD.some(([cloud, verb]) => cloud.test(program) && verb.test(verbText(args))) && isPlainUpload(args) && args.every((arg, i) => !arg.includes('$') || i === args.findLastIndex(word => REMOTE_PATH.test(word)))
+      // gsutil reads no option after its first path: a word there is a path, and the last one is where the copy goes.
+      return CLOUD.some(([cloud, verb]) => cloud.test(program) && verb.test(verbText(args))) && isPlainUpload(args) && (!/gsutil/i.test(program) || REMOTE_PATH.test(args.at(-1) ?? '')) && args.every((arg, i) => !arg.includes('$') || i === args.findLastIndex(word => REMOTE_PATH.test(word)))
     }) &&
     // The parser lists a call with a variable in its path twice, so one upload is counted as written. Of more, each reading must be one.
     (uploads.length === 1 || calls.every(isPlainUpload))
