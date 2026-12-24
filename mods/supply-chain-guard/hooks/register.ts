@@ -2715,16 +2715,11 @@ const CODE_TEXT = /(?<![\w.-])(?:(?:python|pypy)w?[\d.]*|py|node|deno|bun|perl|r
 // bash <(printf %s "$x"), source <(echo "$x"), eval "$(echo "$x")".
 const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:(?:${SHELL}|source|\.)(?:\s+-\S+)*\s+<\(|eval\s+["']?\$\()\s*(?:echo|printf)\s(?<printed>[^)\n]*)`, 'gi')
 const SCRIPT_BLOCK = /(?:\[(?:[\w.]*\.)?scriptblock\]::create|\.invokescript|\.newscriptblock)\s*\(/i
-// The && and || inside bash's [[ ]] join tests, not commands, and its ( ) group tests or stand in a regex. Only where [[ starts a
-// command, with no substitution in it, and a new line only beside a && or || or behind a (.
-const DOUBLE_TEST =
-  /((?:^|[;\n&|{(])[ \t]*(?:(?:if|elif|while|until|then|do|else|!)[ \t]+){0,3}\[\[[ \t])((?:"[^"\x60(]*"|'[^']*'|\\[^\n]|(?<![$<>])\(|(?<=(?:&&|\|\||\()\s{0,80})\n|\n(?=\s{0,80}(?:&&|\|\|))|[^"'\\\x60;\n(]){0,500}?)(?=\s\]\](?:[\s;&|)]|$))/g
-const TEST_JOIN = /"[^"]*"|'[^']*'|\\[^]|&&|\|\||[()|\n]/g
-const withPlainTests = (text: string) =>
-  text.includes('[[') ? text.replace(DOUBLE_TEST, (_, open: string, tests: string) => open + tests.replace(TEST_JOIN, part => (/^["']/.test(part) ? part : /[&|]{2}/.test(part) ? '-a' : ' '))) : text
+// What follows a variable that is compared, as in [[ a && "$x" != b ]] and (( $x == 1 || $x == 2 )): it is no command there.
+const COMPARED = /^[^\s;&|()]*[ \t]+(?:[=!]=|=~?|[<>]=|[<>](?=[ \t]\d)|-(?:eq|ne|[lg][te]))[ \t]/
 const runsFetchedVariable = (command: string) => {
   // PowerShell reads a name in any case.
-  const text = withPlainTests(command)
+  const text = command
     .replace(/[\\\x60]\r?\n/g, ' ')
     .replace(/\$(\{?)(?:global|script|local|private|using|variable):(?=\w)/gi, '$$$1')
     .replace(/\[[\w.]+\][ \t]*(?=\$\w+\s*=)/g, '')
@@ -2776,7 +2771,9 @@ const runsFetchedVariable = (command: string) => {
   // y=$(echo $x | cut -d. -f1) is no X=1 before a program $x: there $x is echo's argument.
   const isArgument = (whole: string) => /=["']?(?:\$\(|\x60)\s*(?!\w+=|(?:sudo|doas|env|command|exec|nohup|nice|time)\s)[^\s)\x60][^)\x60]*$/.test(whole)
   const runsFirst = (part: string, is: (name: string) => boolean) =>
-    [...part.matchAll(new RegExp(FIRST_VARIABLE, 'gim'))].some(({ 0: whole, groups: { first = '' } = {} }) => is(first.toLowerCase()) && !isArgument(whole))
+    [...part.matchAll(new RegExp(FIRST_VARIABLE, 'gim'))].some(
+      ({ 0: whole, index, groups: { first = '' } = {} }) => is(first.toLowerCase()) && !isArgument(whole) && !COMPARED.test(part.slice(index + whole.length, index + whole.length + 300)),
+    )
 
   if (handed.size === 0 && names.size === 0) {
     return false

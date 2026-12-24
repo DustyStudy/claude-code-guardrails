@@ -292,14 +292,8 @@ const isPlainUpload = (args: string[]) => {
 
   return at >= 0 && sources.length > 0 && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
 }
-/** Whether these cloud calls are more than one, and any of them may be something other than an upload. */
-const mayBringAndSend = (calls: string[][]) => {
-  // The parser reads "s3://$B/x" as one word and again split at its variable, which it leaves out: that is one call.
-  const split = new Set(calls.map(args => [args.join(''), args.join('').replace(VARIABLE, '')] as const).flatMap(([whole, rest]) => (whole === rest ? [] : [rest])))
-  const distinct = new Map(calls.map(args => [args.join('\x01'), args] as const).filter(([, args]) => !split.has(args.join(''))))
-
-  return distinct.size > 1 && ![...distinct.values()].every(isPlainUpload)
-}
+/** Whether these cloud calls are more than one, as the parser reads them ("s3://$B/x" counts twice), and any may be something other than an upload. */
+const mayBringAndSend = (calls: string[][]) => calls.length > 1 && !calls.every(isPlainUpload)
 // Downloads under a verb of their own.
 const CLOUD_GETS: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('aws'), verbs('s3api get-object')],

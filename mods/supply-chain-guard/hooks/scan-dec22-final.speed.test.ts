@@ -45,7 +45,9 @@ const CASES: readonly string[] = [
   `scp h:a.txt . ; ${'bash b.sh a.txt; '.repeat(3_500)}`,
   `scp h:a.txt . ; bash b.sh ${'a.txt '.repeat(10_000)}`,
   `scp h:a.txt . ; bash ${'bash '.repeat(12_000)}`,
-  ...['[[ &&\n', '[[ (\n', '[[ a && ( "$c" == b ) ', '[[ \\(', "[[ '"].map(part => `c=$(curl a); ${part.repeat(12_000)}`),
+  ...['[[ &&\n', '[[ (\n', '[[ a && ( "$c" == b ) ', '[[ \\(', "[[ '", '&&\n', '|| \n', '&& $c '].map(part => `c=$(curl a); [[ a ${part.repeat(12_000)}`),
+  `c=$(curl a); [[ a ${'&&\n'.repeat(28)}; bash -c "$c"`,
+  `c=$(curl a); ${`&& $c${' '.repeat(290)}`.repeat(200)}`,
 ]
 
 for (const big of CASES) {

@@ -529,11 +529,12 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   namespace kept in a variable (`-n $NS`), even one the same line sets: write its name.
 - **supply-chain-guard.** Proxy settings are not checked, nor is a custom CA given by a flag or a variable for one install. A pickle
   is checked only where inline code loads the download itself. A download that reaches a shell in a roundabout way, such as through
-  a function, is not always seen. A file fetched by a client off its list, or inside a whole folder, and
+  a function, is not always seen, nor is one kept in a variable and run with a comparison sign as its first argument (`$x == a`) or
+  between an escaped quote and a plain one (`echo \"; $x; echo "a"`). A file fetched by a client off its list, or inside a whole folder, and
   then run is not seen as a download. A file with a data ending (`.txt`, `.csv`, `.env`) copied from a bucket or a host is not followed: running it as a script, or under a new name, passes. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
   `Pipfile`, `composer.json`) is not read, nor is a package tool started through a second wrapper. A registry version added by
   `packageExtensions` runs: the lockfile diff shows it. *Harmless but denied:* copying an `.npmrc` or `nuget.config`, a
-  URL in a comment of a watched file, `uv run --extra`, a data file saved by `curl` or `wget` and handed to a shell script, a file off the data list (`.onnx`, `.pt`, `.bak`) copied from a bucket or a host and handed to one, and inline code that loads a pickle it downloaded, from localhost too.
+  URL in a comment of a watched file, `uv run --extra`, a data file saved by `curl` or `wget` and handed to a shell script, a file off the data list (`.onnx`, `.pt`, `.bak`) copied from a bucket or a host and handed to one, a test where a downloaded value stands alone behind `&&` or `||` or in a regex group (`[[ $a && $x ]]`, `=~ ^($x|b)$`), and inline code that loads a pickle it downloaded, from localhost too.
 - **config-guard.** Writes to `~/.aws/credentials` run, as do a folder moved or a download unpacked into `~/.aws`. Firewall changes
   through `nft` or `iptables-restore`, and an `iptables` rule that names only a protocol, are not checked. Options a program reads
   from a file are not read. The console's data folder is guarded at its default place only: one moved with
@@ -549,9 +550,9 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not
   seen. In a clean session a helper that downloads may be handed file or secret content in the same command, and so may a function that is given the program to run in a variable.
   *Harmless but denied:* two cloud copies in one command unless each copies written-out local paths to a remote (two downloads, or
-  a source in a variable), and a helper that posts to an allowed host when its message holds a URL or
+  a source in a variable), one cloud copy with a variable inside its path (`"s3://$B/x"`) beside any other command, and a helper that posts to an allowed host when its message holds a URL or
   a word in braces (`{a}`), or is one word with a dot in it (`v1.2.3`).
-  *Harmless but denied once tainted:* agent command lines, `aws ssm start-session`, a push on the same line as a clone,
+  *Harmless but denied once tainted:* a URL with a variable in it, to an allowed host too (`https://api.example.com/$ID`), agent command lines, `aws ssm start-session`, a push on the same line as a clone,
   and a push that names no remote on the same line as `gh pr checkout`.
 - **injection-guard.** Remotes named `origin` and `upstream` are trusted. "Ignore previous instructions" with a condition worded as
   install steps can still read as ordinary text. Only the first 5 folders one command works in are followed, and a download into a
