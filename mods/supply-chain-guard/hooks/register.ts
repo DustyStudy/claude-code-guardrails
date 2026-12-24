@@ -1781,8 +1781,26 @@ const pipMainLines = (code: string) =>
     : []
 // ['pip'] + ['install', 'x'] is one list. The code is read as it is written too.
 const JOINED_LISTS = /\]\s*\+\s*\[/g
-const installsInCode = (command: string): boolean =>
-  [
+const installsInCode = (command: string): boolean => {
+  // The lines read and found harmless: a script that repeats one is not judged once per repeat.
+  const cleared = new Set<string>()
+  // A line the parser cannot read is left to the rest of the check: a string of code need not be a command line. One that is
+  // only too long is not left.
+  const refuses = (line: string) => {
+    if (line === '' || cleared.has(line)) {
+      return false
+    }
+
+    const isRefused = /^$|too complex/.test(unreadable(line) ?? '') && refusal(line) !== undefined
+
+    if (!isRefused) {
+      cleared.add(line)
+    }
+
+    return isRefused
+  }
+
+  return [
     ...readTexts(command).flatMap(([reader, body]) => (reader === 'shell' ? [] : [[[body], false] as const])),
     ...invocations(command, PYTHON).map(args => [args, true] as const),
     ...invocations(command, OTHER_INTERPRETER).map(args => [args, false] as const),
@@ -1793,9 +1811,6 @@ const installsInCode = (command: string): boolean =>
     }),
   ].some(([args, isPython]) => {
     const written = args.join(' ')
-    // A line the parser cannot read is left to the rest of the check: a string of code need not be a command line. One that is
-    // only too long is not left.
-    const refuses = (line: string) => line !== '' && /^$|too complex/.test(unreadable(line) ?? '') && refusal(line) !== undefined
 
     return (
       !(isPython && runsModule(args)) &&
@@ -1808,6 +1823,7 @@ const installsInCode = (command: string): boolean =>
       )
     )
   })
+}
 
 // Code that fetches and runs what it fetched, with no pipe: exec(urlopen(x).read()), fetch(x).then(r=>r.text()).then(eval),
 // eval URI.open(x).read, import('https://x'). Fetching and printing, or evaluating a literal, runs.

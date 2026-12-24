@@ -182,6 +182,10 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['scp host:/tmp/env.txt . && . env.txt', true],
   ['scp host:/tmp/env.txt . && BASH_ENV=env.txt bash run.sh env.txt', true],
   ['scp host:/tmp/env.txt . && bash run.sh env.txt && source env.txt', true],
+  // A repeated harmless line is judged once; one that installs is still found after it, and between repeats.
+  [`python3 - <<'EOF'\nimport os\n${"os.system('bash x.sh')\n".repeat(40)}EOF`, true],
+  [`python3 - <<'EOF'\nimport os\n${"os.system('bash x.sh')\n".repeat(40)}os.system('npm install left-pad')\nEOF`, false],
+  [`python3 - <<'EOF'\nimport os\n${"os.system('bash x.sh')\n".repeat(20)}os.system('npm install left-pad')\n${"os.system('bash x.sh')\n".repeat(20)}EOF`, false],
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {

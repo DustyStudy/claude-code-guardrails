@@ -120,6 +120,7 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - config-guard, destructive-guard, egress-guard, secret-read-guard, supply-chain-guard: patterns whose time doubled with each repeated word or star now take linear time. Under plain Node (the Cursor, Codex, Gemini CLI and Copilot adapters) a short command could hang the check.
 - aws-guard, config-guard, secret-read-guard: tens of thousands of line breaks in a row no longer take 4 to 12 seconds to judge. A line of more than about 14,000 commands is refused as too complex to read, in place of taking seconds.
 - config-guard: a script with thousands of wildcard patterns is judged about three times faster.
+- secret-read-guard, supply-chain-guard: long commands that repeat themselves are judged faster: a repeated call or line is read once.
 - approve 0.2.0, and all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off. Approve that one by its own id.
 - config-guard: guards the console's data folder (`~/.claude/guardrails-console`), `~/.ssh/config` and the global instruction files of Codex and Gemini CLI, and denies a container that mounts `~/.claude` writable.
 - aws-guard, cloud-guard, config-guard, destructive-guard, terraform-guard: commands handed to an MCP tool are read in more field names, and structured Kubernetes, Helm and Pulumi MCP tools are judged by their fields.

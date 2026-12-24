@@ -1725,7 +1725,22 @@ const launched = (stage: readonly string[]) => {
         .filter(words => !/^--(version|help)$/.test(words[1] ?? ''))
 }
 const MAX_WRAPPED = 32
-const programsOf = (stage: readonly string[]): (readonly string[])[] => {
+// statementsOf hands back the same calls to every check, so each call's programs are worked out once.
+const PROGRAMS = new WeakMap<readonly string[], readonly (readonly string[])[]>()
+const programsOf = (stage: readonly string[]): readonly (readonly string[])[] => {
+  const known = PROGRAMS.get(stage)
+
+  if (known !== undefined) {
+    return known
+  }
+
+  const programs = programsIn(stage)
+
+  PROGRAMS.set(stage, programs)
+
+  return programs
+}
+const programsIn = (stage: readonly string[]): (readonly string[])[] => {
   const found = [unwrapped(stage), ...launched(stage)]
   // sudo -E env reaches here as -E env (the statement parser drops sudo and doas): a flag at the front is the wrapper's.
   // command -v env and sudo -v only look up or validate.
@@ -2714,7 +2729,7 @@ const printsSecretVar = (command: string, tool: string) =>
     const shown = envLists(command, tool).replace(ALTERNATE, '$1')
     const shownScripts = scriptsOf(command).map(script => script.replace(ALTERNATE, '$1'))
     // ${NAME} is read as $NAME as well: to the statement parser its braces end a statement.
-    const shownStatements = [shown, shown.replace(/\$\{([^{}]*)\}/g, '$$$1')].flatMap(text => [...statementsOf(text), ...cutStatementsOf(text)])
+    const shownStatements = [...new Set([shown, shown.replace(/\$\{([^{}]*)\}/g, '$$$1')])].flatMap(text => [...statementsOf(text), ...cutStatementsOf(text)])
     const written = writtenVars(shownStatements)
 
     return (
@@ -3618,7 +3633,7 @@ const dumpsAll = (written: string, tool: string) =>
       tool === 'PowerShell' && !UNALIGNED.test(command) && !CAPTURES.test(command.replace(QUOTED, quoted => (isEscape(quoted) ? quoted : ' '))) ? dropLoneStrings(command) : command
     const statements = [...statementsOf(text), ...cutStatementsOf(text)]
 
-    const isDumped = (stages: readonly (readonly string[])[], programs: (stage: readonly string[]) => (readonly string[])[]) =>
+    const isDumped = (stages: readonly (readonly string[])[], programs: (stage: readonly string[]) => readonly (readonly string[])[]) =>
       stages.some((stage, i) => programs(stage).some(dumpsEnv) && !NAMES_ONLY.test((stages[i + 1] ?? []).join(' ')))
     // a=env; $a runs env.
     const named = new Map([...command.matchAll(NAMED_DUMP)].map(([, name = '', program = '']) => [`$${name}`, program]))
@@ -3904,9 +3919,11 @@ const ansiC = (body: string) =>
           : (ESCAPE[code] ?? code),
   )
 const unquoted = (word: string) =>
-  word
-    .replace(ANSI_C, (_, body: string) => ansiC(body).replace(/'/g, ''))
-    .replace(QUOTED, part => (isEscape(part) ? part : part.startsWith("'") ? part.slice(1, -1) : part.slice(1, -1).replace(/\\([\\"$`\n])/g, '$1')))
+  /["'\\]/.test(word)
+    ? word
+        .replace(ANSI_C, (_, body: string) => ansiC(body).replace(/'/g, ''))
+        .replace(QUOTED, part => (isEscape(part) ? part : part.startsWith("'") ? part.slice(1, -1) : part.slice(1, -1).replace(/\\([\\"$`\n])/g, '$1')))
+    : word
 // A word's spellings once its first brace list is expanded: {printenv,} is printenv.
 const braceSpellings = (word: string) => {
   const [list = '', items = ''] = /\{([^{}]*,[^{}]*)\}/.exec(word) ?? []
@@ -4098,23 +4115,23 @@ const codeLines = (command: string): string[] => {
     pipeline.forEach(({ raw, fed }, i) => {
       const words = raw.map(unquoted)
       // Only a code program reads what is piped to it: built for every stage, a long pipeline's grow with the square.
-      const upstream = words.some(word => CODE_PROGRAM.test(nameOf(word))) ? pipeline.slice(0, i).map(stage => stage.raw.slice(1)) : []
+      const isCode = words.map(word => CODE_PROGRAM.test(nameOf(word)))
+      const upstream = isCode.includes(true) ? pipeline.slice(0, i).map(stage => stage.raw.slice(1)) : []
 
       lines.push(...gitRuns(words))
 
       // Each program word reads the words after it: past a few in one call (sh sh sh ...) the work would grow with the square.
-      if (words.filter(word => CODE_PROGRAM.test(nameOf(word))).length > 16) {
+      if (isCode.filter(Boolean).length > 16) {
         throw new TooMany()
       }
 
       // Every word that names a code program: the first may be an option's value (sudo -u sh python3 -c ...).
       words.forEach((word, at) => {
-        const name = nameOf(word)
-
-        if (!CODE_PROGRAM.test(name)) {
+        if (!isCode[at]) {
           return
         }
 
+        const name = nameOf(word)
         const args = words.slice(at + 1)
         const raws = raw.slice(at + 1)
         const flag = CODE_FLAG.find(([program]) => program.test(name))?.[1]
