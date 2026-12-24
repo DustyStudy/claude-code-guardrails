@@ -18,7 +18,8 @@ const session = async ($: Any, on: Any, { git = {}, text = INJECTED }: { git?: R
   on('classic.SessionStart', () => ({}))
   on('command.run', () => ({ text: 'no such command' }))
   on('fs.stat', (_: unknown, e: { path: string }) => {
-    const path = e.path.replace(/\\/g, '/').toLowerCase()
+    // On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+    const path = e.path.replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '').toLowerCase()
 
     return /^c:\/repos\/app(\/(src|docs))?$/.test(path) ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' }
   })

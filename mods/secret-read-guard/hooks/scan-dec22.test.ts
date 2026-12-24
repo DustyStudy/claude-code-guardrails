@@ -26,7 +26,8 @@ const world = (on: On) => {
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
   on('fs.exists', () => ({ value: false }))
   on('fs.list', (_, e) => {
-    const names = DISK[String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').toLowerCase()]
+    // On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+    const names = DISK[String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '').toLowerCase()]
 
     if (names === undefined) {
       throw new Error('ENOENT')

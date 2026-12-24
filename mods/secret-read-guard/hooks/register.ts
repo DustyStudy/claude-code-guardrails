@@ -4324,6 +4324,8 @@ const CHDIR =
 const HOME_ANYWHERE = new RegExp(HOME_VAR.source.slice(1), 'gi')
 const MAX_MOVES = 8
 const worldsOf = (command: string, world: World): World[] => {
+  // A folder as it was written: a disk that minds case has no folder of its name in lower case to list.
+  const inFolder = (dir: string) => ({ ...world, cwd: world.cased.get(dir) ?? dir })
   const moves = [
     ...invocations(command, MOVER),
     // A folder that cannot be resolved (env -C $DIR) is NOWHERE, as cd $DIR's is.
@@ -4347,7 +4349,7 @@ const worldsOf = (command: string, world: World): World[] => {
 
   // cd ~ && cd .aws: each move is tried from where the ones before it led, in any order for three moves.
   for (let round = 0; round < Math.min(moves.length, 3); round++) {
-    from = from.flatMap(cwd => targets.flatMap(args => args.flatMap(arg => pathsOf(arg, { ...world, cwd })))).filter(dir => !dirs.has(dir))
+    from = from.flatMap(cwd => targets.flatMap(args => args.flatMap(arg => pathsOf(arg, inFolder(cwd))))).filter(dir => !dirs.has(dir))
     from.slice(0, 2 * MAX_MOVES - dirs.size).forEach(dir => dirs.add(dir))
   }
 
@@ -4357,14 +4359,14 @@ const worldsOf = (command: string, world: World): World[] => {
     let at = [world.cwd]
 
     for (const args of chain) {
-      const next = [...new Set(at.flatMap(cwd => args.flatMap(arg => pathsOf(arg, { ...world, cwd }))))].slice(0, 4)
+      const next = [...new Set(at.flatMap(cwd => args.flatMap(arg => pathsOf(arg, inFolder(cwd)))))].slice(0, 4)
 
       at = next.length > 0 ? next : at
       at.forEach(dir => dirs.add(dir))
     }
   }
 
-  return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(cwd => ({ ...world, cwd, moved: true }))]
+  return [world, ...[...dirs, ...(isLost ? [NOWHERE] : [])].map(cwd => ({ ...inFolder(cwd), moved: true }))]
 }
 
 // The most folders one level of a path with a wildcard in its folders may lead to; past it the read stays denied.
@@ -4778,7 +4780,9 @@ export const register: Register = on => {
       // Where a backslash parts no folders, it keeps the next character: .e\nv is .env.
       .flatMap(glob => (world.cwd.startsWith('/') ? unescaped(glob) : [glob]))
       .flatMap(glob => [glob, glob.replace(/^(\*\*\/)+/, '').replace(/^\*\*$/, '*')])
-    const inPath = (from: World) => secretIn(globs, { ...from, cwd: resolve(e.path ?? '.', world) })
+    const under = resolve(e.path ?? '.', world)
+    // As it was written: a disk that minds case has no folder of its name in lower case to list.
+    const inPath = (from: World) => secretIn(globs, { ...from, cwd: world.cased.get(under) ?? under })
     let secret = e.tool === 'Read' ? secretIn([e.file_path], world) : (secretIn([e.path ?? ''].filter(Boolean), world) ?? inPath(world))
 
     // Grep searches its whole path: one above the home folder walks into it.

@@ -811,7 +811,7 @@ const FOLDER_CASES: readonly (readonly [string, string, string, Record<string, R
   ['PowerShell', 'C:\\repos\\app', 'wsl -d Ubuntu --cd /mnt/c/repos/infra -- git commit -m x', INFRA, /an AWS access key id/],
   ['PowerShell', 'C:\\repos\\app', 'wsl --cd /mnt/c/repos/app git commit -m x', INFRA, undefined],
   ['PowerShell', 'C:\\repos\\app', 'cd ..; cd .\\infra; git commit -m x', INFRA, /an AWS access key id/],
-  ['PowerShell', 'C:\\repos\\app', 'cd ..; cd .\\new; git init; git add -A; git commit -m x', { ...INFRA, 'C:/repos/new': FRESH['/repo'] }, /config\.json: a GitHub token/],
+  ['PowerShell', 'C:/repos/app', 'cd ..; cd .\\new; git init; git add -A; git commit -m x', { ...INFRA, 'C:/repos/new': FRESH['/repo'] }, /config\.json: a GitHub token/],
   ['PowerShell', 'C:\\repos\\infra', 'cd ..; cd .\\app; git status', INFRA, undefined],
   // A named path after a cd or in -C is that file and its folder's, not the whole repo's.
   ['Bash', '/repo/web', 'cd . && git add a.ts && git commit -m x', DEEP, undefined],

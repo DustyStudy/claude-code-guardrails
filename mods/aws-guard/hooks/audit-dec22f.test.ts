@@ -331,7 +331,8 @@ const expectRun = (tool: string, input: Record<string, unknown>, isAllowed: bool
   test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${JSON.stringify(input).slice(0, 300)}${Object.keys(files).length > 0 ? ` with ${JSON.stringify(files).slice(0, 150)}` : ''}`, async ($, on) => {
     on('session.cwd', () => ({ value: CWD }))
     on('fs.read', (_, e) => {
-      const text = files[e.path.replace(/\\/g, '/').replace(/^C:\/repos\/app\//, '')]
+      // On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+      const text = files[e.path.replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '').replace(/^C:\/repos\/app\//, '')]
 
       return text === undefined ? { deny: 'ENOENT' } : { value: text }
     })

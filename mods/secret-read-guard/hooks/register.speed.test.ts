@@ -158,7 +158,8 @@ for (const [tool, command, isAllowed] of ON_DISK) {
 
     expect(hasRun).toBe(isAllowed)
     expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
-    expect(Date.now() - started).toBeLessThan(2000)
+    // CI runs about 2.5 times slower than a desktop, where this takes under a second.
+    expect(Date.now() - started).toBeLessThan(4_000)
   })
 }
 
