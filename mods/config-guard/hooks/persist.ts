@@ -206,7 +206,7 @@ const SERVICE_OFF = /^(stop|disable|mask|kill|bootout|unload|remove|delete|confi
 // common word, to be found inside a longer string.
 const SECURITY_NAMES =
   'windefend sense wdnissvc wdboot wdfilter securityhealthservice wscsvc mpssvc eventlog sysmon sysmon64 sysmon64a auditd apparmor firewalld ufw iptables nftables falcon-sensor falcond csfalconservice csagent cbdefense carbonblack sentinelagent sentinelone cylancesvc elastic-agent wazuh-agent ossec osqueryd clamav-daemon clamd mdatp wdavdaemon msmpeng mssense nissrv com.crowdstrike.falcond com.microsoft.wdav'.split(' ')
-const SECURITY_SERVICE = new RegExp(String.raw`^(${SECURITY_NAMES.map(name => name.replace(/\./g, '\\.')).join('|')}|sysmon\d*|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$`, 'i')
+const SECURITY_SERVICE = new RegExp(String.raw`^(${SECURITY_NAMES.map(name => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')}|sysmon\d*|com\.crowdstrike\.\w+|com\.microsoft\.wdav\w*)(\.exe|\.service)?$`, 'i')
 
 // The same services by the display names net stop and Stop-Service -DisplayName take.
 const SECURITY_DISPLAY = /^((windows|microsoft) defender\b.*|windows (event log|firewall|security service)|security center|crowdstrike falcon.*|sysmon\d*)$/i
