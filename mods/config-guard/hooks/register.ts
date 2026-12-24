@@ -1363,8 +1363,8 @@ const mcpLines = (input: unknown) => {
     for (const [key, value] of entries.filter(([key]) => COMMAND_KEY.test(key))) {
       // A list is one command's words, or commands in a row.
       for (const command of [`${lineOf(value)} ${args}`.trim(), ...(Array.isArray(value) ? [value.map(lineOf).join('\n')] : [])]) {
-        // A script in another language (AppleScript, a page's) that reads as no shell line is left.
-        if (command !== '' && !(/script/i.test(key) && unreadable(command) !== undefined)) found.set(`${lineOf(cwd)}\0${command}`, { command, cwd })
+        // A script in another language (AppleScript, a page's) that reads as no shell line is left, but not for its size.
+        if (command !== '' && !(/script/i.test(key) && !/^$|too complex/.test(unreadable(command) ?? ''))) found.set(`${lineOf(cwd)}\0${command}`, { command, cwd })
       }
     }
 

@@ -1793,8 +1793,9 @@ const installsInCode = (command: string): boolean =>
     }),
   ].some(([args, isPython]) => {
     const written = args.join(' ')
-    // A line the parser cannot read is left to the rest of the check: a string of code need not be a command line.
-    const refuses = (line: string) => line !== '' && unreadable(line) === undefined && refusal(line) !== undefined
+    // A line the parser cannot read is left to the rest of the check: a string of code need not be a command line. One that is
+    // only too long is not left.
+    const refuses = (line: string) => line !== '' && /^$|too complex/.test(unreadable(line) ?? '') && refusal(line) !== undefined
 
     return (
       !(isPython && runsModule(args)) &&

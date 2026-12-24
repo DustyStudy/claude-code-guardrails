@@ -1395,8 +1395,9 @@ const codeRefusal = (command: string, env: Env, budget: Budget): [rule: string, 
   }
 
   for (const line of lines) {
-    // A string of code need not be a command line: one that cannot be read as such is left.
-    const found = line === command || unreadable(line) !== undefined ? undefined : refusal(line, env, budget)
+    // A string of code need not be a command line: one that cannot be read as such is left, but not for its size.
+    const why = line === command ? undefined : unreadable(line)
+    const found = line === command || (why !== undefined && !/too complex/.test(why)) ? undefined : refusal(line, env, budget)
 
     if (found !== undefined) {
       return found

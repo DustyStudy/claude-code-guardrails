@@ -1214,3 +1214,17 @@ for (const tool of ['Monitor', 'mcp__terminal__run_in_terminal']) {
     expect(denied).not.toContain('guard failed')
   })
 }
+
+test('a line in inline code that is only too long to read is denied, not left', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  let hasRun = false
+  on('tool.call', () => {
+    hasRun = true
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `python3 -c 'import os; os.system("${':;'.repeat(28_000)} {a}; npm install left-pad")'` })
+  expect(hasRun).toBe(false)
+})

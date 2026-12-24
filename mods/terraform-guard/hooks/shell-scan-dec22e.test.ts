@@ -196,6 +196,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["a='terraform destroy -auto-approveXX'; ${a%%X*}", false],
   ["a='terraform destroy -auto-approve[]'; ${a%'[]'}", false],
   ["a='zzterraform destroy -auto-approve'; ${a:2}", false],
+  [`a='${'\n'.repeat(120)}zzterraform destroy -auto-approve'; \${a:122}`, false],
   ["a='zzterraform destroy -auto-approvezz'; ${a:2:31}", false],
   ["a='terraform destroy -auto-approvezz'; ${a:0:-2}", false],
   ["a='TERRAFORM DESTROY -AUTO-APPROVE'; ${a,,}", false],

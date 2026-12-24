@@ -115,6 +115,8 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - shell parser: a python or node heredoc that prints an indexed value (`print(rows[0])`) is still denied. The message now says what to do: give the value a name first.
 - shell parser: allowed again: a case pattern with a quoted part in an argument loop (`*'.sh')`), a message helper with `readonly msg=$1`, a label helper that prints through `tee`, a dated `$( )`, escaped quotes or a word such as `do` before its `shift`, and a one-line `curl` helper named like a key of the JSON it posts. Newly denied: a command handed to a helper whose `shift` runs in a pipe or stands in a heredoc's text.
 - aws-guard: `aws s3 rm s3://b/k ${R:+--dryrun}` runs again, read as without the dry run, when written on one line as a plain `aws s3 rm`; with `--recursive` it is still denied.
+- secret-read-guard: on a disk where `Config` and `config` are two folders, a search or wildcard that names both is checked in both.
+- cloud-guard, config-guard, supply-chain-guard: a line inside inline code or an MCP script that is too complex to read is now denied.
 - aws-guard, config-guard, secret-read-guard: tens of thousands of line breaks in a row no longer take 4 to 12 seconds to judge. A line of more than about 14,000 commands is refused as too complex to read, in place of taking seconds.
 - config-guard: a script with thousands of wildcard patterns is judged about three times faster.
 - approve 0.2.0, and all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off. Approve that one by its own id.

@@ -1498,3 +1498,17 @@ test('preview_start is judged by the command its launch.json runs', async ($, on
   await $.tool.call({ tool, name: 'web' } as never)
   expect(ran).toEqual(['web'])
 })
+
+test('a line in inline code that is only too long to read is denied, not left', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  let hasRun = false
+  on('tool.call', () => {
+    hasRun = true
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+
+  await $.tool.call({ tool: 'Bash', command: `python3 -c 'import os; os.system("${':;'.repeat(28_000)} {a}; gcloud projects delete p1 --quiet")'` })
+  expect(hasRun).toBe(false)
+})

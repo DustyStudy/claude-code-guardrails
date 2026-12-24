@@ -1424,3 +1424,17 @@ test('where a link inside a user-level steering entry leads is guarded', async (
 
   expect(ran).toEqual(['/dotfiles/notes.txt', '/data/app-memory/MEMORY.md', '/dotfiles/other.md', 'echo x > /dotfiles/other.md'])
 })
+
+test("an MCP tool's script that is only too long to read is denied, not left", async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  let hasRun = false
+  on('tool.call', () => {
+    hasRun = true
+
+    return { result: {} as never }
+  })
+
+  await $.tool.call({ tool: 'mcp__shell__run', script: `${':;'.repeat(28_000)} {a}; echo x > ~/.claude/settings.json` } as never)
+  expect(hasRun).toBe(false)
+})

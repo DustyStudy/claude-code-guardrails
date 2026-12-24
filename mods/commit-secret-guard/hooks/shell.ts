@@ -3295,8 +3295,8 @@ const isCasePattern = (word: string, source: string, state: State) => {
 
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
 const read = (given: string, depth: number, state: State): string[][] => {
-  // Thousands of blank lines in a row say no more than two, and each was read as an empty command.
-  const source = given.replace(/\n{100,}/g, '\n\n')
+  // Thousands of blank lines in a row say no more than two, and each was read as an empty command. ${x:122} counts them.
+  const source = EDITS.test(given) ? given : given.replace(/\n{100,}/g, '\n\n')
   // A line of cmd's own only: what it hands on to another program is not.
   const isCmd = state.isCmd
   const key = `${state.isNamed ? '\u0001' : ''}${state.isEvaluated ? '\u0002' : ''}${isCmd ? '\u0004' : ''}${source}`
