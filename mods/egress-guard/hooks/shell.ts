@@ -3695,6 +3695,10 @@ const read = (source: string, depth: number, state: State): string[][] => {
     }
 
     const commands = launches.some((command, i) => command !== written[i]) ? [...written, ...launches] : written
+
+    // What the loop below costs for even an empty command: 60,000 of them on one line took seconds.
+    spend(state, 400 * commands.length)
+
     let feeds = false
     let readsFd = false
     // Whether a command after this one reads its input as a script: a group, subshell or compound piped into reads its input there.
