@@ -451,7 +451,6 @@ const isRunAgain = (source: string, name: string) => {
 // runs something that could take it (a shell, source or ., an interpreter, make, xargs, iex, Start-Process or PowerShell's &): so
 // a notes.txt written and then handed to git add does not, while bash notes.txt does. A makefile counts beside make or just.
 const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
-const SHELL_SCRIPT = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
 // A file only an interpreter runs, as its own code (cat > x.py <<EOF ... EOF; python x.py): its heredoc bodies go to that
@@ -1074,8 +1073,6 @@ type State = {
   strings: Set<string>
   // Each written script read with the arguments it was run with, so a line's many readings read it once.
   ran: Set<string>
-  // The words after a command's first, read as a line of their own.
-  peeled: Set<string>
   texts: Set<string>
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
@@ -4066,18 +4063,7 @@ const read = (source: string, depth: number, state: State): string[][] => {
           nested(word)
         }
 
-        // Its words after the first. Where that is one of these readings itself, each tail up to the writer is read at this level, the
-        // shortest first: a level for each word refused an ordinary PowerShell line for its length. Not in a line that runs a shell script it writes.
-        const writer = state.peeled.has(source) && state.written?.some(name => SHELL_SCRIPT.test(name)) === false ? kept.findIndex(word => WRITER.test(word)) : -1
-
-        for (let from = Math.max(1, writer); from > 0; from--) {
-          const rest = kept.slice(from).join(' ')
-
-          // Paid for by what reading it again costs, so a long script stops well before a hook's time limit.
-          spend(state, 12 * rest.length)
-          state.peeled.add(rest)
-          nested(rest)
-        }
+        nested(kept.slice(1).join(' '))
 
         // PowerShell's arguments in a call, each on its own ([IO.File]::WriteAllTextAsync('x.ps1','prog ...')).
         if (kept.some(word => word.includes(','))) {
@@ -4441,7 +4427,7 @@ const commandsOf = (source: string): string[][] => {
       const readings = isTyped ? [source, source.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [source]
 
       last = {
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), peeled: new Set() })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set() })),
       }
     } catch (error) {
       last = { why: error instanceof Unreadable ? error.message : 'the command could not be read' }

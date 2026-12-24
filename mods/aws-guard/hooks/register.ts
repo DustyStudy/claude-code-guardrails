@@ -2114,8 +2114,9 @@ const refusal = (command: string, cwd: string): [rule: string, reason: string] |
 // ${P:+--profile "$P"} is that option or nothing: it is read as the option, whose quoted value stays one word.
 const GIVEN_OPTION = /\$\{(\w+):?\+(--(?:profile|region))[ =]"\$\{?\1\}?"\}/g
 // ${R:+--dryrun} is that option or nothing: read as nothing, so a delete that needs the dry run is still denied. Even beside R=1:
-// PowerShell sets no $R by it, and has no such expansion.
-const GIVEN_DRY_RUN = /(?<=[ \t])\$\{\w+:?\+--dryrun\}(?=[\s;&|]|$)/g
+// PowerShell sets no $R by it. Only among the words after `aws s3 rm`: there ${global:+--dryrun} is a variable, which may hold the operation.
+const GIVEN_DRY_RUN =
+  /(?=\$\{)(?<=(?:^|[\n;&|]|[\s;](?:do|then|else)[ \t])[ \t]*aws[ \t]+(?:--(?:profile|region)[ \t=]+[\w-]+[ \t]+){0,2}s3[ \t]+(?:--(?:profile|region)[ \t=]+[\w-]+[ \t]+){0,2}rm[ \t]+(?:[^\s;&|<>()#]+[ \t]+){0,4})\$\{\w+:?\+--dryrun\}(?=[\s;&|]|$)/g
 const refusalOf = (written: string, cwd: string): [rule: string, reason: string] | undefined => {
   const command = written.replace(GIVEN_OPTION, '$2 "$$$1"').replace(GIVEN_DRY_RUN, '')
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
