@@ -2715,11 +2715,13 @@ const CODE_TEXT = /(?<![\w.-])(?:(?:python|pypy)w?[\d.]*|py|node|deno|bun|perl|r
 // bash <(printf %s "$x"), source <(echo "$x"), eval "$(echo "$x")".
 const PRINTED_FILE = new RegExp(String.raw`(?<![\w.-])(?:(?:${SHELL}|source|\.)(?:\s+-\S+)*\s+<\(|eval\s+["']?\$\()\s*(?:echo|printf)\s(?<printed>[^)\n]*)`, 'gi')
 const SCRIPT_BLOCK = /(?:\[(?:[\w.]*\.)?scriptblock\]::create|\.invokescript|\.newscriptblock)\s*\(/i
-// The && and || inside bash's [[ ]] join tests, not commands. Only where [[ starts a command, on one line and with no substitution in it.
+// The && and || inside bash's [[ ]] join tests, not commands, and its ( ) group tests or stand in a regex. Only where [[ starts a
+// command, with no substitution in it, and a new line only beside a && or || or behind a (.
 const DOUBLE_TEST =
-  /((?:^|[;\n&|{(])[ \t]*(?:(?:if|elif|while|until|then|do|else|!)[ \t]+){0,3}\[\[[ \t])((?:"[^"\x60(]*"|'[^']*'|[^"'\\\x60;\n()]){0,500}?)(?=[ \t]\]\](?:[\s;&|)]|$))/g
+  /((?:^|[;\n&|{(])[ \t]*(?:(?:if|elif|while|until|then|do|else|!)[ \t]+){0,3}\[\[[ \t])((?:"[^"\x60(]*"|'[^']*'|\\[^\n]|(?<![$<>])\(|(?<=(?:&&|\|\||\()\s{0,80})\n|\n(?=\s{0,80}(?:&&|\|\|))|[^"'\\\x60;\n(]){0,500}?)(?=\s\]\](?:[\s;&|)]|$))/g
+const TEST_JOIN = /"[^"]*"|'[^']*'|\\[^]|&&|\|\||[()|\n]/g
 const withPlainTests = (text: string) =>
-  text.includes('[[') ? text.replace(DOUBLE_TEST, (_, open: string, tests: string) => open + tests.replace(/"[^"]*"|'[^']*'|&&|\|\|/g, part => (/^[&|]/.test(part) ? '-a' : part))) : text
+  text.includes('[[') ? text.replace(DOUBLE_TEST, (_, open: string, tests: string) => open + tests.replace(TEST_JOIN, part => (/^["']/.test(part) ? part : /[&|]{2}/.test(part) ? '-a' : ' '))) : text
 const runsFetchedVariable = (command: string) => {
   // PowerShell reads a name in any case.
   const text = withPlainTests(command)

@@ -274,43 +274,37 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   // A tunnel that opens this machine to outside readers.
   [bin('tailscale'), verbs('funnel|serve')],
 ]
-const CLOUD_COPY = /^(cp|mv|sync|rsync|copy|copyto|move|moveto|bisync|mirror|c|s|sc)$/
+// bisync is none: it copies both ways.
+const CLOUD_COPY = /^(cp|mv|sync|rsync|copy|copyto|move|moveto|mirror|c|s|sc)$/
 // Their options whose value is the next word. Another's is read as a path, which only denies more.
 const COPY_VALUED = /^--(region|profile|endpoint-url|output|exclude|include|acl|sse|storage-class|cache-control|content-(type|encoding|disposition|language)|metadata-directive|expires|project|account)$/
-const COPY_FLAG = /^--(recursive|delete|quiet|only-show-errors|no-progress|dry-?run|size-only|exact-timestamps|(no-)?follow-symlinks)$/
-// s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter (r:b; C:\x is a drive).
-const REMOTE_PATH = /^[^\s\\/:]{2,}:|^[a-z]:(?![\\/])/i
+// A path on this machine as written out: no variable, no remote (r:b, :s3:b, s3://b) and no share. C:\x is a drive.
+const LOCAL_PATH = /^(?!-|[\\/]{2})(?:[a-z]:(?=[\\/]))?[^:]+$/i
+// s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter.
+const REMOTE_PATH = /^[\w.-]{2,}:|^[a-z]:(?![\\/])/i
 const VARIABLE = /\$(?:[\w@*]+|\{[^{}]*\})/g
-/** Whether one of these cloud calls copies from a bucket and another, different one sends to one. */
-const bringsAndSends = (calls: string[][]) => {
-  // The parser reads "s3://$B/x" as one word and again split at its variable: one call, taken as first read.
-  const distinct = new Map<string, string[]>()
+/** Whether a cloud call is plainly an upload: a copy of paths on this machine to a remote written last, and behind no option (--source URL). */
+const isPlainUpload = (args: string[]) => {
+  const words = args.filter((arg, i) => arg === '-' || !(arg.startsWith('-') || COPY_VALUED.test(args[i - 1] ?? '')))
+  const at = words.findIndex(word => CLOUD_COPY.test(word))
+  const sources = words.slice(at + 1, -1)
+  const to = words.at(-1) ?? ''
 
-  for (const args of calls) {
-    const key = args.join('\x01').replace(VARIABLE, '\x01').replace(/\x01+/g, '\x01')
-
-    distinct.has(key) || distinct.set(key, args)
-  }
-
-  const ways = [...distinct.values()].map(args => {
-    const words = args.filter((arg, i) => arg === '-' || !(arg.startsWith('-') || COPY_VALUED.test(args[i - 1] ?? '')))
-    const paths = words.slice(words.findIndex(word => CLOUD_COPY.test(word)) + 1)
-    const first = paths.findIndex(word => REMOTE_PATH.test(word))
-    const isLocalLast = !REMOTE_PATH.test(paths.at(-1) ?? ':') && !isFilled(paths.at(-1) ?? '')
-
-    // A call that is no copy (sqs send-message) sends.
-    if (paths.length === words.length) return { brings: false, sends: true }
-
-    // What stands before the bucket's path may be the value of an option not known here: such a call may do both.
-    const isUnsure = first > 0 && paths.slice(0, first).every(word => /^--/.test(args[args.indexOf(word) - 1] ?? '') && !COPY_FLAG.test(args[args.indexOf(word) - 1] ?? ''))
-
-    return first < 0
-      ? { brings: paths.some(isFilled), sends: !isLocalLast }
-      : { brings: (first === 0 || isUnsure) && paths.slice(first).some(word => !REMOTE_PATH.test(word)), sends: first > 0 || paths.every(word => REMOTE_PATH.test(word)) }
-  })
-
-  return ways.some((one, i) => one.brings && ways.some((other, k) => k !== i && other.sends))
+  return at >= 0 && sources.length > 0 && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
 }
+/** Whether these cloud calls are more than one, and any of them may be something other than an upload. */
+const mayBringAndSend = (calls: string[][]) => {
+  // The parser reads "s3://$B/x" as one word and again split at its variable, which it leaves out: that is one call.
+  const split = new Set(calls.map(args => [args.join(''), args.join('').replace(VARIABLE, '')] as const).flatMap(([whole, rest]) => (whole === rest ? [] : [rest])))
+  const distinct = new Map(calls.map(args => [args.join('\x01'), args] as const).filter(([, args]) => !split.has(args.join(''))))
+
+  return distinct.size > 1 && ![...distinct.values()].every(isPlainUpload)
+}
+// Downloads under a verb of their own.
+const CLOUD_GETS: [RegExp, ReturnType<typeof verbs>][] = [
+  [bin('aws'), verbs('s3api get-object')],
+  [bin('az'), verbs('storage (blob|file) download')],
+]
 // A bucket's file printed: whoever writes there wrote the text.
 const READS_CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('gsutil'), verbs('cat')],
@@ -977,7 +971,8 @@ const curlWrites = (target: string) => {
   return scheme === undefined ? writesTo(target) : (unglobbed(scheme) ?? ['?']).some(name => name === '?' || writesTo(`${name}://`))
 }
 
-const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean } => {
+// isOdd: a word that stands for a URL is no plain host or URL, so the request may go anywhere.
+const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean; isOdd: boolean } => {
   const name = program.replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase()
   const isCurl = name === 'curl'
   // --url=evil.example is a target like any other.
@@ -1014,7 +1009,7 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
     args.some(arg => arg.length > MOST_TYPED) || ((isCurl || isWget) && headersOf(args, isCurl).some(header => !PLAIN_HEADER.test(header)) && !isHere)
 
   if (sends && isCurl && args.some(arg => /^-[a-zA-Z]*x/.test(arg) || shortOf(arg, CURL_SHORT)[0] === 'x' || curlLong(arg, CURL_REROUTE_OPTS))) {
-    return { sink: { what: `${name} sending data through a proxy or a rerouted host`, reads: true }, isSend: true, isPlain: false, isHere }
+    return { sink: { what: `${name} sending data through a proxy or a rerouted host`, reads: true }, isSend: true, isPlain: false, isHere, isOdd: false }
   }
 
   // Every word that names a host is a destination: curl sends to each URL it is given.
@@ -1031,14 +1026,12 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
   })
 
   // A target that is no plain host or URL (a decimal address, a name ending in a dot, a glob, a word the shell fills in) may be any host.
-  // A plain word or a text is none: a function's call has its words behind the body's too (notify done).
-  if (targets.some(target => (!target.includes('://') && hostOf(target) === undefined && (isFilled(target) || /^(?=\S+$)(?:\d|.*[^\w-])/.test(target))) || /\{|\[[^\]:]*-/.test(target))) {
-    dests.push('?')
-  }
+  // A plain word or a text is none, nor is one with a quote or a backslash in it, a piece of a body the parser split.
+  const isOdd = targets.some(target => !/["'\\]/.test(target.replace(VARIABLE, '')) && ((!target.includes('://') && hostOf(target) === undefined && (isFilled(target) || /^(?=\S+$)(?:\d|.*[^\w-])/.test(target))) || /\{|\[[^\]:]*-/.test(target)))
 
   const what = sends ? `${name} sending data` : `a request by ${name}, whose URL or headers can carry data`
 
-  return { sink: { what, dests: dests.length === 0 || dests.includes('?') ? undefined : dests, reads: true }, isSend: sends, isPlain: !carries, isHere }
+  return { sink: { what, dests: dests.length === 0 || dests.includes('?') ? undefined : dests, reads: true }, isSend: sends, isPlain: !carries, isHere, isOdd }
 }
 
 // git config keys that send elsewhere or run a program: a remote's URL, a URL rewrite, an alias (! runs a shell), ssh, hooks,
@@ -1564,7 +1557,7 @@ const makesRepository = (command: string, sinks: Sink[]) => {
   )
 }
 
-type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean }
+type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean; isOdd: boolean }
 const httpCalls = (command: string): HttpCall[] =>
   HTTP_PROGRAMS.flatMap(program =>
     invocations(command, bin(program), true)
@@ -1576,29 +1569,52 @@ const httpCalls = (command: string): HttpCall[] =>
 const NO_ARGUMENT = '\uE0A1'
 // A function up to its closing }, or an argument. A function's own "$@" stays: its call's words are read in its place.
 const FUNCTION_OR_ARGUMENT = /(?:\(\s*\)|\bfunction\s+[\w.:-]+)\s*\{[^]*?(?:[;\n][ \t]*\}|$)|\$\{?(?=[@*\d])/g
-/** The requests of a line as its functions and scripts write them, each once, whatever they are called with. */
-const writtenCalls = (command: string) => {
+/** The requests of a line as its functions and scripts write them, each once, whatever they are called with. end stands for a function's }. */
+const writtenCalls = (command: string, end = '}') => {
   const line = command
-    .replace(FUNCTION_OR_ARGUMENT, found => (found.startsWith('$') ? found + NO_ARGUMENT : found))
+    .replace(FUNCTION_OR_ARGUMENT, found => (found.startsWith('$') ? found + NO_ARGUMENT : found.replace(/\}$/, end)))
     .replace(/\$\{?(?=\d)|\$\{(?=[@*][^}])/g, found => found + NO_ARGUMENT)
 
   return [...new Map(httpCalls(line).map(call => [`${call.program} ${call.args.join('\x01')}`.replaceAll(NO_ARGUMENT, ''), call])).values()]
 }
+
+// The parser also reads a call split at the quotes inside a word ("{\"a\":\"b $c\"}"), each left as a backslash, or at its variables,
+// which it leaves out.
+const splitText = (args: string[]) => args.join('').replaceAll(NO_ARGUMENT, '').replace(/[\s-]/g, '')
+/** These calls without the ones that are only another's words split. */
+const unsplit = (calls: HttpCall[]) => {
+  const whole = new Set(
+    calls.flatMap(({ args }) => {
+      const text = splitText(args)
+
+      return text.includes('"') ? [text.replaceAll('"', '\\'), splitText(args.map(arg => arg.replace(VARIABLE, '')))].filter(split => split !== text) : []
+    }),
+  )
+
+  return calls.filter(call => !whole.has(splitText(call.args)))
+}
+const hasOddTarget = (calls: HttpCall[]) => unsplit(calls).some(call => call.isOdd)
 
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const result: Scan = { sinks: [], sources: [], feeds: [], typed: [] }
   // Command lines another program runs from its own arguments (git rebase -x '...'), read like this one at the end.
   const nested = new Set<string>()
 
-  const calls = httpCalls(command)
+  const read = httpCalls(command)
+  // Every send is judged, but what makes a line both a download and a send is counted as written.
+  const once = read.length < 2 ? read : writtenCalls(command)
+  // So is an odd target. The parser puts the words of a function's call behind its last command, so that is a : here.
+  const isAnywhere = hasOddTarget(once) && hasOddTarget(writtenCalls(command, ':; }'))
+  // What a call puts in for $1 is a piece of a body too where it is split (released v1.2.3).
+  const written = new Set(once.map(call => call.args.join('\x01').replaceAll(NO_ARGUMENT, '')))
+  const whole = new Set(unsplit(read))
+  const calls = read.filter(call => whole.has(call) || written.has(call.args.join('\x01'))).map(call => (isAnywhere ? { ...call, sink: { ...call.sink, dests: undefined } } : call))
 
   for (const { program, sink, isSend, isPlain, isHere } of calls) {
     result.sources.push(`a download by ${program}`)
     isSend || isHere || result.typed.push({ ...sink, isPlain })
   }
 
-  // Every send is judged, but what makes a line both a download and a send is counted as written.
-  const once = calls.length < 2 ? calls : writtenCalls(command)
   const sends = calls.filter(call => call.isSend)
 
   result.sinks.push(...sends.map(call => call.sink))
@@ -1838,10 +1854,10 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     const isHttp = lookedUp.some(name => bin(HTTP_PROGRAMS.join('|')).test(name))
 
     if (isHttp || words.some(word => word.includes('://'))) {
-      const { sink, isSend } = httpSink('curl', words)
+      const { sink, isSend, isOdd } = httpSink('curl', words)
 
       if (isSend || words.some(word => /^--(post|body)-(data|file)/.test(word) || /^-(body|infile|form)(:|$)/i.test(word))) {
-        result.sinks.push({ ...sink, what: 'a program the shell names, sending data' })
+        result.sinks.push({ ...sink, what: 'a program the shell names, sending data', dests: isOdd ? undefined : sink.dests })
       } else if (isHttp) {
         result.sources.push('a download by a program the shell names')
         result.feeds.push('a download by a program the shell names')
@@ -1921,12 +1937,13 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   // gcloud prints a command's help wherever --help stands.
   const isHelp = (program: RegExp, args: string[]) => program.test('gcloud') && !args.includes('storage') && asksOnly(args, /^--help$/)
-  const cloudCalls = CLOUD.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)) && !isHelp(program, args)))
+  const callsOf = (table: typeof CLOUD) => table.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)) && !isHelp(program, args)))
+  const cloudCalls = callsOf(CLOUD)
   const isUpload = cloudCalls.length > 0 || FLAG_SENDS.some(([program, flag]) => invocations(command, program, true).some(args => flag.test(args.join(' '))))
 
   isUpload && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
-  // A copy from a bucket beside another call that sends is a second one, so the first taints it; two uploads are not.
-  bringsAndSends(cloudCalls) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
+  // Two of them may be a copy from a bucket and one to it, so the first taints the second; uploads alone are not.
+  cloudCalls.length > 0 && mayBringAndSend([...cloudCalls, ...callsOf(CLOUD_GETS)]) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
 
   // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
   const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))
