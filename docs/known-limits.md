@@ -492,8 +492,19 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   only in the common forms. When a default value names the program (`${TOOL:-docker}`), the words after it are read as a command
   only where the default is empty, `echo` or a known wrapper. *Harmless but denied:* a risky option added on a condition
   (`${F:+--force}`, or a PowerShell `if`), as it is always read as given; a safety option added on a condition, which may be
-  missing (`aws s3 rm s3://b/k ${R:+--dryrun}`); inline code that prints a risky command into a shell, whatever its logic; and
-  a script written in the command and run many times with different arguments (write it in one call, run it in the next).
+  missing (`aws s3 rm s3://b/x --recursive ${R:+--dryrun}`), even beside `R=1;`, as PowerShell sets no `$R` by that and would
+  delete; a helper that takes a label with a variable in it (`run "plan $ENV" terraform plan`) and has an `if` or
+  `echo ... &&` before its `shift`, as the shift may then not run; a case pattern `(?*)` with its opening parenthesis in a script
+  written and run in one command (aws-guard; write `?*)`); a PowerShell script written in the command, even
+  if not run there, with three or more lines like ``Write-Host "file `"$a`" not found"``, whose escaped quotes make it read as
+  nested too deeply (in the script put single quotes, or `""`, inside the string); inline code that prints a risky command into a shell, whatever its logic; and
+  a script written in the command and run many times with different arguments (write it in one call, run it in the next); a
+  helper that exports its message (`info() { export MSG=$1; ...; }; info "Installing deps (ci)"; npm ci`, supply-chain-guard; use
+  `local`), as an unquoted `export` splits it and may set other names; a function named like a key of the JSON it is given, unless
+  the whole line is that function, of `curl` alone (piped to `jq` or not), and one call of it; a line that writes or feeds a
+  script and has about seven words or more before a late `echo`, `tee` or `Set-Content`, refused as nested too deeply, as a real
+  command can stand beside the long line; and some longer scripts written and run in one command, refused by secret-read-guard
+  because a variable in the script may name a file it should not read (write the script in one call, run it in the next).
 - **Files that run something later.** Editor and tmux startup files, `.vscode/tasks.json`, a project's git hooks and `.envrc`
   stay writable, because projects edit them every day. Review changes to them as you would code. A container that mounts your
   whole home folder is not checked for what it writes there.

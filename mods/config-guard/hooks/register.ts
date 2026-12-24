@@ -225,7 +225,19 @@ const isUserMarkdown = (path: string, guarded: Guarded) =>
 
 // A wildcard path's folders as a pattern: * and ? stay inside one name and, as in bash, match no leading dot; [..] is any one character.
 // shortcut: PowerShell's leading * does match a dot (~\*rc); read the tool's shell if that is seen.
-const pattern = (parts: readonly string[]) =>
+// The same few are asked for once for each guarded name, so the last ones are kept.
+const patterns = new Map<string, RegExp>()
+const pattern = (parts: readonly string[]) => {
+  const key = parts.join('/')
+  const found = patterns.get(key) ?? patternOf(parts)
+
+  if (patterns.size > 64) patterns.clear()
+
+  patterns.set(key, found)
+
+  return found
+}
+const patternOf = (parts: readonly string[]) =>
   new RegExp(
     `^${parts
       .map(part => {
@@ -1048,7 +1060,8 @@ const readsHidden = (command: string) =>
 
     return args.some(word => /^(-[a-z]*r|--rec|--deref)/i.test(word)) && (named.length < 2 || named.slice(1).some(word => /^\.{1,2}[\\/]*$/.test(word)))
   }) || invocations(command, bin('rg')).some(args => args.some(word => /^(-[a-zA-Z]*[u.]|--hidden|--no-ignore|--unres|--hostname-bin)/.test(word)))
-const SETS_FIRST = /(?:^|[;&|(\n])\s*(?:(?:env|export)\s+)?\w+=/
+// [^\S\n]* after a line break, not \s*: a run of 60,000 breaks was read again from each of them.
+const SETS_FIRST = /(?:^|[;&|(\n])[^\S\n]*(?:(?:env|export)\s+)?\w+=/
 const showsOnly = (line: string) => {
   // PATH=. git status runs another git.
   if (SETS_FIRST.test(line) || unreadable(line) !== undefined || writesFile(line) || READER_RUNS(line) || runsUnnamed(line) || readsHidden(line)) return false
@@ -1194,7 +1207,7 @@ const movesHome = (text: string) => {
 }
 // A run with the environment emptied, which drops CLAUDE_CODE_PLUGIN_DIRS: env -i, exec -c, Start-Process -UseNewEnvironment.
 const emptiesEnv = (text: string) =>
-  /(?:^|[;&|(\n])\s*exec\s+(?:-\w*a\s+\S+\s+|-\w+\s+){0,4}-\w*c/.test(text) ||
+  /(?:^|[;&|(\n])[^\S\n]*exec\s+(?:-\w*a\s+\S+\s+|-\w+\s+){0,4}-\w*c/.test(text) ||
   (/-UseN/i.test(text) && /\b(start-process|saps|start)\b/i.test(text)) ||
   // unset of names the shell fills in.
   /(?:^|[\s;&|(])unset\s[^;|&\n]{0,400}[$`]/.test(text) ||
@@ -1308,7 +1321,7 @@ const withoutHeredocMessages = (command: string) =>
     : command.replace(HEREDOC_MESSAGE, (all, flag: string, _tag: string, at: number, source: string) => {
         const before = withoutQuoted((at > 2000 ? '-' : '') + source.slice(Math.max(0, at - 2000), at))
 
-        return /(?:^|[;&|(\n])\s*(?:git|gh)\s[^;&|()\n]*$/.test(`${before} `) ? `${flag}""` : all
+        return /(?:^|[;&|(\n])[^\S\n]*(?:git|gh)\s[^;&|()\n]*$/.test(`${before} `) ? `${flag}""` : all
       })
 // A persistent setter (setx, SetEnvironmentVariable, launchctl setenv, the Environment registry key) with a piece of such a name: a
 // name built from pieces (setx ${n}S, 'CLAUDE_CODE_PLUGIN_'+'DIRS') is denied too.
@@ -1516,7 +1529,7 @@ const NAMES_HOME_FILE = /config|agents|gemini|copilot|[*?[]/
 // The paths a line may write, as far as a home file goes.
 const homeWrites = (line: string, shells: readonly Shell[], home: string) => {
   // ssh reads the file its own -F names; what it runs is a call the parser gives without ssh's name.
-  const view = line.replace(/((?:^|[;&|(\n])\s*ssh\s(?:-[^\s"']+\s+(?:[\w.~/-]+\s+)?){0,8}?-F\s+)["']?[\w.~/$:\\-]+["']?(?=\s)/g, '$1x')
+  const view = line.replace(/((?:^|[;&|(\n])[^\S\n]*ssh\s(?:-[^\s"']+\s+(?:[\w.~/-]+\s+)?){0,8}?-F\s+)["']?[\w.~/$:\\-]+["']?(?=\s)/g, '$1x')
   const remote = invocations(view, bin('ssh')).map(args => args.join('\0'))
   const calls = [
     // The host's name reads as a program to the parser: ssh host cat x.

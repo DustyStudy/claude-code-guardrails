@@ -2473,14 +2473,22 @@ const FORWARDED = /\$(?:[@*\d]|\{[@*\d]|args\b)|@args\b/i
 const BEFORE_CALL = /(?:^|[\n;&|({)`"'=!]|(?:^|[\s;])(?:then|do|else|elif|if|while|until|time|eval|trap|return|\.|\w+=\S*))[ \t]*$/
 const AFTER_CALL = /^(?=[ \t\\<>])(?![ \t]*[=:,])/
 // Plain statements one after another, up to where a shift stands as one of its own, and the words that can keep it from running.
-// In "..." a \n or a \033 is text, and a $( ) runs apart. >&2 only redirects, and local n="$1" && goes on.
+// In "..." a \n, a \033, a \" or a \$ is text, and a $( ) runs apart. >&2 only redirects, | tee and && echo end before the next
+// statement, and local n="$1" && goes on: only the end of a statement takes that &&, or a run of them has 2^n readings.
 const ALWAYS =
-  /^(?:(?:[^&|(){}`#"'\\;\n]|>&\d|"(?:[^"`\\$]|\\\w|\$(?!\()|\$\([^()"'`\\]*\))*"|'[^']*')*(?:[;\n]|(?<=(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&))*[ \t]*$/
+  /^(?:(?:[^&|(){}`#"'\\;\n]|>&\d|\|(?=[ \t]*tee[ \t])|(?<!(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&(?=[ \t]*(?:echo|printf)[ \t])|\$\((?:[\w \t%+:./-]|'[^'()\n]*')*\)|"(?:[^"`\\$]|\\[\w"$]|\$(?!\()|\$\((?:[^()"'`\\]|'[^'"()`\\]*')*\))*"|'[^']*')*(?:[;\n]|(?<=(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&))*[ \t]*$/
 // A comment on a line of its own. One with a quote in it may stand in a string, and stays.
 const OWN_COMMENT = /(?<=^|\n)[ \t]*#[^\n"'`$\\]*(?=\n)/g
 // A shift that is a statement of its own, and what only names one: a string.
 const SHIFTS = /(?:^|[;\n]|&&)[ \t]*shift(?=[ \t]*(?:\d+[ \t]*)?[;\n])/g
-const STRINGS = /"(?:\\\w|[^"\\])*"|'[^']*'/g
+const STRINGS = /"(?:\\[\w"$]|[^"\\])*"|'[^']*'/g
+// A statement whose strings are only text (a " stands for each): what it prints, or a value.
+const TEXT_ONLY = /^[ \t]*(?:(?:echo|printf|tee)[ \t]|(?:local[ \t]+)?\w+="[ \t]*$)/
+const PRINTED_TEXT = /(?<=(?:^|[;\n])[ \t]{0,40}(?:echo|printf)[ \t]{1,40})"[\w $.:=,-]*"(?=[ \t]*[;\n])/g
+// Options that leave the arguments as they are.
+const SETS_ERRORS = /(?<=^|[;\n])[ \t]*set[ \t]+-(?:[eux]+|[eux]*o[ \t]+pipefail)[ \t]*(?=[;\n])/g
+// A shift that runs apart, in a pipe or behind the line.
+const APART = /^(?:[^;\n|&]|>&)*(?:\|(?!\|)|&(?!&))/
 // A line that can make local fail.
 const READ_ONLY = /(?<![\w-])readonly(?![\w-])|(?<![\w-])(?:local|declare|typeset)[ \t][^\n;]*-\w*r/
 const BRANCHES = /(?<![\w-])(?:if|case|while|until|for|select|then|else|do|return|exit|exec|set|eval|alias|break|continue)(?![\w-])/
@@ -2488,6 +2496,13 @@ const BRANCHES = /(?<![\w-])(?:if|case|while|until|for|select|then|else|do|retur
 const OWN_SHIFT = /(?<![\w-])(?:function[ \t]+shift(?![\w-])|shift[ \t]*\(|(?:alias|enable)[ \t][^\n;]*shift)/
 // A word that stays one, whatever its quotes hold.
 const ONE_WORD = /^(?:[\w./:=@%+,-]|"(?:[^"\\`$]|\$\w|\$\{\w+\})*"|'[^']*')+$/
+// Whether a lead that ALWAYS takes holds a word that can keep the shift after it from running; one inside a printed text cannot.
+const canBranch = (lead: string) => {
+  const bare = lead.replace(STRINGS, '"').replace(SETS_ERRORS, '')
+
+  // A heredoc's text may hold what looks like a shift.
+  return lead.includes('<<') || BRANCHES.test(bare) || (BRANCHES.test(lead.replace(SETS_ERRORS, '')) && bare.split(/[;\n|&]/).some(one => one.includes('"') && !TEXT_ONLY.test(one)))
+}
 const placedCalls = (source: string, state: State): string[] => {
   if (!FORWARDED.test(source)) {
     return []
@@ -2528,7 +2543,7 @@ const placedCalls = (source: string, state: State): string[] => {
       for (const body of bodies) {
         // Each shift may have run or not; one in a loop, or by a count that is not written, may have dropped any number of words.
         const shifts = [...body.matchAll(/\bshift\b(?:[ \t]+(\d+)(?![\d>]))?/g)]
-        const isLoose = shifts.length > 0 && /\b(?:while|until|for)\b|\bshift[ \t]+[^\s;&|)}\d]/.test(body)
+        const isLoose = shifts.length > 0 && /\b(?:while|until|for)\b|\bshift[ \t]+[^\s;&|)}\d]/.test(body.replace(PRINTED_TEXT, '""'))
         const most8 = Math.min(8, words.length)
         const drops = isLoose
           ? new Set(Array.from({ length: most8 + 1 }, (_, i) => i))
@@ -2536,7 +2551,7 @@ const placedCalls = (source: string, state: State): string[] => {
         // A shift that always runs drops its words, a label with a variable in it too (run "plan $ENV" prog verb): only read as it runs.
         const total = shifts.reduce((sum, [, by]) => sum + Number(by ?? 1), 0)
         const lead = body.slice(0, shifts.at(-1)?.index ?? 0).replace(OWN_COMMENT, '')
-        const isSure = shifts.length > 0 && shifts.length <= 8 && !isLoose && !OWN_SHIFT.test(source) && total <= words.length && words.slice(0, total).every(word => ONE_WORD.test(word)) && ALWAYS.test(lead) && !BRANCHES.test(lead) && (lead.replace(STRINGS, '').match(SHIFTS) ?? []).length === shifts.length - 1 && !(lead.includes('&&') && READ_ONLY.test(source))
+        const isSure = shifts.length > 0 && shifts.length <= 8 && !isLoose && !OWN_SHIFT.test(source) && total <= words.length && words.slice(0, total).every(word => ONE_WORD.test(word)) && ALWAYS.test(lead) && !canBranch(lead) && !APART.test(body.slice((shifts.at(-1)?.index ?? 0) + (shifts.at(-1)?.[0].length ?? 0))) && (lead.replace(STRINGS, '').match(SHIFTS) ?? []).length === shifts.length - 1 && !(lead.includes('&&') && READ_ONLY.test(source))
         const placings = isSure ? [] : [...drops].filter(drop => drop === 0 || !isGlob(words[drop])).map(drop => withArguments(body, words.slice(drop)))
 
         // And as it runs: the words before a shift as given, those after it without what it drops (local c="$1"; shift; "$c" "$@").
@@ -2835,7 +2850,7 @@ const bodyEnd = (text: string, at: number, state: State, readsQuotes: boolean): 
 const ARGUMENT =
   /\\[\s\S]|["'()]|\$\(|\$\{?args\b\}?(?:\[(\d+)?([^\]]*)\])?|@args\b|\$(?:([@*])|(\d)|\{([@*])(?::(\d+))?[^{}]*\}|\{(\d+)[^{}]*\})/gi
 const WHOLE_ARGUMENTS = /"\$(?:@|\{@(?::(\d+))?\})"/y
-const DECLARED = /[\n;&|({][ \t]*(?:local|declare|typeset)[ \t](?:[^\n;&|(){}`'"]*[ \t])?\w+=$/
+const DECLARED = /[\n;&|({][ \t]*(?:local|declare|typeset|readonly)[ \t](?:[^\n;&|(){}`'"]*[ \t])?\w+=$/
 const withArguments = (body: string, words: readonly string[]): string => {
   const cooked = words.map(cookedWord)
   let out = ''
@@ -2885,7 +2900,7 @@ const withArguments = (body: string, words: readonly string[]): string => {
     } else {
       const given = all ?? allBraced ? cooked.slice(Math.max(0, Number(from ?? 1) - 1)).join(' ') : (cooked[Number(one ?? oneBraced) - 1] ?? '')
 
-      // local name=$1 keeps its value whole, blanks and all.
+      // local name=$1 (readonly too) keeps its value whole, blanks and all.
       value = !isQuoted && /[\s()]/.test(given) && DECLARED.test(`;${body.slice(Math.max(0, match.index - 200), match.index)}`) ? `"${rewritten(given, true)}"` : rewritten(given, isQuoted)
     }
 
@@ -2948,6 +2963,10 @@ const edited = (value: string, use: string, state: State): string => {
     : value.replace(new RegExp(/^(#|\/#)/.test(how) ? `^${pattern}` : how.includes('%') ? `${pattern}$` : pattern, how === '//' ? 'g' : ''), cookedWord(by).replaceAll('$', '$$$$'))
 }
 
+// A whole line that is one helper of curl alone, its output through jq or not, and a call of it with a JSON object last: no key of that
+// object can be read back and run (post() { curl -d "$1" url | jq .; }; post '{"post":2}').
+const JSON_HELPER =
+  /^[ \t\n]*([\w-]+)[ \t]*\(\)[ \t]*\{[ \t\n]*curl[ \t](?:[^;&|<>`()\\\n]|\\[\s\S])*(?:\|[ \t]*jq[ \t](?:[^;&|<>`()\\\n]|\\[^\n])*)?[;\n][ \t\n]*\}[ \t]*[;\n][ \t\n]*\1[ \t]+(?:[\w./:@-]+[ \t]+)*(?:'\{[^']*\}'|"\{(?:[^"\\$`]|\\")*\}")[ \t\n]*$/
 // The line with the names it sets put in where they are used; `target`: another text those names are put in, in its place;
 // `isEdited`: each value as its expansion edits it.
 const withNamesSet = (source: string, state: State, target?: string, isEdited = false): string => {
@@ -3186,14 +3205,19 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left. A
   // chain is no longer than the names set, so a name still left after that many passes is a cycle (a calls b, b calls a): refused.
   let out = withValues.replace(FUNCTION, ' ')
+  const isPosted = JSON_HELPER.test(source)
 
   for (let turn = 0; ; turn++) {
     // Each pass reads the whole line: paid for, so a long chain of names stops at the work limit.
     spend(state, out.length)
 
     // Among a placed call's own words a name is no call (npm run build), and putting bodies there only nests echoes.
+    // Nor is a key of the JSON object a plain curl helper posts ({"post":2}).
     const next = out.replace(WORD, (word: string, at: number) =>
-      target !== undefined && !(commands.has(word.toLowerCase()) && BEFORE_CALL.test(out.slice(Math.max(0, at - 64), at))) ? word : used(commands, word, word),
+      (isPosted && out[at - 1] === '"' && /^\\?":/.test(out.slice(at + word.length, at + word.length + 3)) && /[{,]\s*\\?"$/.test(out.slice(Math.max(0, at - 64), at))) ||
+      (target !== undefined && !(commands.has(word.toLowerCase()) && BEFORE_CALL.test(out.slice(Math.max(0, at - 64), at))))
+        ? word
+        : used(commands, word, word),
     )
 
     if (next === out) {
@@ -3263,7 +3287,8 @@ const isCasePattern = (word: string, source: string, state: State) => {
 
   spend(state, source.length / 8)
 
-  const after = source.split(word).slice(1)
+  // Its quotes are gone from the word (*'.sh'), so from the line too.
+  const after = source.replace(/["'\\]/g, '').split(word).slice(1)
 
   return after.length > 0 && after.every(text => /^[ \t]*[)|]/.test(text))
 }
