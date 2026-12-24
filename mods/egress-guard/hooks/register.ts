@@ -335,6 +335,9 @@ const onlyUploads = (command: string, calls: string[][], tool: string) => {
     (uploads.length === 1 || calls.every(isPlainUpload))
   )
 }
+// A deploy, then one plain request: what the request reads comes after the only send, so it taints the session but not the deploy.
+const DEPLOY_THEN_CHECK =
+  /^(?:(?:npm|pnpm|yarn) run [\w:-]+ && )?(?:gcloud (?:run|app|functions) deploy|firebase deploy)(?: [\w./=@,-][\w./:=@,-]*)* && curl(?: -[sSfLI]+| --fail| --silent| --show-error| --retry \d+| -o \/dev\/null| -w ["']%\{http_code\}(?:\\n)?["'])* https?:\/\/[\w.-]+(?::\d+)?(?:\/[\w./-]*)?$/
 /** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
 const mayBringAndSend = (command: string, calls: string[][], tool: string) => calls.length > 1 && !onlyUploads(command, calls, tool)
 // Downloads under a verb of their own.
@@ -3113,7 +3116,7 @@ export const register: Register = on => {
       }
 
       // A source in the same command (curl x | curl -d @- y, git clone then push) taints the sinks beside it.
-      const reason = why ?? (found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
+      const reason = why ?? (!DEPLOY_THEN_CHECK.test(command.trim()) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
 
       if (reason) {
         for (const sink of sinksOf(found)) {
