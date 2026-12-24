@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- docs: the README shows how the guards work in a 49-second captioned GIF (`docs/how-it-works.gif`).
+- docs: the README shows how the guards work in a 49-second narrated video.
 - config-guard 0.18.0: denies changing the hook and config files of Cursor, Codex, Gemini CLI and Copilot (project, home and system folders), the engine's session records (`~/.claude/guardrails-state`), and those agents' own switches that turn hooks off (`codex features disable hooks`, `-c features.hooks=false`, `copilot config disableAllHooks`, `gemini extensions disable`). A project's `.codex/config.toml` and `.gemini/settings.json` can no longer be written by the agent.
 - engine: the decision log works outside Claude Code. The engine lacked two calls the log makes, so `GUARDRAILS_LOG` wrote nothing and `GUARDRAILS_LOG_SHIP_URL` sent nothing.
 - engine: what a mod remembers about a session (egress-guard's taint) is kept in `~/.claude/guardrails-state` and carries across hook processes. Cursor, Codex, Gemini CLI and Copilot start one process per call, so it was lost after each. The engine no longer runs config-pin's session-start scan, whose findings it could not show.

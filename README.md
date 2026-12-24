@@ -16,7 +16,9 @@ Terraform as it is edited. The same guards run in other coding agents, in front 
 - **Result:** tens of thousands of tests, run in CI against a pinned Claude Code release, pin both what each guard denies
   and the ordinary commands it must leave alone.
 
-![Commands drawn as trucks on a road. Without a guardrail, terraform apply -auto-approve runs into production. With one, terraform-guard denies it and tells the agent to save a plan, review it and apply that. Other guards deny a force push to main, reading AWS credentials, stopping CloudTrail and an unpinned npm install, while everyday commands go through. It ends by saying the guards are not a security boundary.](docs/how-it-works.gif)
+A 49-second walkthrough (narrated, with captions):
+
+https://github.com/user-attachments/assets/665c90ad-a9dc-420b-a63a-ea2ab507601b
 
 > These are guardrails against an agent's mistakes, not a security boundary.
 > They read command lines and file text; a determined person, or a script
