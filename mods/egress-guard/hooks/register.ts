@@ -292,23 +292,26 @@ const isPlainUpload = (args: string[]) => {
 
   return at >= 0 && sources.length > 0 && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
 }
-// A plain statement: a program written out, then words with nothing in them the shell fills in, each quoted whole or not at all.
-// An upload's may hold a glob, or a plain variable in double quotes.
+// What may stand beside an upload: echo, or one of these handed plain words with no blank, host or share in them, so none is
+// handed a command line or an address. Any other program is refused, so a shell, a runner or an unknown downloader is too.
 const QUOTED_WORD = String.raw`"[^"$\x60\\\n\x80-\uffff]*"|'[^'"$\x60\\\n\x80-\uffff]*'`
-const PLAIN_STATEMENT = new RegExp(String.raw`^[ \t]*(?:\./)?[A-Za-z][\w./-]*(?:[ \t]+(?:[\w./:=+,~-]+|${QUOTED_WORD}))*[ \t]*$`)
-const PLAIN_UPLOAD = new RegExp(String.raw`^[ \t]*[a-z]\w*(?:[ \t]+(?:[\w./:=+,~*-]+|${QUOTED_WORD}|"(?:[\w./:=?&~+ {}-]|\$(?=\w|\{\w+\}))+"))*[ \t]*$`)
+const BESIDE = String.raw`set|cd|ls|pwd|date|sleep|mkdir|cp|mv|rm|touch|tar|zip|unzip|gzip|gunzip|make|hugo|(?:npm|pnpm|yarn)[ \t]+(?:run|ci|install|test|build)|(?:go|cargo|dotnet)[ \t]+(?:build|test)|\./[\w./-]+\.sh|(?:bash|sh|python3?|node)[ \t]+[\w.][\w./-]*\.(?:sh|py|m?js)`
+const PLAIN_WORD = String.raw`[\w./=+,~-]+`
+const PLAIN_STATEMENT = new RegExp(
+  String.raw`^[ \t]*(?:echo(?:[ \t]+(?:[\w./:=+,~-]+|${QUOTED_WORD}))*|(?![ \t]|.*(?::|//))(?:${BESIDE})(?:[ \t]+(?:${PLAIN_WORD}|"${PLAIN_WORD}"|'${PLAIN_WORD}'))*)[ \t]*$`,
+)
+// An upload's words may hold a glob, or a plain variable in double quotes. No text matches two of the alternatives: that would try 2^n ways.
+const PLAIN_UPLOAD = new RegExp(String.raw`^[ \t]*[a-z]\w*(?:[ \t]+(?:[\w./:=+,~*-]+|${QUOTED_WORD}|"[\w./:=?&~+ {}-]*(?:\$(?:\w|\{\w+\})[\w./:=?&~+ {}-]*)+"))*[ \t]*$`)
 // The cloud programs, and others that fetch from a bucket, anywhere in a statement.
 const NAMES_CLOUD = /aws|gsutil|gcloud|azcopy|rclone|s3cmd|s4cmd|s5cmd|ossutil|(?<![\w-])(?:az|bq|mc|mcli|b2|oci|tailscale)(?![\w-])/i
-// What gives a later word another meaning or adds words to a call; and a shell, which with -c reads a text as commands.
-const NOT_FLAT = /(?<![\w./-])(?:eval|iex|invoke-expression|source|function|alias|sal|nal|[sn]et-alias|trap|hash|enable|xargs|parallel|sem)(?![\w./-])/i
-const isShellText = (statement: string) => /sh(?:\.exe)?["']?[ \t]/i.test(statement) && /[ \t]["']?-\w*c["']?(?=[ \t]|$)/i.test(statement)
 /** Whether the line is flat, and each statement of it that names a cloud program is written out as a plain upload. */
 const onlyUploads = (command: string, calls: string[][]) => {
-  const statements = command.replace(/\\\r?\n/g, ' ').split(/&&|;|\r?\n/).filter(statement => /\S/.test(statement))
+  // The shell joins what stands on both sides of a continuation, so only one behind a blank ends a word; any other is not flat.
+  const statements = command.replace(/(?<=[ \t])\\\n/g, ' ').split(/&&|;|\r?\n/).filter(statement => /\S/.test(statement))
   const uploads = statements.filter(statement => NAMES_CLOUD.test(statement))
 
   return (
-    statements.every(statement => (NAMES_CLOUD.test(statement) ? PLAIN_UPLOAD : PLAIN_STATEMENT).test(statement) && !NOT_FLAT.test(statement) && !isShellText(statement)) &&
+    statements.every(statement => (NAMES_CLOUD.test(statement) ? PLAIN_UPLOAD : PLAIN_STATEMENT).test(statement)) &&
     uploads.every(statement => {
       const [program = '', ...args] = [...statement.matchAll(/"([^"]*)"|'([^']*)'|[^\s"']+/g)].map(([word, double, single]) => double ?? single ?? word)
 

@@ -51,6 +51,9 @@ for (const big of [
   Array.from({ length: 5_000 }, (_, i) => `PGHOST=$A${i}`).join(' '),
   '$x//a.b/c '.repeat(6_400),
   ...['"$B', '"${B}', '$aa', '${', "'a", ' "a"', ' "$B"', 'sh -c', ' a', '; aws'].map(part => `aws s3 cp x "s3://$B/x"; aws s3 cp x "${part.repeat(12_000)}`),
+  // Whole words of each kind, on a line that fails at its end: at 100 bytes, 1.5 KB and near 64 KB.
+  ...[' "a b"', ' --exclude "node_modules/"', ' "a$B"', ' "${B}$a"', " 'a b'", ' a*'].flatMap(part => [100, 1_500, 60_000].map(size => `aws s3 cp x "s3://$B/x"${part.repeat(size / part.length)} > l; echo ok`)),
+  ...[' "a"', ' a', " 'a'", ' "a b"'].flatMap(part => [100, 1_500, 60_000].map(size => `${size % 200 ? 'echo' : 'npm run build'}${part.repeat(size / part.length)} > l; aws s3 cp x "s3://$B/x"`)),
   `g() { curl "https://a.test/$1"; }; ${Array.from({ length: 3_000 }, (_, i) => `g v${i}`).join('; ')}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
