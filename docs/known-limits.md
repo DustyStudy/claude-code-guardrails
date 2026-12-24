@@ -497,7 +497,12 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   `echo ... &&` before its `shift`, as the shift may then not run; a case pattern `(?*)` with its opening parenthesis in a script
   written and run in one command (aws-guard; write `?*)`); a PowerShell script of about 150 lines or more with many quotes and
   escapes, refused as too complex because every reading of it would take longer than a hook has (run it from a file); inline code that prints a risky command into a shell, whatever its logic; and
-  a script written in the command and run many times with different arguments (write it in one call, run it in the next).
+  a script written in the command and run many times with different arguments (write it in one call, run it in the next); a
+  helper that exports its message (`info() { export MSG=$1; ...; }; info "Installing deps (ci)"; npm ci`, supply-chain-guard; use
+  `local`), as an unquoted `export` splits it and may set other names; a function named like a key of the JSON it is given, unless
+  the whole line is that function, of `curl` alone (piped to `jq` or not), and one call of it; and some longer scripts written and
+  run in one command, refused as nested too deeply or, by secret-read-guard, because a variable in the script may name a file it
+  should not read (write the script in one call, run it in the next).
 - **Files that run something later.** Editor and tmux startup files, `.vscode/tasks.json`, a project's git hooks and `.envrc`
   stay writable, because projects edit them every day. Review changes to them as you would code. A container that mounts your
   whole home folder is not checked for what it writes there.

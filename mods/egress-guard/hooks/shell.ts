@@ -451,6 +451,7 @@ const isRunAgain = (source: string, name: string) => {
 // runs something that could take it (a shell, source or ., an interpreter, make, xargs, iex, Start-Process or PowerShell's &): so
 // a notes.txt written and then handed to git add does not, while bash notes.txt does. A makefile counts beside make or just.
 const SCRIPTISH = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|py|js|mjs|cjs|ts|rb|pl|php|lua|tcl|exp|awk|sed)$/i
+const SHELL_SCRIPT = /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd)$/i
 const RUNNER_WORD =
   /(^|[\s;&|(])(source|\.|g?make|just|i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel)(\.exe)?(?=[\s;&|)]|$)|(^|[\s;|(])&(?=\s)/i
 // A file only an interpreter runs, as its own code (cat > x.py <<EOF ... EOF; python x.py): its heredoc bodies go to that
@@ -2476,9 +2477,9 @@ const BEFORE_CALL = /(?:^|[\n;&|({)`"'=!]|(?:^|[\s;])(?:then|do|else|elif|if|whi
 const AFTER_CALL = /^(?=[ \t\\<>])(?![ \t]*[=:,])/
 // Plain statements one after another, up to where a shift stands as one of its own, and the words that can keep it from running.
 // In "..." a \n, a \033, a \" or a \$ is text, and a $( ) runs apart. >&2 only redirects, | tee and && echo end before the next
-// statement, and local n="$1" && goes on.
+// statement, and local n="$1" && goes on: only the end of a statement takes that &&, or a run of them has 2^n readings.
 const ALWAYS =
-  /^(?:(?:[^&|(){}`#"'\\;\n]|>&\d|\|(?=[ \t]*tee[ \t])|&&(?=[ \t]*(?:echo|printf)[ \t])|\$\((?:[\w \t%+:./-]|'[^'()\n]*')*\)|"(?:[^"`\\$]|\\[\w"$]|\$(?!\()|\$\((?:[^()"'`\\]|'[^'"()`\\]*')*\))*"|'[^']*')*(?:[;\n]|(?<=(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&))*[ \t]*$/
+  /^(?:(?:[^&|(){}`#"'\\;\n]|>&\d|\|(?=[ \t]*tee[ \t])|(?<!(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&(?=[ \t]*(?:echo|printf)[ \t])|\$\((?:[\w \t%+:./-]|'[^'()\n]*')*\)|"(?:[^"`\\$]|\\[\w"$]|\$(?!\()|\$\((?:[^()"'`\\]|'[^'"()`\\]*')*\))*"|'[^']*')*(?:[;\n]|(?<=(?:^|[;\n])[ \t]{0,40}local[ \t]+\w+=(?:"\$\d"|\$\d)[ \t]{0,4})&&))*[ \t]*$/
 // A comment on a line of its own. One with a quote in it may stand in a string, and stays.
 const OWN_COMMENT = /(?<=^|\n)[ \t]*#[^\n"'`$\\]*(?=\n)/g
 // A shift that is a statement of its own, and what only names one: a string.
@@ -2965,6 +2966,10 @@ const edited = (value: string, use: string, state: State): string => {
     : value.replace(new RegExp(/^(#|\/#)/.test(how) ? `^${pattern}` : how.includes('%') ? `${pattern}$` : pattern, how === '//' ? 'g' : ''), cookedWord(by).replaceAll('$', '$$$$'))
 }
 
+// A whole line that is one helper of curl alone, its output through jq or not, and a call of it with a JSON object last: no key of that
+// object can be read back and run (post() { curl -d "$1" url | jq .; }; post '{"post":2}').
+const JSON_HELPER =
+  /^[ \t\n]*([\w-]+)[ \t]*\(\)[ \t]*\{[ \t\n]*curl[ \t](?:[^;&|<>`()\\\n]|\\[\s\S])*(?:\|[ \t]*jq[ \t](?:[^;&|<>`()\\\n]|\\[^\n])*)?[;\n][ \t\n]*\}[ \t]*[;\n][ \t\n]*\1[ \t]+(?:[\w./:@-]+[ \t]+)*(?:'\{[^']*\}'|"\{(?:[^"\\$`]|\\")*\}")[ \t\n]*$/
 // The line with the names it sets put in where they are used; `target`: another text those names are put in, in its place;
 // `isEdited`: each value as its expansion edits it.
 const withNamesSet = (source: string, state: State, target?: string, isEdited = false): string => {
@@ -3203,15 +3208,16 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left. A
   // chain is no longer than the names set, so a name still left after that many passes is a cycle (a calls b, b calls a): refused.
   let out = withValues.replace(FUNCTION, ' ')
+  const isPosted = JSON_HELPER.test(source)
 
   for (let turn = 0; ; turn++) {
     // Each pass reads the whole line: paid for, so a long chain of names stops at the work limit.
     spend(state, out.length)
 
     // Among a placed call's own words a name is no call (npm run build), and putting bodies there only nests echoes.
-    // Nor is a JSON object's key ({"post":2}).
+    // Nor is a key of the JSON object a plain curl helper posts ({"post":2}).
     const next = out.replace(WORD, (word: string, at: number) =>
-      (out[at - 1] === '"' && /^\\?":/.test(out.slice(at + word.length, at + word.length + 3)) && /[{,]\s*\\?"$/.test(out.slice(Math.max(0, at - 64), at))) ||
+      (isPosted && out[at - 1] === '"' && /^\\?":/.test(out.slice(at + word.length, at + word.length + 3)) && /[{,]\s*\\?"$/.test(out.slice(Math.max(0, at - 64), at))) ||
       (target !== undefined && !(commands.has(word.toLowerCase()) && BEFORE_CALL.test(out.slice(Math.max(0, at - 64), at))))
         ? word
         : used(commands, word, word),
@@ -4061,8 +4067,8 @@ const read = (source: string, depth: number, state: State): string[][] => {
         }
 
         // Its words after the first. Where that is one of these readings itself, each tail up to the writer is read at this level, the
-        // shortest first: a level for each word refused an ordinary PowerShell line for its length.
-        const writer = state.peeled.has(source) ? kept.findIndex(word => WRITER.test(word)) : -1
+        // shortest first: a level for each word refused an ordinary PowerShell line for its length. Not in a line that runs a shell script it writes.
+        const writer = state.peeled.has(source) && state.written?.some(name => SHELL_SCRIPT.test(name)) === false ? kept.findIndex(word => WRITER.test(word)) : -1
 
         for (let from = Math.max(1, writer); from > 0; from--) {
           const rest = kept.slice(from).join(' ')

@@ -225,7 +225,19 @@ const isUserMarkdown = (path: string, guarded: Guarded) =>
 
 // A wildcard path's folders as a pattern: * and ? stay inside one name and, as in bash, match no leading dot; [..] is any one character.
 // shortcut: PowerShell's leading * does match a dot (~\*rc); read the tool's shell if that is seen.
-const pattern = (parts: readonly string[]) =>
+// The same few are asked for once for each guarded name, so the last ones are kept.
+const patterns = new Map<string, RegExp>()
+const pattern = (parts: readonly string[]) => {
+  const key = parts.join('/')
+  const found = patterns.get(key) ?? patternOf(parts)
+
+  if (patterns.size > 64) patterns.clear()
+
+  patterns.set(key, found)
+
+  return found
+}
+const patternOf = (parts: readonly string[]) =>
   new RegExp(
     `^${parts
       .map(part => {
