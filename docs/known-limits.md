@@ -530,7 +530,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **supply-chain-guard.** Proxy settings are not checked, nor is a custom CA given by a flag or a variable for one install. A pickle
   is checked only where inline code loads the download itself. A download that reaches a shell in a roundabout way, such as through
   a function, is not always seen. A file fetched by a client off its list, or inside a whole folder, and
-  then run is not seen as a download. Data files copied from a bucket or a host are not treated as scripts. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
+  then run is not seen as a download. A file with a data ending (`.txt`, `.csv`, `.env`) copied from a bucket or a host is not followed: running it as a script, or under a new name, passes. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
   `Pipfile`, `composer.json`) is not read, nor is a package tool started through a second wrapper. A registry version added by
   `packageExtensions` runs: the lockfile diff shows it. *Harmless but denied:* copying an `.npmrc` or `nuget.config`, a
   URL in a comment of a watched file, `uv run --extra`, a data file saved by `curl` or `wget` and handed to a shell script, and inline code that loads a pickle it downloaded, from localhost too.
@@ -547,7 +547,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **egress-guard.** Scripts and make targets that send are not read. Short values in a GET's address, a host name lookup or a
   header the guard does not know pass, so keep the sandbox's network allowlist on. A name or redirect that leads to a metadata
   address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not
-  seen. In a clean session a helper that downloads may be handed file or secret content in the same command.
+  seen. In a clean session a helper that downloads may be handed file or secret content in the same command, and so may a function that is given the program to run in a variable.
   *Harmless but denied once tainted:* agent command lines, `aws ssm start-session`, a push on the same line as a clone,
   and a push that names no remote on the same line as `gh pr checkout`.
 - **injection-guard.** Remotes named `origin` and `upstream` are trusted. "Ignore previous instructions" with a condition worded as

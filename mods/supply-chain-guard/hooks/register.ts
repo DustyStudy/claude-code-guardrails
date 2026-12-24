@@ -2067,8 +2067,12 @@ const SSH_CALL = /(?<![\w.-])ssh(\.exe)?(?=\s)(?:[^|;&()<>\n"'\\]|\\[\s\S]|"(?:[
 // lynx -source, w3m -dump_source, nc, socat and openssl s_client print what a server sends, as curl does.
 // Options before a verb, each with or without a value.
 const OPTIONS = String.raw`(-\S+\s+([^-\s]\S*\s+)?){0,8}`
-const FETCH = String.raw`((curl|curlie|wget2?|aria2c|lynx|w3m|e?links2?|ncat|netcat|nc|socat|telnet|axel|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|(https?|t?ftp)(?=\s)|openssl(\.exe)?\s+s_client|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view|repo\s+clone)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|(hg|fossil)(\.exe)?\s+clone|svn(\.exe)?\s+(checkout|co|export)|aws(\.exe)?\s+${OPTIONS}(s3\s+${OPTIONS}(cp|mv)|s3api\s+${OPTIONS}get-object)|gsutil(\.cmd)?\s+${OPTIONS}(cp|mv|cat)|gcloud(\.cmd)?\s+${OPTIONS}((alpha|beta)\s+)?storage\s+${OPTIONS}(cp|mv|cat)|az(\.cmd)?\s+${OPTIONS}storage\s+${OPTIONS}(\w+\s+${OPTIONS}){1,2}download|rclone(\.exe)?\s+${OPTIONS}(cat|copy|copyto|copyurl)|(scp|sftp|rsync|dig|nslookup)(\.exe)?(?=\s)|lwp-(request|download)|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create)(?![\w-])`
+const WEB_FETCH = String.raw`(curl|curlie|wget2?|aria2c|lynx|w3m|e?links2?|ncat|netcat|nc|socat|telnet|axel|bitsadmin|start-bitstransfer|certutil|iwr|irm|invoke-webrequest|invoke-restmethod|xhs?)(\.exe)?|(https?|t?ftp)(?=\s)|openssl(\.exe)?\s+s_client|gh(\.exe)?\s+(api|(release|run)\s+download|gist\s+view|repo\s+clone)|git(\.exe)?\s+(-[cC]\s+\S+\s+)*clone|(hg|fossil)(\.exe)?\s+clone|svn(\.exe)?\s+(checkout|co|export)|lwp-(request|download)|urlopen|urlretrieve|new-object\s+(-typename\s+)?[\w.]*(webclient|httpclient)|\[[\w.]*(webclient|httpclient)\]::new|\[[\w.]*webrequest\]::create`
+// Clients of an object store or another host.
+const COPY_FETCH = String.raw`aws(\.exe)?\s+${OPTIONS}(s3\s+${OPTIONS}(cp|mv)|s3api\s+${OPTIONS}get-object)|gsutil(\.cmd)?\s+${OPTIONS}(cp|mv|cat)|gcloud(\.cmd)?\s+${OPTIONS}((alpha|beta)\s+)?storage\s+${OPTIONS}(cp|mv|cat)|az(\.cmd)?\s+${OPTIONS}storage\s+${OPTIONS}(\w+\s+${OPTIONS}){1,2}download|rclone(\.exe)?\s+${OPTIONS}(cat|copy|copyto|copyurl)|(scp|sftp|rsync|dig|nslookup)(\.exe)?(?=\s)`
+const FETCH = String.raw`(${WEB_FETCH}|${COPY_FETCH})(?![\w-])`
 const FETCHES = new RegExp(String.raw`(?<![\w-])${FETCH}`, 'i')
+const WEB_FETCHES = new RegExp(String.raw`(?<![\w-])(${WEB_FETCH})(?![\w-])`, 'i')
 // wsl runs its arguments, or what it reads, in Linux's shell; tclsh reads a script from the pipe.
 const SHELL = String.raw`(r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|cmd|pwsh|powershell|iex|invoke-expression|wsl|tclsh`
 // What runs the program after it, with that program's options (sudo -u root, env X=1): a pipe into env sh is a pipe into sh.
@@ -2236,8 +2240,9 @@ const SHELL_RUNNER =
   /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|eval|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage|\$(shell|bash|0))(\.exe)?$/i
 const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia|irb|pry|[gmn]?awk|expect|nu|wish|jshell|groovysh)(\.exe)?$/i
 const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
-// Files that hold data. One copied from a bucket or a host and given to a script (bash scripts/load.sh users.csv) is read by it.
-const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
+// Files that hold data, compressed too. One copied from a bucket or a host is not followed as a download.
+const DATA_FILE =
+  /\.(txt|csv|tsv|json[l5]?|ndjson|geojson|ya?ml|toml|ini|conf|cfg|env|properties|xml|sql|dump|log|md|html?|parquet|avro|orc|arrow|db|sqlite3?|crt|cer|pem|png|jpe?g|gif|webp|svg|ico|pdf|xlsx?|docx?|ipynb|tfvars)(\.(gz|bz2|xz|zst))?$/i
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
@@ -2325,16 +2330,6 @@ const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
   const saved = new Set<string>()
-  // Those a copy from a bucket or a host saved (aws s3 cp, scp), and no other download.
-  const copied = new Set<string>()
-  const isCopiedData = (word: string) => DATA_FILE.test(word) && copied.has(baseName(word))
-  const save = (path: string, isCopy: boolean) => {
-    const name = baseName(path)
-
-    isCopy && !saved.has(name) ? copied.add(name) : isCopy || copied.delete(name)
-    saved.add(name)
-  }
-  let isCopyChain = false
   const globs = new Map<string, RegExp>()
   // Folders a git clone made, and whether a cd went into one.
   const cloned = new Set<string>()
@@ -2344,6 +2339,7 @@ const runsSavedDownload = (text: string) => {
   let deepest = 0
   let isInClone = false
   let isFetchChain = false
+  let isWebChain = false
   let isUnpacked = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
@@ -2377,20 +2373,13 @@ const runsSavedDownload = (text: string) => {
         let known: readonly [last: number, lastCode: number] | undefined
         const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
 
-        // The first word after the shell that is no option names what it runs; it also runs what BASH_ENV or its input names.
-        const readsData = (n: number) => {
-          const at = words.findIndex((word, i) => i > n && !/^[-+]/.test(word) && !/^[-+][a-zA-Z]*[oO]$/.test(words[i - 1] ?? ''))
-
-          return /^(ba|z|da|k)?sh$/i.test(runnerName(words[n] ?? '')) && !is(words[at] ?? '') && !/(?:^|\s)(?:BASH_)?ENV=|\s\/dev\/(?:stdin|fd)/.test(stage) && words.slice(at + 1).every(word => !is(word) || isCopiedData(word))
-        }
-
         return (
           // A download may carry a wrapper's own name (curl -o strace URL; strace).
           words.slice(0, at).some(word => !/^-|=/.test(word) && is(word)) ||
           programs.some(([n, isProgram]) => {
             const name = runnerName(words[n] ?? '')
 
-            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n && !readsData(n)) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
+            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
           }) ||
           (runsLinesOf(stage) && lasts()[0] > at) ||
           (READER.test(program) && parts[i + 1] === '|' && lasts()[0] > at && (SHELL_RUNNER.test(runnerName(next)) || LANGUAGE_RUNNER.test(runnerName(next)) || runsLinesOf(parts[i + 2] ?? '')))
@@ -2411,10 +2400,8 @@ const runsSavedDownload = (text: string) => {
 
     // One moved, copied or read into another name is saved under that name too.
     if (saved.size > 0 && (COPIES.test(program) || (READER.test(program) && stage.includes('>'))) && after.some(isSaved)) {
-      const isCopy = after.filter(isSaved).every(word => copied.has(baseName(word)))
-
       for (const word of after.filter(one => !one.startsWith('-'))) {
-        save(word, isCopy)
+        saved.add(baseName(word))
       }
 
       saved.delete('')
@@ -2433,13 +2420,16 @@ const runsSavedDownload = (text: string) => {
     isInClone ||= GIT.test(program) && after[0] === 'open' && cloned.size > 0
 
     // The download, and every stage it is piped through, names the files it writes.
-    const [fetcher] = FETCHES.exec(stage)?.[0].split(/\s/) ?? []
-    isCopyChain = fetcher === undefined ? isCopyChain : (COPIER.test(fetcher) || STORE.test(fetcher)) && (isCopyChain || !isFetchChain)
-    isFetchChain ||= fetcher !== undefined
+    isWebChain = (isFetchChain && isWebChain) || WEB_FETCHES.test(stage)
+    isFetchChain ||= FETCHES.test(stage)
 
     if (isFetchChain) {
       for (const [, file, fromUrl, downloaded] of stage.matchAll(SAVED)) {
-        save(file ?? fromUrl ?? downloaded ?? '', isCopyChain)
+        const name = baseName(file ?? fromUrl ?? downloaded ?? '')
+
+        if (isWebChain || !DATA_FILE.test(name)) {
+          saved.add(name)
+        }
       }
 
       isPage = !saved.has('index.html')
@@ -2447,8 +2437,8 @@ const runsSavedDownload = (text: string) => {
       // The copying tool may stand behind a word that is not read as a wrapper: bash -c "scp h:i.sh x.sh; sh x.sh".
       const copier = words.findIndex(word => COPIER.test(word) || STORE.test(word))
 
-      for (const word of [...savedAfterUrl(program, after), ...savedByUrl(words), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)))]) {
-        save(word, isCopyChain)
+      for (const word of [...savedAfterUrl(program, after), ...savedByUrl(words), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)).filter(word => !DATA_FILE.test(word)))]) {
+        saved.add(baseName(word))
       }
 
       if (GH.test(program) && /^(release|run)$/.test(after[0] ?? '') && after[1] === 'download') {

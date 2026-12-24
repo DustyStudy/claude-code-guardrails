@@ -280,6 +280,7 @@ const COPY_VALUED = /^--(region|profile|endpoint-url|output|exclude|include|acl|
 const COPY_FLAG = /^--(recursive|delete|quiet|only-show-errors|no-progress|dry-?run|size-only|exact-timestamps|(no-)?follow-symlinks)$/
 // s3://b/k, https://account.../c/x, or a remote of rclone's, whose name may be one letter (r:b; C:\x is a drive).
 const REMOTE_PATH = /^[^\s\\/:]{2,}:|^[a-z]:(?![\\/])/i
+const VARIABLE = /\$(?:[\w@*]+|\{[^{}]*\})/g
 /** Whether one of these cloud calls copies from a bucket and another, different one sends to one. */
 const bringsAndSends = (calls: string[][]) => {
   // The parser reads "s3://$B/x" as one word and again split at its variable: one call, taken as first read.
@@ -1030,7 +1031,8 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
   })
 
   // A target that is no plain host or URL (a decimal address, a name ending in a dot, a glob, a word the shell fills in) may be any host.
-  if (targets.some(target => (!target.includes('://') && hostOf(target) === undefined) || /\{|\[[^\]:]*-/.test(target))) {
+  // A plain word or a text is none: a function's call has its words behind the body's too (notify done).
+  if (targets.some(target => (!target.includes('://') && hostOf(target) === undefined && (isFilled(target) || /^(?=\S+$)(?:\d|.*[^\w-])/.test(target))) || /\{|\[[^\]:]*-/.test(target))) {
     dests.push('?')
   }
 
@@ -1563,46 +1565,24 @@ const makesRepository = (command: string, sinks: Sink[]) => {
 }
 
 type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean }
-const VARIABLE = /\$(?:[\w@*]+|\{[^{}]*\})/g
-// Put behind the $ of $1, it keeps the parser from putting arguments in its place.
-const NO_ARGUMENT = '\uE0A1'
 const httpCalls = (command: string): HttpCall[] =>
   HTTP_PROGRAMS.flatMap(program =>
     invocations(command, bin(program), true)
       // Asked for its version alone it sends nothing (uvx httpie --version).
       .filter(args => !(args.length === 1 && /^--(version|help)$/.test(args[0] ?? '')))
-      .map(written => written.map(arg => arg.replaceAll(NO_ARGUMENT, '')))
       .map(args => ({ program, args, ...httpSink(program, args) })),
   )
-const textOf = ({ program, args }: HttpCall) => `${program}\x01${args.join('\x01')}`
-/** Whether a call is one the line writes with variables in it, with their values put in. */
-const isFilledIn = (call: HttpCall, written: HttpCall) => {
-  const words = textOf(call)
-  const pieces = textOf(written).split(VARIABLE)
+// Put behind the $ of $1, it keeps the parser from putting a call's arguments in its place.
+const NO_ARGUMENT = '\uE0A1'
+// A function up to its closing }, or an argument. A function's own "$@" stays: its call's words are read in its place.
+const FUNCTION_OR_ARGUMENT = /(?:\(\s*\)|\bfunction\s+[\w.:-]+)\s*\{[^]*?(?:[;\n][ \t]*\}|$)|\$\{?(?=[@*\d])/g
+/** The requests of a line as its functions and scripts write them, each once, whatever they are called with. */
+const writtenCalls = (command: string) => {
+  const line = command
+    .replace(FUNCTION_OR_ARGUMENT, found => (found.startsWith('$') ? found + NO_ARGUMENT : found))
+    .replace(/\$\{?(?=\d)|\$\{(?=[@*][^}])/g, found => found + NO_ARGUMENT)
 
-  return (
-    pieces.length > 1 &&
-    words.startsWith(pieces[0] ?? '') &&
-    words.endsWith(pieces.at(-1) ?? '') &&
-    pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(words.indexOf(piece, at))), 0) >= 0
-  )
-}
-/**
- * The calls without the repeats the parser adds for one written in a function or a script, once for each set of arguments: that is one
- * send, not a download and a send. Read with no argument in the place of $1, the line shows what it writes.
- */
-const writtenOnce = (command: string, calls: HttpCall[]) => {
-  if (calls.length < 2 || !calls.some(call => call.isSend)) {
-    return calls
-  }
-
-  const written = httpCalls(command.replace(/\$(\{?)(?=\d)/g, `$$$1${NO_ARGUMENT}`))
-  const own = new Set(written.map(textOf))
-  const sends = written.filter(call => call.isSend)
-  const others = calls.filter(call => !own.has(textOf(call)))
-
-  // Past that the calls stand as the parser gives them, which only denies more, so a line of thousands of them is read quickly.
-  return others.length * sends.length > 50_000 ? calls : [...written, ...others.filter(call => !sends.some(send => isFilledIn(call, send)))]
+  return [...new Map(httpCalls(line).map(call => [`${call.program} ${call.args.join('\x01')}`.replaceAll(NO_ARGUMENT, ''), call])).values()]
 }
 
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
@@ -1617,9 +1597,13 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     isSend || isHere || result.typed.push({ ...sink, isPlain })
   }
 
-  for (const { program, sink, isSend } of writtenOnce(command, calls)) {
-    isSend ? result.sinks.push(sink) : result.feeds.push(`a download by ${program}`)
-  }
+  // Every send is judged, but what makes a line both a download and a send is counted as written.
+  const once = calls.length < 2 ? calls : writtenCalls(command)
+  const sends = calls.filter(call => call.isSend)
+
+  result.sinks.push(...sends.map(call => call.sink))
+  result.feeds.push(...once.filter(call => !call.isSend).map(call => `a download by ${call.program}`))
+  const repeats = sends.length - once.filter(call => call.isSend).length
 
   const run = lookupsDropped(command).replace(NOT_RUN, ':')
 
@@ -2037,7 +2021,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   // output can reach another: a pipe, a substitution, a redirection or a sequence.
   const isCompound = /[|>;\n`]|\$\(|&&/.test(command)
 
-  reading.length > 0 && result.sinks.length > 1 && isCompound && result.feeds.push(reading[0]?.what ?? 'a send')
+  reading.length > 0 && result.sinks.length - repeats > 1 && isCompound && result.feeds.push(reading[0]?.what ?? 'a send')
 
   // A URL with a part the shell fills in, wherever it is handed (pip install, Start-Process, a browser), and an opener given one.
   // Read after the second-send rule, so one curl with a built URL is not read as two sends.
