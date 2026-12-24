@@ -292,8 +292,35 @@ const isPlainUpload = (args: string[]) => {
 
   return at >= 0 && sources.length > 0 && sources.every(word => LOCAL_PATH.test(word) && !isFilled(word)) && REMOTE_PATH.test(to) && !args[args.lastIndexOf(to) - 1]?.startsWith('-')
 }
-/** Whether these cloud calls are more than one, as the parser reads them ("s3://$B/x" counts twice), and any may be something other than an upload. */
-const mayBringAndSend = (calls: string[][]) => calls.length > 1 && !calls.every(isPlainUpload)
+// A plain statement: a program written out, then words with nothing in them the shell fills in, each quoted whole or not at all.
+// An upload's may hold a glob, or a plain variable in double quotes.
+const QUOTED_WORD = String.raw`"[^"$\x60\\\n\x80-\uffff]*"|'[^'"$\x60\\\n\x80-\uffff]*'`
+const PLAIN_STATEMENT = new RegExp(String.raw`^[ \t]*(?:\./)?[A-Za-z][\w./-]*(?:[ \t]+(?:[\w./:=+,~-]+|${QUOTED_WORD}))*[ \t]*$`)
+const PLAIN_UPLOAD = new RegExp(String.raw`^[ \t]*[a-z]\w*(?:[ \t]+(?:[\w./:=+,~*-]+|${QUOTED_WORD}|"(?:[\w./:=?&~+ {}-]|\$(?=\w|\{\w+\}))+"))*[ \t]*$`)
+// The cloud programs, and others that fetch from a bucket, anywhere in a statement.
+const NAMES_CLOUD = /aws|gsutil|gcloud|azcopy|rclone|s3cmd|s4cmd|s5cmd|ossutil|(?<![\w-])(?:az|bq|mc|mcli|b2|oci|tailscale)(?![\w-])/i
+// What gives a later word another meaning or adds words to a call; and a shell, which with -c reads a text as commands.
+const NOT_FLAT = /(?<![\w./-])(?:eval|iex|invoke-expression|source|function|alias|sal|nal|[sn]et-alias|trap|hash|enable|xargs|parallel|sem)(?![\w./-])/i
+const isShellText = (statement: string) => /sh(?:\.exe)?["']?[ \t]/i.test(statement) && /[ \t]["']?-\w*c["']?(?=[ \t]|$)/i.test(statement)
+/** Whether the line is flat, and each statement of it that names a cloud program is written out as a plain upload. */
+const onlyUploads = (command: string, calls: string[][]) => {
+  const statements = command.replace(/\\\r?\n/g, ' ').split(/&&|;|\r?\n/).filter(statement => /\S/.test(statement))
+  const uploads = statements.filter(statement => NAMES_CLOUD.test(statement))
+
+  return (
+    statements.every(statement => (NAMES_CLOUD.test(statement) ? PLAIN_UPLOAD : PLAIN_STATEMENT).test(statement) && !NOT_FLAT.test(statement) && !isShellText(statement)) &&
+    uploads.every(statement => {
+      const [program = '', ...args] = [...statement.matchAll(/"([^"]*)"|'([^']*)'|[^\s"']+/g)].map(([word, double, single]) => double ?? single ?? word)
+
+      // A variable stands only in the last word that is a remote: where the upload goes.
+      return CLOUD.some(([cloud, verb]) => cloud.test(program) && verb.test(verbText(args))) && isPlainUpload(args) && args.every((arg, i) => !arg.includes('$') || i === args.findLastIndex(word => REMOTE_PATH.test(word)))
+    }) &&
+    // The parser lists a call with a variable in its path twice, so one upload is counted as written. Of more, each reading must be one.
+    (uploads.length === 1 || calls.every(isPlainUpload))
+  )
+}
+/** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
+const mayBringAndSend = (command: string, calls: string[][]) => calls.length > 1 && !onlyUploads(command, calls)
 // Downloads under a verb of their own.
 const CLOUD_GETS: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('aws'), verbs('s3api get-object')],
@@ -1569,7 +1596,14 @@ const writtenCalls = (command: string, end = '}') => {
     .replace(FUNCTION_OR_ARGUMENT, found => (found.startsWith('$') ? found + NO_ARGUMENT : found.replace(/\}$/, end)))
     .replace(/\$\{?(?=\d)|\$\{(?=[@*][^}])/g, found => found + NO_ARGUMENT)
 
-  return [...new Map(httpCalls(line).map(call => [`${call.program} ${call.args.join('\x01')}`.replaceAll(NO_ARGUMENT, ''), call])).values()]
+  try {
+    return [...new Map(httpCalls(line).map(call => [`${call.program} ${call.args.join('\x01')}`.replaceAll(NO_ARGUMENT, ''), call])).values()]
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+
+    // The marks can take a long line past what the parser reads: judged as it stands.
+    return httpCalls(command)
+  }
 }
 
 // The parser also reads a call split at the quotes inside a word ("{\"a\":\"b $c\"}"), each left as a backslash, or at its variables,
@@ -1937,7 +1971,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   isUpload && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
   // Two of them may be a copy from a bucket and one to it, so the first taints the second; uploads alone are not.
-  cloudCalls.length > 0 && mayBringAndSend([...cloudCalls, ...callsOf(CLOUD_GETS)]) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
+  cloudCalls.length > 0 && mayBringAndSend(command, [...cloudCalls, ...callsOf(CLOUD_GETS)]) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
 
   // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
   const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))
