@@ -335,9 +335,17 @@ const onlyUploads = (command: string, calls: string[][], tool: string) => {
     (uploads.length === 1 || calls.every(isPlainUpload))
   )
 }
-// A deploy, then one plain request: what the request reads comes after the only send, so it taints the session but not the deploy.
-const DEPLOY_THEN_CHECK =
-  /^(?:(?:npm|pnpm|yarn) run [\w:-]+ && )?(?:gcloud (?:run|app|functions) deploy|firebase deploy)(?: [\w./=@,-][\w./:=@,-]*)* && curl(?: -[sSfLI]+| --fail| --silent| --show-error| --retry \d+| -o \/dev\/null| -w ["']%\{http_code\}(?:\\n)?["'])* https?:\/\/[\w.-]+(?::\d+)?(?:\/[\w./-]*)?$/
+// Deploys, then one plain request: what the request reads comes after every send, so it taints the session but not the deploys.
+// Only plain words, in this order, joined by &&: build steps, builds and deploys, a pause, a curl whose reply goes nowhere.
+const GCLOUD_OPTION = String.raw`(?: (?:--(?:project|region|account)[ =][\w.:-]+|--quiet|-q))*`
+const DEPLOY_WORD = String.raw`(?:[\w./=@,-][\w./:=@,-]*(?:"[\w./:=@, -]*"|'[\w./:=@, -]*')?|"[\w./:=@, -]*"|'[\w./:=@, -]*')`
+const CHECK_OPTION = String.raw`-[sSfLIi]+|--(?:fail|silent|show-error|location|head|retry-all-errors|retry-connrefused)|(?:--(?:retry|retry-delay|max-time|connect-timeout)|-m) \d+|-o \/dev\/null|-w ["']%\{http_code\}(?:\\n)?["']`
+const CHECK_URL = String.raw`https?:\/\/[\w.-]+(?::\d+)?(?:\/[\w./-]*)?`
+const DEPLOY_THEN_CHECK = new RegExp(
+  String.raw`^(?:(?:cd [\w./-]+|(?:npm|pnpm|yarn) (?:ci|test|build|lint|run [\w:-]+)) && )*(?:(?:gcloud${GCLOUD_OPTION} (?:(?:alpha|beta) )?(?:(?:run|app|functions) deploy|builds submit)|firebase deploy)(?: ${DEPLOY_WORD})* && )+(?:sleep \d+ && )?curl(?: (?:${CHECK_OPTION}))* (?:${CHECK_URL}|"${CHECK_URL}(?:\?[\w.=&%-]*)?"|'${CHECK_URL}(?:\?[\w.=&%-]*)?')$`,
+)
+/** Whether a line is deploys and then one plain request. Only Bash joins a line that ends in a blank and a backslash. */
+const isDeployThenCheck = (command: string, tool: string) => DEPLOY_THEN_CHECK.test((tool === 'Bash' ? command.replace(/(?<= )\\\n[ \t]*/g, '') : command).trim())
 /** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
 const mayBringAndSend = (command: string, calls: string[][], tool: string) => calls.length > 1 && !onlyUploads(command, calls, tool)
 // Downloads under a verb of their own.
@@ -3116,7 +3124,7 @@ export const register: Register = on => {
       }
 
       // A source in the same command (curl x | curl -d @- y, git clone then push) taints the sinks beside it.
-      const reason = why ?? (!DEPLOY_THEN_CHECK.test(command.trim()) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
+      const reason = why ?? (!isDeployThenCheck(command, tool) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
 
       if (reason) {
         for (const sink of sinksOf(found)) {

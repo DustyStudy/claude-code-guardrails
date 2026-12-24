@@ -2194,8 +2194,8 @@ const evalsFetch = (text: string) =>
 // ./i.ps1, irm x | Out-File i.ps1; ./i.ps1. The file is matched by its name: the -o, -O, --output(-document), -OutFile, > target or
 // the file a later stage of the download's pipe writes (tee, Out-File, Set-Content), or the URL's last part. aria2c's is --out.
 const SAVED =
-  // A value may be attached (curl -opackage.json, -sopackage.json, -OutFile:x); dd of= and sponge write what the pipe brings.
-  /(?:^|\s)(?:--out(?:put(?:-document)?)?|-outf\w*|-filepath|-dest\w*|-path|-[a-zA-Z]*?[oO]|>>?|tee(?:-object)?|out-file|set-content|add-content|sc|ac|of=|sponge)(?:\s+-[a-z]\S*)*[\s=:]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)|downloadfile\s*\(\s*["'][^"']*["']\s*,\s*["']([^"']+)["']/gi
+  // A program's name ends where it does: scripts/run.sh is no sc. A value may be attached (curl -opackage.json, -sopackage.json, -OutFile:x); dd of= and sponge write what the pipe brings.
+  /(?:^|\s)(?:--out(?:put(?:-document)?)?|-outf\w*|-filepath|-dest\w*|-path|-[a-zA-Z]*?[oO]|>>?|(?:tee(?:-object)?|out-file|set-content|add-content|sc|ac|sponge)(?![\w./-])|of=)(?:\s+(?!-(?:file)?path:)-(?:[a-z]\S*|-(?=\s)))*[\s=:]*["']?([^\s"';&|<>-][^\s"';&|<>]*)|\bhttps?:\/\/[^\s"';&|<>]*\/([^\s"';&|<>/?#]+)|downloadfile\s*\(\s*["'][^"']*["']\s*,\s*["']([^"']+)["']/gi
 // What a stage runs: wrappers, assignments and their options go first (sudo -E, env X=1, timeout 60, then, {).
 const WRAPPER_WORD = new RegExp(
   String.raw`^(${PLAIN_WRAPPERS}|${WRAPPER_AT_NAMES}|${WRAPPER_ONE_NAMES}|su|if|elif|while|until|!|then|do|else|\{|\(|\d+[smh]?|(sig)?(kill|term|int|hup|quit)|-\S*|\w+=\S*)$`,
