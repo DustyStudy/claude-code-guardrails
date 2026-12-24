@@ -37,7 +37,8 @@ const world = (on: On, { env = {}, repoEnv = {}, cwd = 'C:\\repos\\app', policy 
     return { value: policy as never }
   })
   on('fs.stat', (_, e) => {
-    const path = String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/')
+    // On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+    const path = String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '')
     const low = path.toLowerCase()
     const link = Object.keys(LINKS).find(one => low === one || low.startsWith(`${one}/`))
 
@@ -53,7 +54,7 @@ const world = (on: On, { env = {}, repoEnv = {}, cwd = 'C:\\repos\\app', policy 
     throw new Error('ENOENT')
   })
   on('fs.list', (_, e) => {
-    const names = DISK[String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').toLowerCase()]
+    const names = DISK[String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '').toLowerCase()]
 
     if (names === undefined) {
       throw new Error('ENOENT')

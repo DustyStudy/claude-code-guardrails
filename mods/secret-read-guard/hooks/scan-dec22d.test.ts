@@ -14,7 +14,8 @@ const LINK = 'c:/repos/app/docs/setup.md'
 type Handler = Parameters<Parameters<typeof test>[1]>
 const world = ([$, on]: Handler) => {
   let ran = 0
-  const pathOf = (e: unknown) => String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/')
+  // On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+  const pathOf = (e: unknown) => String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '')
 
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
