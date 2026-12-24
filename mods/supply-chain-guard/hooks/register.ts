@@ -2236,37 +2236,8 @@ const SHELL_RUNNER =
   /^((r?ba|z|da|k|mk|pdk|ok|lok|a|c|tc|fi|ya|po|o|xon)?sh|ksh93|at|batch|pwsh|powershell|cmd|source|\.|&|start-process|start|saps|iex|invoke-expression|eval|msiexec|cscript|wscript|import-module|ipmo|dpkg|apt(-get)?|aptitude|gdebi|rpm|dnf|yum|zypper|installer|add-appxpackage|\$(shell|bash|0))(\.exe)?$/i
 const LANGUAGE_RUNNER = /^((python|pypy)[\d.]*|py|node(js)?|deno|bun|perl|ruby|php[\d.]*|tsx|java|lua[\d.]*|luajit|Rscript|R|tclsh|osascript|julia|irb|pry|[gmn]?awk|expect|nu|wish|jshell|groovysh)(\.exe)?$/i
 const CODE_FILE = /\.(jar|war|sh|bash|zsh|ps1|psm1|bat|cmd|py|pyz|js|mjs|cjs|ts|pl|rb|php|lua|r|tcl|scpt|applescript|jl|msi|exe|vbs|deb|rpm|pkg|msix|appx|awk|exp|nu|groovy|jsh)$/i
-// Files that hold data: a script of the project given one (bash scripts/load.sh users.csv) reads it.
+// Files that hold data. One copied from a bucket or a host and given to a script (bash scripts/load.sh users.csv) is read by it.
 const DATA_FILE = /\.(txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md)$/i
-// It is the project's own only where the command cannot have written it: before it stand only these, and nothing is redirected but
-// into a data file, a descriptor or /dev/null.
-const WRITES_NO_SCRIPT = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud|cd|mkdir|set|echo|printf|ls|cat|head|tail|wc|grep|jq|test|true|sleep)(\.exe)?$/i
-// A download of many files, or of one whose name the server or a config file gives.
-const SAVES_ANY_NAME = /\s-[a-zA-Z]*[KJrRim](?=[\s=]|$)|\s--(?:config|remote-(?:header-name|name-all)|content-disposition|recursive|mirror|input-file|execute)|\s-[Ki]\S|\s(?:sync|rsync)\s/
-const DOWNLOADER = /^(.*[\\/])?(curl|wget2?|scp|aws|gsutil|gcloud)(\.exe)?$/i
-// A stage that only gives a variable one plain word. A shell reads the file BASH_ENV or ENV names.
-const SETS_WORD = /^\s*(?!BASH_ENV|ENV=|PATH=|LD_)\w+=(["']?)(?!-)[\w./:@-]*\1\s*$/
-// A script given an option of its own (bash scripts/deploy.sh --config c.yaml) downloads nothing by it.
-const SCRIPT_CALL = /(?<=[\n;&|])\s*(?:ba|z|da|k)?sh\s+[\w./-]+\.(?:ba|z)?sh\s[^\n;&|'"]*/g
-// Whether a variable adds no word of its own: the text sets it nowhere, or to one plain word (HOST="h:run.sh h" is two files).
-const isOneWord = (name: string, text: string) =>
-  !new RegExp(`(?<![\\w$])${name}(?!\\w)`).test(text.replace(new RegExp(String.raw`\$\{${name}\}|(?<![\w$-])${name}=(["']?)(?!-)[\w./:@-]*\1(?=[\s;&|]|$)`, 'g'), ' ')) && !/\s-v/.test(text)
-// Whether a download's stage writes out every name it saves under: no glob, brace, quote inside a word or %xx, and a variable only
-// where the file is named beside it (curl -o users.csv "$URL"), or behind it in the same word (aws s3 cp "s3://$BUCKET/users.csv" .).
-const namesItsFiles = (written: string, text: string) => {
-  const stage = /\b(?:curl|wget2?)\b/i.test(written)
-    ? written
-    : written
-        .replace(/(\s--(?:profile|region|project)[\s=]+["']?)\$(?:(\w+)|\{(\w+)\})(?=["']?(?:\s|$))/g, (whole: string, option: string, bare?: string, braced?: string) => (isOneWord(bare ?? braced ?? '', text) ? `${option}x` : whole))
-        .replace(/(?<=\s["']?(?:\w+:\/\/)?(?:[\w.-]+@)?)\$(?:(\w+)|\{(\w+)\})(?=[\w./:-]*[:/][\w-][\w.-]*["']?(?:\s|$))/g, (whole: string, bare?: string, braced?: string) => (isOneWord(bare ?? braced ?? '', text) ? 'x' : whole))
-  const bare = stage.replace(/(:\/\/[^\s"'?]*)\?[\w=&.,-]*/g, '$1')
-  const isNamed = /\bwget2?\b/i.test(bare)
-    ? /\s(?:-[a-zA-Z]*O|--output-document)[\s=]+["']?[\w./-]+["']?(?=\s|$)/.test(bare)
-    : /\bcurl\b/i.test(bare) && /\s(?:-[a-zA-Z]*o|--output)[\s=]+["']?[\w./-]+["']?(?=\s|$)/.test(bare) && !/\s-[a-zA-Z]*O|\s--remote-name|\s(?:-[a-zA-Z]*o|--output(?:-dir)?)[\s=]*[^\s]*\$/.test(bare)
-
-  return /^[\w\s.,/:=@+~"'-]*$/.test(isNamed ? bare.replace(/\$(?:\w+|\{\w+\})/g, 'x') : bare) && !/\w["']+\w|--trust-server-names|\bxargs\b/.test(bare)
-}
-const HARMLESS_REDIRECT = /[\d&]?>>?\s*(?:&\d|\/dev\/null|[\w./-]+\.(?:txt|csv|tsv|jsonl?|ya?ml|xml|sql|log|md))(?=[\s;&|)]|$)/gi
 // /bin/sh and .venv/bin/python are sh and python; ./start and ./batch are the project's own scripts.
 const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program) ? program : program.replace(/^.*[\\/](?=.)/, ''))
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
@@ -2354,6 +2325,16 @@ const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
   const saved = new Set<string>()
+  // Those a copy from a bucket or a host saved (aws s3 cp, scp), and no other download.
+  const copied = new Set<string>()
+  const isCopiedData = (word: string) => DATA_FILE.test(word) && copied.has(baseName(word))
+  const save = (path: string, isCopy: boolean) => {
+    const name = baseName(path)
+
+    isCopy && !saved.has(name) ? copied.add(name) : isCopy || copied.delete(name)
+    saved.add(name)
+  }
+  let isCopyChain = false
   const globs = new Map<string, RegExp>()
   // Folders a git clone made, and whether a cd went into one.
   const cloned = new Set<string>()
@@ -2366,8 +2347,6 @@ const runsSavedDownload = (text: string) => {
   let isUnpacked = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
-  const lowered = text.toLowerCase()
-  let mayHaveWritten = SAVES_ANY_NAME.test(text.replace(SCRIPT_CALL, ' ')) || /[>(\x60]/.test(text.replace(HARMLESS_REDIRECT, ' '))
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
 
   for (let i = 0; i < parts.length; i += 2) {
@@ -2398,21 +2377,11 @@ const runsSavedDownload = (text: string) => {
         let known: readonly [last: number, lastCode: number] | undefined
         const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
 
+        // The first word after the shell that is no option names what it runs; it also runs what BASH_ENV or its input names.
         const readsData = (n: number) => {
-          const script = words[n + 1] ?? ''
+          const at = words.findIndex((word, i) => i > n && !/^[-+]/.test(word) && !/^[-+][a-zA-Z]*[oO]$/.test(words[i - 1] ?? ''))
 
-          return (
-            /^(ba|z|da|k)?sh$/i.test(runnerName(words[n] ?? '')) &&
-            /^[\w./]/.test(script) &&
-            CODE_FILE.test(script) &&
-            !is(script) &&
-            !mayHaveWritten &&
-            lowered.indexOf(baseName(script)) === lowered.lastIndexOf(baseName(script)) &&
-            !/[<$]/.test(stage) &&
-            // BASH_ENV=env.txt bash run.sh
-            !words.slice(0, n).some(word => word.includes('=')) &&
-            words.slice(n + 2).every(word => DATA_FILE.test(word) || !is(word))
-          )
+          return /^(ba|z|da|k)?sh$/i.test(runnerName(words[n] ?? '')) && !is(words[at] ?? '') && !/(?:^|\s)(?:BASH_)?ENV=|\s\/dev\/(?:stdin|fd)/.test(stage) && words.slice(at + 1).every(word => !is(word) || isCopiedData(word))
         }
 
         return (
@@ -2440,12 +2409,12 @@ const runsSavedDownload = (text: string) => {
       }
     }
 
-    mayHaveWritten ||= words.length > 0 && !SETS_WORD.test(stage) && (!WRITES_NO_SCRIPT.test(program) || (DOWNLOADER.test(program) && !namesItsFiles(stage.replace(HARMLESS_REDIRECT, ' '), text)))
-
     // One moved, copied or read into another name is saved under that name too.
     if (saved.size > 0 && (COPIES.test(program) || (READER.test(program) && stage.includes('>'))) && after.some(isSaved)) {
+      const isCopy = after.filter(isSaved).every(word => copied.has(baseName(word)))
+
       for (const word of after.filter(one => !one.startsWith('-'))) {
-        saved.add(baseName(word))
+        save(word, isCopy)
       }
 
       saved.delete('')
@@ -2464,11 +2433,13 @@ const runsSavedDownload = (text: string) => {
     isInClone ||= GIT.test(program) && after[0] === 'open' && cloned.size > 0
 
     // The download, and every stage it is piped through, names the files it writes.
-    isFetchChain = FETCHES.test(stage) || isFetchChain
+    const [fetcher] = FETCHES.exec(stage)?.[0].split(/\s/) ?? []
+    isCopyChain = fetcher === undefined ? isCopyChain : (COPIER.test(fetcher) || STORE.test(fetcher)) && (isCopyChain || !isFetchChain)
+    isFetchChain ||= fetcher !== undefined
 
     if (isFetchChain) {
       for (const [, file, fromUrl, downloaded] of stage.matchAll(SAVED)) {
-        saved.add(baseName(file ?? fromUrl ?? downloaded ?? ''))
+        save(file ?? fromUrl ?? downloaded ?? '', isCopyChain)
       }
 
       isPage = !saved.has('index.html')
@@ -2477,7 +2448,7 @@ const runsSavedDownload = (text: string) => {
       const copier = words.findIndex(word => COPIER.test(word) || STORE.test(word))
 
       for (const word of [...savedAfterUrl(program, after), ...savedByUrl(words), ...(copier < 0 ? [] : savedByCopy(words[copier] ?? '', words.slice(copier + 1)))]) {
-        saved.add(baseName(word))
+        save(word, isCopyChain)
       }
 
       if (GH.test(program) && /^(release|run)$/.test(after[0] ?? '') && after[1] === 'download') {

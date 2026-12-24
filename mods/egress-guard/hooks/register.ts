@@ -1562,150 +1562,47 @@ const makesRepository = (command: string, sinks: Sink[]) => {
   )
 }
 
-type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean }
-const HTTP_WORD = new RegExp(`(?<![\\w.-])(?:${HTTP_PROGRAMS.join('|')})(?![\\w:-])`, 'gi')
-const VARIABLE = /\$(?:(\w+)|\{(\w+)[^{}]*\})/g
-// set with options alone (set -euo pipefail) changes no $1, and a comment does nothing. One with a quote in it may stand in a string.
-const SETS_OPTIONS = /(?<![\w-])set(?:[ \t]+[-+][a-zA-Z]+(?:[ \t]+(?:pipefail|errexit|nounset|errtrace|xtrace)(?!\w))?)+[ \t]*(?=[;\n]|&&|\|\||$)/g
-const COMMENT = /(?<=^|[\s;])#[^\n"'\x60$\\;&|<>()]*(?=\n|$)|(?<=^|\n)[ \t]*#[^\n"'\x60$\\;&|<>]*(?=\n|$)/g
-// A message an echo prints. With no separator in it, what it holds is no command even where the quotes are misread.
-const MESSAGE = /(?<![\w-])(echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:"[^"\\\x60;\n|&<>(]*"|'[^'\\\x60;\n|&<>(]*')/g
-const VENV = /(?<![\w-])(?:source|\.)[ \t]+[\w./-]*bin\/activate[ \t]*(?=[;\n]|&&|$)/g
-// A name for the address of a service, which is no secret (DATABASE_URL, with a password in it, is none of these).
-const ADDRESS_NAME = /^(?:(?:API|APP|BACKEND|BASE|HEALTH|SERVER|SERVICE|SITE|TEST)_?)*(?:URL|HOST|BASE)$/
-// Gives a name, or $1, a value that is not followed.
-const FILLS_NAME = /(?<![\w-])(set|read|mapfile|readarray|printf\s+-v|eval|source|alias|(?:declare|local|typeset)\s+-\w*n)(?![\w-])|(?:^|[\n;&|])\s*\.\s/
-// A word's quoted and escaped parts, blanks and all.
-const QUOTED_PART = String.raw`\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"`
-/** Whether the shell fills in nothing here but variables whose name is known to hold written text (not ${1:-$TOKEN}). */
-const isWrittenText = (text: string, isKnown: (name: string) => boolean) =>
-  !/\$\(|\x60|[<>]\(/.test(text) && !/\$[\w{]/.test(text.replace(VARIABLE, (whole: string, bare?: string, braced?: string) => (whole.lastIndexOf('$') === 0 && isKnown(bare ?? braced ?? '') ? '' : whole)))
-const FUNCTION_NAME = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)|(?<![\w-])function[ \t]+([\w.-]+)/g
-const FUNCTION_BODY = /(?<![\w.-])([\w.-]+)[ \t]*\([ \t]*\)\s*\{((?:[^{}]|\$\{[^{}]*\})*)\}/g
-// Where words go that are not arguments. One with a substitution in it is kept, as it may hold another call.
-const REDIRECT = new RegExp(String.raw`(?:\d|&)?>>?[|&]?[ \t]*((?:${QUOTED_PART}|[^\s;&|<>"'\\])+)`, 'g')
-// What makes a function known to another shell, or prints it.
-const SHARES_FUNCTIONS = /(?<![\w-])(?:(?:export|declare|typeset)[ \t]+-\w*[fx]|type[ \t]|set[ \t]+-\w*a|allexport)/
-const WRITES_SCRIPT = /(?<=^|[\n;&|])[ \t]*cat[ \t]*(?:>[ \t]*(["']?)([\w./-]+)\1[ \t]*<<-?[ \t]*(["']?)(\w+)\3|<<-?[ \t]*(["']?)(\w+)\5[ \t]*>[ \t]*(["']?)([\w./-]+)\7)[ \t]*\n/g
-const lastPart = (path: string) => path.replace(/^.*\//, '').toLowerCase()
-/**
- * The one script that can hold the line's download: its name, '' where the download stands in the line itself and no script reaches it,
- * undefined where that cannot be told, so that any script may.
- */
-const scriptOfCall = (command: string) => {
-  const has = (text: string) => text.search(HTTP_WORD) >= 0
-
-  if (!command.includes('<<')) {
-    return !SHARES_FUNCTIONS.test(command) && has(command.replace(new RegExp(QUOTED_PART, 'g'), '""')) ? '' : undefined
-  }
-
-  const [written, ...others] = command.matchAll(WRITES_SCRIPT)
-  const name = lastPart(written?.[2] ?? written?.[8] ?? '')
-
-  if (written === undefined || others.length > 0 || command.split('<<').length !== 2 || name === '') {
-    return undefined
-  }
-
-  const start = written.index + written[0].length
-  const end = command.slice(start - 1).search(new RegExp(String.raw`\n\t*${written[4] ?? written[6]}(?=\n|$)`))
-
-  if (end < 0 || !has(command.slice(start, start + end))) {
-    return undefined
-  }
-
-  // Run or made executable it is still that file; named in any other way, or swept up by a pattern, it may get another name.
-  const file = String.raw`["']?(?:\$\{?PWD\}?/)?[\w./-]*(?<![\w-])${name.replace(/\./g, '\\.')}(?![\w.-])`
-  const rest = `${command.slice(0, written.index)}\n${command.slice(start + end)}`
-    .replace(new RegExp(String.raw`(?:(?<=^|[\n;&|(])[ \t]*|(?<![\w-])(?:if|then|do|else|while|until|!|time|nohup|chmod[ \t]+[\w+=,]+|(?:ba|z|da|k)?sh(?:[ \t]+-[eux]+)*)[ \t]+)${file}`, 'gi'), ' ')
-    .toLowerCase()
-
-  return rest.includes(name) || /(?<![\w-])(?:cp|mv|ln|install|rsync|dd|tee|cat)[ \t][^\n;|&]*[*?[$]/.test(rest) ? undefined : name
-}
-// xargs and find -exec put words of their own behind the ones written here.
-const ADDS_WORDS = new RegExp(String.raw`(?<![\w-])(?:xargs|parallel|fd|-exec(?:dir)?|-ok(?:dir)?)(?![\w.-])((?:${QUOTED_PART}|[^;\n&|"'\\])*)`, 'g')
-/** Whether the line hands its functions and scripts, whose $1 may reach the download, written text alone. */
-const handsWrittenText = (command: string, isKnown: (name: string) => boolean) => {
-  const names = [...command.matchAll(FUNCTION_NAME)].map(([, name, other]) => name ?? other ?? '')
-  // One that only prints what it is given (log() { echo "[$(date)] $*" | tee -a "$LOG"; }) hands nothing on.
-  const printers = new Set(
-    [...command.matchAll(FUNCTION_BODY)]
-      .filter(([, , body = '']) => {
-        const plain = body.replace(/\$\(date[^()\x60]*\)|>&2|\|[ \t]*tee(?=[ \t])/g, '')
-
-        return !/\$\(/.test(plain) && plain.split(/[;\n]/).every(part => /^\s*(?:(?:echo|printf|local|exit|return)(?![\w-])[^|&\x60]*)?$/.test(part))
-      })
-      .map(([, name = '']) => name),
+type HttpCall = { program: string; args: string[]; sink: Sink; isSend: boolean; isPlain: boolean; isHere: boolean }
+const VARIABLE = /\$(?:[\w@*]+|\{[^{}]*\})/g
+// Put behind the $ of $1, it keeps the parser from putting arguments in its place.
+const NO_ARGUMENT = '\uE0A1'
+const httpCalls = (command: string): HttpCall[] =>
+  HTTP_PROGRAMS.flatMap(program =>
+    invocations(command, bin(program), true)
+      // Asked for its version alone it sends nothing (uvx httpie --version).
+      .filter(args => !(args.length === 1 && /^--(version|help)$/.test(args[0] ?? '')))
+      .map(written => written.map(arg => arg.replaceAll(NO_ARGUMENT, '')))
+      .map(args => ({ program, args, ...httpSink(program, args) })),
   )
-  // Quotes and backslashes inside a name leave it that name (g\et).
-  const callees = names
-    .filter(name => name !== '' && (!printers.has(name) || names.indexOf(name) !== names.lastIndexOf(name)))
-    .map(name => [...name].map(char => char.replace('.', '\\.')).join(`["'\\\\]{0,2}`))
-  const callee = `(?<![\\w.-])(?:${callees.join('|')})(?![\\w.-])`
-  const script = scriptOfCall(command)
-  const isReached = (path: string) => script === undefined || (script !== '' && lastPart(path) === script)
+const textOf = ({ program, args }: HttpCall) => `${program}\x01${args.join('\x01')}`
+/** Whether a call is one the line writes with variables in it, with their values put in. */
+const isFilledIn = (call: HttpCall, written: HttpCall) => {
+  const words = textOf(call)
+  const pieces = textOf(written).split(VARIABLE)
 
-  if ([...command.matchAll(ADDS_WORDS)].some(([, run = '']) => (callees.length > 0 && new RegExp(callee).test(run)) || (script === undefined ? /[/$]|sh(?![\w-])/.test(run) : script !== '' && run.toLowerCase().includes(script)))) {
-    return false
-  }
-
-  // A shell, a script by its path or its extension, and a program a variable names ($f x, "$D/x.sh" y).
-  const runs = [...(callees.length > 0 ? [callee] : []), String.raw`(?<shell>(?<![\w.-])(?:ba|z|da|k)?sh)`, String.raw`(?<=(?:^|[\n;&|(])[ \t]{0,20})(?:(?<path>\.{0,2}/[\w./-]+)|"?\$\{?\w+\}?(?<under>/[\w./-]+)?)`, String.raw`(?<ending>\.(?:ba|z|k)?sh)`]
-  const calls = new RegExp(String.raw`(?:${runs.join('|')})(?![\w.-])["']?(?![ \t]*[(=])(?<handed>(?:${QUOTED_PART}|&>|[<>]&|>\||[^;\n&|"'\\])*)`, 'g')
-
-  return [...command.matchAll(calls)].every(({ index, groups: { shell, path, under, ending, handed = '' } = {} }) => {
-    // The file a shell is given is no argument of the script (bash "$PWD/x.sh" a).
-    const [given = '', , file] = shell === undefined ? [] : (/^[ \t]+(?:-[eux]+[ \t]+)*(["']?)(?:\$\{?PWD\}?\/)?([\w./-]*(?:\/[\w.-]+|\.(?:ba|z|k)?sh))\1(?=[\s<>]|$)/.exec(handed) ?? [])
-    const run = file ?? path ?? under ?? (ending === undefined ? undefined : `${/[\w.-]*$/.exec(command.slice(Math.max(0, index - 200), index))?.[0]}${ending}`)
-
-    return (
-      (run === undefined ? shell !== undefined && script === '' : !isReached(run)) ||
-      isWrittenText(handed.slice(given.length).replace(REDIRECT, (whole: string, target: string) => (/[(\x60]/.test(target) ? whole : ' ')), isKnown)
-    )
-  })
+  return (
+    pieces.length > 1 &&
+    words.startsWith(pieces[0] ?? '') &&
+    words.endsWith(pieces.at(-1) ?? '') &&
+    pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(words.indexOf(piece, at))), 0) >= 0
+  )
 }
 /**
- * Whether these are all one call the line writes once, some with the function's or script's arguments put in and the others with their
- * variables left: $1, or a name whose every value here is written text. Any other variable ($TOKEN, x=$(cat f)) may hold what was read.
+ * The calls without the repeats the parser adds for one written in a function or a script, once for each set of arguments: that is one
+ * send, not a download and a send. Read with no argument in the place of $1, the line shows what it writes.
  */
-const isOneCall = (command: string, calls: HttpCall[]) => {
-  const uncommented = command.replace(COMMENT, '')
-
-  if ((plainOf(uncommented).replace(/[\\^]/g, '').match(HTTP_WORD) ?? []).length !== 1 || FILLS_NAME.test(uncommented.replace(MESSAGE, '$1').replace(SETS_OPTIONS, '').replace(VENV, ''))) {
-    return false
+const writtenOnce = (command: string, calls: HttpCall[]) => {
+  if (calls.length < 2 || !calls.some(call => call.isSend)) {
+    return calls
   }
 
-  const isWritten = (name: string) => {
-    const values = [
-      ...[...command.matchAll(new RegExp(String.raw`(?<![\w$-])${name}(?:\[[^\]]*\])?\+?=((?:${QUOTED_PART}|\((?:${QUOTED_PART}|[^)"'\\])*|[^\s;&|"'\\])*)`, 'g'))].map(([, value = '']) => value),
-      ...[...command.matchAll(new RegExp(String.raw`(?<![\w-])(?:for|select)\s+${name}\s+in\s([^;\n]*)`, 'g'))].map(([, list = '']) => (/[*?[]/.test(list) ? '$(ls)' : /(?<![\w-])seq[ \t]*\(/.test(command) ? list : list.replace(/\$\(seq(?:[ \t]+-?\d+)+\)/g, ''))),
-    ]
-    // The address used when the caller sets none (BASE=${BASE:-http://localhost:3000}, BASE="${BASE_URL:-...}").
-    const own = (value: string) =>
-      value.replace(/\$\{(\w+):?-https?:\/\/[^\s{}$\x60]*\}/, (whole: string, from: string) => (from === name || (ADDRESS_NAME.test(from) && !new RegExp(`(?<![\\w$-])${from}(?!\\w|:?-|\\})`).test(command)) ? '' : whole))
+  const written = httpCalls(command.replace(/\$(\{?)(?=\d)/g, `$$$1${NO_ARGUMENT}`))
+  const own = new Set(written.map(textOf))
+  const sends = written.filter(call => call.isSend)
+  const others = calls.filter(call => !own.has(textOf(call)))
 
-    return /^\d$/.test(name) || (values.length > 0 && !command.includes(`{${name}=`) && !command.includes(`{${name}:=`) && values.every(value => isWrittenText(own(value), one => /^\d$/.test(one))))
-  }
-
-  if (!handsWrittenText(command, isWritten)) {
-    return false
-  }
-
-  const plain = calls.filter(call => !call.isSend).map(call => `${call.program}\x01${call.args.join('\x01')}`)
-
-  return calls
-    .filter(call => call.isSend)
-    .every(({ program, args }) => {
-      const line = args.join('\x01')
-
-      if (line.length > MOST_TYPED || isFilled(line.replace(VARIABLE, 'x')) || httpSink(program, args.map(arg => arg.replace(VARIABLE, 'x'))).isSend || !isWrittenText(line, isWritten)) {
-        return false
-      }
-
-      const pieces = `${program}\x01${line}`.replace(VARIABLE, '\x02').split('\x02')
-
-      // The written pieces, in order, in a call with the values put in, where there is one (a loop's "$p" has none).
-      return plain.length === 0 || plain.some(one => one.startsWith(pieces[0] ?? '') && one.endsWith(pieces.at(-1) ?? '') && pieces.reduce((at, piece) => (at < 0 ? at : (found => (found < 0 ? -1 : found + piece.length))(one.indexOf(piece, at))), 0) >= 0)
-    })
+  // Past that the calls stand as the parser gives them, which only denies more, so a line of thousands of them is read quickly.
+  return others.length * sends.length > 50_000 ? calls : [...written, ...others.filter(call => !sends.some(send => isFilledIn(call, send)))]
 }
 
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
@@ -1713,25 +1610,15 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   // Command lines another program runs from its own arguments (git rebase -x '...'), read like this one at the end.
   const nested = new Set<string>()
 
-  const calls: HttpCall[] = []
+  const calls = httpCalls(command)
 
-  for (const program of HTTP_PROGRAMS) {
-    for (const args of invocations(command, bin(program), true)) {
-      // Asked for its version alone it sends nothing (uvx httpie --version).
-      if (args.length === 1 && /^--(version|help)$/.test(args[0] ?? '')) continue
+  for (const { program, sink, isSend, isPlain, isHere } of calls) {
+    result.sources.push(`a download by ${program}`)
+    isSend || isHere || result.typed.push({ ...sink, isPlain })
+  }
 
-      const { sink, isSend, isPlain, isHere } = httpSink(program, args)
-
-      calls.push({ program, args, sink, isSend })
-      result.sources.push(`a download by ${program}`)
-
-      if (isSend) {
-        result.sinks.push(sink)
-      } else {
-        result.feeds.push(`a download by ${program}`)
-        isHere || result.typed.push({ ...sink, isPlain })
-      }
-    }
+  for (const { program, sink, isSend } of writtenOnce(command, calls)) {
+    isSend ? result.sinks.push(sink) : result.feeds.push(`a download by ${program}`)
   }
 
   const run = lookupsDropped(command).replace(NOT_RUN, ':')
@@ -2139,14 +2026,6 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
       result.feeds.push(...inner.feeds)
       result.typed.push(...inner.typed)
     }
-  }
-
-  // One download in a function or a written script, read as written and with the arguments it is run with, is no download and a send.
-  const filled = calls.filter(call => call.isSend)
-
-  if (filled.length > 0 && calls.length > 1 && result.sinks.every(sink => filled.some(call => call.sink === sink)) && isOneCall(command, calls)) {
-    result.sinks.splice(1)
-    result.feeds = result.feeds.filter(feed => !calls.some(call => feed === `a download by ${call.program}`))
   }
 
   // A send that reads back taints the session like a download, and taints a second send in the same command

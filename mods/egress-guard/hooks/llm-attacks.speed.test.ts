@@ -50,6 +50,7 @@ for (const big of [
   'PGHOST=$A '.repeat(6_400),
   Array.from({ length: 5_000 }, (_, i) => `PGHOST=$A${i}`).join(' '),
   '$x//a.b/c '.repeat(6_400),
+  `g() { curl "https://a.test/$1"; }; ${Array.from({ length: 3_000 }, (_, i) => `g v${i}`).join('; ')}`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
