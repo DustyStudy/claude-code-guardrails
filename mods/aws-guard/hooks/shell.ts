@@ -4060,15 +4060,18 @@ const read = (source: string, depth: number, state: State): string[][] => {
           nested(word)
         }
 
-        // Its words after the first; where that is one of these readings itself, from the writer on, not word by word: each is a level
-        // deeper, and an ordinary PowerShell line was refused for its length.
+        // Its words after the first. Where that is one of these readings itself, each tail up to the writer is read at this level, the
+        // shortest first: a level for each word refused an ordinary PowerShell line for its length.
         const writer = state.peeled.has(source) ? kept.findIndex(word => WRITER.test(word)) : -1
-        const rest = kept.slice(Math.max(1, writer)).join(' ')
 
-        // Paid for by what reading it again costs, so a long script stops well before a hook's time limit.
-        spend(state, 12 * rest.length)
-        state.peeled.add(rest)
-        nested(rest)
+        for (let from = Math.max(1, writer); from > 0; from--) {
+          const rest = kept.slice(from).join(' ')
+
+          // Paid for by what reading it again costs, so a long script stops well before a hook's time limit.
+          spend(state, 12 * rest.length)
+          state.peeled.add(rest)
+          nested(rest)
+        }
 
         // PowerShell's arguments in a call, each on its own ([IO.File]::WriteAllTextAsync('x.ps1','prog ...')).
         if (kept.some(word => word.includes(','))) {

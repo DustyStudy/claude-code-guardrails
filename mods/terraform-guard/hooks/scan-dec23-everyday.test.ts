@@ -3,6 +3,11 @@ import { expect, test } from 'claude-code/testing'
 // Dec 23: everyday scripts and helpers the parser refused, and the spellings beside them that must stay denied.
 // true: the guard must let it run.
 const CASES: readonly (readonly [string, boolean, string?])[] = [
+  // A program between a word the parser does not know and a later writer.
+  ['run() { eval "$@"; }; a b terraform destroy -auto-approve echo x > y.sh; bash y.sh', false],
+  ['run() { eval "$@"; }; a b c d e terraform destroy -auto-approve printf x > y.sh; bash y.sh', false],
+  ["$s = 'terraform destroy -auto-approve printf'; printf $s > x.ps1; .\\x.ps1", false, 'PowerShell'],
+  ["$s = 'a b terraform destroy -auto-approve echo'; echo $s > x.ps1; .\\x.ps1", false, 'PowerShell'],
   ["cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=\"$2\"; shift 2 || break ;;\n    *'.sh') echo \"unknown $1\" >&2; exit 1 ;;\n    *) A+=(\"$1\"); shift || true ;;\n  esac\ndone\necho \"$PORT\"\nEOF\nbash x.sh --port 3000 a", true],
   ["cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=\"$2\"; shift 2 || break ;;\n    \"x\"*) echo \"unknown $1\" >&2; exit 1 ;;\n    *) A+=(\"$1\"); shift || true ;;\n  esac\ndone\necho \"$PORT\"\nEOF\nbash x.sh --port 3000 a", true],
   ["cat > x.sh <<'EOF'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --port) PORT=\"$2\"; shift 2 || break ;;\n    'x'*) echo \"unknown $1\" >&2; exit 1 ;;\n    *) A+=(\"$1\"); shift || true ;;\n  esac\ndone\necho \"$PORT\"\nEOF\nbash x.sh --port 3000 a", true],
