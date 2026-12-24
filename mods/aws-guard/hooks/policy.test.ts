@@ -28,6 +28,8 @@ const k = (path: string) => {
 
 type State = { files: Map<string, string>; links: Map<string, string>; dirs: Set<string>; env: Record<string, string>; repoEnv: Record<string, string>; session: string; log: string[]; asked: string[]; read: string[] }
 const states = new WeakMap<On, State>()
+// On Linux the engine puts the folder it runs in before C:/..., so what comes before the drive goes.
+const plain = (path: string) => path.replace(/\\/g, '/').replace(/^\/.*\/(?=[a-z]:\/)/i, '').toLowerCase()
 
 // The engine stands in: files on a disk in memory (a link lands where links says), the variables, and a log it writes. The
 // hooks are registered once per test (the engine takes none after its first call); a later setup swaps in another world.
@@ -57,7 +59,7 @@ const setup = (on: On, world: World) => {
   on('session.cwd', () => ({ value: 'C:/work' }))
   on('session.id', () => ({ value: state.session }))
   on('fs.stat', (_, e) => {
-    state.asked.push(e.path.replace(/\\/g, '/').toLowerCase())
+    state.asked.push(plain(e.path))
     const path = k(e.path)
 
     if (state.dirs.has(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
@@ -67,7 +69,7 @@ const setup = (on: On, world: World) => {
   })
   on('fs.read', (_, e) => {
     if (/plugin\.json$/.test(e.path)) return { value: '{"version":"1.2.3"}' }
-    state.read.push(e.path.replace(/\\/g, '/').toLowerCase())
+    state.read.push(plain(e.path))
     const text = state.files.get(k(e.path))
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
