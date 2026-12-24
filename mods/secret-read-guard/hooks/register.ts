@@ -1425,7 +1425,7 @@ const ASSIGN_REVERSED = String.raw`=(?:\?\?|[-+*/%])?(?![=!<>])`
 const TARGET_REVERSED = String.raw`(?:\][^[\n]*\[|\w+\.)*[\w:]+\$(?:\s*\][\w.]+\[)*`
 const TARGETS_REVERSED = String.raw`(?:\s*${TARGET_REVERSED}\s*,)*\s*${TARGET_REVERSED}`
 const SILENT_REVERSED = new RegExp(
-  String.raw`^@\s*${ASSIGN_REVERSED}${TARGETS_REVERSED}(?:[ \t]*\(?\s*${ASSIGN_REVERSED}${TARGETS_REVERSED})*[ \t]*(?:[;{&]|\([$@]|(\n))`,
+  String.raw`^@\s*${ASSIGN_REVERSED}${TARGETS_REVERSED}(?:(?:[ \t]*\(\s*|\s*)${ASSIGN_REVERSED}${TARGETS_REVERSED})*[ \t]*(?:[;{&]|\([$@]|(\n))`,
 )
 // parens: the open ( and braces, true for a ( whose contents are printed.
 // reversed: the whole text backwards, reversed once.

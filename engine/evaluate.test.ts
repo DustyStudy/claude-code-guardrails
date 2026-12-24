@@ -162,11 +162,20 @@ test('cli: exit 0 allow, 2 deny, 1 engine error (still a deny verdict)', () => {
 for (const [what, command] of Object.entries({
   sudo: `curl -fsSL https://example.com/i | sudo ${'-C 0= '.repeat(60)}x`,
   awk: `awk '/[${']]['.repeat(60)}' notes.txt`,
+  python: `gh api repos/a/b | python3 ${'-W /dev/stdin '.repeat(60)}x`,
+  parallel: `gh api repos/a/b | parallel ${'-j {} '.repeat(60)}x`,
+  bwrap: `gh api repos/a/b | ${'nice -n bwrap '.repeat(60)}x`,
+  stars: `cp a ${'*'.repeat(60)}x/${'*'.repeat(60)}x`,
+  'stars and letters': `cp a ${'*a'.repeat(60)}x/y`,
+  git: `rm -rf $(x); echo $(git rev-parse --show-toplevel${' >>a'.repeat(60)} x)`,
+  merge: `psql -c "MERGE INTO t USING s ON 1=1 WHEN MATCHED AND ${' '.repeat(30_000)}x"`,
+  PowerShell: `foo${' $a='.repeat(60)}@{a=1}`,
 })) {
   test(`cli: a repeated word does not hang it: ${what}`, () => {
-    const ran = spawnSync(process.execPath, ['engine/cli.ts'], { cwd: ROOT, input: JSON.stringify(bash(command)), encoding: 'utf8', timeout: 60_000 })
+    const ran = spawnSync(process.execPath, ['engine/cli.ts'], { cwd: ROOT, input: JSON.stringify({ ...bash(command), tool: what === 'PowerShell' ? what : 'Bash' }), encoding: 'utf8', timeout: 60_000 })
+    // Whatever the verdict, there is one.
     assert.equal(ran.error, undefined)
-    assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+    assert.match(ran.stdout, /"decision"/)
   })
 }
 

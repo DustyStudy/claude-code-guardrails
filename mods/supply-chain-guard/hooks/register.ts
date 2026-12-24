@@ -2098,14 +2098,18 @@ const WRAPPER_ONE = String.raw`(${WRAPPER_ONE_NAMES})(\s+-\S+)*(\s+${NOT_WRAPPER
 // uv run - read code from the pipe as python - does. Each family's options that take a value are read with it (python -W ignore -).
 const CONSOLE = 'expect|nu|wish|jshell|groovysh'
 // bwrap's options take one or two words each: any word but a shell's or a wrapper's name is one of them.
-const BWRAP = String.raw`bwrap(\s+(?!bwrap(\s|$))${NOT_WRAPPER}${NOT_SHELL}\S+)*\s+`
+const BWRAP = String.raw`bwrap(\s+((?!bwrap(\s|$))${NOT_WRAPPER}${NOT_SHELL}\S+|\w+=\S*))*\s+`
+// Before it, no wrapper takes the word bwrap as its option's value, so each word is still read one way.
+const BEFORE_BWRAP = [WRAPPER, WRAPPER_AT, WRAPPER_ONE].map(one => one.replaceAll(NOT_WRAPPER, String.raw`(?!bwrap(\s|$))${NOT_WRAPPER}`)).join('|')
 const CODE_FROM_PIPE = new RegExp(
-  String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT}|${WRAPPER_ONE}|${BWRAP})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|eval)|(?<su>su|runuser|(?<!\.[\\/])script)|(?<awk>[gmn]?awk)|(?<lines>parallel|sem)|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby|irb|pry)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|${CONSOLE})(\.exe)?(?![\w.-])(?<rest>.*)$`,
+  String.raw`^\s*([({]\s*)*(${BEFORE_BWRAP}|${BWRAP})*(\S*[\\/])?((?<shell>${SHELL}|\$\{?\w+\}?|at|batch|g?make(\s+-(?!f|-file)\S*)*\s+(-f|--file=?)\s*-|eval)|(?<su>su|runuser|(?<!\.[\\/])script)|(?<awk>[gmn]?awk)|(?<lines>parallel|sem)|(?<py>(python|pypy)w?[\d.]*[td]?|ipython[\d.]*|py|uv\s+run)|(?<js>node(js)?|deno(\s+run)?|bun(\s+run)?|tsx)|(?<perl>perl)|(?<ruby>ruby|irb|pry)|(?<php>php[\d.]*)|source|\.|lua[\d.]*|luajit|osascript|Rscript|R|julia|${CONSOLE})(\.exe)?(?![\w.-])(?<rest>.*)$`,
   'is',
 )
 // An interpreter reads code from the pipe with no script, with -, or with stdin named as a file; a redirection changes nothing.
+// A word that stands on its own is never an option's value: read both ways, each more of them doubled the time.
+const STDIN_FILE = String.raw`\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0`
 const readsStdin = (valued: string, also = '(?!)') =>
-  new RegExp(String.raw`^(\s+((${valued})\s+[^\s>-][^\s>]*|${also}|-\S*|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0|\d*>>?\s*[^\s>]+))*[\s)};]*$`)
+  new RegExp(String.raw`^(\s+((${valued})\s+(?!(${also}|${STDIN_FILE})(\s|$))[^\s>-][^\s>]*|${also}|-\S*|${STDIN_FILE}|\d*>>?\s*[^\s>]+))*[\s)};]*$`)
 const READS_STDIN = {
   py: readsStdin('-W|-X|--check-hash-based-pycs'),
   js: readsStdin('-r|--require|--import|-C|--conditions|--loader|--experimental-loader|--input-type|--env-file(-if-exists)?'),
@@ -2121,8 +2125,8 @@ const READS_STDIN = {
   awk: /\s(-[fE]|--file|--exec)[\s=]*["']?(-|\/dev\/stdin|\/dev\/fd\/0)(?![\w.\/-])/,
   // parallel's options that take a value, a file of lines (:::: x) and a bare {}.
   lines: readsStdin(
-    String.raw`-[jPnNSaIJCdELs]|--(jobs|max-procs|max-args|max-lines|max-chars|max-replace-args|delay|timeout|retries|joblog|sshlogin|sshloginfile|slf|sshdelay|ssh|halt|halt-on-error|tmpdir|tempdir|load|noswap-limit|limit|nice|memfree|memsuspend|results|res|colsep|delimiter|arg-file|arg-sep|arg-file-sep|basefile|bf|block|block-size|compress-program|decompress-program|env|header|profile|recstart|recend|return|rpl|tagstring|termseq|transferfile|tf|trc|trim|tmpl|workdir|wd|id|semaphorename|semaphoretimeout|st|group-by|shard|bin|filter)|::::\+?|<`,
-    String.raw`::::\+?|["']?\{\}["']?|<[^\s<>]+`,
+    String.raw`-[jPnNSaIJCdELs]|--(jobs|max-procs|max-args|max-lines|max-chars|max-replace-args|delay|timeout|retries|joblog|sshlogin|sshloginfile|slf|sshdelay|ssh|halt|halt-on-error|tmpdir|tempdir|load|noswap-limit|limit|nice|memfree|memsuspend|results|res|colsep|delimiter|arg-file|arg-sep|arg-file-sep|basefile|bf|block|block-size|compress-program|decompress-program|env|header|profile|recstart|recend|return|rpl|tagstring|termseq|transferfile|tf|trc|trim|tmpl|workdir|wd|id|semaphorename|semaphoretimeout|st|group-by|shard|bin|filter)|::::\+?`,
+    String.raw`::::\+?|["']?\{\}["']?|<[^\s<>]+|<\s+[^\s>-][^\s>]*`,
   ),
   other: readsStdin('(?!)'),
 }

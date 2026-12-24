@@ -96,7 +96,7 @@ const AWS_PROGRAM = new RegExp(String.raw`(?<![\w-])(?:${AWS_NAMES})(?:\.exe)?(?
 // An AWS program the command starts itself, behind nothing but settings and programs that keep the user and the environment. An
 // exemption scoped by profile or account takes no other: no list of the programs that change them is complete.
 const DIRECT = new RegExp(
-  String.raw`^\s*(?:(?:\w+=[^\s"']*|&|command|time|nohup|exec|env|winpty|setsid|caffeinate|unbuffer|stdbuf(?:\s+-\S+)*|npx|bunx|pnpx|(?:npm|pnpm|yarn)(?:\s+(?:exec|dlx)(?:\s+--)?)?|(?:uv|poetry|pipenv)\s+run|bundle\s+exec|timeout(?:\s+-\S+)*\s+[\d.]+[smhd]?|nice(?:\s+-n)?(?:\s*-?\d+)?|(?:ba|z|da|k)?sh\s+-l?c|(?:pwsh|powershell)(?:\.exe)?(?:\s+-noprofile)?\s+-c(?:ommand)?)\s+)*(?:"[^"]*[\\/]|'[^']*[\\/]|["']?(?:[^\s"']*[\\/])?)(?:${AWS_NAMES})(?:\.exe|\.cmd)?(?=[\s"']|$)`,
+  String.raw`^\s*(?:(?:\w+=[^\s"']*|&|command|time|nohup|(?<!(?:^|\s)(?:npm|pnpm|yarn)\s+)exec|env|winpty|setsid|caffeinate|unbuffer|stdbuf(?:\s+-\S+)*|npx|bunx|pnpx|(?:npm|pnpm|yarn)(?:\s+(?:exec|dlx)(?:\s+--)?)?|(?:uv|poetry|pipenv)\s+run|bundle\s+exec|timeout(?:\s+-\S+)*\s+[\d.]+[smhd]?|nice(?:\s+-n)?(?:\s*-?\d+)?|(?:ba|z|da|k)?sh\s+-l?c|(?:pwsh|powershell)(?:\.exe)?(?:\s+-noprofile)?\s+-c(?:ommand)?)\s+)*(?:"[^"]*[\\/]|'[^']*[\\/]|["']?(?:[^\s"']*[\\/])?)(?:${AWS_NAMES})(?:\.exe|\.cmd)?(?=[\s"']|$)`,
   'i',
 )
 // A command that runs elsewhere than the session's folder: its branch and repository are not the session's. cmd takes cd.. and

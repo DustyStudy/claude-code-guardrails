@@ -117,6 +117,7 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - aws-guard: `aws s3 rm s3://b/k ${R:+--dryrun}` runs again, read as without the dry run, when written on one line as a plain `aws s3 rm`; with `--recursive` it is still denied.
 - secret-read-guard: on a disk where `Config` and `config` are two folders, a search or wildcard that names both is checked in both.
 - cloud-guard, config-guard, supply-chain-guard: a line inside inline code or an MCP script that is too complex to read is now denied.
+- config-guard, destructive-guard, egress-guard, secret-read-guard, supply-chain-guard: patterns whose time doubled with each repeated word or star now take linear time. Under plain Node (the Cursor, Codex, Gemini CLI and Copilot adapters) a short command could hang the check.
 - aws-guard, config-guard, secret-read-guard: tens of thousands of line breaks in a row no longer take 4 to 12 seconds to judge. A line of more than about 14,000 commands is refused as too complex to read, in place of taking seconds.
 - config-guard: a script with thousands of wildcard patterns is judged about three times faster.
 - approve 0.2.0, and all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off. Approve that one by its own id.

@@ -240,8 +240,11 @@ const pattern = (parts: readonly string[]) => {
 const patternOf = (parts: readonly string[]) =>
   new RegExp(
     `^${parts
-      .map(part => {
-        const name = part.replace(/\[[^\]]+\]/g, '?').replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
+      .map((part, at) => {
+        // Each run between two stars is held at the first place it fits: tried at every place, a dozen stars never ended.
+        const [first = '', ...rest] = part.replace(/\[[^\]]+\]/g, '?').split(/\*+/).map(run => run.replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\?/g, '[^/]'))
+        const last = rest.pop()
+        const name = last === undefined ? first : `${first}${rest.map((run, i) => `(?=(?<r${at}_${i}>[^/]*?${run}))\\k<r${at}_${i}>`).join('')}[^/]*${last}`
 
         // A set of plain letters matches no leading dot either: [int]* is PowerShell's cast of a value, not .mcp.json.
         return /^(?:[*?]|\[\w+\])/.test(part) ? `(?!\\.)${name}` : name
@@ -325,7 +328,7 @@ const valuesOf = (command: string) => {
   for (const [, name = '', list = ''] of command.matchAll(/\bfor\s+(\w+)\s+in\s([^;\n]*)/g)) put(name, list.split(/\s+/).map(unquoted).filter(Boolean))
   for (const [, , name = '', value = ''] of command.matchAll(ASSIGNMENT)) put(name, [unquoted(value)])
   for (const [, rest = ''] of command.matchAll(/\b(?:read|mapfile|readarray|getopts|printf\s+-v|let)\s([^;|&\n]*)/g)) rest.split(/[\s"']+/).forEach(name => put(name, ['$']))
-  for (const [, name = ''] of command.matchAll(/(\w+)\+=/g)) put(name, ['$'])
+  for (const [, name = ''] of command.matchAll(/(?<!\w)(\w+)\+=/g)) put(name, ['$'])
 
   return values
 }
@@ -941,7 +944,7 @@ const isGitMessage = (args: readonly string[]) => {
 const withoutQuoted = (text: string) => text.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
 const writesFile = (command: string) =>
   [command, command.replace(/[\\`]./g, '')].some(text =>
-    />>?(?!&-)/.test(withoutQuoted(text).replace(/\d*>>?\s*(\/dev\/null|\$null|nul)(?=\}*(?:[\s;&|()<>`]|$))|\d*>&\d+(?=\}*(?:[\s;&|()<>`]|$))/gi, '')),
+    />>?(?!&-)/.test(withoutQuoted(text).replace(/(?<!\d)\d*>>?\s*(\/dev\/null|\$null|nul)(?=\}*(?:[\s;&|()<>`]|$))|(?<!\d)\d*>&\d+(?=\}*(?:[\s;&|()<>`]|$))/gi, '')),
   )
 
 // Running a mod's or plugin's script is not changing it: skills run their own scripts, and the Codex companion runs Codex. The script

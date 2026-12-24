@@ -45,7 +45,7 @@ const withOptions = (program: string) => `\\b${program}${optionsOf(program)}`
 const NETWORK = new RegExp(
   [
     /(^|[\s;|&(){}=/\\])(curl|wget2?|iwr|irm|invoke-webrequest|invoke-restmethod|xh|xhs|httpie|curlie|aria2c|gh|glab|ssh|scp|sftp|rsync|nc|ncat|netcat|socat|telnet|websocat|start-bitstransfer|certutil|lynx|w3m|links|dig|nslookup|resolve-dnsname|ftp|lftp|tftp)(\.exe)?(?=$|[\s;|&()<>,])/.source,
-    /(^|[;|&(\n`]\s*)((sudo|command|exec|time|nohup)\s+)?https?(\.exe)?\s+\S/.source,
+    /(^|[;|&(`]\s*|\n[^\S\n]*)((sudo|command|exec|time|nohup)\s+)?https?(\.exe)?\s+\S/.source,
     `${withOptions(GIT)}\\s+((clone|pull|fetch|ls-remote|log\\s+origin|subtree\\s+(add|pull)|submodule(\\s+-\\S+)*\\s+add|(submodule|remote)\\b[^;|&\\n]{0,200}?\\supdate)\\b|remote\\s+add\\b[^;|&\\n]{0,200}?\\s(-f|--fetch)\\b)`,
     // A package's registry page (npm view x readme) and search results are text its author wrote.
     `${withOptions('(?:npm|pnpm|yarn|bun)(?:\\.(?:cmd|exe|ps1))?')}\\s+(pm\\s+)?((view|v|info|show|search|find)\\b|se?(?=\\s))`,
@@ -167,6 +167,8 @@ const isUnder = (path: string, root: string) => root !== '' && (path === root ||
 // whose last name is only a * is the files right there, not the folders beside them.
 const matcherOf = (download: string) => {
   if (!download.includes('*')) return (path: string) => isUnder(path, download)
+  // Each star more multiplies the time to try them: with many, everything that starts as it does is taken for it.
+  if (download.split(/\*+/).length > 4) return (path: string) => path.startsWith(download.slice(0, download.indexOf('*')))
 
   const body = download.replace(/[.+?^$()|[\]{}\\]/g, '\\$&').replace(/\*\*\/|\*/g, star => (star === '*' ? '[^/]*' : '(?:.*/)?'))
   const pattern = new RegExp(`^${body}${download.endsWith('/*') ? '$' : '(?:/|$)'}`)

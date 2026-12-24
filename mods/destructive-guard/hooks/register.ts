@@ -2529,7 +2529,7 @@ const standIns = (command: string) => {
 
 // $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
 const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+(?:=[^\s)]+)?){0,10}?\s+--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)`
-const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}(?:\s+\d?>>?&?[^\s)]+)*\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
+const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}(?:\s+\d?>[^\s)]+)*\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
 const isWorldWritable = (mode: string) =>
@@ -2973,7 +2973,7 @@ const statementRefusal = (statement: string): string | undefined => {
   // BY SOURCE every other. The AND is read up to 200 characters, so it stays linear.
   if (
     /\bWHEN\s+(NOT\s+MATCHED\s+BY\s+SOURCE|MATCHED)\s+THEN\s+DELETE\b/i.test(statement) ||
-    [...statement.matchAll(/\bWHEN\s+(?:NOT\s+MATCHED\s+BY\s+SOURCE|MATCHED)\s+AND\s+([^;]{0,200}?)\s+THEN\s+DELETE\b/gi)].some(([, condition = '']) => condition.split(/\bOR\b/i).some(isAllRows))
+    [...statement.matchAll(/\bWHEN\s+(?:NOT\s+MATCHED\s+BY\s+SOURCE|MATCHED)\s+AND(?=(\s+))\1(?:([^;]{0,200}?)\s+|(?<=\s\s))THEN\s+DELETE\b/gi)].some(([, , condition = '']) => condition.split(/\bOR\b/i).some(isAllRows))
   ) {
     return 'MERGE ... THEN DELETE'
   }

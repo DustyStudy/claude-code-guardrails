@@ -510,7 +510,10 @@ const wildNames = (source: string): string[] | undefined => {
       const name = /[*?[]/.test(word) ? (word.split(/[\\/]/).pop() ?? '') : ''
 
       if (/[*?[]/.test(name)) {
-        if (/\w/.test(name.replace(/\[[^\]]*\]/g, ''))) {
+        // Past the last ] no [ opens a set, so none is looked for there.
+        const end = name.lastIndexOf(']') + 1
+
+        if (/\w/.test(name.slice(0, end).replace(/\[[^\]]*\]/g, '') + name.slice(end))) {
           found.add(name)
         } else if (isHanded || (at === 0 && name !== word)) {
           return undefined
