@@ -274,6 +274,13 @@ const CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   // A tunnel that opens this machine to outside readers.
   [bin('tailscale'), verbs('funnel|serve')],
 ]
+// Calls that only send: a deploy, a build, a published message, a secret or a table load brings no file here. Written with the verb
+// first, behind no option but these, so no value is read as a verb; any other call may bring something.
+const SENDS_ONLY: [RegExp, RegExp][] = [
+  [bin('gcloud'), /^(?:--(?:project|region|account)[ =]\S+ |--quiet |-q )*(?:(?:alpha|beta) )?(?:builds submit|(?:run|functions|app|run jobs) deploy|pubsub (?:lite-)?topics publish|logging write|secrets create|secrets versions add)(?: |$)/],
+  [bin('bq'), /^(?:--(?:project_id|location)=\S+ )*(?:load|insert) /],
+  [bin('az'), /^acr build /],
+]
 // bisync is none: it copies both ways.
 // mc's paths (minio/b/x) look like local ones, so none of its copies is read as an upload.
 const CLOUD_COPY = /^(cp|put|mv|sync|rsync|copy|copyto|move|moveto|mirror|c|s|sc)$/
@@ -1975,11 +1982,20 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const isHelp = (program: RegExp, args: string[]) => program.test('gcloud') && !args.includes('storage') && asksOnly(args, /^--help$/)
   const callsOf = (table: typeof CLOUD) => table.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)) && !isHelp(program, args)))
   const cloudCalls = callsOf(CLOUD)
-  const isUpload = cloudCalls.length > 0 || FLAG_SENDS.some(([program, flag]) => invocations(command, program, true).some(args => flag.test(args.join(' '))))
 
-  isUpload && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
-  // Two of them may be a copy from a bucket and one to it, so the first taints the second; uploads alone are not.
-  cloudCalls.length > 0 && mayBringAndSend(command, [...cloudCalls, ...callsOf(CLOUD_GETS)], tool) && result.sinks.push({ what: 'a cloud copy or upload', reads: true })
+  for (const [program, flag] of FLAG_SENDS) {
+    invocations(command, program, true).forEach(args => flag.test(args.join(' ')) && result.sinks.push({ what: 'a cloud copy or upload', reads: true }))
+  }
+
+  if (cloudCalls.length > 0) {
+    const calls = [...cloudCalls, ...callsOf(CLOUD_GETS)]
+    const sending = SENDS_ONLY.flatMap(([program, call]) => invocations(command, program, true).filter(args => call.test(args.map(arg => arg.replace(/\s/g, '_')).join(' ')) && !isHelp(program, args)))
+    const reads = sending.length < calls.length
+
+    result.sinks.push({ what: 'a cloud copy or upload', reads })
+    // Two of them may be a copy from a bucket and one to it, so the first taints the second; uploads alone are not.
+    reads && mayBringAndSend(command, calls, tool) && result.sinks.push({ what: 'a cloud copy or upload', reads })
+  }
 
   // aws sends its request to the host --endpoint-url names, and lambda invoke to the account an ARN names. One already a send counts once.
   const awsCalls = bothWays(command, bin('aws')).filter(args => !AWS_SENT.test(verbText(args)))

