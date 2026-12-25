@@ -57,8 +57,9 @@ script blocks). Mods load folder by folder, so each keeps its own copy; CI
 fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
 mod scans a text for, is shared the same way. Every mod but config-pin also carries the same
 `hooks/decisionlog.ts` (the [decision log](admin.md#decision-log)), checked the same
-way: call `logDecision($, { tool, rule, decision, reason, input })` at each
-deny or warning with a new rule id. `hooks/policy.ts` (the
+way: give each deny or warning a new rule id. A guard that carries `hooks/policy.ts` passes a deny to
+`settle($, { tool, rule, decision, reason, input })`, which applies the organization policy and logs it; a
+warning, or a deny in any other mod, calls `logDecision` with the same fields. `hooks/policy.ts` (the
 [organization policy](admin.md#organization-policy)) is in approve and every guard that reads the policy,
 `hooks/inject.ts` (injection-guard's scanner) in
 injection-guard and config-pin, `hooks/pii.ts` (SSN and card numbers) in
