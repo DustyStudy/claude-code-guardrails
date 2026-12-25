@@ -50,18 +50,20 @@ mod, open it once in a Claude Code session so the engine writes its
 `.claude-plugin/types` folder (ignored by git), then run
 `npx -p typescript tsc -p mods/<name>`.
 
-terraform-guard, aws-guard, supply-chain-guard, secret-read-guard, destructive-guard, done-check, commit-secret-guard, egress-guard and config-guard each carry the same
+terraform-guard, aws-guard, cloud-guard, supply-chain-guard, secret-read-guard, destructive-guard, done-check, commit-secret-guard, egress-guard and config-guard each carry the same
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
 fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
-mod scans a text for, is shared the same way. Every mod also carries the same
+mod scans a text for, is shared the same way. Every mod but config-pin also carries the same
 `hooks/decisionlog.ts` (the [decision log](admin.md#decision-log)), checked the same
 way: call `logDecision($, { tool, rule, decision, reason, input })` at each
-deny or warning with a new rule id. config-guard and config-pin carry no
-decision log. `hooks/inject.ts` (injection-guard's scanner) is shared by
-injection-guard and config-pin, and `hooks/pii.ts` (SSN and card numbers) by
-commit-secret-guard and prompt-secret-guard; CI checks those copies too.
+deny or warning with a new rule id. `hooks/policy.ts` (the
+[organization policy](admin.md#organization-policy)) is in approve and every guard that reads the policy,
+`hooks/inject.ts` (injection-guard's scanner) in
+injection-guard and config-pin, `hooks/pii.ts` (SSN and card numbers) in
+commit-secret-guard and prompt-secret-guard, and `hooks/settings-secrets.ts` (the settings-secret scan) in
+config-guard and secret-allow-guard; CI checks those copies too.
 
 ## Latest test results (v0.17.0)
 

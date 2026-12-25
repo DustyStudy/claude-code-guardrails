@@ -73,7 +73,7 @@ block, in file order:
   controls, or at `DustyStudy/claude-code-guardrails`.
 - **`enabledPlugins`, `prependPlugins`** lock on the mods that deny or flag
   a mistake whoever is at the keyboard: terraform-guard, aws-guard,
-  tf-lint, secret-allow-guard, secret-read-guard, config-guard,
+  cloud-guard, tf-lint, secret-read-guard, config-guard,
   destructive-guard, commit-secret-guard, prompt-secret-guard, egress-guard
   and injection-guard. done-check is left out as a nudge, not a guard. `prependPlugins`
   is what makes each one count as the organization's mod, and it must keep
@@ -114,7 +114,7 @@ block, in file order:
   a command outside Bash, where no shell guard sees it; add a rule for every
   MCP tool of yours that runs commands (`mcp__<server>__<tool>`), or allow
   only named servers with `allowManagedMcpServersOnly`.
-  The same list replaces the removed destructive-guard and self-guard. A
+  The same list replaces the removed self-guard. A
   deny always beats an allow, so `--force-with-lease` stays usable only
   because each force flag is written as a whole word (`git push --force`,
   `git push * --force *`, and so on) rather than as `--force*`. Write each
