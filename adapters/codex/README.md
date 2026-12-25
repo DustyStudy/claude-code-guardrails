@@ -2,7 +2,8 @@
 
 Runs Codex's `PreToolUse` hook through the guardrails engine. Shell calls arrive as `Bash`, MCP calls as `mcp__<server>__<tool>`
 (both already the names the mods use), and `apply_patch` is checked as a `Write` of each file the patch adds, updates, deletes
-or moves to. A deny prints
+or moves to. Any other tool the adapter does not know is checked as an MCP tool named `mcp__codex__<name>`, so the session counts
+as having read untrusted text; use that name in `EGRESS_GUARD_ALLOW` or the policy's `egress.allow`. A deny prints
 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":...}}`.
 
 Docs: https://developers.openai.com/codex/hooks (read December 2026) and `codex-rs/hooks/src/schema.rs` in openai/codex.
@@ -42,5 +43,6 @@ you can: config-guard denies the agent changing either, but that check reads com
 ## Limits
 
 Codex lets the call run when a hook crashes, times out, or exits non-zero without a reason. The adapter always answers with a
-decision (a malformed payload or an engine error is a deny), but a timeout still lets the call through. Codex's own docs call
+decision (a malformed payload or an engine error is a deny), but a timeout still lets the call through, so a check that takes
+20 seconds is ended and denied. Codex's own docs call
 tool hooks "a useful guardrail, not a complete enforcement boundary": hosted tools such as web search are not hooked.

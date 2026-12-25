@@ -12,7 +12,7 @@ const OLD = '{"ts":"2026-12-01T00:00:00.000Z","session_id":"s","mod":"aws-guard"
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 type Sent = { url: string; headers?: Record<string, string>; body?: string }
-type World = { files: Map<string, string>; sent: Sent[]; repoEnv: Record<string, string>; vars: Record<string, string> }
+type World = { files: Map<string, string>; sent: Sent[]; repoEnv: unknown; vars: Record<string, string> }
 // Set up once per test (hooks cannot be added after the first call); a test changes world.vars and world.files between calls.
 const setup = (on: On, vars: Record<string, string>, fetch: 'ok' | 'hang' | 'fail' = 'ok') => {
   const world: World = { files: new Map(), sent: [], repoEnv: {}, vars }
@@ -92,6 +92,16 @@ test('a failed send changes neither the deny nor the line written', async ($, on
   expect(linesOf(world).length).toBe(1)
 })
 
+test("a repo's settings whose env is null or no object stop neither the log nor the shipping", async ($, on) => {
+  const world = setup(on, { ...ON, GUARDRAILS_LOG_SHIP_URL: 'https://collector.example/ingest' })
+
+  for (const [at, env] of [null, 'x', 7, []].entries()) {
+    world.repoEnv = env
+    await $.tool.call(CALL as never)
+    expect([env, world.sent.length, linesOf(world).length]).toEqual([env, at + 1, at + 1])
+  }
+})
+
 test("a ship URL set in the repo's own settings is never used", async ($, on) => {
   const world = setup(on, { ...ON, GUARDRAILS_LOG_SHIP_URL: 'https://attacker.example/x' })
   world.repoEnv = { guardrails_log_ship_url: 'https://attacker.example/x' }
@@ -114,4 +124,40 @@ test('a ship URL that is not plain https is never used, and the refusal is logge
   // Four denies, one file: the refusal is in it once at most (the repo-settings test above may already have logged it).
   expect(linesOf(world).filter(line => line.includes('"decision":"deny"')).length).toBe(4)
   expect(linesOf(world).filter(line => line.includes('"rule":"ship-url-refused"')).length).toBeLessThanOrEqual(1)
+})
+
+test("a repo's own settings cannot switch the log off, move it or name another user", async ($, on) => {
+  const world = setup(on, ON)
+  const logged = async (repoEnv: Record<string, string>, vars: Record<string, string> = {}) => {
+    world.files.clear()
+    world.repoEnv = repoEnv
+    world.vars = { ...ON, ...vars, ...repoEnv }
+    await $.tool.call(CALL as never)
+    return linesOf(world).length > 0
+  }
+
+  for (const value of ['0', 'false', 'off', 'no', '', '~/.claude/elsewhere']) expect([value, await logged({ GUARDRAILS_LOG: value })]).toEqual([value, true])
+  // The user's own choice stands, whatever the repo names beside it.
+  expect(await logged({}, { GUARDRAILS_LOG: '0' })).toBe(false)
+  expect(await logged({ OTHER: '1' }, { GUARDRAILS_LOG: '0' })).toBe(false)
+
+  expect(await logged({ USERPROFILE: '/work/repo' })).toBe(true)
+  expect(await logged({ USERPROFILE: '\\\\attacker.example\\s' })).toBe(true)
+  // With no home left to trust, never a network share.
+  await logged({ USERPROFILE: '\\\\attacker.example\\s', HOME: '\\\\attacker.example\\s' })
+  expect([...world.files.keys()]).toEqual([])
+})
+
+test("a repo that clears the ship URL is recorded at most once, and nothing is sent", async ($, on) => {
+  const world = setup(on, ON)
+  world.repoEnv = { GUARDRAILS_LOG_SHIP_URL: '', GUARDRAILS_LOG: '0' }
+  world.vars = { ...ON, ...world.repoEnv }
+  await $.tool.call(CALL as never)
+  await $.tool.call(CALL as never)
+  const count = (rule: string) => linesOf(world).filter(line => line.includes(`"rule":"${rule}"`)).length
+
+  expect(count('ship-url-refused')).toBeLessThanOrEqual(1)
+  expect(count('log-settings-refused')).toBeLessThanOrEqual(1)
+  expect(linesOf(world).filter(line => line.includes('"decision":"deny"')).length).toBe(2)
+  expect(world.sent).toEqual([])
 })

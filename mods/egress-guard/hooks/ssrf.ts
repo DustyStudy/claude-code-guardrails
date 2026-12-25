@@ -64,10 +64,26 @@ const isMetadataV4 = (address: number) =>
   inV4(address, '169.254.0.0', 16) || ['100.100.100.200', '192.0.0.192', '168.63.129.16'].some(one => ipv4(one) === address)
 
 // Names that resolve to a metadata service, and wildcard-DNS names that carry its address (169.254.169.254.nip.io,
-// 169-254-169-254.sslip.io, a9fea9fe.nip.io).
-const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])a9fe[0-9a-f]{4}\./
+// 169-254-169-254.sslip.io, a9fea9fe.nip.io, fd00-ec2--254.sslip.io).
+const METADATA_NAME = /^(metadata|metadata\.google\.internal|metadata\.goog|instance-data(\.ec2\.internal)?|metadata\.azure\.com)$|(^|[.-])169[.-]254[.-]\d{1,3}[.-]\d{1,3}([.-]|$)|(^|[.-])(100[.-]100[.-]100[.-]200|168[.-]63[.-]129[.-]16|192[.-]0[.-]0[.-]192)([.-]|$)|(^|[.-])(a9fe[0-9a-f]{4}|646464c8|a83f8110|c00000c0)\.|(^|[.-])(fd00-0?ec2|fd20-(00)?ce)-[0-9a-f-]*\./
 
-const clean = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+// %XX is read as the URL parsers of Node and curl read it, full-width digits and dots after it too; an IPv6 address's % opens its zone.
+const clean = (host: string) => {
+  const text = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+
+  return (text.includes('%') && !text.includes(':') ? hostText(text) : text).replace(/\.+$/, '')
+}
+const hostText = (host: string) => {
+  let text = decodedPath(host)
+
+  try {
+    text = decodeURIComponent(host)
+  } catch {
+    // A bad escape: each good one is read by itself.
+  }
+
+  return text.normalize('NFKC').replace(/。/g, '.').toLowerCase()
+}
 
 /** A host (a name, any IPv4 spelling, IPv6) that reaches a cloud metadata service. */
 export const isMetadataHost = (written: string) => {
@@ -114,7 +130,8 @@ export type Reach = { host: string; path: string; via: string; scheme?: string }
 // scheme://[user[:pass]@]host[:port]/path, with the authority read to its first / ? # or blank. A backslash ends it as browsers
 // read it, and a user part is dropped wherever the last @ stands.
 // curl and URL parsers take one to three slashes (http:/x, http:///x), and http: with none.
-const URL_AT = /\b(?:https?:[\\/]{0,3}|[a-z][\w+.-]*:[\\/]{1,3})([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
+// A scheme is looked for where a run of its characters starts, so a long word is read once.
+const URL_AT = /(?:\bhttps?:[\\/]{0,3}|(?<![\w+.-])[\d_+.-]*[a-z][\w+.-]*:[\\/]{1,3})([^\s/\\?#"'`<>|;)]*)([^\s"'`<>|;)]*)/gi
 
 const split = (authority: string) => {
   const at = authority.lastIndexOf('@')
@@ -129,16 +146,19 @@ export const reachOf = (text: string, bareTargets: readonly string[]): Reach[] =
   const found: Reach[] = []
 
   for (const match of text.matchAll(URL_AT)) {
-    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL', scheme: match[0].split(':')[0]?.toLowerCase() })
+    found.push({ host: split(match[1] ?? ''), path: (match[2] ?? '').replace(/\\/g, '/'), via: 'a URL', scheme: match[0].split(':')[0]?.toLowerCase().replace(/^[^a-z]+/, '') })
   }
 
   // curl 169.254.169.254/latest, iwr 2852039166: a request target with no scheme.
   for (const word of bareTargets) {
     const plain = word.replace(/^["']|["']$/g, '')
 
-    if (!/^[a-z][\w+.-]*:/i.test(plain) && !plain.startsWith('-')) {
+    // A name and a colon open a URL only before a slash: metadata:80/x is a host and its port, u:p@metadata/x a user and password.
+    if (!/^(?:-|https?:|[a-z][\w+.-]*:[\\/])/i.test(plain)) {
       const slash = plain.search(/[/?#]/)
-      found.push({ host: split(slash < 0 ? plain : plain.slice(0, slash)), path: slash < 0 ? '' : plain.slice(slash), via: 'a request target' })
+      // about:blank, data:, mailto: name no host a call sends to; a port after the colon does.
+      const scheme = /^([a-z][\w+.-]*):(?!0*\d{1,5}(?:[\\/?#]|$))/i.exec(plain)?.[1]?.toLowerCase()
+      found.push({ host: split(slash < 0 ? plain : plain.slice(0, slash)), path: slash < 0 ? '' : plain.slice(slash), via: 'a request target', scheme })
     }
   }
 

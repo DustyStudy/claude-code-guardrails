@@ -372,15 +372,17 @@ async function verdict(
   const { rule, change, why } = found
   // The changed file's path is the input; the transcript and the command are never logged.
   const input = change.startsWith('a file from') ? undefined : change
+  // The failed check's text may hold a password the log's redact() has no shape for; the block shown to the model names it.
+  const reason = rule === 'check-failed' ? 'the last check after your change failed.' : why
 
   if (/^(?:1|true|yes|warn)$/i.test((await $.env.get('DONE_CHECK_WARN').catch(() => undefined)) ?? '')) {
     $.ui.log(`${$.plugin.name}: ${why}`)
-    await logDecision($, { tool: event, rule, decision: 'warn', reason: why, input })
+    await logDecision($, { tool: event, rule, decision: 'warn', reason, input })
 
     return undefined
   }
 
-  await logDecision($, { tool: event, rule, decision: 'deny', reason: why, input })
+  await logDecision($, { tool: event, rule, decision: 'deny', reason, input })
 
   return `${$.plugin.name}: ${why}`
 }

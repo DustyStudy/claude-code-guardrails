@@ -20,7 +20,7 @@ const FORMAT = [
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
   // The other private key files, as tf-lint has them: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age; and Google's OAuth client secret.
   /---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----/,
-  /\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}/,
+  /\bPrivate-Lines:\s*\d+[^\S\n]*\n\s*[A-Za-z0-9+/]{20,}/,
   /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/,
   /\bGOCSPX-[A-Za-z0-9_-]{24,}/,
   // user:password@host in a connection string or URL; the user may be empty (redis://:password@host). The password may hold '
@@ -94,7 +94,7 @@ const SECRET = [
   // shortcut: 36 characters or more, so a 32-hex Sentry DSN key (public) passes; a shorter token is missed.
   /:\/\/(?=[A-Za-z0-9_-]{0,200}\d)[A-Za-z0-9_-]{36,}:?@/,
   // npm's _auth, base64 of user:password, and _authToken: with a digit or padding, so a word after it is prose.
-  /\b_auth(?:Token)?\s*[= ]\s*["']?(?=[A-Za-z0-9+/]{0,400}[\d=])[A-Za-z0-9+/]{8,}/,
+  /\b_auth(?:Token)?(?:\s*=|[^\S ]* )\s*["']?(?=[A-Za-z0-9+/]{0,400}[\d=])[A-Za-z0-9+/]{8,}/,
   // shortcut: a prefix-less key after a short flag (flyctl -t, args ["-k", key]) or in a URL path is not read; add per-tool flags if one is seen in use.
   // --auth <key> (netlify, and others), PowerShell's -Auth, httpie's --auth user:key: a value with a digit, so --auth basic or
   // --auth oauth2-device is a mode.
@@ -344,6 +344,10 @@ async function warn($: Engine, warnings: readonly Warning[], tool: string): Prom
   }
 }
 
+// Git with the folder's own programs off: its .git/config can name one (fsmonitor) that reading the index runs, also in a bare
+// repository inside a cloned one.
+const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit']
+
 // Mid-session: a warning never blocks, so a failed rescan is dropped.
 async function rescan($: Engine, files: readonly string[], seen: Map<string, Set<string>>, tool: string): Promise<void> {
   try {
@@ -388,7 +392,7 @@ export function settingsSecrets(on: Parameters<Register>[0], state: ScanState): 
     if (await $.fs.exists(`${e.cwd}/.claude/settings.local.json`).catch(() => false)) {
       // Git missing, failing or slow reads as no repo, so the secret warnings above still show and startup is not held.
       const git = (...args: string[]) =>
-        $.process.run(['git', '-C', e.cwd, ...args], { timeoutMs: 5_000 }).catch(() => ({ exitCode: 128 }))
+        $.process.run(['git', '-C', e.cwd, ...SAFE, ...args], { timeoutMs: 5_000 }).catch(() => ({ exitCode: 128 }))
       const tracked = await git('ls-files', '--error-unmatch', '.claude/settings.local.json')
 
       if (tracked.exitCode === 0) {

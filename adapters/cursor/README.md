@@ -1,7 +1,8 @@
 # Cursor adapter
 
 Runs Cursor's agent hooks through the guardrails engine: `beforeShellExecution` (checked as `Bash`), `beforeMCPExecution`
-(checked as `mcp__<server>__<tool>`), `beforeReadFile` (checked as `Read`) and `preToolUse` for file changes (checked as `Write`).
+(checked as `mcp__<server>__<tool>`), `beforeReadFile` (checked as `Read`) and `preToolUse` for file changes (checked as `Write` or `Edit`), searches (`Grep`, `Glob`) and
+web tools (`WebFetch`, `WebSearch`).
 A deny answers
 `{"permission":"deny","user_message":...,"agent_message":...}` and exits 2.
 
@@ -20,10 +21,13 @@ cannot override:
     "beforeShellExecution": [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
     "beforeMCPExecution":   [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
     "beforeReadFile":       [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }],
-    "preToolUse":           [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true, "matcher": "Write|StrReplace|Edit|MultiEdit|Delete" }]
+    "preToolUse":           [{ "command": "node /path/to/claude-code-guardrails/adapters/cursor/hook.ts", "timeout": 30, "failClosed": true }]
   }
 }
 ```
+
+Give `preToolUse` no matcher: a tool a matcher leaves out, such as a search of a credential file, is not checked. Shell and MCP
+calls pass there and are checked by their own events, so install all four.
 
 Keep `"failClosed": true`: without it Cursor runs the call when the hook crashes or times out. Needs Node 24 or later.
 
@@ -32,6 +36,6 @@ you can: config-guard denies the agent changing either, but that check reads com
 
 ## Limits
 
-Cursor does not document the fields `preToolUse` sends for a file change. The adapter reads `file_path` or `path` and denies a
-change that names neither. It was not run in Cursor itself. A file tool the
-matcher does not name is not checked.
+Cursor does not document the fields `preToolUse` sends for a file change. The adapter reads `file_path` or `path`, and
+`content`, `contents`, `old_string` with `new_string`, or a list of `edits`; it denies a change with no file or no text it knows. It was not run in Cursor itself. A
+tool it does not know is checked as an MCP tool: its paths are read, and it is denied once the session has read untrusted text.

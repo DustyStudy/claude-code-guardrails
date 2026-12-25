@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
-import { settle } from './policy'
+import { finalize, settle } from './policy'
 import { agentFindings } from './workflowagent'
 
 // Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
@@ -32,7 +32,8 @@ const TOKENS = new RegExp(
     String.raw`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`,
     // The other private key files: RFC 4716 (SSH2), PuTTY's .ppk (its private lines) and age.
     String.raw`---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`,
-    String.raw`\bPrivate-Lines:\s*\d+\s*\n\s*[A-Za-z0-9+/]{20,}`,
+    // Blanks up to the first line break are matched apart from the rest, so a long run of empty lines is read once.
+    String.raw`\bPrivate-Lines:\s*\d+[^\S\n]*\n\s*[A-Za-z0-9+/]{20,}`,
     String.raw`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}`,
     String.raw`\bGOCSPX-[A-Za-z0-9_-]{24,}`,
     String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}`,
@@ -147,6 +148,8 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
     }
   }
 
+  const isNamed = SECRET_NAMED.test(text)
+
   // A base64 value that reaches into a replaced span is decoded with the file around it (an Edit that fills in its last characters).
   for (const match of text.matchAll(BASE64_VALUE)) {
     const value = match[1] ?? ''
@@ -154,7 +157,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
     const start = end - value.length
 
     if (spans.some((at, j) => j % 2 === 0 && at <= end && (spans[j + 1] ?? 0) >= start)) {
-      const secret = decodedSecret(match[0])
+      const secret = decodedSecret(match[0], isNamed)
 
       if (secret !== undefined) {
         return secret
@@ -164,7 +167,7 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
 
   // A secret key's value in its own field (a Kubernetes or ECS env's value:) filled in beside a name the file holds: each word
   // that reaches into a replaced span is read as a written text's is.
-  if (SECRET_NAMED.test(text)) {
+  if (isNamed) {
     let i = 0
 
     for (const word of text.matchAll(/[^\s"'`=,;()<>]+/g)) {
@@ -237,7 +240,9 @@ const bareSecret = (command: string) =>
 
     // A / escaped for sed's delimiter (s/X/ab\/cd/) is still part of the value; the escape keeps the word from being a path.
     // A $VAR or ${...} may expand to nothing, so it is not a character after the run.
-    const plain = word.replace(/\\(?=\/)/g, '').replace(/\$(?:\{[^}]*\}|\w+)/g, '')
+    // Past the last } no ${ closes, so none is looked for there: a long run of open ones stays linear.
+    const closed = word.lastIndexOf('}') + 1
+    const plain = (word.slice(0, closed).replace(/\$(?:\{[^}]*\}|\w+)/g, '') + word.slice(closed).replace(/\$\w+/g, '')).replace(/\\(?=\/)/g, '')
     const runs = [...plain.matchAll(BARE_SECRET)]
     const isPath = runs.length > 0 && PATH_WORD.test(word)
     // Where the word's trailing key characters start: a run that reaches them has no non-key character after it. Found once
@@ -251,20 +256,28 @@ const bareSecret = (command: string) =>
     return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
   })
 // A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
-// base64decode() argument, a bare tool field), decoded and read again.
-// shortcut: only the first 4000 characters of a run are decoded; a longer encoded file passes.
-const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,4000}={0,2})/g
-const decodedSecret = (text: string) => {
-  for (const [, value = ''] of text.matchAll(BASE64_VALUE)) {
+// base64decode() argument, a bare tool field), decoded whole and read again.
+const BASE64_VALUE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{24,})={0,2}/g
+// What stands between two lines of an encoded file: a line break as itself or as \n in a string, and the marks around it (a quoted
+// mail's >, a list's "," or a string's " + "). A + counts only after another mark, since a line may end in one.
+// shortcut: lines of under 16 characters are not joined, lower the number if a tool that wraps so short turns up.
+const BASE64_WRAP = /(?<=[A-Za-z0-9+/]{16})(?:\\[nrt]|[^A-Za-z0-9+/=])(?:\\[nrt]|[^A-Za-z0-9+/=]|\+(?=[\s"'\x60])){0,39}(?=[A-Za-z0-9+/])/g
+// isNamed: the text around the value names the secret key, so one encoded alone (a Kubernetes Secret's data:) counts too.
+const decodedSecret = (text: string, isNamed = SECRET_NAMED.test(text)) => {
+  const joined = text.replace(BASE64_WRAP, '')
+  const values = (from: string) => [...from.matchAll(BASE64_VALUE)].map(match => match[1] ?? '')
+
+  // A word joined before the first line shifts the rest, so what was joined is read from each of its first four characters.
+  for (const value of [...values(text), ...(joined === text ? [] : values(joined).flatMap(one => [0, 1, 2, 3].map(from => one.slice(from))))]) {
     let decoded: string
 
     try {
-      decoded = atob(value.slice(0, value.length - (value.length % 4)))
+      decoded = atob(value.length % 4 === 1 ? value.slice(0, -1) : value)
     } catch {
       continue
     }
 
-    const secret = secretIn(decoded)
+    const secret = secretIn(decoded) ?? (isNamed && bareSecret(decoded) ? AWS_KEY : undefined)
 
     if (secret !== undefined) {
       return secret
@@ -276,8 +289,8 @@ const decodedSecret = (text: string) => {
 // Text written to a file or sent to a tool: a secret key whose value sits apart from its name (a Kubernetes env's name: and
 // value:, AWS_SECRET_ACCESS_KEY_PROD=) is read as the shell's is, a base64 value is decoded, and so is each escape of the
 // file's or the URL's format (\x41, its \u and octal forms, %41).
-const secretInText = (text: string) =>
-  secretIn(text) ?? (SECRET_NAMED.test(text) && bareSecret(text) ? AWS_KEY : decodedSecret(text) ?? secretIn(decodeEscapes(text)))
+const secretInText = (text: string, isNamed = SECRET_NAMED.test(text)) =>
+  secretIn(text) ?? (isNamed && bareSecret(text) ? AWS_KEY : decodedSecret(text, isNamed) ?? secretIn(decodeEscapes(text)))
 // Any prefix, either slash: C:\repo\.github\workflows\ci.yaml too. A composite action's action.yml is read the same way,
 // wherever it sits.
 const WORKFLOW = /(^|[\\/])(?:\.github[\\/]workflows[\\/][^\\/]+|action)\.ya?ml(::\$DATA)?[. ]*$/i
@@ -300,7 +313,7 @@ const LOCAL_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'L
 // &, (, {, =, a line break or lone CR, or the dot that invokes it (. ac f x). epcsv is Export-Csv's alias. cp -t DIR /dev/stdin
 // copies stdin into DIR (up to 8 words before it, so a run of cp words stays linear).
 const WRITES =
-  />>?(?!&(?:\d+-?|-)(?:$|[\s;|&)<>"'\x60]))|(?<![\w.-])tee(?:\.exe)?(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml)|epcsv)\b|(?:^|[|;&({\n\r=.])\s*(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append|createWriteStream)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\b(?:config(?:ure)?|p?npm\s+(?:c|conf))\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*set\b|\bp?npm\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n\r=.])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:[^\s;|&]+\s+){0,8}?["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
+  />>?(?!&(?:\d+-?|-)(?:$|[\s;|&)<>"'\x60]))|(?<![\w.-])tee(?:\.exe)?(?![\w.\\/-])|<<|\b(?:Set-Content|Add-Content|Out-File|New-Item|Tee-Object|Export-(?:Csv|Clixml)|epcsv)\b|(?:(?:^|[|;&({=.])\s*|[\n\r][^\S\n\r]*)(?:sc|ac|ni)\s|\bof=|(?:\.|::)(?:write|append|createWriteStream)\w*\s*[('"]|\b(?:file_put_contents|fwrite|fputs)\s*\(|\b(?:config(?:ure)?|p?npm\s+(?:c|conf))\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*set\b|\bp?npm\s+set\b|(?:\bSet-Item|(?:^|[|;&({\n\r=.])\s*si)(?!\s+(?:-(?:Literal)?Path[\s:]+)?["']?(?:env|variable|function|alias):)\s|(?:\.open\s*\(|\bopen\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,)\s*(?:mode\s*=\s*)?[\\\x60]*["'](?=[rbt]*[wax+])[rwabxt+]{1,4}[\\\x60]*["']|\bcp\s+(?:[^\s;|&]+\s+){0,8}?["']?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)(?![\w/])|\bgh\s/i
 // sed -i and perl -pi edit a file in place, and git config writes one. A commit or tag message goes to the remote on push. Each
 // is two words anywhere in the command, read apart. (gh is in WRITES: its api, gist, release and comment forms post at once.)
 // GNU sed takes any prefix of --in-place (--i, --in, --in-pl=.bak). ruby -i, yq -i (its long form is --inplace) and gawk -i inplace
@@ -562,8 +575,10 @@ const oidcFindings = (text: string, isGithub: boolean): string[] => {
     ]
   }
 
-  // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in.
-  const wild = subs.filter(sub => /^[*?]+$|^repo:[^:]*[*?]/.test(sub))
+  // *, repo:*, repo:org/* and repo:org/prefix-*: a * or ? before the repo's own qualifier lets other repositories in. So does one
+  // in the claim's name (*:ref:refs/heads/main, repo*), that opens its value (repository_owner:*), or in the owner or repository of
+  // another claim (repository_owner:acme*, job_workflow_ref:acme*/ci/x.yml).
+  const wild = subs.filter(sub => /^[^:]*[*?]|^[^:]+:[*?]|(?:^|:)(?:repo(?:sitory\w*)?:[^:]*|(?:job_)?workflow_ref:[^/:]*(?:\/[^/:]*)?)[*?]/.test(sub))
 
   if (!/:sub"/.test(text)) {
     found.push('trusts GitHub Actions OIDC without a :sub condition, so any repository can assume it; pin it to repo:<org>/<repo>:...')
@@ -680,20 +695,65 @@ const unpinned = (text: string) =>
 
 // The OIDC provider resource names the host too; only a role trust (Federated, AssumeRoleWithWebIdentity) needs the conditions.
 // A trust may name the provider only by reference (aws_iam_openid_connect_provider.github.arn).
+const oidcIn = (text: string): string[] => {
+  // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
+  const isGithub =
+    /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
+    conditionValues(text, 'sub').some(sub => sub.startsWith('repo:'))
+
+  return isGithub || /openid_connect_provider\.[\w-]+/.test(text) ? oidcFindings(text, isGithub) : []
+}
+
+// A condition the text does not spell out: a reference, a merge(), a for expression, a dynamic block, or a key that is a reference
+// ((local.sub_key) = ..., variable = local.sub_key).
+const UNREAD_CONDITION = /\b(?:Condition|String(?:Equals|Like)\w*)"?\s*[=:]\s*(?:(?![{\s])|\{\s*for\b)|\bdynamic\s+"?condition\b|[{,\n][^\S\n]*\([^()"\n]{1,200}\)\s*[=:](?!=)|\bvariable\s*=\s*(?!["\s])/
 const trustFindings = (source: string): string[] => {
   if (!/AssumeRoleWithWebIdentity|Federated/.test(source)) {
     return []
   }
 
   const text = unpinned(source)
-  // A :sub of repo:... is GitHub's, whatever the provider is called (an interpolated host is stripped before this runs).
-  const isGithub =
-    /token\.actions\.githubusercontent\.com|openid_connect_provider\.[\w-]*github/i.test(text) ||
-    conditionValues(text, 'sub').some(sub => sub.startsWith('repo:'))
+  // Each statement again on its own, so a role whose trust is pinned does not answer for another in the same file. Braces
+  // inside strings become spaces. A description only talks about a trust.
+  const plain = eachString(text, quoted => quoted.replace(/[{}]/g, ' ')).replace(/\bdescription"?\s*[=:]\s*"(?:[^"\\\n]|\\.)*"/gi, '')
+  const closed = blocksIn(plain)
+  const parents = new Map([...closed.values()].flatMap(block => block.kids.map(kid => [kid, block] as const)))
+  const statements = new Set(
+    innermost(plain, closed, [...plain.matchAll(/AssumeRoleWithWebIdentity|Federated/g)].map(match => match.index ?? 0)).flatMap(
+      block => (block !== undefined && /\bprincipals?"?\s*[=:]?\s*$/i.test(plain.slice(block.start, block.open)) ? parents.get(block) : block) ?? [],
+    ),
+  )
+  const alone = [...statements]
+    .sort((a, b) => a.open - b.open)
+    // One that holds another is not a statement: what is left does not overlap, so each character is read once more.
+    .filter((block, i, all) => (all[i + 1]?.open ?? Infinity) > block.close)
+    .map(block => plain.slice(block.open, block.close + 1))
+    .filter(statement => !UNREAD_CONDITION.test(statement) && !/\beffect"?\s*[=:]\s*"Deny"/i.test(statement))
+    .flatMap(oidcIn)
 
-  return /AssumeRoleWithWebIdentity|Federated/.test(text) && (isGithub || /openid_connect_provider\.[\w-]+/.test(text))
-    ? oidcFindings(text, isGithub)
-    : []
+  // The whole text already counts every wildcard :sub in it.
+  return [...oidcIn(text), ...alone.filter(one => !one.includes('wildcard repository'))]
+}
+
+// The innermost closed block around each offset (in ascending order), in one pass.
+const innermost = (text: string, closed: Map<number, Block>, at: number[]) => {
+  const around: (Block | undefined)[] = []
+  const stack: number[] = []
+
+  for (let i = 0; i < text.length && around.length < at.length; i += 1) {
+    while (around.length < at.length && at[around.length] === i) {
+      const open = stack[stack.length - 1]
+      around.push(open === undefined ? undefined : closed.get(open))
+    }
+
+    if (text[i] === '{') {
+      stack.push(i)
+    } else if (text[i] === '}') {
+      stack.pop()
+    }
+  }
+
+  return around
 }
 
 // Each wildcard principal needs a condition in its own statement: the block around Principal = "*", or the block around the
@@ -715,24 +775,7 @@ const principalFindings = (source: string): string[] => {
   const conditions = [...keys.matchAll(/\bCondition"?\s*[=:]|\bcondition\s*\{/g)].map(match => match.index ?? 0)
   const closed = blocksIn(text)
   const parents = new Map([...closed.values()].flatMap(block => block.kids.map(kid => [kid, block] as const)))
-  // The innermost { open at each match, in one pass.
-  const around = new Map<number, Block | undefined>()
-  const stack: number[] = []
-  let next = 0
-
-  for (let i = 0; i < text.length && next < wild.length; i += 1) {
-    while (next < wild.length && (wild[next]?.index ?? 0) === i) {
-      const open = stack[stack.length - 1]
-      around.set(i, open === undefined ? undefined : closed.get(open))
-      next += 1
-    }
-
-    if (text[i] === '{') {
-      stack.push(i)
-    } else if (text[i] === '}') {
-      stack.pop()
-    }
-  }
+  const around = innermost(text, closed, wild.map(match => match.index ?? 0))
 
   // Whether a condition starts inside the block: the first one after its { comes before its }.
   const hasCondition = (block: Block) => {
@@ -752,8 +795,8 @@ const principalFindings = (source: string): string[] => {
     return low < conditions.length && (conditions[low] ?? 0) < block.close
   }
 
-  const bare = wild.some(match => {
-    const inner = around.get(match.index ?? 0)
+  const bare = wild.some((match, i) => {
+    const inner = around[i]
     const statement = inner === undefined || match[1] === 'Principal' ? inner : parents.get(inner)
 
     return statement === undefined ? conditions.length === 0 : !hasCondition(statement)
@@ -963,10 +1006,13 @@ const jsonFindings = (source: string): string[] => {
     found.push(NO_FIPS_BACKEND)
   }
 
-  for (const [kind, [name, body]] of ['variable', 'output'].flatMap(kind => labelled(kind).map(one => [kind, one] as const))) {
-    if (!isSecretName(name) || body.type === 'bool' || typeof body.default === 'boolean') {
+  for (const [kind, [key, body]] of ['variable', 'output'].flatMap(kind => labelled(kind).map(one => [kind, one] as const))) {
+    if (!isSecretName(key) || body.type === 'bool' || typeof body.default === 'boolean') {
       continue
     }
+
+    // Any JSON key gets here, line breaks and all, and a finding is read as this guard's own words: only a real name is quoted.
+    const name = /^[\w-]{1,64}$/.test(key) ? key : '(not a valid name)'
 
     if (!isTrue(body.sensitive)) {
       found.push(notSensitive(kind, name))
@@ -1195,8 +1241,38 @@ const sentSecret = (value: unknown) => {
 
   collect(value, 0)
 
-  return [secretIn(JSON.stringify(value) ?? ''), ...leaves.map(secretInText)].find(found => found !== undefined)
+  const whole = JSON.stringify(value) ?? ''
+  // The name may sit in another field than the value ({"name": "AWS_SECRET_ACCESS_KEY", "value": ...}), or be its key.
+  const isNamed = [whole, ...leaves].some(one => SECRET_NAMED.test(one))
+
+  // An encoded file may be split over several fields (a list of its lines).
+  return [secretIn(whole), ...leaves.map(leaf => secretInText(leaf, isNamed)), leaves.length > 1 ? decodedSecret(whole, isNamed) : undefined].find(found => found !== undefined)
 }
+
+// A file on another machine (\\host\share\x, //host/share/x, \\?\UNC\host\share\x). Windows signs the user in to that host as
+// soon as the path is opened, so the guard does not open one a call only names. WSL's shares are this machine, and a session
+// that works on a share is signed in to its host already. Of the device paths (\\?\, \\.\, \??\) only a drive or a volume is
+// surely this machine's: any other name (GLOBALROOT, Global) can lead to a share, so it counts as a host, ?.
+const hostOf = (path: string) => {
+  const device = /^(?:[\\/]{2,}[?.]|[\\/]\?\?)[\\/]/.exec(path)
+
+  if (device === null) return /^[\\/]{2,}([^\\/]+)/.exec(path)?.[1]?.toLowerCase()
+
+  const parts: string[] = []
+
+  for (const part of path.slice(device[0].length).split(/[\\/]+/)) {
+    if (part === '..') parts.pop()
+    else if (part !== '.' && part !== '') parts.push(part.toLowerCase())
+  }
+
+  return /^(?:[a-z]:|volume\{[\w-]+\})$/.test(parts[0] ?? '') ? undefined : parts[0] === 'unc' ? (parts[1] ?? '?') : '?'
+}
+const isRemote = async ($: EngineInterface, file: string) => {
+  const host = hostOf(file)
+
+  return host !== undefined && !['wsl$', 'wsl.localhost'].includes(host) && (host === '?' || host !== hostOf(await $.session.cwd().then(String, () => '')))
+}
+const readText = async ($: EngineInterface, file: string) => ((await isRemote($, file)) ? undefined : $.fs.read(file).then(String, () => undefined))
 
 export const register: Register = on => {
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
@@ -1211,11 +1287,13 @@ export const register: Register = on => {
     const loose = (value: string) => value.replace(/\r\n/g, '\n').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
     const { old_string: rawOld = '', replace_all: isAll = false } = e as { old_string?: string; replace_all?: boolean }
     const old = loose(rawOld)
-    const read = e.tool === 'Edit' ? await $.fs.read(file).then(String, () => undefined) : undefined
+    const read = e.tool === 'Edit' ? await readText($, file) : undefined
     const before = read === undefined ? undefined : loose(read)
 
     if (e.tool === 'Edit' && before === undefined && old !== '') {
-      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.`, file, () => next(e))
+      const why = (await isRemote($, file)) ? ' It is on another machine, and this guard opens no network path the session does not work on: ask the user to map the share as a drive, or to start the session there.' : ''
+
+      return denied($, e.tool, 'edit-unreadable', `could not read ${file} to check whether this edit completes a secret in it.${why}`, file, () => next(e))
     }
 
     if (before !== undefined && old !== '' && !before.includes(old)) {
@@ -1240,12 +1318,16 @@ export const register: Register = on => {
       return denied($, e.tool, 'secret-write', `this would write ${secret} into ${file}. Reference a secret store or the environment.`, file, () => next(e))
     }
 
+    const refusal = await refused($, e.tool, file)
+
+    if (refusal !== undefined) return refusal
+
     const ran = await next(e)
     // An Edit's text may hold only part of a rule (a trust's :sub, a KMS key's window), so the file it lands in is read
     // whole too; a file that cannot be read leaves the text alone, as before.
     const whole =
       e.tool === 'Edit' && ran.deny === undefined && (TERRAFORM.test(file) || WORKFLOW.test(file))
-        ? await $.fs.read(file).then(String, () => undefined)
+        ? await readText($, file)
         : undefined
     const found = lint(file, whole === undefined ? [text] : [text, whole])
 
@@ -1307,6 +1389,10 @@ export const register: Register = on => {
         return denied($, tool, 'shell-sent-secret', `this would send ${sent} to ${tool}. Reference a secret store or the environment.`, command, () => next(e))
       }
 
+      const refusal = await refused($, tool, command)
+
+      if (refusal !== undefined) return refusal
+
       // Terraform written from a shell gets the Write rules, as a warning: on the command's text when it writes that text to a
       // .tf file (a heredoc, Set-Content main.tf), and on each .tf file it names, read before and after it runs, for what the
       // run added (sed -i on providers.tf). A file that did not change, as in grep ... iam.tf > hits.txt, adds nothing.
@@ -1319,7 +1405,7 @@ export const register: Register = on => {
         return next(e)
       }
 
-      const read = (file: string) => $.fs.read(file).then(String, () => undefined)
+      const read = (file: string) => readText($, file)
       const before = await Promise.all(files.map(read))
       const ran = await next(e)
 
@@ -1365,9 +1451,9 @@ export const register: Register = on => {
 
     const secret = sentSecret(args)
 
-    // No input: the tool's arguments are what carries the secret.
+    // No input: the tool's arguments are what carries the secret. A deny rule reads an MCP tool's name.
     return secret === undefined
-      ? next(e)
+      ? ((/^mcp__(?!ccd_)/.test(tool) ? await refused($, tool, tool) : undefined) ?? next(e))
       : denied($, tool, 'sent-secret', `this would send ${secret} to ${tool}. Reference a secret store or the environment.`, undefined, () => next(e))
   }).catch(async ($, e, next) => {
     if (next.called) {
@@ -1378,6 +1464,18 @@ export const register: Register = on => {
 
     return denied($, tool, 'guard-failed', 'its guard failed.', SHELL_TOOLS.includes(tool) ? String(command ?? '') : undefined)
   })
+}
+
+// The deny an organization policy rule makes of a call this mod allows, or undefined when it runs. Only a rule's own outcome is
+// logged here: the allow is, where the call ran.
+async function refused($: EngineInterface, tool: string, input: string) {
+  const out = await finalize($, { mod: $.plugin.name, tool, rule: 'allow', decision: 'allow', reason: '', input })
+
+  if (out.logged === 'allow') return undefined
+
+  await logDecision($, { tool, rule: out.rule, decision: out.logged, reason: out.reason, input, ...(out.policyRule ? { policyRule: out.policyRule } : {}) })
+
+  return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : undefined
 }
 
 // A deny, with its line in the decision log. With run, the organization policy may exempt or observe it (run then runs the call);

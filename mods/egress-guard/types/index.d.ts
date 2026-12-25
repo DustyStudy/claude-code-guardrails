@@ -4,7 +4,8 @@ export type Held = { tainted: string | null; allow: string[] }
 
 declare module 'claude-code' {
   interface PluginState {
-    'egress-guard': { session: Held }
+    // agents: the names and ids of the subagents this process started, which SendMessage may still reach.
+    'egress-guard': { session: Held; agents: string[] }
     // Written by injection-guard alone: the injection it found in a tool result (null once the user types /injection-release).
     'injection-guard': { session: { marked: string | null; downloads?: string[] } }
   }

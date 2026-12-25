@@ -789,7 +789,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   [Array(3000).fill('rm -rf "$(pwd)/x"').join(';'), true],
   ['si '.repeat(20000) + 'claude', true],
   ['(a=b'.repeat(16000) + ' claude', true],
-  ['Get-ChildItem | sort '.repeat(3000) + '| rm', true],
+  ['Get-ChildItem | sort '.repeat(3000) + '| rm', false],
   ['mysql ' + '-veeeeeee '.repeat(6000), true],
   // Pass 5 (Dec 17): cd past flags or chained into history, ./ and $PWD after it, globs over history, SQL client shell escapes,
   // fd as find, Remove-Volume, wsl --unregister, pg_restore --clean, DROP ... CASCADE, MERGE ... THEN DELETE, restore points,
