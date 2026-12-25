@@ -79,6 +79,7 @@ if (!existsSync(claude)) {
 // A test with a time limit measures this machine, so it runs only in the second pass, one file at a time: two mods at once
 // on CI pushed a 1 s and a 2 s limit over, and so did one mod's own files, which the engine runs side by side (Dec 2026). Those tests live in *.speed.test.ts files, every mod has one, and
 // a clock read anywhere else is refused, so a time limit cannot slip back into the parallel pass.
+// A mod with none of either kind is refused, as nothing would run for it and nothing would fail.
 const isTest = name => /\.test\.tsx?$/.test(name)
 const isSpeed = name => /\.speed\.test\.tsx?$/.test(name)
 const CLOCK = /\b(Date\.now|performance\.now|process\.hrtime|Bun\.nanoseconds)\b/
@@ -87,6 +88,7 @@ const testFiles = mods.map(mod => readdirSync(mod, { recursive: true, withFileTy
   .map(entry => join(entry.parentPath, entry.name)))
 const misplaced = [
   ...mods.filter((_, at) => !testFiles[at].some(file => isSpeed(file))).map(mod => `${mod}: no *.speed.test.ts file`),
+  ...mods.filter((_, at) => testFiles[at].every(file => isSpeed(file))).map(mod => `${mod}: no *.test.ts file but its speed files`),
   ...testFiles.flat().filter(file => !isSpeed(file) && CLOCK.test(readFileSync(file, 'utf8')))
     .map(file => `${file}: reads the clock; a time limit belongs in a *.speed.test.ts file`),
 ]
