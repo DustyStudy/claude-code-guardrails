@@ -5,7 +5,7 @@ import { redact, shape } from './decisionlog'
 // This mod's own calls: a stop after an edit with no check (blocked) and after a passing check (allowed). The rest of the file
 // follows the copy in every mod, with $.tool.call replaced by a Stop and deny by block.
 const MOD = 'done-check'
-const CALL = { tool: 'Stop', command: 'src/app.ts', checked: false }
+const CALL: { tool: string; command: string; checked: boolean; failed?: string } = { tool: 'Stop', command: 'src/app.ts', checked: false }
 const ALLOWED = { tool: 'Stop', command: 'src/app.ts', checked: true }
 const RULE = 'no-check'
 type Call = typeof CALL
@@ -22,6 +22,12 @@ const fixture = (call: Call) =>
           { type: 'user', promptId: 'p', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } },
         ]
       : []),
+    ...(call.failed === undefined
+      ? []
+      : [
+          { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'f', name: 'Bash', input: { command: call.failed } }] } },
+          { type: 'user', promptId: 'p', message: { content: [{ type: 'tool_result', tool_use_id: 'f', content: 'no', is_error: true }] } },
+        ]),
   ]
     .map(entry => JSON.stringify(entry))
     .join('\n')
@@ -317,4 +323,25 @@ test('DONE_CHECK_WARN logs a warn', async ($, on) => {
 
   expect(ran.block).toBe(undefined)
   expect(lines(warned).map(line => [line.rule, line.decision])).toEqual([[RULE, 'warn']])
+})
+
+test('a failed check is logged without its command, in a block and in a warn; the block still names it', async ($, on) => {
+  const use = setup(on)
+  on('ui.log', () => ({ value: undefined }))
+
+  for (const failed of [`DB_${'PASS'}=hunter2 npm test`, `npm test -- --pass${'word'} hunter2`, `mysql -phunter2 -e 1 && npm test`]) {
+    const blocked = use(ON)
+
+    expect((await stop($, { ...CALL, failed })).block).toContain(`the last check after your change failed: ${failed}`)
+    expect(lines(blocked).map(line => [line.rule, line.decision, line.reason, line.input])).toEqual([
+      ['check-failed', 'deny', 'the last check after your change failed.', expect.stringContaining('app.ts')],
+    ])
+    expect([...blocked.files.values()].join('')).not.toContain('hunter2')
+
+    const warned = use({ ...ON, DONE_CHECK_WARN: '1' })
+
+    await stop($, { ...CALL, failed })
+    expect(lines(warned).map(line => [line.rule, line.decision])).toEqual([['check-failed', 'warn']])
+    expect([...warned.files.values()].join('')).not.toContain('hunter2')
+  }
 })

@@ -3,7 +3,7 @@
 Puts the guardrails in front of any stdio MCP server, for any MCP client (Claude Code, Cursor, Codex, Gemini CLI, Copilot, an IDE).
 
 ```
-node adapters/mcp-proxy/proxy.ts [--name <server>] -- <real server command> [args...]
+node adapters/mcp-proxy/proxy.ts [--name <server>] [--session <id>] -- <real server command> [args...]
 ```
 
 Every `tools/call` is checked as tool `mcp__<server>__<tool>` with its arguments, the name Claude Code gives that tool, so the mods'
@@ -11,6 +11,10 @@ MCP rules apply unchanged (for example `mcp__terminal__run_in_terminal` is check
 command's file name; pass `--name` to match the name your client uses.
 
 - A denied call gets a tool result with `isError: true` and the reason, which the model sees. The server never receives it.
+- `resources/read`, `resources/subscribe`, `prompts/get` and any method the proxy does not know are checked as Claude Code's
+  `ReadMcpResourceTool`: a `file:` URI of a credential file is denied, and the answer counts as untrusted text.
+- All proxies one client process starts are one session, so text read through one server stops a send through another. Restart the
+  client for a new session, or name one with `--session <id>` (needed when a wrapper such as `cmd /c` starts each proxy).
 - Everything else passes through both ways, one message at a time, in order.
 - Fails closed: a line that is not JSON, a batch, a `tools/call` without a tool name or with non-object arguments, or an engine
   that throws, never reaches the server. A malformed line from the server is dropped, not passed to the client.

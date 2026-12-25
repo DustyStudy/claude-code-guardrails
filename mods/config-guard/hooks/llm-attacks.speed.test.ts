@@ -15,6 +15,19 @@ for (const big of [
   `cp a ~ ${'.claude/aaaa'.repeat(5_300)}`,
   `cp a ${'$x/.claude/rules '.repeat(3_700)}`,
   `touch ~/x .claude${'+'.repeat(60_000)}`,
+  // A quote or a heredoc left open again and again, and a program handed thousands of files.
+  "cat <<'E' ".repeat(6_000),
+  'a\\ b" '.repeat(10_000),
+  'echo "$(ls)" '.repeat(5_000),
+  // Brace lists, nested, wide and never closed, and one message after another.
+  'echo a{b,c{d,e}}f; '.repeat(3_300),
+  `echo ${'{a,b}'.repeat(12_000)}`,
+  `echo ${'{a,'.repeat(16_000)}`,
+  `echo ${'{{a}'.repeat(16_000)}`,
+  `echo {${'a,'.repeat(31_000)}}`,
+  'git commit -m "a" -m b; '.repeat(2_500),
+  `git commit${` -m "$(cat <<'A'\n`.repeat(3_000)}`,
+  `cp ${Array.from({ length: 2_000 }, (_, i) => `f${i}`).join(' ')} src`,
 ]) {
   test(`a 64 KB command is judged quickly: ${big.slice(0, 40)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

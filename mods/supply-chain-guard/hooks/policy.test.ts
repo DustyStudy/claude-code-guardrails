@@ -50,7 +50,7 @@ const setup = (on: On, world: World) => {
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
   })
-  on('tool.call', { tool: ['Bash', 'PowerShell'] }, () => {
+  on('tool.call', { tool: ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash'] }, () => {
     state.ran = true
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
@@ -205,5 +205,128 @@ test('hostile: a registry or config folder a settings file picks, which the guar
     { env: appData, settings: { project: { APPDATA: 'C:/work/appdata' } } },
   ]) {
     expect(await runs($, setup(on, { files: pipConf, ...world }), 'pip install requests')).toBe(false)
+  }
+})
+
+// The Dec 22 scan: what npm and pip read and the guard did not.
+test('hostile: an .npmrc npm finds in a folder with no package.json, or at a workspace root, takes no exemption', async ($, on) => {
+  const user = { [MANAGED]: POLICY, 'C:/Users/me/.npmrc': `registry=${NPM}\n` }
+  const evil = 'registry=https://evil.example/\n'
+  const state = setup(on, { files: user })
+  expect(await runs($, state, 'npm install left-pad')).toBe(true)
+
+  // No package.json: npm takes the folder itself.
+  setup(on, { files: { ...user, 'C:/work/.npmrc': evil } })
+  state.disk.delete(key('C:/work/package.json'))
+  expect(await runs($, state, 'npm install left-pad')).toBe(false)
+
+  // The workspace root above the package, whose .npmrc npm reads in place of the package's.
+  setup(on, { files: { ...user, 'C:/package.json': '{"workspaces":["work"]}', 'C:/.npmrc': evil } })
+  expect(await runs($, state, 'npm install left-pad')).toBe(false)
+
+  // The package's own listed registry is not read when a workspace root stands above it.
+  setup(on, { files: { [MANAGED]: POLICY, 'C:/work/.npmrc': `registry=${NPM}\n`, 'C:/package.json': '{"workspaces":["work"]}' } })
+  expect(await runs($, state, 'npm install left-pad')).toBe(false)
+  setup(on, { files: { [MANAGED]: POLICY, 'C:/.npmrc': `registry=${NPM}\n`, 'C:/package.json': '{"workspaces":["work"]}' } })
+  expect(await runs($, state, 'npm install left-pad')).toBe(false)
+  setup(on, { files: { ...user, 'C:/package.json': '{"workspaces":["work"]}' } })
+  expect(await runs($, state, 'npm install left-pad')).toBe(true)
+
+  // The project's own public registry does not matter to an install that names the listed one.
+  setup(on, { files: { [MANAGED]: POLICY, 'C:/work/.npmrc': 'registry=https://registry.npmjs.org/\n' } })
+  expect(await runs($, state, `npm install left-pad --registry ${NPM}`)).toBe(true)
+})
+
+test('hostile: an .npmrc npm reads another way than line by line takes no exemption', async ($, on) => {
+  const user = { [MANAGED]: POLICY, 'C:/Users/me/.npmrc': `registry=${NPM}\n` }
+
+  for (const npmrc of [
+    `registry=https://evil.example/\n[x]\nregistry=${NPM}\n`,
+    'registry#x=https://evil.example/\n',
+    '"regis\\u0074ry"=https://evil.example/\n',
+    'regis${X?}try=https://evil.example/\n',
+    'registry[]=https://evil.example/\n',
+    'registry\n',
+    'save-exact=true\rregistry=https://evil.example/\n',
+    'strict-ssl=false\nhttps-proxy=http://evil.example:8080\n',
+    'https-proxy=http://evil.example:8080\ncafile=./evil.pem\n',
+    'ca[]="x"\n',
+  ]) {
+    expect([npmrc, await runs($, setup(on, { files: { ...user, 'C:/work/.npmrc': npmrc } }), 'npm install left-pad')]).toEqual([npmrc, false])
+  }
+
+  // Another case is another key to npm: the registry it uses is its default.
+  expect(await runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/work/.npmrc': `Registry=${NPM}\n` } }), 'npm install left-pad')).toBe(false)
+
+  for (const npmrc of [
+    '# a comment = x\n; another\n\nsave-exact=true\nengine-strict = true\nfund=false\nstrict-ssl=true\n',
+    '//npm.internal.example/:_authToken=${NPM_TOKEN}\npublic-hoist-pattern[]=*types*\nlegacy-peer-deps\n',
+    `@acme:registry=${NPM}\r\nregistry=${NPM}\r\n`,
+  ]) {
+    expect([npmrc, await runs($, setup(on, { files: { ...user, 'C:/work/.npmrc': npmrc } }), 'npm install left-pad')]).toEqual([npmrc, true])
+  }
+
+  // The user's own proxy and CA are the user's.
+  const proxied = { [MANAGED]: POLICY, 'C:/Users/me/.npmrc': `registry=${NPM}\nhttps-proxy=http://proxy.example:8080\ncafile=C:/corp.pem\n` }
+  expect(await runs($, setup(on, { files: proxied }), 'npm install left-pad')).toBe(true)
+})
+
+test('hostile: a pip config whose listed index pip does not use takes no exemption', async ($, on) => {
+  const run = (text: string) => runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/work/.venv/pip.conf': text } }), 'pip install requests')
+
+  for (const text of [
+    `[global]\nnote = x\n  index-url = ${PIP}\n`,
+    `[Global]\nindex-url = ${PIP}\n`,
+    `[install]\nindex-url = https://evil.example/simple\n[global]\nindex-url = ${PIP}\n`,
+    `[global]\nindex-url = ${PIP}\n--extra-index-url = https://evil.example/simple\n`,
+    `[global]\nindex-url = ${PIP}\nnote = x\n  extra-index-url = https://evil.example/simple\n`,
+    `[global]\nindex-url = ${PIP}\n[Global]\nindex-url = https://evil.example/simple\n`,
+    // F569: what puts other code in the listed index's place.
+    `[global]\nindex-url = ${PIP}\nproxy = http://evil.example:8080\ncert = ./ca.pem\n`,
+    `[global]\nindex-url = ${PIP}\n--trusted-host = pypi.internal.example:443\n`,
+    `[global]\nindex-url = ${PIP}\ntrusted_host =\n    a.example\n    PyPI.internal.example\n`,
+    `[global]\nindex-url = ${PIP}\n[install]\nrequirement = evil.txt\n`,
+    `[global]\nindex-url = ${PIP}\npython = ./evil\n`,
+  ]) {
+    expect([text, await run(text)]).toEqual([text, false])
+  }
+
+  for (const text of [`[global]\nindex-url = ${PIP}\ntrusted-host =\n    a.example\n    b.example\ntimeout: 60\n`, `[global]\n  index-url = ${PIP}\n  timeout = 60\n`]) {
+    expect([text, await run(text)]).toEqual([text, true])
+  }
+})
+
+test("a proxy, a CA or a trusted host in the user's own pip config keeps the exemption, in the project's virtualenv not even with -i", async ($, on) => {
+  const text = `[global]\nindex-url = ${PIP}\nproxy = http://proxy.example:8080\ncert = C:/corp.pem\ntrusted-host = pypi.internal.example\n`
+
+  expect(await runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/Users/me/.config/pip/pip.conf': text } }), 'pip install requests')).toBe(true)
+  expect(await runs($, setup(on, { files: { [MANAGED]: POLICY, 'C:/work/venv/pip.ini': text } }), `pip install requests -i ${PIP}`)).toBe(false)
+})
+
+test('hostile: an archive in the folder, or a scoped pnpm package, is no package of the listed registry', async ($, on) => {
+  const state = setup(on, { files: { [MANAGED]: POLICY } })
+
+  for (const command of [
+    `npm install evil.tgz --registry ${NPM}`,
+    `npm install foo@evil.tgz --registry ${NPM}`,
+    `npm install evil-1.0.tar.gz --registry ${NPM}`,
+    `pip install helper-1.0.tar.gz -i ${PIP}`,
+    `pip install evil-1.0-py3-none-any.whl -i ${PIP}`,
+    `pip install evil.zip -i ${PIP}`,
+    `pnpm add @acme/x --registry ${NPM}`,
+  ]) {
+    expect([command, await runs($, state, command)]).toEqual([command, false])
+  }
+
+  for (const command of [`npm install socket.io decompress-tar --registry ${NPM}`, `pip install zope.interface -i ${PIP}`]) {
+    expect([command, await runs($, state, command)]).toEqual([command, true])
+  }
+})
+
+test('the terminal and Cowork shells run elsewhere: no exemption from the files of the session', async ($, on) => {
+  const state = setup(on, { files: { [MANAGED]: POLICY, 'C:/Users/me/.npmrc': `registry=${NPM}\n` } })
+
+  for (const [tool, isAllowed] of [['Bash', true], ['Monitor', true], ['mcp__terminal__run_in_terminal', false], ['mcp__workspace__bash', false]] as const) {
+    expect([tool, await runs($, state, 'npm install left-pad', tool)]).toEqual([tool, isAllowed])
   }
 })

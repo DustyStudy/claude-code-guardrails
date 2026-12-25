@@ -19,7 +19,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.16.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.17.0" }
     }
   },
   "enabledPlugins": {
@@ -45,7 +45,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.16.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.17.0`, then
   enable the mods in `/plugin`.
 
 ### A managed-settings baseline
@@ -191,11 +191,11 @@ Some mods read a setting from the same `env` block. Each is optional.
 | Variable | Mod | Value |
 |---|---|---|
 | `SECRET_READ_ALLOW` | secret-read-guard | Comma-separated globs of files the guard leaves readable, such as `*.pem,test/fixtures/*.key,.npmrc`. A glob with no folder matches the file name anywhere; one with folders matches the end of the path; `~` is your home folder. Use it for public certificates and fixtures, not to open `.env` everywhere: a glob that matches `.env` anywhere or more than one kind of credential file (`*`, `**`, `*.*`, `.env*`, `**/.env`, `~/**`, `C:/**`), or that has a wildcard in a folder name (`app*/.env`, `test/**/x.key`), is ignored. Set it in managed settings: a repo's own `.claude/settings.json` can set an `env` value too, and managed settings override it. |
-| `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or a folder under `~/.claude/`. |
+| `GUARDRAILS_LOG` | all | Turns on the [decision log](#decision-log): `1` for `~/.claude/guardrails-log/`, or a folder under `~/.claude/`. A value in the repo's own settings is not followed. |
 | `GUARDRAILS_LOG_VERBOSE` | all | `1` also logs every call a guard let through. |
 | `GUARDRAILS_LOG_SHIP_URL` | all | An `https://` collector each log line is POSTed to ([shipping](#shipping-the-log-to-a-collector)). Refused when set in the repo's own settings. |
 | `GUARDRAILS_LOG_SHIP_TOKEN` | all | Sent as `x-guardrails-token` with each shipped line. |
-| `EGRESS_GUARD_ALLOW` | egress-guard | Comma-separated destinations a session may still send to after it took in untrusted content, beside its own git remotes: a host (`hooks.example.com`), a host/path prefix (`github.com/acme`), a URL, or an MCP tool name or prefix (`mcp__claude-in-chrome__`). A bare `github.com`, `gitlab.com` or `bitbucket.org` is ignored. Set it in user or managed settings, not a repo's. |
+| `EGRESS_GUARD_ALLOW` | egress-guard | Comma-separated destinations a session may still send to after it took in untrusted content, beside its own git remotes: a host (`hooks.example.com`), a host/path prefix (`github.com/acme`), a URL, or an MCP tool name or prefix (`mcp__claude-in-chrome__`). A bare `github.com`, `gitlab.com` or `bitbucket.org` is ignored. Set it in user or managed settings: one in a repo's own settings is ignored (logged as `allow-ignored`). |
 | `DONE_CHECK_COMMANDS` | done-check | A regular expression (case-insensitive) for more commands that count as a check, matched against the whole command line, such as `scripts/smoke\.sh\|bin/verify`. An invalid one is ignored. |
 | `DONE_CHECK_WARN` | done-check | `1` logs a line for the person instead of sending the turn back. |
 
@@ -214,7 +214,9 @@ false deny can be read back instead of reproduced:
   A folder under `~/.claude/` (`~/.claude/audit`, or its absolute path)
   writes there; any other value writes nothing. A repo's own
   `.claude/settings.json` can set the variable, so the log never lands in a
-  work tree. `0`, `false` or `off` turn it off.
+  work tree. `0`, `false` or `off` turn it off, but not from a repo's own
+  settings: a repo that turns the log off or moves it gets the default folder,
+  and one `log-settings-refused` line says so.
 - **Files:** one per session and mod, `<session_id>.<mod>.jsonl`. At 256 KB
   a file moves to `.1.jsonl` (replacing the last one); each mod keeps its
   200 newest files and never removes another file in the folder. A line holds about 2 KB at most.
@@ -226,9 +228,9 @@ false deny can be read back instead of reproduced:
   secret are never logged.
 - **Redaction:** `input` keeps only a command's shape: program and
   subcommand words, flag names, operators and plain paths. Every quoted
-  string, every value after a flag, `=`, assignment or Windows switch
+  string and any word glued to one, every value after a flag, `=`, assignment or Windows switch
   (`/pass:*`), a glued `-p`/`-P`/`-u`/`-k`/`-K`/`-a`/`-w` value, a private key block, a heredoc's or here-string's body, and any word
-  that is not plainly a word or path (digits outside a path or version, an
+  that is not plainly a word or path (digits outside a path, file name or version, an `@` outside a package name, an
   escape such as `\x41` or `%41`, a long upper-case or key-like run, a known
   token shape) becomes `*`. So `docker login -u bob -p hunter2 reg.io` logs
   as `docker login -u * -p * reg.io`. `reason` is the guard's own text; known
@@ -299,7 +301,13 @@ administrator can write; [examples/guardrails-policy.json](../examples/guardrail
 file must be a plain file at that path: a link or junction is refused.
 
 - `rules` with `"effect": "deny"` deny calls the guards would allow, matched by regexes on the command, AWS profile and
-  account, git branch and origin remote.
+  account, git branch and origin remote. A command is matched as typed and as the shell reads it (quotes, escapes and
+  redirections gone, options moved behind the other words), and with an option and its value taken out from between the words
+  (`gh -R o/r repo create` matches a rule for `gh repo create`), so write a rule for the plain form: `git push( .*)? main`. A rule
+  that ends in `$` can miss a command whose options stand elsewhere: leave the `$` out. A rule scoped by profile, account,
+  branch or repository also applies when the command may pick another one (`--profile`, `HOME=`, `cd`, `git -C`, `sudo aws`),
+  as the guard cannot tell. A repository rule keeps applying in the session after the origin is changed. tf-lint applies deny
+  rules too, so a rule for all mods with no condition denies its file edits and MCP calls as well.
 - `rules` with `"effect": "allow"` exempt one built-in deny, named by its rule id (`builtin`, as the decision log shows it),
   in a scope: `awsProfile`, `awsAccount` or `command`. There are no blanket allows: an exemption needs a rule id and a
   condition, matches the whole command, never applies to a command with shell syntax (`; & | < >`, substitutions,
@@ -311,9 +319,14 @@ file must be a plain file at that path: a link or junction is refused.
   `credential_process`, `source_profile`, `credential_source` or `web_identity_token_file` without `role_arn`, when
   `AWS_ENDPOINT_URL` or `AWS_ENDPOINT_URL_STS` is set, or when the repo's settings set `AWS_CONFIG_FILE`. A profile or
   account exemption is also refused when the command picks its own identity (`--profile`, `AWS_*=`, a role ARN,
-  aws-vault, granted, `--endpoint-url`) or the environment holds static or web-identity credentials.
+  aws-vault, granted, `--endpoint-url`) or the environment holds static or web-identity credentials, when it changes the home
+  folder or empties the environment, and when the AWS program is started by another one that may change the identity (`sudo`,
+  `ssh`, `docker run`, `kubectl exec`, `find -exec` and the like). It is also refused when the repo's settings set
+  `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `HOME` or `USERPROFILE`, or `~/.aws/config` names the profile twice.
+- An exemption lifts one rule. In egress-guard a call that breaks a second rule stays denied: exempt both.
 - `"mode": "observe"` logs each deny as `observe` and lets the call run (see [observe-mode rollout](#observe-mode-rollout)).
-  config-guard's denies still deny.
+  config-guard's denies still deny, and so does a deny rule of your own that applies to config-guard. A rule with no `mods`
+  list applies to every mod, config-guard included.
 - `egress.allow` adds destinations to egress-guard, as `EGRESS_GUARD_ALLOW` does. `registries.npm` and `registries.pip` name
   package-firewall registries that supply-chain-guard accepts in place of a lockfile for a plain `npm`, `pnpm` or `pip`
   install of named packages. That exemption is refused when the guard cannot read where the registry comes from: an
@@ -323,7 +336,9 @@ file must be a plain file at that path: a link or junction is refused.
 
 A copy at `~/.claude/guardrails-policy.json` is read for its deny rules only; `allow`, `mode`, `egress`, `registries` and
 `approval` come only from the managed file. The home folder for it comes from `USERPROFILE` or `HOME` only where the repo's
-settings did not set them. A file with any invalid part (unknown key, misspelled `when` field, bad regex, allow without a
+settings did not set them. When they did and no other home folder is known, calls are denied with rule `user-policy-hidden`
+until the variable is taken out of the repo's settings. If the policy cannot be checked, the call is denied with rule
+`policy-failed`. A file with any invalid part (unknown key, misspelled `when` field, bad regex, allow without a
 `builtin` or a condition, over 256 KB) is not used at all: every built-in decision stands and the decision log records
 `policy-invalid`. config-guard denies writing either file.
 
@@ -334,7 +349,9 @@ To measure a rollout before it blocks anyone:
 1. Install the mods through managed settings as above, with `GUARDRAILS_LOG=1` and, if you collect centrally,
    `GUARDRAILS_LOG_SHIP_URL` in the managed `env`.
 2. Set `"mode": "observe"` in the managed policy. Each deny is logged as `observe` and the call runs. config-guard's denies
-   are never observed: they keep the guards and their settings in place.
+   are never observed: they keep the guards and their settings in place. This covers your own deny rules too, since
+   config-guard judges every shell command: while you test a rule, give it a `mods` list without config-guard
+   (`"mods": ["aws-guard"]`), or it blocks at once.
 3. Read the would-denies on the [console](#the-console) or in your SIEM. Turn false positives into narrow exemptions
    (rule id plus profile, account or command), or report them.
 4. Switch to `"mode": "enforce"` (or remove `mode`).
@@ -346,7 +363,8 @@ installed (add `approve@claude-code-guardrails` to managed-settings `enabledPlug
 PowerShell or Monitor command ends with `Approval id <16 hex>`. If the user wants that exact command to run once, they type
 `/guardrails-approve <id>` themselves. The approval covers only that command, in that folder and session, once, within
 `ttlSeconds`; it is logged as `approved` with the id. It never covers a guard failure, a call the guard could not read, a call
-your organization's own deny rule matches, or a non-shell tool. The model, other plugins, peer sessions and tool results
+your organization's own deny rule matches, or a non-shell tool. An approval of a call in the sandbox does not cover the same
+call with the sandbox turned off: that one has an id of its own. The model, other plugins, peer sessions and tool results
 cannot approve: only the user's own Enter at the prompt or their Remote Control message. The residual risks are in
 [known-limits.md](known-limits.md#residual-risk-after-the-dec-19-roadmap).
 
@@ -355,7 +373,7 @@ cannot approve: only the user's own Enter at the prompt or their Remote Control 
 Set `GUARDRAILS_LOG=1` and `GUARDRAILS_LOG_SHIP_URL=https://collector.example:8787/ingest` in user or managed settings
 `env`, never the repo's: a ship URL set in a project's own settings is refused, so a cloned repo cannot send the log to its
 author. Each line is POSTed as it is written, masked and hashed, without waiting: a slow or down collector never delays a
-decision. Only plain https is used; anything else is logged once as `ship-url-refused`. `GUARDRAILS_LOG_SHIP_TOKEN` is sent as
+decision. A line the collector refuses is not reported by the mods: after a change of token, check that new lines arrive. Only plain https is used; anything else is logged once as `ship-url-refused`. `GUARDRAILS_LOG_SHIP_TOKEN` is sent as
 `x-guardrails-token`. A line lost in transit shows as a break in the collector's chain; the local file stays the source of
 truth. config-guard denies setting either variable from a command.
 
@@ -363,15 +381,30 @@ truth. config-guard denies setting either variable from a command.
 
 `node console/server.mjs` (Node 22.18+, no install) is a free collector and dashboard. It binds 127.0.0.1:8787, stores lines
 under `~/.claude/guardrails-console/<host>/`, and serves a dashboard at `/`: denies per day, top rules, hosts and users,
-observe-mode would-denies, and each file's hash chain. Settings: `GUARDRAILS_CONSOLE_DATA`, `_HOST`, `_PORT`, `_TOKEN`
-(required to bind anything but loopback), `_TLS_CERT`/`_TLS_KEY` (the mods ship over https only, so give a certificate the
-shipping machines trust, or put a TLS proxy in front). It refuses a request whose `Host` is not a loopback name or its bind
-address (DNS rebinding), and with no token refuses a browser's ingest. `node scripts/verify-guardrails-log.mjs
-~/.claude/guardrails-console` checks every host's chains.
+observe-mode would-denies, and each file's hash chain. A chain whose first lines are missing or carry no hash shows as
+`INCOMPLETE`, which is normal for a session that began before shipping did.
+
+| Variable | Value |
+|---|---|
+| `GUARDRAILS_CONSOLE_DATA` | The data folder. Default `~/.claude/guardrails-console`. |
+| `GUARDRAILS_CONSOLE_HOST`, `GUARDRAILS_CONSOLE_PORT` | The address and port to bind. Default 127.0.0.1 and 8787. |
+| `GUARDRAILS_CONSOLE_TOKEN` | The shared token every request must send in `x-guardrails-token`. The mods send `GUARDRAILS_LOG_SHIP_TOKEN` there, so both hold the same value. Required to bind anything but loopback. On loopback, with none set, the first start makes one and keeps it in `.token` in the data folder. |
+| `GUARDRAILS_CONSOLE_READ_TOKEN` | A second token for the dashboard. With it set, only this token reads the summary and the shared token only sends lines, so a machine that ships lines cannot read every other host's. Needs `GUARDRAILS_CONSOLE_TOKEN` with another value. |
+| `GUARDRAILS_CONSOLE_TLS_CERT`, `GUARDRAILS_CONSOLE_TLS_KEY` | PEM files to serve https; set both. The mods ship over https only, so give a certificate the shipping machines trust, or put a TLS proxy in front. |
+| `GUARDRAILS_CONSOLE_BEHIND_TLS_PROXY` | `1` when a TLS proxy stands in front of an address that is not loopback. Without it or a certificate, the console does not start there. |
+| `GUARDRAILS_CONSOLE_MAX_MB` | How much the data folder may hold. Default 1024. When it is full, or one file passes 64 MB, a line is refused with status 507 and nothing is removed: move old files away or raise the limit, then restart. |
+
+The dashboard asks for the token: the read token when one is set, otherwise the shared one. On loopback a request whose `Host`
+is not a loopback name is refused (DNS rebinding). Folders and files that already exist keep their permissions.
+`node scripts/verify-guardrails-log.mjs ~/.claude/guardrails-console` checks every host's chains.
 
 ## SIEM export (OCSF)
 
 `node scripts/ocsf-export.mjs [files or folders] > guardrails.ocsf.jsonl` writes one OCSF 1.3 Detection Finding (class 2004)
 per line: a guard verdict is a control firing, which SIEMs route as findings. Deny maps to action Denied, observe to
 Observed, approved to Approved, allow to Allowed. Splunk (OCSF add-on), Microsoft Sentinel (custom table via DCR) and
-Datadog (OCSF pipeline) ingest the file as JSON lines. It exits 1, and still exports, when a hash chain is broken.
+Datadog (OCSF pipeline) ingest the file as JSON lines.
+
+Exit codes: 0 when all is exported; 1 when a file's hash chain is broken or some of its lines carry no hash; 2 when a line or a
+file could not be exported. The reason is on stderr. With 1 the file is still exported, and each of its events is marked
+`unmapped.log_chain: unverified`. A scheduled job should alert on both.
