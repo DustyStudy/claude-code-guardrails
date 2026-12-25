@@ -36,7 +36,8 @@ Mark a finding **Important** only when it is one of these:
 - A workflow change that weakens hardening: an action not pinned to a full SHA, wider
   `permissions` than the top-level `contents: read`, `persist-credentials` not false, a
   harden-runner step removed or its egress allowlist widened without reason, untrusted PR input
-  in a `run:` line, or an `if:` on or a rename of the required `Mod tests` job.
+  in a `run:` line, a rename of the required `Mod tests` job, or any `if:` on it but
+  `always()`, a result other than `success` it accepts, or a part of the suite it does not wait for.
 
 What broke before: the Dec 8, Dec 11 and Dec 16 audits closed hundreds of guard bypasses through
 wrappers, quoting and missed tools (PRs #97, #102, #103, #118-#141); supply-chain-guard missed
