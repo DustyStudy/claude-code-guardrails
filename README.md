@@ -57,7 +57,7 @@ Requires Claude Code at or above the release pinned in [package.json](package.js
 **One user:** add the marketplace at a release tag, then enable the mods in `/plugin`:
 
 ```text
-/plugin marketplace add DustyStudy/claude-code-guardrails#v0.16.0
+/plugin marketplace add DustyStudy/claude-code-guardrails#v0.17.0
 ```
 
 **An organization:** install from the marketplace pinned to a reviewed commit and lock the mods on with
@@ -67,6 +67,16 @@ deployment, the organization policy file (scoped exemptions, extra denies, obser
 decision log to the console or a SIEM.
 
 Loading the mods from a clone is for contributors: see [docs/development.md](docs/development.md).
+
+## What's new in 0.17.0
+
+- Fixes from a security review of the whole repository. Most guards deny more than before; the lines marked **Action** in
+  [CHANGELOG.md](CHANGELOG.md) say what to change before you upgrade.
+- New mods: cloud-guard and approve. New around them: an organization policy file, adapters for other coding agents, and a console.
+- With the adapters for other agents, a short command could leave a check without an answer. That is fixed.
+- secret-allow-guard is deprecated: enable config-guard, which now runs its scan, and remove it.
+- Releases carry an SBOM and signed provenance: [how to verify one](docs/development.md#versions-and-releases).
+- 54,578 tests across 16 mods pass on this release ([per mod](docs/development.md#latest-test-results-v0170)).
 
 ## More
 

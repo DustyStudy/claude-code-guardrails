@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.17.0 (2026-12-24)
+
+A security review of the whole repository, with its fixes. Most guards deny more than before, so read the lines marked **Action** before you
+upgrade. New since 0.16.0: cloud-guard, approve, the organization policy file, the engine with its adapters for Cursor, Codex, Gemini CLI and
+Copilot, and the console. This is the first release built by the Release workflow, with an SBOM and signed provenance. Versions at this
+release: approve 0.2.0, aws-guard 0.25.0, cloud-guard 0.2.0, commit-secret-guard 0.15.0, config-guard 0.19.0, config-pin 0.4.0, destructive-guard 0.15.0, done-check 0.15.0, egress-guard 0.17.0, injection-guard 0.5.0, prompt-secret-guard 0.7.0, secret-allow-guard 0.15.0, secret-read-guard 0.25.0, supply-chain-guard 0.22.0, terraform-guard 0.22.0, tf-lint 0.21.0. A mod's version in an entry is the one that change shipped in.
+
 - docs: the README shows how the guards work in a 49-second narrated video.
 - config-guard 0.18.0: denies changing the hook and config files of Cursor, Codex, Gemini CLI and Copilot (project, home and system folders), the engine's session records (`~/.claude/guardrails-state`), and those agents' own switches that turn hooks off (`codex features disable hooks`, `-c features.hooks=false`, `copilot config disableAllHooks`, `gemini extensions disable`). A project's `.codex/config.toml` and `.gemini/settings.json` can no longer be written by the agent.
 - engine: the decision log works outside Claude Code. The engine lacked two calls the log makes, so `GUARDRAILS_LOG` wrote nothing and `GUARDRAILS_LOG_SHIP_URL` sent nothing.
@@ -122,7 +129,7 @@ Security review fixes (2026-12-22). Most guards deny more than before, so read t
 - aws-guard, config-guard, secret-read-guard: tens of thousands of line breaks in a row no longer take 4 to 12 seconds to judge. A line of more than about 14,000 commands is refused as too complex to read, in place of taking seconds.
 - config-guard: a script with thousands of wildcard patterns is judged about three times faster.
 - secret-read-guard, supply-chain-guard: long commands that repeat themselves are judged faster: a repeated call or line is read once.
-- repo: `npm test` runs each test file on its own, one per core, and the timing files one at a time, so a time limit measures the guard and not the other tests. Every test still runs and no limit changed.
+- repo: `npm test` runs each test file on its own, one per core, and the timing files one at a time, so a time limit measures the guard and not the other tests. Every test still runs and no limit changed. A mod whose only test files are speed files is refused.
 - approve 0.2.0, and all guards that take approvals: an approval of a sandboxed call no longer covers the same call with the sandbox turned off. Approve that one by its own id.
 - config-guard: guards the console's data folder (`~/.claude/guardrails-console`), `~/.ssh/config` and the global instruction files of Codex and Gemini CLI, and denies a container that mounts `~/.claude` writable.
 - aws-guard, cloud-guard, config-guard, destructive-guard, terraform-guard: commands handed to an MCP tool are read in more field names, and structured Kubernetes, Helm and Pulumi MCP tools are judged by their fields.

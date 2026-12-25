@@ -63,31 +63,32 @@ decision log. `hooks/inject.ts` (injection-guard's scanner) is shared by
 injection-guard and config-pin, and `hooks/pii.ts` (SSN and card numbers) by
 commit-secret-guard and prompt-secret-guard; CI checks those copies too.
 
-## Latest test results (v0.16.0)
+## Latest test results (v0.17.0)
 
-The figures below are for v0.16.0 (release candidate origin/main 228b16a plus the release edits, which touch only
-CHANGELOG.md, README.md and RELEASE_CHECKLIST.md), Windows 11, Node 24.22.1, Claude Code 2.1.341 (the pinned dev
-release), `npm test`: 14 mods, 24,969 tests, all pass; the `shell.ts`, `secrets.ts`,
-`decisionlog.ts`, `inject.ts` and `pii.ts` copies match. Linux CI on the release PR is the gate.
+The figures below are for v0.17.0 (main 0f4194e; the release edits touch only documents and one check in `scripts/test-all.mjs`), Windows 11, Node 24.22.1, Claude Code
+2.1.341 (the pinned dev release), `npm test`: 16 mods, 54,578 tests, all pass; every copy of a `shared/` file matches; the engine, adapter,
+console and red-team suites pass. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
 |---|---|---|
-| aws-guard | 3,248 | 3 |
-| commit-secret-guard | 591 | 2 |
-| config-guard | 1,719 | 16 |
-| config-pin | 46 | 2 |
-| destructive-guard | 2,722 | 11 |
-| done-check | 193 | 2 |
-| egress-guard | 967 | 11 |
-| injection-guard | 212 | 14 |
-| prompt-secret-guard | 94 | 1 |
-| secret-allow-guard | 652 | 46 |
-| secret-read-guard | 4,844 | 162 |
-| supply-chain-guard | 4,526 | 20 |
-| terraform-guard | 3,258 | 30 |
-| tf-lint | 1,897 | 52 |
+| approve | 8 | 1 |
+| aws-guard | 6,132 | 62 |
+| cloud-guard | 2,607 | 57 |
+| commit-secret-guard | 1,829 | 2 |
+| config-guard | 4,920 | 114 |
+| config-pin | 268 | 17 |
+| destructive-guard | 7,852 | 191 |
+| done-check | 622 | 2 |
+| egress-guard | 2,287 | 95 |
+| injection-guard | 955 | 75 |
+| prompt-secret-guard | 294 | 1 |
+| secret-allow-guard | 3 | 1 |
+| secret-read-guard | 7,786 | 307 |
+| supply-chain-guard | 8,900 | 310 |
+| terraform-guard | 7,676 | 263 |
+| tf-lint | 2,439 | 64 |
 
-Earlier releases: v0.15.0 (ba17d61): 14 mods, 24,581 tests. v0.14.0 (243f096): 14 mods, 24,194 tests. v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
+Earlier releases: v0.16.0 (af17221): 14 mods, 24,969 tests. v0.15.0 (ba17d61): 14 mods, 24,581 tests. v0.14.0 (243f096): 14 mods, 24,194 tests. v0.13.0 (666442e): 12 mods, 22,422 tests. v0.12.0 (bd1985a, Claude Code 2.1.335): 6 mods, 14,323 tests: aws-guard 2,734, secret-allow-guard
 572, secret-read-guard 3,930, supply-chain-guard 2,821, terraform-guard 2,636, tf-lint 1,630.
 
 The tests run each guard through Claude Code's engine with mocked tool

@@ -19,7 +19,7 @@ same JSON through MDM or claude.ai's server-managed settings):
 {
   "extraKnownMarketplaces": {
     "claude-code-guardrails": {
-      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.16.0" }
+      "source": { "source": "github", "repo": "DustyStudy/claude-code-guardrails", "ref": "v0.17.0" }
     }
   },
   "enabledPlugins": {
@@ -45,7 +45,7 @@ same JSON through MDM or claude.ai's server-managed settings):
   while `CLAUDE_CODE_PLUGIN_DIRS` names a plugin folder, so move users off
   the clone install first, and do not list a mod both ways.
 - A single user can do the same without managed settings:
-  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.16.0`, then
+  `/plugin marketplace add DustyStudy/claude-code-guardrails#v0.17.0`, then
   enable the mods in `/plugin`.
 
 ### A managed-settings baseline
