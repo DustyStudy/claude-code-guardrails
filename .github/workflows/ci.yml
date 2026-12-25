@@ -15,11 +15,23 @@ permissions:
   contents: read
 
 jobs:
-  mods:
-    name: Mod tests
+  # The suite in four parts side by side: in one job it took 43 to 82 minutes (Dec 2026). The part and the number of parts come
+  # from the matrix itself, so a part added or removed here never leaves a test file out.
+  parts:
+    name: Mod tests, part ${{ strategy.job-index }}
     runs-on: ubuntu-latest
-    # The suite passed 45 minutes in Dec 2026, when the security review fixes doubled the tests to about 60,000.
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    # Each part's own pass, kept when only some parts are run again: the combined result may then leave out one that failed before.
+    outputs:
+      total: ${{ strategy.job-total }}
+      passed-0: ${{ steps.passed.outputs.part-0 }}
+      passed-1: ${{ steps.passed.outputs.part-1 }}
+      passed-2: ${{ steps.passed.outputs.part-2 }}
+      passed-3: ${{ steps.passed.outputs.part-3 }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -46,4 +58,34 @@ jobs:
       # lockfile hash), then npm test: the same check the Claude Code Stop hook runs.
       # The tests run offline: no sign-in, no model calls.
       - name: Install Claude Code and test every mod
+        env:
+          TEST_SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: bash scripts/check.sh
+
+      - name: Record the pass
+        id: passed
+        env:
+          PART: ${{ strategy.job-index }}
+        run: echo "part-$PART=yes" >> "$GITHUB_OUTPUT"
+
+  # The required check. It always runs, as a skipped required check counts as passed, and passes only when every part did.
+  mods:
+    name: Mod tests
+    needs: parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.parts.result }}
+          TOTAL: ${{ needs.parts.outputs.total }}
+          PASSED: "${{ needs.parts.outputs.passed-0 }} ${{ needs.parts.outputs.passed-1 }} ${{ needs.parts.outputs.passed-2 }} ${{ needs.parts.outputs.passed-3 }}"
+        run: |
+          echo "parts: $RESULT, $TOTAL in all, passed: $PASSED"
+          [[ "$RESULT" == "success" && "$TOTAL" == "4" && "$PASSED" == "yes yes yes yes" ]]

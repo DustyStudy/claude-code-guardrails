@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- repo: CI runs the mod tests in four jobs side by side. "Mod tests" stays the one required check and passes only when all four did.
+- repo: RELEASE_CHECKLIST.md marks v0.17.0 released.
+
 ## 0.17.0 (2026-12-24)
 
 A security review of the whole repository, with its fixes. Most guards deny more than before, so read the lines marked **Action** before you

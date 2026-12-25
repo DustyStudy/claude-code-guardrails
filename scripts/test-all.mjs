@@ -97,6 +97,15 @@ if (misplaced.length > 0) {
   process.exit(1)
 }
 
+// CI runs the suite in several jobs: TEST_SHARD is "<part>/<parts>", the part counted from 0. Each test file belongs to exactly one
+// part, and the plain Node suites to part 0. Unset or outside GitHub Actions, everything runs.
+const shard = (process.env.GITHUB_ACTIONS === 'true' && process.env.TEST_SHARD) || '0/1'
+const [, part, parts] = (/^(\d+)\/(\d+)$/.exec(shard) ?? []).map(Number)
+if (!(part < parts)) {
+  console.error(`TEST_SHARD must be <part>/<parts>, the part counted from 0: ${shard}`)
+  process.exit(1)
+}
+
 // Each test file runs in its own copy of the mod, under the mod's folder name, that leaves out the other test files and nothing else.
 const scratch = mkdtempSync(join(tmpdir(), 'ccg-test-'))
 const copyOf = ({ mod, file }, pass, at) => {
@@ -152,8 +161,12 @@ const isTimeoutOnly = result => {
 // side by side, so whole mods run together put up to eight files on a 4-core runner, and one passed the engine's ten minutes
 // for a file (Dec 2026). Pass 2: the speed files, one at a time. Each report is printed whole, in folder order.
 const runPass = async (pass, keep, width) => {
-  const jobs = mods.flatMap((mod, at) => testFiles[at].filter(keep).map(file => ({ mod, file })))
-  const order = jobs.map((job, at) => ({ at, size: statSync(job.file).size })).sort((a, b) => b.size - a.size)
+  // Dealt out by size, so the parts take about as long; then back in folder order.
+  const all = mods.flatMap((mod, at) => testFiles[at].filter(keep).map(file => ({ mod, file, size: statSync(file).size })))
+  const mine = new Set(all.toSorted((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1)).filter((_, at) => at % parts === part))
+  const jobs = all.filter(job => mine.has(job))
+  const order = jobs.map(({ size }, at) => ({ at, size })).sort((a, b) => b.size - a.size)
+  console.log(`${pass}: ${jobs.length} of ${all.length} test files${parts > 1 ? ` (part ${part} of 0-${parts - 1})` : ''}`)
   const folders = jobs.map((job, at) => copyOf(job, pass, at))
   const results = new Array(jobs.length)
   let next = 0
@@ -199,7 +212,7 @@ for (const [name, args] of [
   ['console and OCSF export', ['--test', 'console/server.test.mjs', 'scripts/ocsf-export.test.mjs']],
   ['redteam/corpus.jsonl', ['redteam/run.ts']],
   ['redteam/parser-parity.ts', ['redteam/parser-parity.ts']],
-]) {
+].filter(() => part === 0)) {
   if ((await node(args)) !== 0) failed.push(name)
 }
 
@@ -208,5 +221,5 @@ if (failed.length > 0) {
   // exitCode, not exit(): a piped stdout is written asynchronously, and exit() cuts off the test reports still queued.
   process.exitCode = 1
 } else {
-  console.log(`All ${mods.length} mods passed; every copy of a shared/ file matches.`)
+  console.log(parts > 1 ? `Part ${part} of 0-${parts - 1} passed.` : `All ${mods.length} mods passed; every copy of a shared/ file matches.`)
 }
