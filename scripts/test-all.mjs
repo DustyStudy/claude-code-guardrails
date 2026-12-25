@@ -2,9 +2,9 @@
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { closeSync, cpSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const mods = readdirSync('mods', { withFileTypes: true })
   .filter(entry => entry.isDirectory())
@@ -103,25 +103,27 @@ const copyOf = ({ mod, file }, pass, at) => {
   return to
 }
 
+// The report goes to files: written to a pipe that is read late, the engine exits before all of it is out (seen on CI, Dec 2026).
 const run = mod =>
   new Promise(done => {
-    const child = spawn(claude, ['plugin', 'test', mod])
-    const result = { stdout: '', stderr: '', status: null }
-    child.stdout.setEncoding('utf8').on('data', text => (result.stdout += text))
-    child.stderr.setEncoding('utf8').on('data', text => (result.stderr += text))
-    child.on('error', error => done({ ...result, stderr: `${result.stderr}${error.message}\n`, status: 1 }))
-    // A run that passes must have run its one file: a copy without it would pass with nothing tested.
-    child.on('close', status => {
-      const ran = /^Ran [1-9]\d* tests? across 1 file\b/m.test(`${result.stdout}${result.stderr}`)
-      if (status === 0 && !ran) result.stderr += `${mod}: the report does not name one test file that ran\n`
-      done({ ...result, status: status === 0 && !ran ? 1 : status })
-    })
+    const reports = ['stdout', 'stderr'].map(name => join(dirname(mod), name))
+    const open = reports.map(file => openSync(file, 'w'))
+    const child = spawn(claude, ['plugin', 'test', mod], { stdio: ['pipe', ...open] })
+    const end = (status, error = '') => {
+      const [stdout, stderr] = reports.map(file => readFileSync(file, 'utf8'))
+      // A run that passes must have run its one file: a copy without it would pass with nothing tested.
+      const isEmpty = status === 0 && !/^Ran [1-9]\d* tests? across 1 file\b/m.test(`${stdout}\n${stderr}`)
+      done({ stdout, stderr: `${stderr}${error}${isEmpty ? `${mod}: the report does not name one test file that ran\n` : ''}`, status: isEmpty ? 1 : status })
+    }
+    open.forEach(file => closeSync(file))
+    child.on('error', error => end(1, `${error.message}\n`))
+    child.on('close', status => end(status))
   })
 
-// The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
-// three times, once with the mod's other test files passing; more often with several mods running at once). That one
-// message is retried once, after the others, on its own; every assertion failure and any other error stays fatal, and the
-// retry must pass in full.
+// The engine now and then ends a run with "the file did not load": it loses the report of a large file, about one in ten at 2,000
+// tests and none seen under 1,000 (Dec 2026). That one message is retried after the others, on its own, up to three times where
+// the report was lost and once for any other cause; every assertion failure and any other error stays fatal, and the retry must
+// pass in full.
 const isLoadOnly = result => {
   const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
   // Only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
@@ -129,6 +131,9 @@ const isLoadOnly = result => {
   return result.status !== 0 && fails.length === 1 && fails[0] === '(fail) the file did not load'
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
 }
+
+// The file ran to its end and only its report is missing.
+const isReportLost = result => isLoadOnly(result) && /^\s*its run ended without a report \(exit code 0\)\s*$/m.test(result.stdout)
 
 // A test that only ran out of the engine's 5 s while other mods loaded the runner (64 KB inputs judged in about 3.5 s alone,
 // over 5 s on a busy CI runner) is retried the same way: once, alone, and the retry must pass in full. A guard that is slow
@@ -159,8 +164,8 @@ const runPass = async (pass, keep, width) => {
   await Promise.all(workers)
 
   for (const [at, { file }] of jobs.entries()) {
-    if (isLoadOnly(results[at]) || isTimeoutOnly(results[at])) {
-      console.error(`retrying ${file} alone: ${isLoadOnly(results[at]) ? 'the engine did not load it' : 'only time-outs failed'}`)
+    for (let tries = 0; tries < (isReportLost(results[at]) ? 3 : 1) && (isLoadOnly(results[at]) || isTimeoutOnly(results[at])); tries++) {
+      console.error(`retrying ${file} alone: ${isReportLost(results[at]) ? 'the engine lost its report' : isLoadOnly(results[at]) ? 'the engine did not load it' : 'only time-outs failed'}`)
       results[at] = await run(folders[at])
     }
   }
