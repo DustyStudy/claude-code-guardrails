@@ -2,9 +2,9 @@
 // that every mod's plugin.json carries the fields a marketplace listing needs,
 // and that examples/managed-settings.json enables only mods the marketplace lists.
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, cpSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const mods = readdirSync('mods', { withFileTypes: true })
   .filter(entry => entry.isDirectory())
@@ -76,8 +76,8 @@ if (!existsSync(claude)) {
   process.exit(1)
 }
 
-// A test with a time limit measures this machine, so it runs only in the second pass, one mod at a time: two mods at once
-// on CI pushed a 1 s and a 2 s limit over (Dec 2026). Those tests live in *.speed.test.ts files, every mod has one, and
+// A test with a time limit measures this machine, so it runs only in the second pass, one file at a time: two mods at once
+// on CI pushed a 1 s and a 2 s limit over, and so did one mod's own files, which the engine runs side by side (Dec 2026). Those tests live in *.speed.test.ts files, every mod has one, and
 // a clock read anywhere else is refused, so a time limit cannot slip back into the parallel pass.
 const isTest = name => /\.test\.tsx?$/.test(name)
 const isSpeed = name => /\.speed\.test\.tsx?$/.test(name)
@@ -95,28 +95,35 @@ if (misplaced.length > 0) {
   process.exit(1)
 }
 
-// Each pass tests a copy of the mod, under its own folder name, that leaves out one kind of test file and nothing else.
+// Each test file runs in its own copy of the mod, under the mod's folder name, that leaves out the other test files and nothing else.
 const scratch = mkdtempSync(join(tmpdir(), 'ccg-test-'))
-const copyOf = (mod, pass, keep) => {
-  const to = join(scratch, pass, basename(mod))
-  cpSync(mod, to, { recursive: true, filter: from => !isTest(from) || keep(from) })
+const copyOf = ({ mod, file }, pass, at) => {
+  const to = join(scratch, pass, String(at), basename(mod))
+  cpSync(mod, to, { recursive: true, filter: from => !isTest(from) || resolve(from) === resolve(file) })
   return to
 }
 
+// The report goes to files: written to a pipe that is read late, the engine exits before all of it is out (seen on CI, Dec 2026).
 const run = mod =>
-  new Promise(resolve => {
-    const child = spawn(claude, ['plugin', 'test', mod])
-    const result = { stdout: '', stderr: '', status: null }
-    child.stdout.setEncoding('utf8').on('data', text => (result.stdout += text))
-    child.stderr.setEncoding('utf8').on('data', text => (result.stderr += text))
-    child.on('error', error => resolve({ ...result, stderr: `${result.stderr}${error.message}\n`, status: 1 }))
-    child.on('close', status => resolve({ ...result, status }))
+  new Promise(done => {
+    const reports = ['stdout', 'stderr'].map(name => join(dirname(mod), name))
+    const open = reports.map(file => openSync(file, 'w'))
+    const child = spawn(claude, ['plugin', 'test', mod], { stdio: ['pipe', ...open] })
+    const end = (status, error = '') => {
+      const [stdout, stderr] = reports.map(file => readFileSync(file, 'utf8'))
+      // A run that passes must have run its one file: a copy without it would pass with nothing tested.
+      const isEmpty = status === 0 && !/^Ran [1-9]\d* tests? across 1 file\b/m.test(`${stdout}\n${stderr}`)
+      done({ stdout, stderr: `${stderr}${error}${isEmpty ? `${mod}: the report does not name one test file that ran\n` : ''}`, status: isEmpty ? 1 : status })
+    }
+    open.forEach(file => closeSync(file))
+    child.on('error', error => end(1, `${error.message}\n`))
+    child.on('close', status => end(status))
   })
 
-// The engine now and then ends a run with "the file did not load" and no report (seen on CI, supply-chain-guard,
-// three times, once with the mod's other test files passing; more often with several mods running at once). That one
-// message is retried once, after the others, on its own; every assertion failure and any other error stays fatal, and the
-// retry must pass in full.
+// The engine now and then ends a run with "the file did not load": it loses the report of a large file, about one in ten at 2,000
+// tests and none seen under 1,000 (Dec 2026). That one message is retried after the others, on its own, up to three times where
+// the report was lost and once for any other cause; every assertion failure and any other error stays fatal, and the retry must
+// pass in full.
 const isLoadOnly = result => {
   const lines = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim())
   // Only when every failure is that load error: one "(fail)" line, and the summary counts one failure.
@@ -124,6 +131,9 @@ const isLoadOnly = result => {
   return result.status !== 0 && fails.length === 1 && fails[0] === '(fail) the file did not load'
     && lines.some(line => /^1 fail\b/.test(line)) && !lines.some(line => /^([2-9]|\d{2,}) fail\b/.test(line))
 }
+
+// The file ran to its end and only its report is missing.
+const isReportLost = result => isLoadOnly(result) && /^\s*its run ended without a report \(exit code 0\)\s*$/m.test(result.stdout)
 
 // A test that only ran out of the engine's 5 s while other mods loaded the runner (64 KB inputs judged in about 3.5 s alone,
 // over 5 s on a busy CI runner) is retried the same way: once, alone, and the retry must pass in full. A guard that is slow
@@ -136,24 +146,26 @@ const isTimeoutOnly = result => {
     && counted !== undefined && Number(counted[1]) === fails.length
 }
 
-// Pass 1: the mods without their speed files, two at a time (the suite outgrew a 15-minute CI job run one by one; four at
-// a time on a 4-core runner made the engine's load error common). Pass 2: only the speed files, one mod at a time.
-// Each report is printed whole, in folder order.
+// Pass 1: every test file but the speed files, one per core and at most eight, the largest first. The engine runs a mod's files
+// side by side, so whole mods run together put up to eight files on a 4-core runner, and one passed the engine's ten minutes
+// for a file (Dec 2026). Pass 2: the speed files, one at a time. Each report is printed whole, in folder order.
 const runPass = async (pass, keep, width) => {
-  const folders = mods.map(mod => copyOf(mod, pass, keep))
-  const results = new Array(mods.length)
+  const jobs = mods.flatMap((mod, at) => testFiles[at].filter(keep).map(file => ({ mod, file })))
+  const order = jobs.map((job, at) => ({ at, size: statSync(job.file).size })).sort((a, b) => b.size - a.size)
+  const folders = jobs.map((job, at) => copyOf(job, pass, at))
+  const results = new Array(jobs.length)
   let next = 0
   const workers = Array.from({ length: width }, async () => {
-    while (next < mods.length) {
-      const at = next++
+    while (next < jobs.length) {
+      const { at } = order[next++]
       results[at] = await run(folders[at])
     }
   })
   await Promise.all(workers)
 
-  for (const [at, mod] of mods.entries()) {
-    if (isLoadOnly(results[at]) || isTimeoutOnly(results[at])) {
-      console.error(`retrying ${mod} (${pass}) alone: ${isLoadOnly(results[at]) ? 'the engine did not load its test file' : 'only time-outs failed'}`)
+  for (const [at, { file }] of jobs.entries()) {
+    for (let tries = 0; tries < (isReportLost(results[at]) ? 3 : 1) && (isLoadOnly(results[at]) || isTimeoutOnly(results[at])); tries++) {
+      console.error(`retrying ${file} alone: ${isReportLost(results[at]) ? 'the engine lost its report' : isLoadOnly(results[at]) ? 'the engine did not load it' : 'only time-outs failed'}`)
       results[at] = await run(folders[at])
     }
   }
@@ -163,13 +175,13 @@ const runPass = async (pass, keep, width) => {
     process.stderr.write(result.stderr)
   }
 
-  return mods.filter((_, at) => results[at].status !== 0).map(mod => `${mod} (${pass})`)
+  return jobs.filter((_, at) => results[at].status !== 0).map(({ file }) => file)
 }
 
 let failed
 try {
   failed = [
-    ...await runPass('parallel', file => !isSpeed(file), Math.min(2, availableParallelism())),
+    ...await runPass('parallel', file => !isSpeed(file), Math.min(8, availableParallelism())),
     ...await runPass('speed', isSpeed, 1),
   ]
 } finally {

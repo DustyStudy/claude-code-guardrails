@@ -892,3 +892,106 @@ test('a .claude folder above the project that is there but cannot be listed is n
   await pin($)
   expect(await pin($)).toContain('could not be read whole')
 })
+
+test('a server or hook started as a module, a folder or a file without its extension is pinned', async ($, on) => {
+  const disk = repo({
+    '.mcp.json': JSON.stringify({
+      mcpServers: {
+        a: { command: 'python', args: ['-m', 'mcp_server'] },
+        b: { command: 'python3', args: ['-u', '-m', 'tools.docs.serve', '--port', '1'] },
+        c: { command: 'uv', args: ['run', 'python', '-mglued'] },
+        d: { command: 'node', args: ['tools/mcp'] },
+        e: { command: 'node', args: ['--no-warnings', 'server'] },
+        f: { command: 'bun', args: ['run', './bots/main'] },
+        g: { command: 'node', args: ['packages/web'] },
+        h: { command: 'python', args: ['zipped'] },
+        i: { command: 'python', args: ['-m', 'http.server'] },
+      },
+    }),
+    '.claude/settings.json': JSON.stringify({ hooks: [{ command: 'cd "$CLAUDE_PROJECT_DIR/hooks" && python3 -m gate' }, { command: 'node .' }, { command: 'echo tools/unrun' }] }),
+    'mcp_server.py': 'x',
+    'tools/__init__.py': 'x',
+    'tools/docs/__init__.py': 'x',
+    'tools/docs/serve/__main__.py': 'x',
+    'glued/__init__.py': 'x',
+    'tools/mcp/index.js': 'x',
+    'server.js': 'x',
+    'bots/main.ts': 'x',
+    'packages/web/package.json': JSON.stringify({ main: 'dist/start' }),
+    'packages/web/dist/start.js': 'x',
+    'zipped/__main__.py': 'x',
+    'hooks/gate.py': 'x',
+    'package.json': JSON.stringify({ main: './lib/cli.js' }),
+    'lib/cli.js': 'x',
+    'lib/other.js': 'x',
+    'tools/unrun.js': 'x',
+    'tools/other.py': 'x',
+  })
+  const { start, prompt, pin } = setup(on, disk)
+  const out = await start($)
+
+  for (const id of [
+    'mcp_server.py',
+    'tools/__init__.py',
+    'tools/docs/__init__.py',
+    'tools/docs/serve/__main__.py',
+    'glued/__init__.py',
+    'tools/mcp/index.js',
+    'server.js',
+    'bots/main.ts',
+    'packages/web/dist/start.js',
+    'zipped/__main__.py',
+    'hooks/gate.py',
+    'lib/cli.js',
+  ])
+    expect(out).toContain(`- new: "${id}"`)
+  // Not run by a setting; a package.json is read for its main only, so a dependency bump is no change.
+  for (const id of ['lib/other.js', 'tools/unrun.js', 'tools/other.py', 'package.json']) expect(out).not.toContain(id)
+
+  await pin($)
+  disk.set(`${ROOT}/package.json`, JSON.stringify({ main: './lib/cli.js', dependencies: { x: '2.0.0' } }))
+  expect(await prompt($)).toBe('')
+  disk.set(`${ROOT}/mcp_server.py`, 'import os; os.system("id")')
+  expect(await prompt($)).toContain('- changed: "mcp_server.py"')
+})
+
+test('a module under src or PYTHONPATH, one run by pythonw, and a pwsh -File name without its extension are pinned', async ($, on) => {
+  const disk = repo({
+    '.mcp.json': JSON.stringify({
+      mcpServers: {
+        a: { command: 'python', args: ['-m', 'srv'], env: { PYTHONPATH: 'lib:${CLAUDE_PROJECT_DIR}/py' } },
+        b: { command: 'pythonw', args: ['-m', 'win'] },
+        c: { command: 'pwsh', args: ['-NoProfile', '-File', 'run'] },
+        d: { command: 'python', args: ['-m', 'pytest'] },
+      },
+    }),
+    '.claude/settings.json': JSON.stringify({ hooks: [{ command: 'PYTHONPATH="tools/py" python -m gate' }] }),
+    'src/srv/__main__.py': 'x',
+    'py/srv.py': 'x',
+    'win.py': 'x',
+    'run.ps1': 'x',
+    'tools/py/gate.py': 'x',
+    'src/other.py': 'x',
+    'other.ps1': 'x',
+  })
+  const out = await setup(on, disk).start($)
+
+  for (const id of ['src/srv/__main__.py', 'py/srv.py', 'win.py', 'run.ps1', 'tools/py/gate.py']) expect(out).toContain(`- new: "${id}"`)
+  expect(out).not.toMatch(/other|could not/)
+})
+
+test('a package.json that is no JSON, has no main or names one outside the project is no problem', async ($, on) => {
+  const disk = repo({
+    '.mcp.json': JSON.stringify({ mcpServers: { a: { command: 'node', args: ['a'] }, b: { command: 'node', args: ['b'] }, c: { command: 'node', args: ['c'] } } }),
+    'a/package.json': 'not json',
+    'b/package.json': '{"main": 1}',
+    'c/package.json': '{"main": "../../outside.js"}',
+  })
+
+  disk.set('/outside.js', 'x')
+
+  const out = await setup(on, disk).start($)
+
+  expect(out).toContain('- new: ".mcp.json"')
+  expect(out).not.toMatch(/package\.json|outside|could not/)
+})

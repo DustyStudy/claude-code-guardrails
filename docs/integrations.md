@@ -10,7 +10,7 @@ the mod runtime, and answers one tool call at a time. The first deny wins; a mod
 
 ```ts
 import { evaluate } from './engine/evaluate.ts'
-// ToolEvent = { tool, input, cwd, sessionId?, env? }   Verdict = { decision: 'deny' | 'allow', reason?, mod?, warnings? }
+// ToolEvent = { tool, input, cwd, sessionId?, env?, also?, isResumed? }   Verdict = { decision: 'deny' | 'allow', reason?, mod?, warnings? }
 const verdict = await evaluate({ tool: 'Bash', input: { command }, cwd, sessionId }, { mods: ['terraform-guard'] })
 ```
 
@@ -24,6 +24,12 @@ const verdict = await evaluate({ tool: 'Bash', input: { command }, cwd, sessionI
   Lines have no `model` field.
 - `warnings` is text a mod adds to an allowed call (tf-lint's findings): show it to the agent; it is never a deny.
 - `env` defaults to `process.env`. `cwd` should exist.
+- `also` lists other tool names the same call is judged under, and every one must allow it. The adapters use it on Windows, where
+  an agent's shell may be Bash or PowerShell.
+- `isResumed: true` says that what came before the call is not known, so a session with no record starts as one that read
+  untrusted content.
+- Programs the mods call, such as git, are started by absolute path from `PATH`, and never from inside the project. A
+  `.claude/settings.json` or `settings.local.json` that is a pipe, a device or over 1 MiB denies every call in that repository.
 
 What runs: every mod's `tool.call` hooks, and those mods' session-start setup once per session. What does not: prompt checks
 (prompt-secret-guard), tool results (injection-guard's result scan), config-pin, done-check and the slash commands.
@@ -47,7 +53,7 @@ still printed).
 
 | Agent | Hook | Install |
 |---|---|---|
-| Cursor | beforeShellExecution, beforeMCPExecution, beforeReadFile, preToolUse | [adapters/cursor](../adapters/cursor/README.md) (set `failClosed: true`) |
+| Cursor | beforeShellExecution, beforeMCPExecution, beforeReadFile, preToolUse | [adapters/cursor](../adapters/cursor/README.md) (set `failClosed: true`, no `matcher`) |
 | OpenAI Codex CLI | PreToolUse | [adapters/codex](../adapters/codex/README.md) (trust it with `/hooks`) |
 | Gemini CLI | BeforeTool | [adapters/gemini](../adapters/gemini/README.md) |
 | GitHub Copilot CLI / coding agent | preToolUse | [adapters/copilot](../adapters/copilot/README.md) |
@@ -57,15 +63,33 @@ still printed).
 
 Every adapter answers in its agent's deny format and fails closed on a payload it cannot read or an engine error. Limits that
 come from the agents themselves: Codex and Copilot let a call run when the hook times out, Cursor fails open unless
-`failClosed` is set, and Gemini lets a call run on a non-zero exit other than 2. The adapters always answer with a decision,
-but cannot stop a timeout.
+`failClosed` is set, and Gemini lets a call run on a non-zero exit other than 2.
+
+So each hook runs its check in a second process, one extra Node start per call, and ends it after 20 seconds: a check that is
+too slow, or that dies without an answer, is a deny. Keep the hook's own timeout at 30 seconds, as the snippets have it; a
+shorter one can run out before the deny. A call that stands for many file changes or reads is denied when they take more than
+12 seconds together: split it.
+
+**Cursor users who installed an earlier snippet must update `hooks.json`.** The `preToolUse` entry no longer has a `matcher`, and
+a tool the old matcher leaves out, such as a search or a web tool, is not checked. The hook then runs for every tool.
+
+File changes are judged by the file they produce. A patch that does not match the file on disk, and an edit with no text the
+adapter knows, are denied. On Windows a shell command is judged as Bash and as PowerShell. A tool the adapter does not know is
+judged as an MCP tool, so the session counts as having read untrusted content. For Codex its name is `mcp__codex__<name>`: use
+that in `EGRESS_GUARD_ALLOW` or the policy's `egress.allow`.
+
+If your own code imports an adapter: the Cursor and Gemini adapters export `toEvents`, which returns a list, where they used to
+export `toEvent`.
 
 Install the hook file and this repository where only an administrator can change them, outside the project. config-guard denies
 the agent changing Cursor's, Codex's, Gemini CLI's and Copilot's hook files, the session records and the installed engine, but
 it reads commands and can be got around. `/egress-release` exists only in Claude Code: elsewhere, start a new session.
 
 The MCP proxy checks every `tools/call` as `mcp__<server>__<tool>` before the real server sees it; a deny returns a tool
-error, and malformed frames and batches are never forwarded. It keeps one engine session per run.
+error, and malformed frames and batches are never forwarded. Resource and prompt reads are checked too, and count as untrusted
+text. All proxies one client process starts share one engine session, so text read through one server stops a send through
+another; restart the client for a new session. `--session <id>` names the session yourself. Use it when a wrapper such as
+`cmd /c` starts each proxy, or when a client on Windows or macOS picks up the state of an older one.
 
 ## Pre-commit
 
@@ -83,6 +107,13 @@ tf-lint's write checks over staged files:
 
 `adapters/ci/guardrails-check.ts` runs `claude -p` or `codex exec` in CI with the engine as its pre-tool hook, or checks one
 command (`--command`); `adapters/ci/action.yml` is a composite action for it. See [adapters/ci](../adapters/ci/README.md).
+
+`--command` judges the command as if untrusted content had been read, since an agent wrote it. It may send data only to the
+repository's own git remotes. For a deploy or upload elsewhere, name the host in the job's environment:
+`EGRESS_GUARD_ALLOW=deploy.example.com`.
+
+Flags that turn the hook off or run the agent where the hook is not are refused, among them `--settings`, `--bare`, `--cloud`,
+`--environment`, `--desktop`, `--bg` and `--teleport`.
 
 ## Red-team corpus
 

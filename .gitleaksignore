@@ -28,3 +28,6 @@ ef7b5c095f741c7bf6663ea251c494c234ea81e9:mods/prompt-secret-guard/hooks/register
 f1453be6ef1c83d67731491173a83ac364e38818:mods/prompt-secret-guard/hooks/pass5.test.ts:private-key:22
 # A fake commit hash beside a secret-named key in the Dec 19 red-team tests (15e40c8); built from two strings in the next commit so no scanner matches.
 15e40c8df66f15a5f89a7bdc86e683cd61ba3b07:mods/prompt-secret-guard/hooks/bypass.test.ts:generic-api-key:83
+# Placeholder curl and git samples in egress-guard's Dec 22 tests (a two-letter user and password, and a program handed to git clone -u); split in two strings in a later commit so no scanner matches.
+b93652bed1d9a3b50cd7f9c51b28e500ed52e855:mods/egress-guard/hooks/scan-dec22.test.ts:curl-auth-user:2850
+f125e92f983cc2ea4dc9002a8497bde214ef96da:mods/egress-guard/hooks/scan-dec22.test.ts:curl-auth-user:194

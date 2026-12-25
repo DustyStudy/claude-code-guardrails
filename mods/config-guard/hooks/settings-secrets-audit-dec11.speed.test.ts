@@ -15,7 +15,7 @@ const start = async ($: EngineInterface, on: On, files: Record<string, string>, 
   })
   on('fs.exists', (_, e) => ({ value: find(e.path) !== undefined }))
   const codes: Record<string, number> = { 'ls-files': 1, 'check-ignore': 0 }
-  on('process.run', (_, e) => ({ value: { exitCode: codes[e.argv[3]] ?? 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('process.run', (_, e) => ({ value: { exitCode: codes[e.argv.find(one => one in codes) ?? ''] ?? 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
@@ -39,6 +39,13 @@ for (const fragment of ['setx a_token ', "SetEnvironmentVariable('a_token', '", 
     expect(Date.now() - began < 3_000).toBe(true)
   })
 }
+
+test('reads 100 KB of blank lines after a private key header without holding session start', async ($, on) => {
+  const big = `Private-Lines: 1${'\n'.repeat(100_000)}`
+  const began = Date.now()
+  await start($, on, { [MCP]: JSON.stringify({ mcpServers: { a: { command: big } } }), [LOCAL]: big })
+  expect(Date.now() - began < 3_000).toBe(true)
+})
 
 for (const fragment of [
   'SSHPASS=', 'keytool -storepass ', 'ldapsearch -w ', '7z -p', 'smbclient -U a', 'xfreerdp /p:', 'mosquitto_pub -P ', 'openssl -k ',

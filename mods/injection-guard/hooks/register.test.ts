@@ -164,6 +164,7 @@ for (const text of BENIGN) {
 const session = async ($: any, on: any, answers: Record<string, string>) => {
   on('env.get', (_: unknown, e: { name: string }) => ({ value: { USERPROFILE: 'C:\\Users\\me', TEMP: 'C:\\Users\\me\\AppData\\Local\\Temp' }[e.name] }))
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('session.root', () => ({ value: 'C:\\repos\\app' }))
   on('classic.SessionStart', () => ({}))
   on('command.run', () => ({ text: 'no such command' }))
   on('tool.call', (_: unknown, e: { tool: string; command?: string; file_path?: string }) => ({ result: { stdout: '' }, text: answers[e.command ?? e.file_path ?? e.tool] ?? '' }))
@@ -376,6 +377,7 @@ test('pass 3: curl -LO, ~ and TEMP output paths are tracked; the project folder 
 test('an empty or relative HOME and TEMP do not break the guard', async ($, on) => {
   on('env.get', (_: unknown, e: { name: string }) => ({ value: { USERPROFILE: '', TEMP: 'tmp' }[e.name] }))
   on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('session.root', () => ({ value: 'C:\\repos\\app' }))
   on('classic.SessionStart', () => ({}))
   on('tool.call', () => ({ result: { stdout: '' }, text: 'ok' }))
   await $.classic.SessionStart({ source: 'startup' })
