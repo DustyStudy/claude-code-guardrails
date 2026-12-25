@@ -40,7 +40,7 @@ in [docs/rules.md](docs/rules.md).
 | [supply-chain-guard](docs/rules.md#supply-chain-guard) | Guard | Package installs without a lockfile or hash pins |
 | [secret-read-guard](docs/rules.md#secret-read-guard) | Guard | Reading, printing or sending credential files |
 | [tf-lint](docs/rules.md#tf-lint) | Guard and linter | Writing secrets into files; flags risky Terraform and workflow settings |
-| [commit-secret-guard](docs/rules.md#commit-secret-guard) | Guard | A `git commit` whose changes hold a secret |
+| [commit-secret-guard](docs/rules.md#commit-secret-guard) | Guard | A `git commit` whose changes hold a secret, an SSN or a payment card number |
 | [prompt-secret-guard](docs/rules.md#prompt-secret-guard) | Guard | A prompt holding a live credential, before the model sees it |
 | [config-guard](docs/rules.md#config-guard) | Guard | The agent changing its own guardrails (settings, steering files, hook and mod code, the policy file) or the host's persistence and audit controls; warns of literal secrets in settings |
 | [egress-guard](docs/rules.md#egress-guard) | Guard | Sending data out after untrusted content entered the session; cloud metadata requests always |

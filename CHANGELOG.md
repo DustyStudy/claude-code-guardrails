@@ -4,6 +4,7 @@
 
 - repo: CI runs the mod tests in four jobs side by side. "Mod tests" stays the one required check and passes only when all four did.
 - repo: RELEASE_CHECKLIST.md marks v0.17.0 released.
+- docs: README.md, docs/admin.md, docs/rules.md and docs/development.md match the code again (issue #174): the mods the managed-settings example locks on, SSN and card number checks, the policy file and log shipping variables config-guard protects, and the shared files.
 
 ## 0.17.0 (2026-12-24)
 
@@ -49,7 +50,7 @@ release: approve 0.2.0, aws-guard 0.25.0, cloud-guard 0.2.0, commit-secret-guard
 - supply-chain-guard (minor): a plain npm, pnpm or pip install from a package-firewall registry the policy lists (`registries.npm`, `registries.pip`) runs without a lockfile; refused when settings carry registry or config env the guard cannot read.
 - supply-chain-guard: an install whose tool a nested substitution names (`$($(echo npm) install x)`) is denied.
 - destructive-guard, secret-read-guard: a listing behind an assignment or a wrapper (`X=1 echo`, `nohup echo`, `sudo -E echo`) piped into `xargs rm` or `xargs cat` is denied as the bare listing is.
-- injection-guard 0.3.1, config-pin 0.3.1: the tag and comment cuts in inject.ts repeat until nothing changes (at most 6 passes), so a cut cannot join two halves into a new tag. Closes CodeQL js/incomplete-multi-character-sanitization alerts 17-20.
+- injection-guard 0.4.0, config-pin 0.3.1: the tag and comment cuts in inject.ts repeat until nothing changes (at most 6 passes), so a cut cannot join two halves into a new tag. Closes CodeQL js/incomplete-multi-character-sanitization alerts 17-20.
 - engine (new): one decision engine for every enforcement point. `engine/evaluate.ts` loads each mod's own `hooks/register.ts` under plain Node 22.18+ with a shim of the mod runtime and returns allow or deny (first deny wins; a mod that fails to load or throws denies). `node engine/cli.ts` reads a tool event on stdin, prints the verdict, exits 2 on deny. A parity test runs every CASES table of aws-guard, destructive-guard, supply-chain-guard and terraform-guard through Bash and PowerShell and fails if the engine answers differently from `claude plugin test`. An argument named `tool` can no longer rename the call a guard judges.
 - engine: `.pre-commit-hooks.yaml` hook `guardrails-lint` runs tf-lint's write checks (Terraform and workflow rules, secrets written into files) over staged files with no agent.
 - adapters (new): the same guards for other agents: hook scripts for Cursor (beforeShellExecution, beforeMCPExecution, beforeReadFile), OpenAI Codex CLI (PreToolUse), Gemini CLI (BeforeTool) and GitHub Copilot CLI / coding agent (preToolUse), each running the call through the engine and answering in that agent's deny format. Aider has no pre-command hook; `adapters/aider/README.md` says what to do instead.
