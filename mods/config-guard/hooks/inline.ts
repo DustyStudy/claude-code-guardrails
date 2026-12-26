@@ -29,9 +29,18 @@ const isQuiet = (args: readonly string[], command: string, isPhp: boolean) => {
 }
 // uv run - reads its script on stdin, which the parser does not hand on.
 const UV_STDIN = /\buv(?:\.exe)?\s+run\s(?:[^|;&\n]*\s)?-(?=[\s;|&<]|$)/
-export const mayRunDecoded = (command: string) =>
-  UV_STDIN.test(command) ||
-  invocations(command, PHP, true).some(args => !isQuiet(args, command, true)) || invocations(command, OTHERS, true).some(args => !isQuiet(args, command, false))
+// A script started without its interpreter's name: uv run --with x t.py, pipx run t.py, ./t.py, & .\t.js.
+const OPTIONS = String.raw`(?:-[\w-]*(?:=\S+)?[^\S\n]+(?:(?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&-][^\s;|&]*)[^\S\n]+)?){0,12}`
+const A_SCRIPT = String.raw`["']?[\w./\\~:$-]*\.(?:pyw?|[cm]?[jt]sx?|rb|pl|php)["']?(?=[\s;|&)<>]|$)`
+const RUNS_SCRIPT = new RegExp(String.raw`\b(?:uv|pipx|pdm|rye|poetry|hatch)(?:\.exe)?[^\S\n]+${OPTIONS}run[^\S\n]+${OPTIONS}(?=${A_SCRIPT})`, 'gi')
+const STARTS_SCRIPT = new RegExp(String.raw`((?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|env|time|nohup|exec|command|start|saps|start-process|ii|invoke-item)[^\S\n]+)*)(?=${A_SCRIPT})`, 'gi')
+/** The line with each such script as python's: the parser hands an interpreter the text the line writes to its script. */
+const withInterpreters = (command: string) => command.replace(RUNS_SCRIPT, 'python ').replace(STARTS_SCRIPT, '$1python ')
+export const mayRunDecoded = (written: string) => {
+  const command = withInterpreters(written)
+
+  return UV_STDIN.test(command) || invocations(command, PHP, true).some(args => !isQuiet(args, command, true)) || invocations(command, OTHERS, true).some(args => !isQuiet(args, command, false))
+}
 
 const LITERAL = String.raw`(?:'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*"|\x60(?:\\[^]|[^\x60\\])*\x60)`
 const LIST = String.raw`${LITERAL}(?:\s*,\s*${LITERAL})*`
@@ -69,19 +78,90 @@ export const joinedText = (text: string, isCode: boolean) => {
   return LIST_JOINS.reduce((all, [shape, join]) => all.replace(shape, (...groups) => join(...groups.map(String))), out + held + text.slice(from))
 }
 
+// A list of arguments put together in inline code, read as one written out: a variable, +=, .append(), *[...], .concat() and .split().
+const ITEMS = String.raw`[rRbBuU]?${LITERAL}(?:\s*,\s*[rRbBuU]?${LITERAL})*\s*(?:,\s*)?`
+const WHOLE_LIST = String.raw`(?:\[\s*(?:${ITEMS})?\]|\(\s*${ITEMS}\))`
+const SPLIT = new RegExp(String.raw`(${LITERAL})\s*\.\s*split\(\s*(?:["'] ["'])?\s*\)`, 'g')
+const SPREAD = new RegExp(String.raw`(?:\*|\.{3})\s*(${WHOLE_LIST})`, 'g')
+const ADDED = new RegExp(String.raw`${WHOLE_LIST}(?:\s*\+\s*${WHOLE_LIST}|\s*\.\s*concat\(\s*(?:${WHOLE_LIST}|${ITEMS})\s*\))+`, 'g')
+const NAMED_VALUE = new RegExp(
+  String.raw`${LITERAL}|(?<![\w$]|(?<!\.\.)\.)([A-Za-z_]\w*)(?!\w)(?:\s*(\+?=)(?!=)\s*(${WHOLE_LIST}|[rRbBuU]?${LITERAL})|\s*\.\s*(?:extend|append|push)\(\s*(${WHOLE_LIST}|${ITEMS})\s*\)|(?!\s*(?:[(:]|=(?!=))))`,
+  'g',
+)
+const itemsOf = (text: string) => (text.match(new RegExp(LITERAL, 'g')) ?? []).join(',')
+const MOST_LISTED = 65_536
+const listedText = (code: string) => {
+  let text = code
+
+  // shortcut: four variables deep, and up to 64 KB put in; a list a loop or a function builds is not read.
+  for (let round = 0; round < 4; round++) {
+    const values = new Map<string, string>()
+    let size = text.length
+    const next = text
+      .replace(SPLIT, (_, words: string) => `[${words.slice(1, -1).split(/\s+/).filter(Boolean).map(quote).join(',')}]`)
+      .replace(SPREAD, (_, list: string) => itemsOf(list))
+      .replace(ADDED, all => `[${itemsOf(all)}]`)
+      // Left to right, as the program sets and uses them.
+      .replace(NAMED_VALUE, (all, name?: string, sets?: string, value?: string, more?: string) => {
+        if (name === undefined) return all
+
+        const known = values.get(name)
+        const added = value ?? more
+
+        if (sets === '=') values.set(name, added ?? '')
+        if (sets === '=' || known === undefined || (size += known.length) > MOST_LISTED) return all
+        if (added === undefined) return known
+
+        const isText = sets === '+=' && !/^[[(]/.test(known) && !/^[[(]/.test(added)
+
+        values.set(name, isText ? quote(literals(`${known},${added}`).join('')) : `[${itemsOf(`${known},${added}`)}]`)
+
+        return all
+      })
+
+    if (next === text) break
+
+    text = next
+  }
+
+  return joinedText(text, true)
+}
+
+const HERE_STRING = /@(["'])[^\S\n]*\n([^]*?)\n\1@/g
+// What stands before or after one that is only text: the message of a commit or a pull request, or a file of prose.
+const IS_MESSAGE = /(?:^|[;&|({\n])[^\S\n]*(?:git|gh|glab)(?:\.exe)?[^\S\n](?:[^;|&\n]|\x60\r?\n)*\s(?:-a?m|-b|-n|-d|--(?:message|body|notes|title|description))(?:=|[^\S\n]+)$/i
+const TO_MESSAGE = /^[^\S\n]*\|[^\S\n]*(?:git[^\S\n]+(?:commit|tag)|gh)[^\S\n]/i
+const PROSE = String.raw`["']?[\w./\\~:-]+\.(?:md|txt)["']?`
+const IS_PROSE = new RegExp(String.raw`(?:^|[;&|({\n])[^\S\n]*(?:set-content|add-content|sc|ac)[^\S\n]+(?:-(?:literal)?path[^\S\n]+)?${PROSE}[^\S\n]+(?:-value[^\S\n]+)?$`, 'i')
+const TO_PROSE = new RegExp(String.raw`^[^\S\n]*(?:>>?|\|[^\S\n]*(?:set-content|add-content|out-file|sc|ac)[^\S\n]+(?:-(?:literal|file)?path[^\S\n]+)?)[^\S\n]*${PROSE}(?=[\s;|&)}]|$)`, 'i')
+/** PowerShell's here-strings, which it pipes to an interpreter or writes to a script the line then runs: @'...'@ | python -. */
+const hereStringsOf = (command: string) => {
+  if (!/@["'][^\S\n]*\n/.test(command) || ![OTHERS, PHP].some(one => invocations(command, one, true).length > 0)) return []
+
+  // Where an interpreter may get its code from the line, any of them may be it.
+  const isAnyCode = mayRunDecoded(command)
+
+  return [...command.matchAll(HERE_STRING)].flatMap(({ 0: all, 2: body = '', index }) => {
+    const before = (index > 1000 ? '-' : '') + command.slice(Math.max(0, index - 1000), index)
+    const after = command.slice(index + all.length, index + all.length + 300)
+
+    return !isAnyCode && (IS_MESSAGE.test(before) || TO_MESSAGE.test(after) || IS_PROSE.test(before) || TO_PROSE.test(after)) ? [] : [body]
+  })
+}
 /** The code each interpreter of a line is handed. Ruby's, Perl's and PHP's backticks run a command: read as system(...). */
-export const codesOf = (command: string): string[] => {
+export const codesOf = (written: string): string[] => {
+  const command = withInterpreters(written)
   const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args, args.join(' ')]).filter(word => /["'\x60({<[!|]/.test(word))
 
-  return [...new Set([...(UV_STDIN.test(command) ? [command] : []), ...words(OTHERS), ...words(PHP), ...words(TICKS_RUN).map(word => word.replace(/\x60([^\x60]*)\x60/g, (_, line: string) => `system(${quote(line)})`))])]
+  return [...new Set([...(UV_STDIN.test(command) ? [command] : []), ...hereStringsOf(command), ...words(OTHERS), ...words(PHP), ...words(TICKS_RUN).map(word => word.replace(/\x60([^\x60]*)\x60/g, (_, line: string) => `system(${quote(line)})`))])]
 }
 
 // Code that starts a program or a shell's line.
 const STARTS =
   /\b(?:system2?|passthru|popen\w*|proc_open|shell_exec|exec\w*|spawn\w*|posix_spawn\w*|getoutput|getstatusoutput|check_(?:call|output)|startfile|create_subprocess\w*|subprocess|child_process|open3|execa|pexpect|Deno\.Command|shelljs|zx|do shell script)\b|\bBun\.|\$\x60|\bqx|%x/i
 const WORDS = String.raw`(?:\bq[xw]|%[xwW])\s*(?:\([^()]*\)|\{[^{}]*\}|\[[^\][]*\]|<[^<>]*>|/[^/\n]*/|![^!\n]*!|\|[^|\n]*\|)`
-// A program and its arguments: 'claude', ['mcp', 'add'] and ['claude', 'mcp', r'add'].
-const STRINGS = String.raw`${LITERAL}(?:(?:[\s,[\]]|\{\s*(?:args|cmd):)*[rRbBuUfF]{0,2}${LITERAL})*`
+// A program and its arguments: 'claude', ['mcp', 'add'], ['claude', 'mcp', r'add'] and ['claude'] + ['mcp', 'add'].
+const STRINGS = String.raw`${LITERAL}(?:(?:[\s,[\]]|(?<=\]\s{0,4})\+(?=\s*\[)|\{\s*(?:args|cmd):)*[rRbBuUfF]{0,2}${LITERAL})*`
 const RUN = new RegExp(`${WORDS}|${STRINGS}`, 'g')
 const PRINTED = /\b(?:print|puts|console\.(?:log|info|warn|error)|log(?:ger|ging)?\.\w+)\s*\(?\s*[fF]?$/
 const LOOKED_UP = new RegExp(String.raw`\bwhich\w*(?:\.sync)?\(\s*(${LITERAL})\s*\)`, 'g')
@@ -140,7 +220,7 @@ export const inlineLines = (command: string, texts: readonly string[]): string[]
   let codes = [...codesOf(command), ...texts, ...texts.filter(text => unreadable(text) === undefined).flatMap(codesOf)]
 
   for (let level = 0; level < 4 && codes.length > 0; level++) {
-    const lines = [...new Set([...codes, ...codes.map(code => joinedText(code, true))].flatMap(linesIn))].filter(line => !found.has(line) && WATCHED.test(line.replace(/["'\\^]/g, '')))
+    const lines = [...new Set([...codes, ...codes.map(code => joinedText(code, true)), ...codes.map(code => listedText(joinedText(code, true)))].flatMap(linesIn))].filter(line => !found.has(line) && WATCHED.test(line.replace(/["'\\^]/g, '')))
 
     for (const line of lines) found.add(line)
     codes = lines.filter(line => unreadable(line) === undefined).flatMap(codesOf)

@@ -83,7 +83,7 @@ const PIPED_REMOVER = /\|\s*(remove-item|ri|rm|rmdir|rd|del|erase|rename-item|rn
 const REG = bin('reg')
 const REGEDIT = bin('regedit|regedt32|regini')
 // Registry writes by .NET, WMI and COM, and the startup folder by a shortcut: read in the line's own words.
-const API_REGISTRY = /\b(SetValue|CreateSubKey|SetStringValue|SetExpandedStringValue|SetDWORDValue|SetQWORDValue|SetBinaryValue|SetMultiStringValue|RegWrite|RegSetValue\w*|DeleteSubKey(Tree)?|DeleteValue|RegDelete)\b/i
+const API_REGISTRY = /\b(SetValue(Ex)?|CreateKeyEx|CreateSubKey|SetStringValue|SetExpandedStringValue|SetDWORDValue|SetQWORDValue|SetBinaryValue|SetMultiStringValue|RegWrite|RegSetValue\w*|DeleteSubKey(Tree)?|DeleteValue|RegDelete)\b/i
 const STARTUP_LINK = /(start menu[\\/]+programs[\\/]+startup|shell:(common )?startup|SpecialFolders\(\s*["']\w*Startup|GetFolderPath\([^)]*Startup)/i
 
 const SCHTASKS = bin('schtasks')

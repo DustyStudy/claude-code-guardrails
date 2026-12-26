@@ -465,12 +465,16 @@ const paths = (command: string, cwd: string, home: string) => [...new Set(words(
 const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state|guardrails-console)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
 
 // An assignment names no folder until its variable is used, which the view with variables filled in reads.
+// powershell -c "..." is the program, not its profile folder: only where a command starts, with an option or a quoted script after it,
+// and not from a folder that holds the profile's.
+const POWERSHELL_RUN = /((?:^|[;|&(]|(?<![\\`]\r?)\n)[^\S\n]*(?:(?:time|exec|nohup|timeout [\dsm.]+) )?)powershell(?=[^\S\n]+["'-])/gi
+const HOLDS_PROFILE = /(^|\/)(documents|\.config)$/i
 const mentions = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
   const read = withoutDataHeredocs(command, cwd, home, guarded, preloads)
   // Each word is placed and checked once: a long line repeats words, and every check walks all the guarded roots.
   const pathsOnce = (text: string) => [...new Set([...new Set(words(text, home))].map(word => resolve(word, cwd, home)))]
   const named = pathsOnce(read)
-  const unassigned = read.replace(ASSIGNMENT, (_, lead: string) => lead)
+  const unassigned = (HOLDS_PROFILE.test(fold(cwd)) ? read : read.replace(POWERSHELL_RUN, '$1')).replace(ASSIGNMENT, (_, lead: string) => lead)
   const used = unassigned === read ? named : pathsOnce(unassigned)
 
   return (
@@ -668,7 +672,44 @@ const layered = (view: string) => {
   return found
 }
 const layersRead = new Map<string, string[][]>()
-const readLayers = (view: string) => {
+// The parser reads a \ that ends a line as the root folder too, as PowerShell does; bash only joins the lines there. A \ on its own
+// anywhere else, or a line for another shell, keeps it a folder.
+const onlyJoins = (view: string) => /\s\\\r?\n/.test(view) && !/pwsh|powershell|\bcmd/i.test(view) && !/\\(?=["'\s;|&)]|$)/.test(view.replace(/(?<=\s)\\\r?\n/g, ' '))
+// A variable in a bucket's address, a remote's or pod's name, or below a named folder ("s3://$BUCKET/", "$NS/$POD:/", "minio/$B/"): the parser
+// also reads the word split there, which leaves a bare `/` for the root folder. Read as a name; what a $( ) in it runs is kept as a line.
+const NAME_PART = String.raw`\$(?!(?:env|global|script|local|private|using|variable):|(?:HOME|USERPROFILE)\b)\w+(?!\w)|\$\{(?!(?:HOME|USERPROFILE)\})\w+\}`
+const remoteShape = (below: string) =>
+  new RegExp(
+    String.raw`(?<=^|[\s"'])(?:(?!file:)[a-z][\w+.-]{1,20}:\/\/|(?!-|[a-z]:|local:)(?:[\w@./-]|${NAME_PART}){1,200}:(?!:)${below})(?:[\w./%@:+=*-]|${NAME_PART}|\$\{?env:\w+\}?|\$\([^()\n]*\))*`,
+    'gi',
+  )
+const IN_REMOTE = remoteShape('')
+const IN_REMOTE_OR_FOLDER = remoteShape(String.raw`|(?:\.|\w[\w-]{0,60})\/`)
+const withRemotesNamed = (view: string, shape: RegExp) => {
+  if (!view.includes('$')) return view
+
+  const inner: string[] = []
+  const read = view.replace(shape, word =>
+    word.replace(/\$\(([^()\n]*)\)|\$\{?(?:env:)?\w+\}?/gi, (_, runs: string | undefined) => {
+      if (runs !== undefined) inner.push(runs)
+
+      return 'x'
+    }),
+  )
+
+  return [read, ...inner].join('\n')
+}
+// The copiers whose place may be on another host; the parser reads the cp of gcloud storage cp as a call of its own.
+const REMOTE_COPIER = /\b(?:rsync|scp|gcloud)\b/i
+// What rsync and scp copy from, a folder below a named one ("build/$V/"): another place stands after it on the line, and no option that takes a value before it.
+const COPIED_FROM = new RegExp(
+  String.raw`(?<=^|[\s"'])(?<!\s(?:-\w{0,9}T|--(?!(?:delete|delete-\w{1,20}|archive|recursive|compress|checksum|partial|progress|stats|dry-run|verbose|update|links|times|itemize-changes|human-readable|mkpath)\s)[\w-]{1,30})[^\S\n]{1,4}["']?)(?:\.|\w[\w-]{0,60})\/(?:[\w./%@+=*-]|${NAME_PART}|\$\{?env:\w+\}?)*(?=["']?(?:[^\S\n]|[\\\x60]\r?\n)+(?![-#\\\x60]|\d*[<>])[^\s;&|)}])`,
+  'gi',
+)
+const withHostsNamed = (view: string) =>
+  !REMOTE_COPIER.test(view) ? view : withRemotesNamed(view, IN_REMOTE).replace(/\b(?:rsync|scp)(?:\.exe)?[^\S\n](?:[^;|&\n\\\x60]|[\\\x60][^])*/gi, call => (call.includes('--remove-s') ? call : withRemotesNamed(call, COPIED_FROM)))
+const readLayers = (line: string) => {
+  const view = withRemotesNamed(line, IN_REMOTE_OR_FOLDER)
   const modules = /-\w*m\s*(awscli|gsutil|s3cmd|huggingface_hub)/.test(view) ? invocations(view, PYTHON).map(moduleOf) : []
 
   // One look for any of them first: most lines name none.
@@ -2169,7 +2210,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
       ...pipedAway(view),
       ...invocations(view, GIT).filter(args => /^(rm|mv|clean)$/.test(gitVerb(args) ?? '') && !moves(view).some(move => args.join('\0').endsWith(move.join('\0')))),
     ],
-    placers: [...invocations(view, PLACER), ...moves(view), ...layered(view)],
+    placers: [...invocations(withHostsNamed(view), PLACER), ...moves(view), ...(shells.includes('bash') && onlyJoins(view) ? layered(view).map(places => places.filter(place => place !== '\\')) : layered(view))],
     // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
     unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
     gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],

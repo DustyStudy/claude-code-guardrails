@@ -1602,6 +1602,31 @@ const isXargsStageDeleting = (command: string, mask: string, from: number) => {
 
   return calls.length === 0 || calls.some(isXargsDelete)
 }
+// xargs -I{} git add {}, xargs -I% grep x %: a written-out program that runs no other, so the marker stands for an argument, never
+// for a program. A list of programs, and no variable, substitution or redirection in the call. The git call itself is still judged.
+const XARGS_READS = new RegExp(
+  String.raw`((?<=(?:^|[;&|(\n])[ \t]{0,9})g?xargs)(?:[ \t]{1,9}-(?:[0rt]{1,3}|[nPL][ \t]?\d{1,4})){0,4}[ \t]{1,9}-I[ \t]?(?:\{\}|[%@])(?:[ \t]{1,9}-(?:[0rt]{1,3}|[nPL][ \t]?\d{1,4})){0,4}[ \t]{1,9}` +
+    String.raw`(?:git[ \t]{1,9}(?:add|log|show|diff|blame|fetch|cat-file|rev-parse|ls-files|branch)|e?grep|cat|ls|wc|head|tail|echo|basename|dirname|stat|file|mkdir|touch)(?=[ \t])(?:[^;&|\n"'\\$\x60()<>]|"[^"$\\\x60\n]{0,300}"|'[^'\n]{0,300}')*(?=[;&|\n)]|$)`,
+  'g',
+)
+const TR_LINES = /\|[ \t]*tr[ \t]+(?:-s[ \t]+)?(["']?)([^\w\s"'\\])\1[ \t]+(?:"\\n"|'\\n'|\$'\\n'|"\n"|'\n'|\\\\n|(["']);\3)/
+// The command with each such tr done to the text before it. shortcut: the first 50; raise it if a line with more is seen.
+const inTrLines = (command: string) => {
+  let text = command
+
+  for (let i = 0; i < 50; i++) {
+    const found = TR_LINES.exec(text)
+
+    if (found === null) {
+      break
+    }
+
+    text = text.slice(0, found.index).replaceAll(found[2] ?? '', '\n') + text.slice(found.index + found[0].length)
+  }
+
+  return text
+}
+let isTrSplit = false
 const INTO_XARGS = new RegExp(String.raw`&?\s*${RUN_BY}g?xargs\s`, 'iy')
 // { ... } and ( ... ) around a stage of a pipeline run it all the same: the brackets are blanked, three deep. The length stays.
 const ungrouped = (command: string) => {
@@ -1884,7 +1909,16 @@ const RCLONE = /^(.*[\\/])?rclone(\.exe)?$/i
 const RCLONE_VALUED = /^(-f|--(config|log-level|log-file|log-format|order-by|suffix|backup-dir|compare-dest|copy-dest|temp-dir|cache-dir|include|exclude|filter|[a-z-]+-from|bwlimit|cutoff-mode|stats))$/
 // delete --include '*.tmp' picks some files, as find -name does; '*' and a brace list do not.
 const isRcloneNarrowed = (args: Args) => optionValues(args, ['include'], '').some(value => /[\w-]/.test(value) && !/[{}\0$]/.test(value))
+// The parser also reads a \ that ends a line as the root folder, and the call as ending there. The call with its lines joined is judged
+// too, so that one is left out, unless the line has another \ that may be a folder.
+const isCutAtLine = (args: Args, command: string) => {
+  const joined = command.replace(/(?<=\s)\\\r?\n(?=[^\S\n]*[^\s;|&)])/g, ' ')
+
+  return args.at(-1) === '\\' && joined !== command && !/\\(?=["'\s;|&)]|$)/.test(joined)
+}
 const rcloneRefusal = (args: Args, cwd: Cwd, command: string): string | undefined => {
+  if (isCutAtLine(args, command)) return undefined
+
   const after = (verb: string) => (args.includes(verb) ? args.slice(args.indexOf(verb) + 1) : undefined)
   const deleted = [after('purge'), after('rmdirs'), after('delete')].find((rest, i) => rest !== undefined && !(i === 2 && isRcloneNarrowed(rest)))
   const moved = after('move') ?? after('moveto')
@@ -2393,7 +2427,7 @@ const KEEPS_LIST = new RegExp(
   [
     String.raw`(?<![\w$-])(\w+)=\(?\s*"?(?:\$\(|\x60)\s*(${KEPT_LIST}[^()\x60\n;&]{0,500})[)\x60]"?\)?`,
     String.raw`\b(?:mapfile|readarray)\s(?:[^\n;&|<]{0,100}\s)?(\w+)\s*<\s*<\(\s*(${KEPT_LIST}[^()\x60\n;&]{0,500})\)`,
-    String.raw`\$(\w+)\s*=\s*@?\(?\s*(${KEPT_LIST}[^()\x60\n;&|]{0,500})\)?(?=\s*(?:[;\n]|$))`,
+    String.raw`\$(\w+)\s*=\s*@?\(?\s*(${KEPT_LIST}[^()\x60\n;&|]{0,500})(?:\|\s{0,9}(?:sort|select)(?:-object)?(?![\w-])[^()\x60\n;&|]{0,200}){0,4}\)?(?=\s*(?:[;\n]|$))`,
     String.raw`(?<![\w$-])(\w+)=(?!=)|\$(\w+)\s*=(?!=)|\$(?:(\w+)|\{(\w+)(?:\[[@*]\])?\})`,
   ].join('|'),
   'gi',
@@ -2484,6 +2518,9 @@ const pipesIntoXargs = (command: string) => {
   ].slice(0, 200)
 }
 let isXargsFilled = false
+// git rev-parse as the first stage of a pipe, printing the project's top folder, or (its group) the folder of its history.
+const PRINTS_REPOSITORY =
+  /(?<=(?:^|[;&|(\n])[ \t]{0,9})git(?:[ \t]{1,9}(?:-[Cc][ \t]{0,9}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s;&|"']{1,300})|--no-pager|-P)){0,4}[ \t]{1,9}rev-parse(?:[ \t]{1,9}--path-format=\w{1,20})?[ \t]{1,9}--(?:show-toplevel|show-cdup|((?:absolute-)?git-(?:common-)?dir))(?:[ \t]{0,9}2>[ \t]{0,9}(?:\/dev\/null|\$null|&1))?(?=[ \t]{0,9}\|(?!\|))/g
 // Programs that delete a tree with no flag of their own, by name, path or package (npm:rimraf@6, .bin/rimraf.ps1, rimraf/bin.js), run on
 // their own, behind a wrapper the parser knows, or as a word of a package runner's call.
 const TREE_PROGRAM = /^(?:npm:|.*[\\/])?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.(?:cmd|ps1|exe))?$|[\\/](?:rimraf|del-cli)[\\/]\S*\.[cm]?js$/i
@@ -2546,6 +2583,16 @@ const asTreeMethod = (command: string) =>
   })
 // (Resolve-Path x) is x.
 const RESOLVED = /(?<![\w-])\$?\(\s{0,20}(?:resolve-path|rvpa|convert-path|cvpa)\s{1,20}(?:-(?:literal)?path\s{1,20})?("[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s()"';|&]{1,300})\s{0,20}\)(?:\.(?:Path|ProviderPath)\b)?/gi
+// (gci ~)[0].FullName is an item of the listing, and which one cannot be read: it stands for all of them. .'Delete'() is .Delete().
+const LISTED_ITEM =
+  /(?<![\w$-])@?\((?:\s{0,9}@?\(){0,3}\s{0,20}(?:(get-childitem|gci|ls|dir|get-item|gi)|resolve-path|rvpa|convert-path|cvpa)(?![\w-])([^()\n;&|]{0,500})(\|[^()\n;&]{0,500})?(?:\)\s{0,9}){1,4}((?:\[[^\]\n]{1,40}\]\s{0,9}|\.(?:FullName|PSPath|Path|ProviderPath|Name)\b){1,6})(?=\s{0,9}(?:[;\n|)},]|$|\.\s{0,9}["']?Delete\b))/gi
+// What a filter after the listing picks from narrows nothing once a place in the list picks again.
+const withoutPlace = (whole: string, lister: string | undefined, words: string, stages = '', place = '') => {
+  const isPlace = place.includes('[')
+
+  return !isPlace && lister === undefined ? whole : `(${lister ?? 'gi'}${words}${isPlace ? '' : stages})`
+}
+const QUOTED_DELETE = /\.\s{0,9}(["'])Delete\1(?=\s{0,9}\()/gi
 // (gci x -Recurse).Delete() is gci x -Recurse | Remove-Item, and emptying what a listing finds loses as much as deleting it.
 const LISTED_DELETE = /[@$]?\(\s{0,20}((?:get-childitem|gci|ls|dir)\s[^()\n;&]{0,500})\)\s{0,20}\.\s{0,20}(?:Delete\s{0,20}\([^()\n]{0,50}\)|ForEach\s{0,20}\(\s{0,20}(?:["']Delete["'][^()\n]{0,50}|\{([^{}\n]{0,300})\}\s{0,20})\))/gi
 const LOOPED_CLEAR = /(\bforeach\s{0,9}\([^{}\n]{1,500}\{[^{}\n]{0,300}?)(?<![\w-])(?:clear-content|clc)(?=\s)/gi
@@ -2580,7 +2627,9 @@ const standIns = (command: string) => {
     command
       .replace(SCOPED_HOME, '$$$1HOME$2')
       .replace(IN_STRING, (_, plain?: string, held?: string) => `$${(plain ?? held ?? '').replace(/^home$/i, 'HOME')}`)
-      .replace(HOME_ITEM, '$$HOME'),
+      .replace(HOME_ITEM, '$$HOME')
+      .replace(LISTED_ITEM, withoutPlace)
+      .replace(QUOTED_DELETE, '.Delete'),
   )
   const kept = withKeptPlaces(withKeptLists(spelled))
   let read = withTreeCalls(/rimraf|del-cli|srm|shx|rclone/.test(kept) ? kept.replace(SHX, '').replace(TREE_DELETER, 'rm -rf').replace(XARGS_NPX, '$1') : kept)
@@ -3670,7 +3719,8 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // Judged once: what it makes is not filled again.
-  const filled = isXargsFilled ? command : filledXargs(command)
+  // git rev-parse --show-toplevel | xargs rm -rf: what it prints is the whole project, or its history.
+  const filled = isXargsFilled ? command : filledXargs(command.replace(PRINTS_REPOSITORY, (_, history?: string) => (history === undefined ? 'echo $CLAUDE_PROJECT_DIR' : 'echo .git')))
 
   if (filled !== command) {
     isXargsFilled = true
@@ -3683,6 +3733,24 @@ const refusalOf = (command: string): Refusal => {
       }
     } finally {
       isXargsFilled = false
+    }
+  }
+
+  // echo 'ls@git reset --hard' | tr @ '\n' | sh: the text before a tr that turns one mark into line ends is read split there too.
+  const split = isTrSplit ? command : inTrLines(command)
+
+  if (split !== command) {
+    isTrSplit = true
+
+    try {
+      const why = refusal(split)
+
+      // One it cannot read is left to the other readings: the split may cut a quote or a variable in two.
+      if (why !== undefined && why[0] !== 'unreadable') {
+        return why
+      }
+    } finally {
+      isTrSplit = false
     }
   }
 
@@ -3701,7 +3769,7 @@ const refusalOf = (command: string): Refusal => {
   const calls = (binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
   // A program the shell names ($GIT push -f, $(which rm) -rf /) is read as git, a delete or claude when the command names one
   // anywhere, so `$CARGO clean` or `$DOTNET restore .` is not read as git.
-  const shellNamed = namedByShell(command)
+  const shellNamed = namedByShell(command.replace(XARGS_READS, '$1 echo'))
   const named = (program: RegExp) => (program.test(command) ? shellNamed : [])
 
   const dashedOf = (program: string) => DASHED.find(([, binary]) => binary.test(program))?.[0]

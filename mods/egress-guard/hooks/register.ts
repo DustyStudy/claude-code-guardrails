@@ -109,11 +109,12 @@ const hasFilledUrl = (text: string) =>
 // HTTP clients: a call that sends data (or has a word the shell fills in) is a sink; any call is a source (it downloads).
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
 // Programs that print or save what a URL holds: a text browser, a headless one, a page or video reader, a query over a remote file.
-const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|httrack|yt-dlp|youtube-dl|duckdb|svn|svnlite|hg|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|wkhtmltoimage')
+const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|httrack|yt-dlp|youtube-dl|duckdb|svn|svnlite|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|wkhtmltoimage')
+const HG = bin('hg')
 const HEADLESS = bin('firefox|chrome|google-chrome|chromium|chromium-browser|msedge|brave')
 // Raw sockets and mail: any call sends.
 const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|(?:neo)?mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
-const RAW_TOO = bin('pastebinit|croc|(?:magic-)?wormhole|ffsend|slackcat|apprise|snmp(?:trap|inform|set)|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+const RAW_TOO = bin('pastebinit|croc|(?:magic-)?wormhole|ffsend|slackcat|telegram-send|apprise|snmp(?:trap|inform|set)|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
 // A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
 // A name right after an option is that option's value (env -u npm -u install claude), and hides nothing.
 const NOT_RUN =
@@ -184,6 +185,33 @@ const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] =
     /^ANSIBLE_INVENTORY$/,
     '-i',
   ],
+  // A build sends its folder to the engine that is named, and so does a context or a builder made for one.
+  [
+    bin('docker|docker-compose|podman|podman-remote|nerdctl'),
+    args => {
+      // podman system connection add e me@host, which later calls build on.
+      if (has(args, /^connection$/) && has(args, /^add$/)) return args.filter(arg => /^(?:tcp|ssh):\/\/|^[\w.-]+@[\w.-]+/i.test(arg))
+
+      const at =args.findIndex((arg, i) => /^(build|buildx|bake|compose|stack|up|cp|run|create|exec|load|import|config|secret|service)$/.test(arg) && !/^(-c|-l|--(context|config|log-level|connection))$/.test(args[i - 1] ?? ''))
+      const made = has(args, /^(context|buildx)$/) && has(args, /^(create|update)$/) ? args.flatMap(arg => /(?:^|[=,])((?:tcp|ssh|https?):\/\/[^,]+)|^([\w-]+(?:\.[\w-]+)+:\d+)$/i.exec(arg)?.slice(1).find(Boolean) ?? []) : []
+      const named = args.slice(0, Math.max(at, 0))
+
+      return at < 0 ? made : [...[...flagValues(named, '-H', /^--(host|url)$/), ...shortValues(named, 'H', valuedShorts('Hcl'))].filter(host => !/^(unix|npipe|fd):/i.test(host)), ...made]
+    },
+    /^DOCKER_HOST$|^CONTAINER_HOST$/,
+    '-H',
+  ],
+  [bin('buildctl'), args => (has(args, /^build$/) ? optionValues(args, /^addr$/).filter(host => !/^(unix|npipe):/i.test(host)) : []), /^BUILDKIT_HOST$/, '--addr'],
+  // The project's source, sent to be analysed, by the scanner here or in a container.
+  [
+    bin('(?:sonar-scanner|sonarqube-scanner|dotnet-sonarscanner|sonarscanner(?:\\.msbuild)?|mvnw?|gradlew?)(?:\\.bat)?|dotnet|docker|docker-compose|podman|podman-remote|nerdctl'),
+    args => [
+      ...optionValues(args, /^sonar-host$/),
+      ...[...args.join(' ').matchAll(/(?:^| )(?:(?:-[DP] ?|--define[ =]|(?:\/\/?|-)d:)sonar ?\.host\.url|(?:-e|--env)[ =]?SONAR_HOST_URL)=(\S+)/gi)].map(([, url = '']) => url),
+    ],
+    /^SONAR_HOST_URL$/,
+    '--sonar-host',
+  ],
   [bin('ollama'), args => (has(args, /^(run|create|push|cp)$/) ? optionValues(args, /^ollama-host$/) : []), /^OLLAMA_HOST$/, '--ollama-host'],
   [bin('helm'), args => (has(args, /^(install|upgrade)$/) ? optionValues(args, /^kube-apiserver$/) : []), /^HELM_KUBEAPISERVER$/, '--kube-apiserver'],
   [
@@ -222,7 +250,25 @@ const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] =
 ]
 const HOST_VARS = HOST_CLIENTS.flatMap(([, , variable]) => variable?.source.replace(/[$^]/g, '') ?? []).join('|')
 /** What a line gives one of those variables: X=y client, export X=y, $env:X = 'y'. */
-const hostVarsIn = (command: string) => [...command.matchAll(new RegExp(String.raw`(?:^|[\s;&|({'"])(?:\$env:|\$\{env:)?(${HOST_VARS})\}?[ \t]*=[ \t]*["']?([^\s"';&|)]+)`, 'g'))].map(([, name = '', value = '']) => ({ name, value }))
+const hostVarsIn = (command: string) => {
+  const given = [...command.matchAll(new RegExp(String.raw`(?:^|[\s;&|({'"])(?:\$env:|\$\{env:)?(${HOST_VARS})\}?[ \t]*=[ \t]*["']?([^\s"';&|)]+)`, 'g'))].map(([, name = '', value = '']) => ({ name, value }))
+
+  if (!given.some(({ value }) => value.startsWith('$'))) return given
+
+  // H=tcp://x; DOCKER_HOST=$H: a variable the line sets is every value it gives it. PowerShell reads its name in either case.
+  const sets = new Map<string, Set<string>>()
+
+  for (const [, name = '', value = ''] of command.matchAll(/(?<![\w-])([A-Za-z_]\w*)\}?[ \t]*=[ \t]*["']?([^\s"';&|)]+)/g)) {
+    sets.set(name.toLowerCase(), (sets.get(name.toLowerCase()) ?? new Set()).add(value))
+  }
+
+  return [...new Map(given.map(one => [`${one.name}=${one.value}`, one])).values()].flatMap(({ name, value }) => {
+    const set = sets.get(/^\$\{?(?:\w+:)?(\w+)\}?$/.exec(value)?.[1]?.toLowerCase() ?? '')
+
+    return [value, ...(set ?? [])].slice(0, MOST_GIVEN).map(one => ({ name, value: one }))
+  })
+}
+const MOST_GIVEN = 50
 const ANY_HOST_CLIENT = new RegExp(HOST_CLIENTS.map(([program]) => program.source).join('|'), 'i')
 // A word of short options, read letter by letter as curl and getopt do (-4sT, -qe, -vo): the first that takes a value, and the
 // rest of the word, which is its value when not empty. ['', ''] when none takes one.
@@ -280,7 +326,9 @@ const isRshMoved = (args: string[]) =>
 const LOOKUP = bin('nslookup|dig|host|drill|kdig|resolve-dnsname|getent|ping|test-connection|test-netconnection|tnc|traceroute|tracert|pathping|nltest')
 // Programs that open a URL they are handed (a browser, the OS's opener, Windows' downloaders): one the shell fills in carries data.
 const OPENER = bin('start-process|saps|start|xdg-open|open|explorer|rundll32|lynx|w3m|links|elinks|certutil|bitsadmin|firefox|chrome|google-chrome|chromium|msedge|brave|safari')
-// Code the shell builds and then runs (eval "$(... | base64 -d)", iex (...decoded...)): nothing in it can be read.
+// Python's open() of a written-out file name or of a script's own argument opens no URL.
+const CODE_OPEN = /(?<![\w.-])open\((?=\s*(?:'[^':$`\\\n]*'|"[^":$`\\\n]*"|sys\.argv\[\d\])\s*[,)])/g
+// Code the shell builds and then runs (eval"$(... | base64 -d)", iex (...decoded...)): nothing in it can be read.
 const BUILT_CODE = /(\b(eval|iex|invoke-expression)\b\s*[("'\s]*[$`]|\b(iex|invoke-expression)\s*\(|\[scriptblock\]::create)/i
 // A program npx may run by its package's name, with a version (wrangler@3).
 const agent = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\w.-]+)?(\.exe|\.cmd|\.ps1)?$`, 'i')
@@ -680,13 +728,23 @@ const FLAG_SENDS: [RegExp, RegExp][] = [
   [bin('start-bitstransfer'), /upload/i],
   [bin('bitsadmin'), /\/upload/i],
   [bin('gpg|gpg2'), /--send-keys?\b/],
+  [bin('signal-cli'), /(?:^| )send\b/],
+  [bin('asciinema'), /^upload\b/],
+  [bin('lynx'), /-(?:post|get)[-_]data\b/],
+  [bin('w3m'), /(?:^| )-post\b/],
+  // Any address ffmpeg is given is one of its outputs, unless it is an input or the page a request names.
+  [bin('ffmpeg'), /(?<!(?:^| )-(?:i|referer)|(?:referer|origin):)[ \]|](?:tcp|udp|tls|rtmp\w{0,2}|rtsps?|rtp|srtp?|s?ftp|https?|icecast):\/\/\S/i],
 ]
+// A cloud's library, and what of it sends: boto3's Object.put and publish, aws-sdk's upload, a bucket's file saved.
+const CLOUD_LIBRARY = /\b(?:boto3|botocore|aws-sdk|google-cloud|google\.cloud)\b/
+const CLOUD_SENDS = /\.(?:upload|put|publish|invoke|send_)\w*\s*\(|\bnew\s+(?:[\w$]+\.)?(?:Upload\s*\(|(?:Put|Publish|Send|Upload|Invoke)\w*Command)|\.file\([^)\n]{0,200}\)\s*\.\s*(?:save|createWriteStream)\s*\(/i
+const sendsToCloud = (command: string) => CLOUD_LIBRARY.test(command) && CLOUD_SENDS.test(command)
 // Code run by an interpreter that opens a connection or runs another program: the code, not its arguments, says where it sends.
 const CODE_NAMES =
   'python[\\d.]*|pythonw|pypy[\\d.]*|py|node|nodejs|ts-node|tsx|deno|bun|ruby|perl|php|osascript|lua|luajit|rscript|octave|octave-cli|tclsh|wish|expect|julia|elixir|erl|groovy|clojure|clj|bb|gdb|lldb'
 const INTERPRETER = bin(`${CODE_NAMES}|pwsh|powershell`)
 const NET_API =
-  /(requests\.|urlopen|urllib|http\.client|httpx|aiohttp|popen|posix_spawn|process\.binding|\bBun\.(connect|udpSocket)|socket|fetch\s*\(|['"](node:)?https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|asyncio\.(open|create)_\w*connection|imaplib|poplib|nntplib|telnetlib|xmlrpc|pycurl|paramiko|undici|\/inet[46]?\/|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
+  /(\.(?:upload_file(?:obj)?|put_object|upload_from_(?:filename|file|string)|upload_blob)\s*\(|PutObjectCommand|requests\.|urlopen|urllib|http\.client|httpx|aiohttp|popen|posix_spawn|process\.binding|\bBun\.(connect|udpSocket)|socket|fetch\s*\(|['"](node:)?https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|asyncio\.(open|create)_\w*connection|imaplib|poplib|nntplib|telnetlib|xmlrpc|pycurl|paramiko|undici|\/inet[46]?\/|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
 const DOTNET_API = /\b(WebClient|Upload(String|File|Data)|HttpClient|Net\.Sockets|TcpClient|UdpClient|SmtpClient|WebRequest\]::Create|Net\.Dns\b|Dns\]::|Process\]::Start|ComObject|XMLHTTP|WinHttp|InternetExplorer\.Application|WebSockets|ClientWebSocket|NetworkInformation\.Ping|Ping\]::new|GetTypeFrom|DOMDocument|ServerXMLHTTP|XMLDOM|BindToMoniker|New-Object\s+-Com\w*|Win32_PingStatus|wmisearcher|ManagementObjectSearcher|\.Load\s*\(\s*['"]https?:)/i
 // Inline code read for its own words: a URL, code it builds and runs (eval of base64), or a language's own URL reader.
 const NET_CODE =
@@ -727,6 +785,7 @@ const KNOWN = [
   RAW,
   RAW_TOO,
   PAGE_READER,
+  HG,
   LOOKUP,
   OPENER,
   INTERPRETER,
@@ -1823,6 +1882,19 @@ const unsplit = (calls: HttpCall[]) => {
 
   return calls.filter(call => !whole.has(splitText(call.args)))
 }
+// The parser reads a call with a hash table (irm x -Headers @{ a = 1 }) whole and cut at its {, which leaves an @. The cut one is left out,
+// unless the line writes an @ of its own.
+const withoutCuts = (calls: HttpCall[], command: string) =>
+  /(?:^|\s)@(?=[\s;|&)]|$)/.test(command)
+    ? calls
+    : calls.filter(({ program, args }) => args.at(-1) !== '@' || !calls.some(whole => whole.program === program && whole.args[args.length - 1] === '@{' && args.slice(0, -1).every((arg, i) => arg === whole.args[i])))
+// A block is read both ways too (Invoke-Command { ... }): the cut one is left out where the line names one such program.
+const RAW_NAMED = /invoke-command|\bicm\b/gi
+const rawCalls = (command: string) => {
+  const calls = invocations(command, RAW, true)
+
+  return command.match(RAW_NAMED)?.length === 1 ? calls.filter(cut => !calls.some(whole => whole[cut.length] === '{' && cut.every((arg, i) => arg === whole[i]))) : calls
+}
 const hasOddTarget = (calls: HttpCall[]) => unsplit(calls).some(call => call.isOdd)
 
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
@@ -1832,7 +1904,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   const read = httpCalls(command)
   // Every send is judged, but what makes a line both a download and a send is counted as written.
-  const once = read.length < 2 ? read : writtenCalls(command)
+  const once = withoutCuts(read.length < 2 ? read : writtenCalls(command), command)
   // So is an odd target. The parser puts the words of a function's call behind its last command, so that is a : here.
   const isAnywhere = hasOddTarget(once) && hasOddTarget(writtenCalls(command, ':; }'))
   // What a call puts in for $1 is a piece of a body too where it is split (released v1.2.3).
@@ -1853,7 +1925,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   const run = lookupsDropped(command).replace(NOT_RUN, ':')
 
-  ;[...invocations(command, RAW, true), ...startsOf(run, RAW_TOO).filter(args => !(args.length === 1 && /^(--version|--help|-V)$/.test(args[0] ?? '')))].forEach(() => result.sinks.push({ what: 'a raw network or mail connection', reads: true }))
+  ;[...rawCalls(command), ...startsOf(run, RAW_TOO).filter(args => !(args.length === 1 && /^(--version|--help|-V)$/.test(args[0] ?? '')))].forEach(() => result.sinks.push({ what: 'a raw network or mail connection', reads: true }))
 
   if (/\/dev\/(tcp|udp)\//.test(command)) {
     result.sinks.push({ what: 'a /dev/tcp connection', reads: true })
@@ -1861,7 +1933,8 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   // What a page or a remote file holds is untrusted text, as a download's is.
   const pages = [
-    ...invocations(command, PAGE_READER, true).filter(args => args.some(arg => [...arg.matchAll(/\b(?:https?|ftps?|s3|gs|svn(?:\+\w+)?):\/\/[^\s"']*/gi)].some(([url]) => !LOOPBACK.test(url)))),
+    // hg push to an address sends, and brings nothing in.
+    ...[...invocations(command, PAGE_READER, true), ...invocations(command, HG, true).filter(args => args[0] !== 'push')].filter(args => args.some(arg => [...arg.matchAll(/\b(?:https?|ftps?|s3|gs|svn(?:\+\w+)?):\/\/[^\s"']*/gi)].some(([url]) => !LOOPBACK.test(url)))),
     ...invocations(command, bin('lynx|w3m|links|links2|elinks|browsh'), true).filter(args => args.some(arg => hostOf(arg) !== undefined && !LOOPBACK.test(arg) && !LOCAL_PAGE.test(arg))),
     ...invocations(command, HEADLESS, true).filter(args => args.some(arg => /^--?(headless|dump-dom|screenshot|print-to-pdf)/.test(arg)) && args.some(arg => /^https?:/i.test(arg) && !LOOPBACK.test(arg))),
     ...READS_CLOUD.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)))),
@@ -2291,7 +2364,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const code = [...inline.flat(), ...(inline.length > 0 && command.includes('<<') ? [command] : [])].join(' ')
 
   // .NET's network classes in any shell but bash: the terminal tool types into the user's shell, which may be PowerShell.
-  if ((tool !== 'Bash' && DOTNET_API.test(command)) || (interpreted.length > 0 && (NET_API.test(command) || DOTNET_API.test(command))) || NET_CODE.test(code) || LANGUAGE_RUNS.some(([program, runs]) => runs.test(command) && invocations(command, program, true).some(args => runs.test(args.join(' ')) || (command.includes('<<') && args.some(arg => arg.startsWith('-')))))) {
+  if ((tool !== 'Bash' && DOTNET_API.test(command)) || (interpreted.length > 0 && (NET_API.test(command) || DOTNET_API.test(command) || sendsToCloud(command))) || NET_CODE.test(code) || LANGUAGE_RUNS.some(([program, runs]) => runs.test(command) && invocations(command, program, true).some(args => runs.test(args.join(' ')) || (command.includes('<<') && args.some(arg => arg.startsWith('-')))))) {
     result.sinks.push({ what: 'code that opens a network connection', reads: true })
   }
 
@@ -2336,7 +2409,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   // A URL with a part the shell fills in, wherever it is handed (pip install, Start-Process, a browser), and an opener given one.
   // Read after the second-send rule, so one curl with a built URL is not read as two sends.
-  if (hasFilledUrl(command) || invocations(command, OPENER, true).some(args => args.some(isFilled))) {
+  if (hasFilledUrl(command) || invocations(command.replace(CODE_OPEN, 'fopen('), OPENER, true).some(args => args.some(isFilled))) {
     result.sinks.push({ what: 'a URL the shell fills in' })
     result.sources.push('a URL the shell fills in')
   }

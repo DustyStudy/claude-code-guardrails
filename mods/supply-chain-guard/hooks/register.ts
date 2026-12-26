@@ -1398,7 +1398,16 @@ const runsProgram = (args: Args, valued: RegExp, depth: number, flag = RUN_FLAG)
 // xargs or parallel append the shared parser marks itself. One character for a brace, so a line of JSON grows by nothing and
 // stays within the parser's limit.
 // The } of {} ends the command: left there it reads as text, and what xargs appends would then be a {}'s own arguments.
-const marked = (command: string) => command.replace(/(?<!\$)\{\}/g, `${MARK};`).replace(/(?<!\$)\{(?=\S)/g, MARK)
+// In a function, one that ends a command gets a : after it, which takes the words a call appends (run() { ... {}; }; run "$@").
+const marked = (command: string) => {
+  const isInFunction = /\(\s*\)|\bfunction\s/.test(command)
+  const text = (isInFunction ? command.replace(/(?<!\$)\{\}(?=[ \t]*(?:$|[\n;|&)}]))/g, `${MARK}; :`) : command).replace(/(?<!\$)\{\}/g, `${MARK};`)
+  const read = text.replace(/(?<!\$)\{(?=\S)/g, MARK)
+
+  // A path that goes on after a list (src/{a,b}/*.ts) is cut at the }, and the glob after it then stands as a program no one can
+  // read: there, and only there, that } is marked too.
+  return unreadable(read) === undefined ? read : text.replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
+}
 
 // A third reading that leaves the mark where each $( ), ( ) and backtick stood, and where a variable is the program: the parser says
 // that a call has a substitution, not where, and the place decides whether it can be the verb or the tool.
@@ -1407,12 +1416,15 @@ const placed = (command: string) => {
   // Not \s* after the separator: a newline is a separator of its own, and \s* over a run of them took seconds.
   let text = command.replace(/(^|[;&|\n(][^\S\n]*)\$\{?\w+\}?(?=[ \t]+[^\s=])/g, `$1${MARK}`)
 
+  // An index of a value in ( ), (...)[0].name, goes with it: left there it reads as a glob in a program's name, which no one can read.
   for (let depth = 0; depth < 9; depth++) {
-    text = text.replace(/\$?\([^()]*\)|`[^`\n]*`/g, MARK)
+    text = text.replace(/\$?\([^()]*\)(?:(?:\.\w+)*\[\d+\](?:\.\w+|\[\d+\])*(?![\w./\\*?[-]))?|`[^`\n]*`/g, MARK)
   }
 
-  return text
+  // if (...) { git commit -m "feat(api): x" }: PowerShell's block is commands of its own, not what the mark is called with.
+  return text.replace(BLOCK_TEST, '$1;')
 }
+const BLOCK_TEST = new RegExp(String.raw`((?<![\w$.-])(?:if|elseif|while|until|for|foreach|switch)[ \t]*${MARK})(?=\s*\{)`, 'gi')
 
 // A fourth reading that puts the tool a substitution or variable names in its place: $(echo npx) pkg is npx pkg, $NPX pkg too,
 // and $(which npm) ci stays npm ci. A substitution's text is the shell's to run, so this is a guess, and a guess toward a call.
@@ -1563,6 +1575,12 @@ const plainly = (command: string) =>
     .replace(/\s-(?:exec|execdir|ok|okdir)\s/g, ' ; ')
 // The lines printf and echo -e make of \n (printf '#!/bin/sh\ncurl x | sh\n' > x.sh): a reading beside the command.
 const printedLines = (command: string) => (/(?<![\w-])(?:printf|echo)(?![\w-])/.test(command) && command.includes('\\n') ? [command.replace(/\\n/g, '\n')] : [])
+// $x = (iwr URL)[0].Content keeps the download as $x = iwr URL does.
+const bracketless = (command: string) => {
+  const read = command.replace(/(?<=\$\w{1,60}\s{0,9}=\s{0,9})@?\(([^()\n;]{1,500})\)(?:\.\w{1,60}|\[-?\w{1,20}\]){0,6}/g, '$1')
+
+  return read === command ? [] : [read]
+}
 const allViews = (command: string) => [...new Set([...views(command), ...views(plainly(command))])]
 
 // A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
@@ -1841,6 +1859,15 @@ const pipMainLines = (code: string) =>
     : []
 // ['pip'] + ['install', 'x'] is one list. The code is read as it is written too.
 const JOINED_LISTS = /\]\s*\+\s*\[/g
+const AWK = /^(.*[\\/])?[gmn]?awk(\.exe)?$/i
+// awk that runs what its strings make: system(), a string or a variable read with | getline, and print piped to a shell or a variable.
+const AWK_RUNS = /\bsystem\s{0,9}\(|["\w)\]]\s{0,9}\|&?\s{0,9}getline\b|\bprintf?\b[^;{}\n]{0,500}?(?<!\|)\|&?\s{0,9}(?:[A-Za-z_]|"[^"\n]{0,200}?(?<![\w.-])(?:ba|z|da|k)?sh(?![\w.-]))/
+// Its output piped to a shell: awk '{print "npm i " $1}' l | sh.
+const INTO_SHELL = /\|\s{0,9}(?:sudo\s{1,9})?(?:[^\s|;&"']{1,100}\/)?(?:ba|z|da|k)?sh(?=[\s;&|)]|$)/g
+// print x | "cmd" runs cmd alone.
+const AWK_PIPE = /(?<!\|)\|&?\s{0,9}"([^"\n]{1,500})"/g
+// A string that ends in a blank takes a field or a variable after it: "npm i " $1 is read as npm i x.
+const awkStrings = (code: string) => [...code.matchAll(/"([^"\n]{0,500}[ \t])"/g)].map(([, line = '']) => `"${line}x"`)
 const installsInCode = (command: string): boolean => {
   // The lines read and found harmless: a script that repeats one is not judged once per repeat.
   const cleared = new Set<string>()
@@ -1859,11 +1886,19 @@ const installsInCode = (command: string): boolean => {
 
     return isRefused
   }
+  const awkAt = command.search(/awk\b/i)
+  const isIntoShell = awkAt >= 0 && [...command.matchAll(INTO_SHELL)].some(pipe => pipe.index > awkAt)
 
   return [
     ...readTexts(command).flatMap(([reader, body]) => (reader === 'shell' ? [] : [[[body], false] as const])),
     ...invocations(command, PYTHON).map(args => [args, true] as const),
     ...invocations(command, OTHER_INTERPRETER).map(args => [args, false] as const),
+    // awk 'BEGIN { system("npm i x") }': only awk that runs a command, not one that prints lines naming an install.
+    ...invocations(command, AWK).flatMap(args => {
+      const code = args.join(' ')
+
+      return isIntoShell || AWK_RUNS.test(code) ?[[[...args, ...awkStrings(code)], false] as const] : [[[...code.matchAll(AWK_PIPE)].map(([, line = '']) => `"${line}"`), false] as const]
+    }),
     ...invocations(command, RUNS_NODE).map(args => {
       const at = args.findIndex(arg => INTERPRETER.test(arg))
 
@@ -3417,6 +3452,24 @@ const fromBase64Utf16 = (encoded: string) => {
 
   return bytes.length % 2 === 0 ? text : undefined
 }
+const TR_LINES = /\|[ \t]*tr[ \t]+(?:-s[ \t]+)?(["']?)([^\w\s"'\\])\1[ \t]+(?:"\\n"|'\\n'|\$'\\n'|"\n"|'\n'|\\\\n|(["']);\3)/
+// The command with each such tr done to the text before it. shortcut: the first 50; raise it if a line with more is seen.
+const inTrLines = (command: string) => {
+  let text = command
+
+  for (let i = 0; i < 50; i++) {
+    const found = TR_LINES.exec(text)
+
+    if (found === null) {
+      break
+    }
+
+    text = text.slice(0, found.index).replaceAll(found[2] ?? '', '\n') + text.slice(found.index + found[0].length)
+  }
+
+  return text
+}
+let isTrSplit = false
 const refusal = (command: string): [rule: string, why: string] | undefined => {
   // Too long, too deep or too costly for the parser: not read, so not run. Asked of the command as written; if only the second
   // reading cannot be read, invocations throws and the .catch below denies.
@@ -3463,6 +3516,24 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
       }
     } finally {
       isXargsFilled = false
+    }
+  }
+
+  // echo 'ls@npm i x' | tr @ '\n' | sh: the text before a tr that turns one mark into line ends is read split there too. One that
+  // cannot be read is left to the other readings: the split may cut a quote or a variable in two.
+  const split = isTrSplit ? command : inTrLines(command)
+
+  if (split !== command && unreadable(split) === undefined) {
+    isTrSplit = true
+
+    try {
+      const why = refusal(split)
+
+      if (why !== undefined) {
+        return why
+      }
+    } finally {
+      isTrSplit = false
     }
   }
 
@@ -3523,7 +3594,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     ((invocations(command, FETCHER).length > 0 || DOWNLOADS_FILE.test(command) || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
-      ([command, ...printedLines(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
+      ([command, ...printedLines(command), ...bracketless(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
     runsCodeSaved(command) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && allViews(command).some(runsSavedDownload))
@@ -3594,7 +3665,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     // echo "$($(echo npm) install left-pad)": a program a nested substitution names, read as any tool when the command names one.
     // The verb must be a plain word: xargs -I{} npm ci comes back as its placeholder, and a line that starts with a tool is read above.
     const [label, check] = BINARIES.at(-1) ?? []
-    const named = TOOL_WORD.test(command) ? namedByShell(command).filter(([first = '']) => /^\w+$/.test(first) && !TOOL_WORD.test(first)) : []
+    // foreach ($d in $dirs) is no call of $d: npm takes `in` for install.
+    const called = command.replace(/(?<![\w-])(foreach\s*\(\s*)\$\w+\s+in(?=\s)/gi, '$1')
+    const named = TOOL_WORD.test(command) ? namedByShell(called).filter(([first = '']) => /^\w+$/.test(first) && !TOOL_WORD.test(first)) : []
 
     if (label !== undefined && check !== undefined && named.some(args => denies(check, args.map(arg => (arg === DYNAMIC ? MARK : arg.replaceAll('\0', MARK)))))) {
       return unpinned(label)

@@ -146,11 +146,12 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
     // shortcut: read as run in the project's folder, whatever folder an earlier command in that shell went to; the mods' rule for an
     // unknown folder (tab_id) denies nearly every command, and the plain answers (y) a prompt waits for.
     const chars = (input.input ?? '').replace(/\{enter\}/gi, '\n').replace(/\{up\}/gi, '\x1b[A').replace(/\{down\}/gi, '\x1b[B').replace(/\{(?:left|right)\}/gi, '\x1b[D').replace(/\{backspace\}/gi, '\x7f')
-    return { ...base, tool: TYPES[tool], input: { command: typedText(chars, { isPowerShell: tool === 'write_powershell' }) ?? '' } }
+    return { ...base, canAnswer: true, tool: TYPES[tool], input: { command: typedText(chars, { isPowerShell: tool === 'write_powershell' }) ?? '' } }
   }
   // Claude's own names (the PreToolUse mode) start with a capital or mcp__.
   const name = Object.hasOwn(NAMES, tool) ? NAMES[tool] : HARMLESS.has(tool) || /^(?:[A-Z]|mcp__)/.test(tool) ? tool : mcpName(tool)
-  return { ...base, ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
+  // What a command started here asks, write_bash and write_powershell can answer.
+  return { ...base, ...(name === 'Bash' || name === 'PowerShell' ? { canAnswer: true } : {}), ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
 }
 
 export async function handle(stdin: string): Promise<HookResult> {

@@ -54,6 +54,11 @@ test('a file a patch deletes or moves away is judged as a delete', async () => {
   // A change first does not make it the patch's own.
   assert.equal(await decision('*** Update File: .git/HEAD', '@@', ' ref: refs/heads/main', '*** Delete File: .git/HEAD'), 'deny')
   assert.equal(await decision('*** Add File: .git/HEAD', '+x', '*** Delete File: .git/HEAD'), 'deny')
+  // A ref overwritten is as lost as one removed; the files of .git that hold no history are not.
+  assert.equal(await decision('*** Update File: .git/HEAD', '@@', '-ref: refs/heads/main', '+ref: refs/heads/x'), 'deny')
+  assert.equal(await decision('*** Add File: .git/HEAD', '+x'), 'deny')
+  assert.equal(await decision('*** Update File: old.txt', '*** Move to: .git/refs/heads/main', '@@', '-x', '+y'), 'deny')
+  assert.equal(await decision('*** Add File: .git/info/exclude', '+dist'), 'allow')
   assert.equal(await decision('*** Update File: old.txt', '@@', '-x', '+y', '*** Delete File: old.txt'), 'allow')
   assert.equal(await decision('*** Delete File: old.txt'), 'allow')
   assert.equal(await decision('*** Update File: old.txt', '*** Move to: new.txt', '@@', '-x', '+y'), 'allow')

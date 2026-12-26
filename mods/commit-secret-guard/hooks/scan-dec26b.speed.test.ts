@@ -35,3 +35,31 @@ for (const command of LONG) {
     expect(performance.now() - from).toBeLessThan(LIMIT_MS)
   })
 }
+
+// Files gh publishes are read up to a total, so 12 of them are settled as one is; a commit's diff has no such total.
+const ROWS = '1042,2026-12-26,383.20,19\n'
+const HOLDS: readonly (readonly [string, string, string])[] = [
+  ['a 4 MB CSV', 'gh release create v1 d.csv', ROWS.repeat(161_000)],
+  ['a CSV under the total', 'gh release create v1 d.csv', ROWS.repeat(40_000)],
+  ['a CSV with an SSN column', 'gh release create v1 d.csv', `ssn,day\n${ROWS.repeat(40_000)}`],
+  ['card-like groups', 'gh release create v1 d.csv', '4111 1111 '.repeat(104_000)],
+  ['twelve files', `gh release create v1 ${Array.from({ length: 12 }, (_, i) => `d${i}.csv`).join(' ')}`, ROWS.repeat(40_000)],
+  ['a long reader line', `${'cat a '.repeat(5_000)}| gh pr comment 1 -F -`, ROWS],
+  ['many readers', `${'cat a | '.repeat(3_000)} gh pr comment 1 -F -`, ROWS],
+]
+
+for (const [name, command, text] of HOLDS) {
+  test(`what gh publishes is read quickly: ${name}`, async ($, on) => {
+    mock.env(on, { USERPROFILE: '/home/me' })
+    on('session.cwd', () => ({ value: '/repo' }))
+    on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }))
+    on('fs.stat', () => ({ value: { kind: 'file' as const, size: text.length, mtimeMs: 0, isLink: false } }))
+    on('fs.read', () => ({ value: text }))
+    on('tool.call', { tool: ['Bash'] }, () => ({ result: {} as never }))
+
+    const from = performance.now()
+    await $.tool.call({ tool: 'Bash', command } as never)
+
+    expect(performance.now() - from).toBeLessThan(LIMIT_MS)
+  })
+}

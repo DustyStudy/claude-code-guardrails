@@ -38,6 +38,7 @@ const CMD_VAR = String.raw`[%!]\w+[:%!]`
 // A word the shell fills in: a marked substitution, a variable ($OP, ${OP}, $env:OP, cmd's %OP% and !OP!), a glob (r? is rb
 // beside a file of that name) or PowerShell's @splat.
 const FILLED = new RegExp(String.raw`[$${MARK}*?[]|${CMD_VAR}|^@\w`)
+const FEEDS = /(?<![\w-])(?:g?xargs|parallel)(?![\w-])/i
 // Put in that second reading before each $ and opening backtick that is not surely inside double quotes: bash splits what an
 // unquoted one leaves into words, so `--profile $P` can be `--profile x iam delete-role`. cmd pastes %P% in as text, quoted or not.
 const UNQUOTED = '\uFDD4'
@@ -1194,6 +1195,10 @@ const denied = (written: string, depth = 0): string | undefined => {
     const copied = copiedAs(text)
     const cli = [
       ...invocations(text, BINARY).map(args => mutation(args, valued)),
+      // The word xargs or parallel puts in place of its {} may be the operation (echo rb | xargs -I{} aws s3 {} s3://b).
+      ...(FEEDS.test(text) ? invocations(text, BINARY, true) : []).map(args =>
+        isFilled(args.slice(0, args.at(-1) === DYNAMIC ? -1 : undefined).map(word => (word === DYNAMIC ? MARK : word.replaceAll('\0', MARK)))) ? UNREAD : undefined,
+      ),
       ...(copied === undefined ? [] : invocations(text, copied)).map(args => mutation(args, valued)),
       ...[...shellNamed, ...lost, ...containerCalls(text)].map(args => mutation(args, valued, 'named')),
     ].find(Boolean)

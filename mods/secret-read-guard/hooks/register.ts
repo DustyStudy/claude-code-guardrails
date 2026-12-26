@@ -4,6 +4,7 @@ import { followCopies } from './copies'
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations as callsIn, launchCommandOf, namedByShell, unreadable, Unreadable } from './shell'
+import { filledXargs } from './xargs'
 
 // A command is read once per folder a cd in it may lead to: its calls to each program are found once, for the last command.
 let calls: { source: string; found: Map<string, string[][]> } | undefined
@@ -2757,7 +2758,8 @@ const PRINTERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean
   [bin('railway'), args => says(args, / var(iable)?s? /) && !args.some(arg => /^(-s|--set)(=|$)/.test(arg))],
   [bin('npm|pnpm|yarn'), args => (says(args, / config get /) && args.some(arg => /_auth|token|password/i.test(arg))) || says(args, /^ token create /)],
   [bin('glab'), args => (says(args, / auth status /) && args.some(arg => /^(-t|--show-token)$/.test(arg))) || says(args, / config get token | variable (get|export) /)],
-  [bin('firebase'), args => says(args, / functions:(config:get|secrets:access) /)],
+  [bin('firebase'), args => says(args, / functions:(config:get|secrets:access) | login:ci /)],
+  [bin('pscale'), args => says(args, / password create /)],
   [bin('flyctl|fly'), args => says(args, / (auth token|tokens create|tokens deploy) /)],
   // A release's values as they were set, and its rendered Secrets.
   [bin('helm'), args => says(args, / get (values|manifest|all) /)],
@@ -3626,8 +3628,12 @@ const readParts = (command: string) => {
       .flatMap(args => args.flatMap(arg => arg.split(/[\s;|&()<>`,[\]"'{}]+/))),
     ...codes.filter(code => CODE_FILE_CALL.test(code) || copiesUnnamed(code)).flatMap(code => code.split(/[\s;|&()<>`,[\]"'{}=]+/)),
     ...codes.flatMap(code => [...code.matchAll(INCLUDED)].map(([, file = '']) => file)),
-    // php prints a file that holds no <?php as it is.
-    ...invocations(command, bin(String.raw`php[\d.]*`)).flatMap(args => args.filter(arg => !arg.startsWith('-')).slice(0, 1)),
+    // php prints a file that holds no <?php as it is; the word after -r is code, whose reads are found above.
+    ...invocations(command, bin(String.raw`php[\d.]*`)).flatMap(args => {
+      const at = args.findIndex((arg, i) => !arg.startsWith('-') && !/^(-[dc]|--(define|php-ini))$/.test(args[i - 1] ?? ''))
+
+      return at < 0 || /^(-[rRBE]|--(run|process-(begin|code|end)))$/.test(args[at - 1] ?? '') ? [] : args.slice(at, at + 1)
+    }),
     // A file: url, with any number of slashes, is opened by whatever reads it: curl file:/C:/x, iwr, WebClient.DownloadString.
     ...command
       .split(/[\s;|&()<>`,[\]"'{}]+/)
@@ -3970,6 +3976,15 @@ const ENV_WORDS = String.raw`(["'][^"'\n]{0,200}["'](?:[ \t]*,[ \t]*["'][^"'\n]{
 const ITEM_READER = '(gc|get-content|gi|get-item|gci|get-childitem|dir|ls|cat|type)'
 const IN_BRACKETS = new RegExp(String.raw`(?<![\w-])${ITEM_READER}([ \t]+(?:-\w+[ \t]+)?)@?\([ \t]*${ENV_WORDS}[ \t]*\)`, 'gi')
 const PIPED_WORDS = new RegExp(String.raw`(?:@?\([ \t]*)?${ENV_WORDS}[ \t]*(?:\)[ \t]*)?\|[ \t]*${ITEM_READER}(?![\w-])`, 'gi')
+// '.env' | % { gc $_ }: the block is read once for each string, as that string's own command.
+const PIPED_BLOCK = new RegExp(String.raw`(?:@?\([ \t]*)?${ENV_WORDS}[ \t]*(?:\)[ \t]*)?\|[ \t]*(?:%|foreach(?:-object)?)[ \t]*(?:-process[ \t]*)?\{([^{}]{0,400})\}`, 'gi')
+const blocksRun = (command: string) =>
+  command.replace(PIPED_BLOCK, (_, words: string, body: string) =>
+    (words.match(/"[^"\n]*"|'[^'\n]*'/g) ?? [])
+      // Inside a longer word or string ("src/$_") it is written without its quotes.
+      .map(word => body.replace(/(?<![^\s({=,])\$(?:_|psitem)(?![\w./\\])/gi, () => word).replace(/\$(?:_|psitem)(?!\w)/gi, () => word.slice(1, -1)))
+      .join('; '),
+  )
 const envLists = (command: string, tool: string) =>
   (tool === 'PowerShell' || tool === TERMINAL) && /["']env:/i.test(command) ? command.replace(IN_BRACKETS, '$1$2$3').replace(PIPED_WORDS, '$2 $1') : command
 const NAMED_DUMP = /(?:^|[\s;&|({])\$?(\w+)[ \t]*=[ \t]*["']?(env|printenv|export|declare|typeset|set)["']?(?=[\s;&|)]|$)/g
@@ -4475,6 +4490,7 @@ const codeLines = (command: string): string[] => {
   // The last statement with a call whose code runs a command, and with one handed a word the shell fills in: -1 if none.
   let runAt = -1
   let shellsAt = -1
+  let upstreams = 0
   const namesAt: number[] = []
 
   pipelines.forEach((pipeline, statement) => {
@@ -4483,6 +4499,12 @@ const codeLines = (command: string): string[] => {
       // Only a code program reads what is piped to it: built for every stage, a long pipeline's grow with the square.
       const isCode = words.map(word => CODE_PROGRAM.test(nameOf(word)))
       const upstream = isCode.includes(true) ? pipeline.slice(0, i).map(stage => stage.raw.slice(1)) : []
+
+      // So does one with a code program in each stage.
+      upstreams += upstream.length
+      if (upstreams > MAX_HANDED) {
+        throw new TooMany()
+      }
 
       lines.push(...gitRuns(words))
 
@@ -5030,7 +5052,8 @@ const remounted = (command: string) => {
 
 // A command another program hands to a shell, or a shell the parser does not know: fish -c, nu -c, vim -c '!env', sqlite3 '.shell env',
 // psql -c '\! env', gdb -ex 'shell env', fly ssh console -C env, cf ssh app -c env, vercel env run -- env, eas env:exec production env.
-const SHELLS_OUT = /(?<![\w-])(?:fish|nu|n?vim?|view|ex|sqlite3|psql|mysql|mariadb|gdb|fly|flyctl|cf|vercel|eas|saml2aws|emacs)(?:\.exe|\.cmd)?["']?\s/i
+const SHELLS_OUT = /(?<![\w-])(?:fish|nu|n?vim?|view|ex|sqlite3|psql|mysql|mariadb|gdb|fly|flyctl|cf|vercel|eas|saml2aws|emacs|gh)(?:\.exe|\.cmd)?["']?\s/i
+const plainWords = (args: readonly string[], valued: RegExp) => args.filter((arg, i) => !arg.startsWith('-') && !valued.test(args[i - 1] ?? ''))
 const SHELLED: readonly (readonly [RegExp, (args: readonly string[]) => readonly string[]])[] = [
   // fish's own set lists the variables, and so does nu's $env.
   [bin('fish'), args => fileOf(args, /^(-[a-z]*c|--command)(=|$)/).map(text => text.replace(/^--command=/, '').replace(/(^|[;&|\n])(\s*)set(?:\s+-\w+)*(?=\s*(?:$|[;&|\n]))/g, '$1$2env'))],
@@ -5042,6 +5065,8 @@ const SHELLED: readonly (readonly [RegExp, (args: readonly string[]) => readonly
   [bin('emacs'), args => args.flatMap(arg => /\bshell-command(?:-to-string)?\s+\\?"([^"\\]*)/.exec(arg)?.[1] ?? [])],
   [bin('fly|flyctl'), args => (says(args, / ssh console /) ? fileOf(args, /^(-C|--command)(=|$)/).map(text => text.replace(/^--command=/, '')) : [])],
   [bin('cf'), args => (says(args, /^ (ssh|v3-ssh) /) ? fileOf(args, /^(-c|--command)(=|$)/).map(text => text.replace(/^--command=/, '')) : [])],
+  // gh codespace ssh -c name -- env
+  [bin('gh'), args => (says(args, /^ (codespace|cs) ssh /) ? [plainWords(args.slice(args.indexOf('ssh') + 1), /^(-c|--codespace|-R|--repo|--repo-owner|--profile|--server-port)$/).join(' ')] : [])],
   [bin('vercel'), args => (says(args, /^ env run /) ? [args.slice(args.includes('--') ? args.indexOf('--') + 1 : args.indexOf('run') + 1).join(' ')] : [])],
   [bin('eas'), args => (args.includes('env:exec') ? [args.slice(args.indexOf('env:exec') + 1).filter(arg => !arg.startsWith('-')).slice(1).join(' ')] : [])],
   [bin('saml2aws'), args => (args.includes('exec') && args.includes('--') ? [args.slice(args.indexOf('--') + 1).join(' ')] : [])],
@@ -5079,8 +5104,9 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
   also(text => (/<</.test(text) && /(?<![\w-])(xargs|parallel)(?![\w-])/.test(text) ? unfolded(text).replace(/\n/g, ' ') : text))
 
   // Bash drops a backslash outside quotes (cat .e\nv and cat id\_rsa name .env and id_rsa); only PowerShell is known not to.
+  // The quote of '\'' is text to it, so that one stays: bare, it would move where the strings around it end.
   if (tool !== 'PowerShell') {
-    also(text => text.replace(QUOTED, part => (isEscape(part) ? part.slice(1).replace('\n', '') : part)))
+    also(text => text.replace(QUOTED, (part, at: number) => (isEscape(part) && text.slice(at - 1, at + 3) !== String.raw`'\''` ? part.slice(1).replace('\n', '') : part)))
   }
 
   const known = texts.size
@@ -5088,6 +5114,12 @@ const denial = (tool: string, written: string, world: World, depth = 0, budget =
   also(text => zshGlobs(text, tool === 'PowerShell'))
   also(remounted)
   also(text => handedOn(text) || text)
+  // echo token | xargs gh auth, echo | xargs echo .env | xargs cat: the commands xargs makes of words the line prints.
+  // What find and ls list is followed on its own (LISTER).
+  also(text => filledXargs(text))
+  if (tool === 'PowerShell' || tool === TERMINAL) {
+    also(blocksRun)
+  }
 
   const unread = [...texts].slice(known).map(unreadable).find(Boolean)
 

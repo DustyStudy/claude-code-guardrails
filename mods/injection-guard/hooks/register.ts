@@ -63,7 +63,7 @@ const NETWORK = new RegExp(
     /\b(duckdb|pandoc|monolith|httrack|yt-dlp|youtube-dl|elinks|links2|browsh|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|readability-cli)(\.exe)?(@\S*)?\s[^;|&\n]{0,500}?\b(https?|ftps?|s3|gs):\/\//.source,
     /\b(google-chrome|chrome|chromium|chromium-browser|msedge|brave)(\.exe)?["']?\s[^;|&\n]{0,1000}?-dump-dom\b/.source,
     `${withOptions('hg(?:\\.exe)?')}\\s+(clone|pull|incoming)\\b|${withOptions('svn(?:\\.exe)?')}\\s+(co|checkout|export|cat|log|up|update)\\b`,
-    /\b(degit|tiged|giget)(@\S*)?\s+(-\S+\s+)*[^\s-]\S*[\/:]|\bipfs(\.exe)?\s+(cat|get)\b/.source,
+    /\b(degit|tiged|giget)(@\S{0,200})?\s+(-\S+\s+)*[^\s-]\S*[\/:]|\bipfs(\.exe)?\s+(cat|get)\b/.source,
     // A database at the host the line names, or at the address a variable holds: psql "$DATABASE_URL".
     /\b(psql|pg_dump|pg_dumpall|mysql|mysqldump|mariadb|mariadb-dump|mongosh|mongo|mongoexport|mongodump|redis-cli|valkey-cli|usql|cqlsh|clickhouse-client)(\.exe)?\s([^;|&\n]{0,1000}?\s)?(-h\s*["']?[\w.$]|--host\b|["']?[\w+]+:\/\/|["']?host(addr)?\s*=|(--\w+=)?["']?\$(env:)?\{?\w*(URL|URI|DSN|CONN\w*|DATABASE|DB)\b)/.source,
     /\b(system\.)?net\.(webclient|webrequest|httpwebrequest|http\.httpclient|sockets\.tcpclient)\b/.source,
@@ -225,7 +225,7 @@ const wordsOf = (command: string) => {
 
 // The folder a git clone, gh repo clone or git submodule add writes: the word after the URL and the options, or the URL's last
 // segment without .git.
-const CLONE = new RegExp(`(?:${withOptions(GIT)}\\s+(?:clone|submodule(?:\\s+-\\S+)*\\s+add)|\\bgh(?:\\.exe)?\\s+repo\\s+clone|${withOptions('hg(?:\\.exe)?')}\\s+clone|${withOptions('svn(?:\\.exe)?')}\\s+(?:co|checkout|export)|\\b(?:degit|tiged|giget)(?:@\\S*)?)\\s+([^;|&\\n]+)`, 'gi')
+const CLONE = new RegExp(`(?:${withOptions(GIT)}\\s+(?:clone|submodule(?:\\s+-\\S+)*\\s+add)|\\bgh(?:\\.exe)?\\s+repo\\s+clone|${withOptions('hg(?:\\.exe)?')}\\s+clone|${withOptions('svn(?:\\.exe)?')}\\s+(?:co|checkout|export)|\\b(?:degit|tiged|giget)(?:@\\S{0,200})?)\\s+([^;|&\\n]+)`, 'gi')
 const CLONE_VALUE = /^(-[bocuj]|--(branch|origin|config|upload-pack|reference|reference-if-able|template|separate-git-dir|depth|jobs|name|filter|shallow-since|shallow-exclude|server-option|bundle-uri|revision))$/
 
 // A name in a command and where it stands there.

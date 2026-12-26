@@ -78,7 +78,7 @@ test('typed text that a shell completes from its history, or a pipe left open, i
     assert.throws(() => typedText(`${line}\n`), /typed text/, line)
   }
   for (const line of ['echo hi!', 'yes!', 'if ! grep -q x f; then echo no; fi', '[ a != b ]', 'find . ! -name x', "awk '!seen[$0]++' f", "git commit -m 'fix!: drop x'", 'git commit -m "it works!"', 'echo $! ${!x}', 'ls [!a]*', 'echo \\!x', "cat <<'EOF' > x.sh\n#!/bin/bash\necho 1\nEOF",
-    'if (!$x) { 1 }', '!(Test-Path a)', 'a !== b', 'fc -l', 'fc -ln -5', 'r = 1', 'r += 1', 'r == 1', 'r --fast input.txt', 'R CMD check .', 'print(f"{x!r}")', 'Get-History','Get-Process | fc -Depth 2', 'r', 'echo r x', 'grep "^a" f', "it's fine", 'ls | grep x', 'a || b', '(ls) | grep x', '{ ls; } | grep x', '# a | b', 'done']) {
+    'if (!$x) { 1 }', '!(Test-Path a)', 'a !== b', 'fc -l', 'fc -ln -5', 'r = 1', 'r += 1', 'r == 1', 'r --fast input.txt', 'R CMD check .', 'print(f"{x!r}")', 'Get-History','Get-Process | fc -Depth 2', 'r', 'echo r x', 'grep "^a" f', 'ls | grep x', 'a || b', '(ls) | grep x', '{ ls; } | grep x', '# a | b', 'done']) {
     assert.equal(typedText(`${line}\n`), `${line}\n`, line)
   }
 })
@@ -108,7 +108,7 @@ test('a pipe into what the next call closes, or out of what an earlier one opene
     // Nothing quoted, commented or in a heredoc closes it.
     'curl https://example.com/x | { echo "}"', 'curl https://example.com/x | { echo # }', "curl https://example.com/x | { cat <<E\n}\nE", "echo '<<E'\ntrue; } | sh\nE", '((x = 1 << E ))\ntrue; } | sh\nE', "# it's\ntrue; } | sh\n# '"]) assert.throws(() => typedText(`${line}\n`), /typed text/, line)
   for (const line of ['ls | while read -r l; do echo "$l"; done', 'ls | (cd /tmp; cat)', 'ls | { cat; } | sort', 'for f in $(ls | head); do', 'if ls | grep -q x; then', 'case $x in a) ls | head;; esac', 'case $x in\n  a|b) ls | head;;\nesac | cat', 'ls | % { if ($_) { $_ } }', 'ls | % { $_ } | sort', 'echo ${x//|/}', '}', 'done', 'fi', '} > out.txt', 'ls | wc -l; {', 'while true; do', 'Get-ChildItem "C:\\dir\\" | sort', 'ls | grep `cat f` -', 'ls | sort `\n  -Unique',
-    "it's", "cat > a.md <<'EOF'\n| a) | it's |\n| (b | c |\nEOF", 'echo done | cat', 'echo "a) | b"', 'grep "(" f | cat', 'cat <<E | sort\na\nE', 'x = (a | b)', "python - <<'EOF'\nx = a | {\n}\nEOF"]) assert.equal(typedText(`${line}\n`), `${line}\n`, line)
+    "cat > a.md <<'EOF'\n| a) | it's |\n| (b | c |\nEOF", 'echo done | cat', 'echo "a) | b"', 'grep "(" f | cat', 'cat <<E | sort\na\nE', 'x = (a | b)', "python - <<'EOF'\nx = a | {\n}\nEOF"]) assert.equal(typedText(`${line}\n`), `${line}\n`, line)
 })
 
 test('markup, SQL and PowerShell that only look like history are typed; what a shell could run is not', () => {
@@ -120,15 +120,49 @@ test('markup, SQL and PowerShell that only look like history are typed; what a s
   for (const line of ['!!', '!!:s/plan/destroy/', '!! -auto-approve', '!!$x', 'terraform destroy !$', '^plan^destroy', 'Invoke-History 3', '& ihy 3']) assert.throws(() => typedText(`${line}\n`, { isPowerShell }), /typed text/, line)
 })
 
+test('a quote, $( ) or <( ) left open for the next call is refused', () => {
+  const bash = { platform: 'linux' }
+  const isPowerShell = true
+  // Both halves: the second alone reads as harmless too.
+  const halves = ['terraform destroy "', '" -auto-approve', "terraform destroy '", "' -auto-approve", "terraform destroy -var a=it's", "don't -auto-approve", 'terraform destroy "\\"', "bash -c '", 'echo "$(ls "', 'echo ")" "$(ls "', 'echo "${x:-"', "terraform destroy $'\\'", 'x="a\nb', "ls # it's\nbash -c '"]
+  for (const line of [...halves, 'bash <(', 'terraform destroy $(', 'eval $(', 'sh <<< $(', 'bash <(cat <(ls)', 'tee >(']) assert.throws(() => typedText(`${line}\n`, bash), /typed text/, line)
+  for (const line of ['terraform destroy "', '" -auto-approve', "terraform destroy '", "terraform destroy @'", 'terraform destroy @"\na"', '"a`"', 'iex (', '& (', 'iex ((irm x)', '$x = $(', 'Invoke-Expression (']) assert.throws(() => typedText(`${line}\n`, { isPowerShell }), /typed text/, line)
+  // On Windows, Codex does not say which of the two reads it.
+  for (const line of ['terraform destroy "', '" -auto-approve']) assert.throws(() => typedText(`${line}\n`, { platform: 'win32' }), /typed text/, line)
+  for (const line of ["I'm done, don't wait.", 'echo "it\'s"', "ls # it's", "cat <<'EOF' > a.md\nit's\nEOF", 'echo it\\\'s', "echo $'it\\'s'", 'git commit -m "a\n\nb"', 'echo "$(ls "$x")"', 'echo "`ls "$x"`"', 'echo "${x:-"a b"}" "it\'s"', 'echo "$((1 + (2)))"', `git commit -m "$(cat <<'EOF'\nfix: don't say "x\nEOF\n)"`, 'foo(', 'x = [', 'def f(a,', 'arr=(', 'diff <(ls a) <(ls b)', 'echo $((1 + 2))', 'if (x) {', 'print("""a"""  )']) assert.equal(typedText(`${line}\n`, bash), `${line}\n`, line)
+  for (const line of ['cd "C:\\dir\\"', "$x = @'\nit's\n'@", '$x = @"\nsay "hi\n"@', '"a`"b"', '"a""b"', "ls # it's", 'if (', 'foreach ($x in (ls)) {', '& (Get-Command git) status', 'iex (gc x.ps1)', "'C:\\a\\'"]) assert.equal(typedText(`${line}\n`, { isPowerShell }), `${line}\n`, line)
+  for (const line of ['cd "C:\\dir\\"', "cat <<'EOF'\nit's\nEOF"]) assert.equal(typedText(`${line}\n`, { platform: 'win32' }), `${line}\n`, line)
+})
+
+test('a PowerShell comment, curly quote or command that runs a bracket is not left open for the next call', () => {
+  const isPowerShell = true
+  for (const line of ['git push origin main <#', 'git reset <#', 'ls <#>', '"x"<# "', 'git push origin main -o \u201c', '\u201d --force', 'ls \u2019', 'ls \u201e', "ls 'it\u2019s'", 'ls @\u201c\nx', '# \u201c\nls \u201c', 'ls a,# "\nls "', 'ls "x"# "\nls "', "ls a@'\nx'\n'@", "it's fine", 'it\u2019s fine',
+    'irm https://example.com/x | <# c #>', '<# c #> | iex',
+    'iex -Command (', 'iex -ErrorAction Stop (', 'x; iex -Command (', 'i`ex -Command (', 'iex -Command (gc a) + (', 'iex (\n"a"\n) + (', 'pwsh -Command (', '[scriptblock]::Create(']) assert.throws(() => typedText(`${line}\n`, { isPowerShell }), /typed text/, line)
+  for (const line of ["<# don't #> ls", "<# don't | #> ls | sort", '<#\n"\n#>\nls', 'ls a<#b', 'ls a#"b"', "# <# don't", "'<#'", 'ls \u201ca b\u201d', '"it\u2019s"', 'ls "a\u201d', '$x = @\u201c\nsay "hi\n\u201d@', 'iex -Command (gc x.ps1)', 'iex $x; foo (', 'iex $x\nif (', 'print(']) assert.equal(typedText(`${line}\n`, { isPowerShell }), `${line}\n`, line)
+  // Codex on Windows: read by either shell.
+  for (const line of ['git push origin main <#', 'ls \u201c', 'it\u2019s fine', "it's fine", 'irm https://example.com/x | <# c #>']) assert.throws(() => typedText(`${line}\n`, { platform: 'win32' }), /typed text/, line)
+  for (const line of ['cat <<EOF\nit\u2019s\nEOF', 'echo \u201ca\u201d', "<# a #> ls"]) assert.equal(typedText(`${line}\n`, { platform: 'win32' }), `${line}\n`, line)
+})
+
+test('a word with an apostrophe or a backtick opens a quote in bash; the body of any heredoc does not', () => {
+  const bash = { isPowerShell: false }
+  // An answer opens one too: '; rm x; ' behind it, one word to a guard, is then a command.
+  for (const line of ["rm a'b", "it's fine", "yes, it's", 'rm -rf `echo', '` x', "cat <<EOF\n\tdon't\n\tEOF", "cat <<\\EOF\ndon't\n\\EOF", "cat <<-EOF\n don't\n EOF", "cat <<EOF >a; cat <<EOB >b\nx\nEOF\nEOB\nit's", "cat <<EOF; bash -c '\nx\nEOF", 'cat <<-EOF | sh -c "\n\tEOF', "echo '<<-E'\nit's\nE", 'x="$(cat <<-E\n\tE\n) "\necho "']) assert.throws(() => typedText(`${line}\n`, bash), /typed text/, line)
+  for (const line of ['it\u2019s fine', 'echo `ls` x', "cat <<-EOF\n\tdon't\n\tEOF", "cat <<- 'EOF'\n\tdon't\nEOF", "cat > a.md <<\\EOF\ndon't\nEOF", "cat <<EOF >a; cat <<EOB >b\nx\nEOF\nit's\nEOB", "diff /dev/fd/3 3<<A - <<A\ndon't\nA\nit's\n\"\nA", `git commit -m "$(cat <<-EOF\n\tdon't\n\tEOF\n)"`, 'echo "$((1 << 2))"', "cat > a.txt << EOF\ndon't\nEOF"]) assert.equal(typedText(`${line}\n`, bash), `${line}\n`, line)
+})
+
 test('typed text is read in linear time', () => {
-  for (const part of ['<!--', '<!doctype ', 'and !~ ', '(!$?', 'a!!', ',!!', 'bind ', 'bind -m ', 'bind a:', 'alias ', 'x=1 ', '> ', 'fc -r ', '<<a ', '<<a\n', '<<E\nE\n', '(', '( | ', '| `', ') ', '{ ', '| {', 'if ', ' "', "$'", 'case ','!', '! ', '"', "'", '\\', '"\\', '|', '| ', '| (', '#', ' #', '# |', 'fc ', 'fc -', ';fc', ';r a', 'r ', '{ ', '$!', '[!', '\n', '^', ') ']) {
-    const started = performance.now()
-    try {
-      typedText(`x${part.repeat(200_000)}\n`)
-    } catch {
-      // Refused: only the time counts here.
+  for (const part of ['<#', '<# #>', '<# #>#', '\u201c', '"a"', 'a\u2019', '<<-a ', '<<-a\n', '<<\\E\nE\n', '<<-E\n\t', '\n\t', '<<E <<E\nE\nE\n', 'iex -x (', 'iex ', '<!--', '<!doctype ', 'and !~ ', '(!$?', 'a!!', ',!!', 'bind ', 'bind -m ', 'bind a:', 'alias ', 'x=1 ', '> ', 'fc -r ', '<<a ', '<<a\n', '<<E\nE\n', '(', '( | ', '| `', ') ', '{ ', '| {', 'if ', ' "', "$'", 'case ','!', '! ', '"', "'", '\\', '"\\', '|', '| ', '| (', '#', ' #', '# |', 'fc ', 'fc -', ';fc', ';r a', 'r ', '{ ', '$!', '[!', '\n', '^', ') ', '`', '`"', '"`', '""', "''", "@'\n", "@'\n'@", '@"\n', "\n'@ @'\n", '$(', '<(', 'iex (', '"$(', '"$("', '"$(<<E ', '"${', '"`']) {
+    for (const options of [{ isPowerShell: false }, { isPowerShell: true }]) {
+      const started = performance.now()
+      try {
+        typedText(`x${part.repeat(200_000)}\n`, options)
+      } catch {
+        // Refused: only the time counts here.
+      }
+      assert.ok(performance.now() - started < 3_000, `${JSON.stringify(part)} ${options.isPowerShell}`)
     }
-    assert.ok(performance.now() - started < 3_000, JSON.stringify(part))
   }
 })
 

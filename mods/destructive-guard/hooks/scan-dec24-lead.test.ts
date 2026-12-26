@@ -13,7 +13,8 @@ const CASES: readonly (readonly [string, boolean, string?])[] = [
   ["echo '" + LEAD + '@' + BAD + "' | tr @ '\\n' > step\nbash step", false],
   ["r() { bash; }; echo '" + LEAD + '@' + BAD + "' | tr @ '\\n' | r", false],
   ["r() { while read -r l; do eval \"$l\"; done; }; echo '" + LEAD + '@' + BAD + "' | tr @ '\\n' | r", false],
-  ["run() { eval \"$@\"; }; run '" + LEAD + '@' + BAD + "'", false],
+  // A real line end: with the @ of the cases above, eval would run no git at all.
+  ["run() { eval \"$@\"; }; run '" + LEAD + '\n' + BAD + "'", false],
   [LEAD, true],
   ["Set-Content log.txt '" + LEAD + "'", true, 'PowerShell'],
 ]

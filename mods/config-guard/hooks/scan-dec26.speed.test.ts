@@ -18,6 +18,18 @@ for (const [name, text] of [
   ['quotes', "\\'"],
   ['joins', "['a', 'b'].join('') + "],
   ['escaped blanks', "'a' \\\n   "],
+  ['added lists', "['a'] + ['b'] + "],
+  ['named lists', "a=['b','c'];a+=['d'];subprocess.run(a);"],
+  ['a list named over and over', "a+=a;a=['b'];[*a]+a+"],
+  ['split lists', "['a']+'b c'.split()+"],
+  ['open lists', "['a',"],
+  ['scripts', './t.py; uv run --with x '],
+  ['script options', 'uv run -a b '],
+  ['messages', "git commit -m @'\nx\n'@; node x.mjs; "],
+  ['copied folders', '; rsync -a --delete "d/$O/" "$H:/x/"'],
+  ['one copied folder', 'rsync d/$O/$O/ '],
+  ['here-strings', "@'\nx\n'@\n"],
+  ['buckets', '; rsync a "s3://$B/$(x)/$a$b:/"'],
   ['six levels',`${nested(6)}; `],
 ] as const) {
   test(`a 12 KB line is judged quickly: ${name}`, async ($, on) => {

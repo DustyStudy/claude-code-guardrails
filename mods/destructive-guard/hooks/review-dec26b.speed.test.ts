@@ -23,6 +23,16 @@ const LINES: string[] = [
   '$((Get-Item '.repeat(5_000),
   '$($global:HOME '.repeat(4_000),
   `rm -rf ${'${global:HOME}/a '.repeat(3_500)}`,
+  `ls | xargs -I{} grep ${'"a" '.repeat(15_000)}{}`,
+  'xargs -n1 -n1 -n1 '.repeat(3_400),
+  `${'git rev-parse --show-toplevel | '.repeat(1_900)}xargs ls`,
+  "echo a@b | tr @ '\\n'; ".repeat(2_800),
+  `gci ${'[a'.repeat(30_000)}`,
+  `$d = ${'(gci '.repeat(12_000)}`,
+  `${'(gci a|'.repeat(9_000)})[0]`,
+  `$d = (gci ~)${'[0]'.repeat(20_000)}; $d | ri -r`,
+  `$d = gci ~ ${'| sort a '.repeat(7_000)}`,
+  'git -C a '.repeat(7_000),
 ]
 
 for (const line of LINES) {

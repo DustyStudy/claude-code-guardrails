@@ -26,7 +26,7 @@ when it would be worth lifting.
   shell, interpreter, `make`, `xargs` or `iex`). Not followed: code that
   writes the file (`python -c "open(...)"`, `sed -n 'w x'`), a file
   changed after it is written (`sed -i`), a value that reaches it through a
-  PowerShell variable, and a config file a task runner reads (`package.json`
+  PowerShell variable not set to one plain string or here-string, and a config file a task runner reads (`package.json`
   then `npm run`, `Taskfile.yml`, `go run`). Text joined from several writes
   (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile made by a
   process substitution (`make -f <(...)`) are not followed either. A `sed -f` script file is
@@ -485,6 +485,11 @@ when it would be worth lifting.
 
 What the guards still do not see, by mod, and harmless commands they now deny.
 
+- **A `\` at the end of a line.** The parser also reads it as the root folder, as PowerShell does, so `cp`, `mv`, `rm -rf`, `tar`,
+  `rsync` and `rimraf` continued on the next line are denied by config-guard or destructive-guard: write them on one line. The cloud
+  copies (`aws s3 sync`, `gsutil`, `rclone`, `kubectl cp`) run in Bash, and in the PowerShell tool are denied by config-guard.
+- **config-guard** denies `$files = Get-ChildItem *.ts; $files.Count` ("its guard failed"): a wildcard kept in a variable, then a
+  property of it as a command. `(Get-ChildItem *.ts).Count` runs.
 - **All command guards.** Files a command runs are not read, nor is a value an earlier command, a profile or a file
   supplies. Several checks stop at a count (files, folders, statements): past it most deny, and the exceptions are named here.
   A program that wraps another command is looked through when the parser knows it; one off that list is not, nor is a command
@@ -578,8 +583,12 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **Organization policy.** A deny rule does not match a word that stands only in a variable's value from an earlier command. A
   repository rule knows the origin from the first call a mod judges, and at most 32 of them. Test a rule in
   [observe mode](admin.md#observe-mode-rollout), with a `mods` list that leaves config-guard out.
-- **Other agents.** Text sent to a shell that is already running is judged on its own, as if in the project folder. The fields the
-  adapters read come from each agent's documentation and source, not from live runs. On Windows and macOS the MCP proxy can
+- **Other agents.** Text sent to a shell that is already running is judged on its own, as if in the project folder: a variable, function,
+  alias, `(` or heredoc an earlier call set or left open is not seen, nor is a prompt it answers, apart from Terraform's and Pulumi's (their
+  destroys, and `pulumi up`, are denied for Codex and Copilot). On Windows, Codex does not say which shell reads the text, so a quote only
+  one of Git Bash and PowerShell would leave open passes (`<#`, a curly quote and `@"` count, unless a `<<` stands before them). An answer with one
+  apostrophe (`it's fine`) is denied, as a shell would open a quote there: type `it is fine`. A line in HTML that is only `<!--` is
+  denied, as a shell may fill it in from its history. The fields the adapters read come from each agent's documentation and source, not from live runs. On Windows and macOS the MCP proxy can
   continue the state of an older client process, which only makes it stricter: pass `--session`.
 - **Console.** Each reading goes through every stored file, so a data folder of several hundred MB is slow: move old files away.
 
@@ -919,8 +928,17 @@ on credential files, MCP allowlist), and IAM, SCPs and branch protection are
 the real limits on what a command can do.
 
 - **Every command guard, shared parser.** A command over 64 KB, of more than about 14,000 commands (fewer where it calls its own functions), nested past 8
-  levels, with a `case` inside `$( )`, a `'` inside a quoted `${ }` or a `${`
-  never closed is denied as unreadable. A substitution is marked, not
+  levels, with a `case` inside `$( )`, a `'` inside a quoted `${ }`, a `${`
+  never closed or, where its end cannot be told, a `#` inside `(( ))` or an array
+  subscript is denied as unreadable.
+  Encoded text is decoded where it stands on the line in base64, hex, character
+  codes or escapes; text changed by a filter (`rev`, `tr`, `sed`, `cut`), reversed,
+  XOR-ed or compressed, or codes kept in variables and joined later, is not.
+  Nor is PowerShell code whose program and verb both come out of a `( )`
+  (`& ('terraform','x')[0] ('destroy','-auto-approve')`), or an alias whose
+  program a `( )` looks up (`Set-Alias t (where.exe terraform); t destroy -auto-approve`),
+  apart from a `Get-Command` in it.
+  A substitution is marked, not
   expanded, and aliases from a shell profile are not followed. Input handed
   to `source`, or to a function that sources it, by process substitution or
   a file (`f < <(...)`, `f < file`, `source file`) is not read as a script,
