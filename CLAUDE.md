@@ -1,6 +1,6 @@
 # claude-code-guardrails
 
-Claude Code mods (plugins) that deny risky commands on AWS and Terraform work. Each folder in `mods/` is one mod: `hooks/register.ts` (the guard), `hooks/register.test.ts`, `.claude-plugin/plugin.json`. The README has the full list and what each denies.
+Claude Code mods (plugins) that deny risky commands on AWS and Terraform work. Each folder in `mods/` is one mod: `hooks/register.ts` (the guard), `hooks/register.test.ts`, `.claude-plugin/plugin.json`. The README has the full list, and [docs/rules.md](docs/rules.md) has what each denies.
 
 ## Commands
 
@@ -12,7 +12,7 @@ Claude Code mods (plugins) that deny risky commands on AWS and Terraform work. E
 
 - Every file in `shared/` (the shell parser, secret and personal-data formats, decision log, injection patterns, policy, settings-secrets scan and the parser fuzz tests) is a byte-identical copy in each mod that carries it. Edit the file in `shared/`, then run `node scripts/sync-shared.mjs`, or `npm test` fails.
 - A change to what a mod ships (anything but its tests and README) bumps `version` in its `plugin.json`: patch for a fix, minor for anything else, including a guard that now denies more. A change without a bump never reaches installed copies.
-- Every PR adds a line under "Unreleased" in `CHANGELOG.md`, starting with the mod's name. The README's "Versions and releases" has the rest.
+- Every PR adds a line under "Unreleased" in `CHANGELOG.md`, starting with the mod's name. [docs/development.md](docs/development.md#versions-and-releases) has the rest.
 - Guards deny; they never ask. An ask needs a person: in auto mode it normally still goes to the person's prompt, not the classifier, and in headless `claude -p` it is denied by default unless something else, such as a PermissionRequest hook, approves it. A deny is final with nobody present. A guard that throws must also deny (the `.catch` at the end of each `on(...)`): copy the pattern from an existing mod.
 - A command guard checks every tool that runs a shell: `Bash`, `PowerShell`, `Monitor`, `mcp__terminal__run_in_terminal` and `mcp__workspace__bash`. A guard that lists fewer is a gap.
 - Tests are lists of commands run through both Bash and PowerShell. A new deny gets a must-deny entry; a command the guard must leave alone gets a must-allow entry.
