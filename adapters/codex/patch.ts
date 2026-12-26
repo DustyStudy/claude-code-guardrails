@@ -1,8 +1,9 @@
 // Reads an apply_patch envelope the way Codex applies it (codex-rs/apply-patch: parser.rs, lib.rs, seek_sequence.rs), so a guard sees
 // the file a patch makes and not the patch: a config line with a + in front, or a new value with no key, matches no rule.
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { args, edited, textOf, type ToolEvent } from '../core.ts'
+import { args, deleted, edited, textOf, type ToolEvent } from '../core.ts'
 
 // Codex trims a header line before it reads it, so one behind any white space counts, and only a newline ends it.
 const HEADER = /^[\s\u0085]*\*\*\* (Add File|Update File|Delete File|Move to): ([\s\S]+)$/
@@ -158,6 +159,8 @@ export const patchEvents = (patch: string, base: Pick<ToolEvent, 'cwd' | 'sessio
     const { kind, file, to, lines } = section
     const path = resolve(base.cwd, file)
 
+    // A file this patch made itself is not on disk to lose; one it only changed is.
+    if ((kind === 'Delete File' || to !== undefined) && (!made.has(path) || existsSync(path))) events.push(...deleted(file, base.cwd).map(event => ({ ...base, ...event })))
     if (kind === 'Delete File') {
       made.set(path, undefined)
       continue

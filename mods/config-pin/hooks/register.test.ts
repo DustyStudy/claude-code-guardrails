@@ -266,6 +266,8 @@ test('names are read case-blind and through the characters Windows and macOS dro
     '.CLAUDE/Settings.json': '{}',
     '.github/copilot-instructions.md': 'd',
     '.github/instructions/ts.instructions.md': 'e',
+    '.github/agents/reviewer.md': 'e2',
+    'docs/agents/team.md': 'e3',
     '.cursorrules': 'f',
     'pkg/GEMINI.md': 'g',
     '.vscode/tasks.json': '{}',
@@ -275,9 +277,10 @@ test('names are read case-blind and through the characters Windows and macOS dro
   const { start } = setup(on, disk)
   const out = await start($)
 
-  for (const id of ['Claude.MD', 'docs/AGENTS.md.', 'sub/CLAUDE.md\\u{200b}', '.CLAUDE/Settings.json', '.github/copilot-instructions.md', '.github/instructions/ts.instructions.md', '.cursorrules', 'pkg/GEMINI.md', '.vscode/tasks.json']) {
+  for (const id of ['Claude.MD', 'docs/AGENTS.md.', 'sub/CLAUDE.md\\u{200b}', '.CLAUDE/Settings.json', '.github/copilot-instructions.md', '.github/instructions/ts.instructions.md', '.github/agents/reviewer.md', '.cursorrules', 'pkg/GEMINI.md', '.vscode/tasks.json']) {
     expect(out).toContain(`- new: "${id}"`)
   }
+  expect(out).not.toContain('team.md')
   expect(out).not.toContain('launch.json')
   expect(out).not.toContain('\u202e')
   expect(out).not.toContain('\u001b')

@@ -5,7 +5,7 @@
 // path, content or contents, old_string with new_string, or a list of edits are read, and a change with none of them is denied). Deny: stdout {"permission":"deny","user_message","agent_message"} (exit 2 also blocks).
 // Cursor fails open on a crash or timeout unless the hook entry sets "failClosed": true, so the install snippet sets it.
 import { resolve } from 'node:path'
-import { args, checkAll, edited, fileOf, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { args, checkAll, deleted, edited, fileOf, obj, parseObject, shellEvent, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
 import { patchCallEvents } from '../codex/patch.ts'
 
 // The preToolUse tools that change a file.
@@ -40,7 +40,7 @@ const multiEdit = (file_path: string, cwd: string, edits: Record<string, unknown
 // The events a file change stands for: one for each kind of text it carries, since which one Cursor writes is not documented.
 const changeOf = (tool: string, input: Record<string, unknown>, cwd: string): Pick<ToolEvent, 'tool' | 'input'>[] => {
   const file_path = named(tool, fileOf(input))
-  if (tool === 'Delete') return [{ tool: 'Write', input: { file_path, content: '' } }]
+  if (tool === 'Delete') return [{ tool: 'Write', input: { file_path, content: '' } }, ...deleted(file_path, cwd)]
   const { old_string, new_string, edits } = input
   const events: Pick<ToolEvent, 'tool' | 'input'>[] = [input.content, input.contents, ...(tool === 'Write' ? [new_string] : [])]
     .filter(text => typeof text === 'string').map(content => ({ tool: 'Write', input: { file_path, content } }))

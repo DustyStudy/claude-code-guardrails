@@ -307,8 +307,19 @@ test('the release archive holds the package.json that keeps the hooks ES modules
 })
 
 test('a shell call whose command is missing or no text is denied', async () => {
+  // A mod that allows every call, so the deny is the engine's own.
+  const opts = { modsDir: FIXTURES, mods: ['allows'] }
   for (const tool of ['Bash', 'PowerShell']) {
-    for (const input of [{}, { command: ['git', 'status'] }, { command: null }, { cmd: 'git status' }]) assert.equal((await evaluate({ tool, input, cwd: ROOT }, { mods: [] })).decision, 'deny', JSON.stringify(input))
-    assert.equal((await evaluate({ tool, input: { command: 'git status' }, cwd: ROOT }, { mods: [] })).decision, 'allow')
+    for (const input of [{}, { command: ['git', 'status'] }, { command: null }, { cmd: 'git status' }]) assert.equal((await evaluate({ tool, input, cwd: ROOT, env }, opts)).decision, 'deny', JSON.stringify(input))
+    assert.equal((await evaluate({ tool, input: { command: 'git status' }, cwd: ROOT, env }, opts)).decision, 'allow')
   }
+})
+
+test('cli: an empty --mods list denies instead of judging the call with no mod', () => {
+  for (const list of ['', ',']) {
+    const ran = node(['engine/cli.ts', '--mods', list], JSON.stringify(bash('terraform destroy -auto-approve')))
+    assert.equal(ran.status, 2, ran.stdout)
+    assert.match(JSON.parse(ran.stdout).reason, /no mods/)
+  }
+  assert.equal(node(['engine/cli.ts', '--mods', 'terraform-guard'], JSON.stringify(bash('git status'))).status, 0)
 })

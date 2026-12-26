@@ -303,6 +303,8 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   const dir = opts?.modsDir ?? MODS_DIR
   const known = allMods(dir)
   const mods = opts?.mods ?? known
+  // An empty list (--mods "$MODS" with MODS not set) would let every call run.
+  if (mods.length === 0) return { decision: 'deny', reason: 'engine: no mods to judge the call with.' }
   const env = event.env ?? (process.env as Record<string, string>)
   let layers: Judged['layers']
   try {

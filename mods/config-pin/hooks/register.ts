@@ -102,7 +102,7 @@ const isSteering = (folded: readonly string[]) => {
     INSTRUCTION_PREFIXES.some(prefix => name.startsWith(prefix)) ||
     CONFIG_NAMES.has(name) ||
     (above[above.length - 1] === '.vscode' && VSCODE_CONFIG.has(name)) ||
-    (above[above.length - 2] === '.github' && above[above.length - 1] === 'hooks' && name.endsWith('.json')) ||
+    (above[above.length - 2] === '.github' && ((above[above.length - 1] === 'hooks' && name.endsWith('.json')) || (above[above.length - 1] === 'agents' && name.endsWith('.md')))) ||
     inAgentDir(above)
   )
 }

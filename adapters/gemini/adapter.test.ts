@@ -27,6 +27,9 @@ test('denies risky shell, secret reads and writes; allows plain ones', async () 
 })
 
 test('fails closed on a malformed payload', async () => {
+  // A file named some other way would be judged as none.
+  assert.equal(await decision(tool('write_file', { path: '.claude/settings.json', content: '{}' })), 'deny')
+  assert.equal(await decision(tool('replace', { path: '.npmrc', old_string: 'a', new_string: 'b' })), 'deny')
   for (const bad of ['x', 'null', JSON.stringify(base)]) assert.equal(await decision(bad), 'deny', bad)
 })
 
