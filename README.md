@@ -16,9 +16,37 @@ Terraform as it is edited. The same guards run in other coding agents, in front 
 - **Result:** tens of thousands of tests, run in CI against a pinned Claude Code release, pin both what each guard denies
   and the ordinary commands it must leave alone.
 
-A 49-second walkthrough (narrated, with captions):
+A 110-second film (narrated):
 
-https://github.com/user-attachments/assets/665c90ad-a9dc-420b-a63a-ea2ab507601b
+https://github.com/user-attachments/assets/b49dd339-7116-4947-bf17-574087b3aed3
+
+<details>
+<summary>Transcript</summary>
+
+Your coding agent writes. It runs. It ships. Then it runs one command. `terraform apply -auto-approve`. Nobody has seen
+the plan. Seconds later, production is gone. It wasn't an attack. It was a mistake, made faster than anyone could look.
+
+This is Claude Code Guardrails. Every tool call is checked, before it runs.
+
+Same agent. Same command. Denied. And the agent is told what to do instead. Save a plan. Review it. Then apply that
+plan. So it tries again, the right way. You get to read the plan first. And only that plan is applied. Hide the command
+inside another shell? The guard reads that too.
+
+And it's not only Terraform. Turning off the audit log. Force-pushing over main. Installing an unpinned package. Reading
+your credentials. Committing a secret. Even deleting its own guardrails.
+
+Ordinary work goes straight through. More than 54,000 tests check what gets blocked, and what doesn't. The same guards
+work in Cursor, Codex, Gemini, and Copilot. In front of MCP servers, in pre-commit, and in CI. And an organization can
+lock them on, for everyone.
+
+One honest note. This catches an agent's mistakes. It is not a security boundary. So keep your real access controls.
+
+Claude Code Guardrails. Free, and open source. Let your agent run. Keep it on the rails.
+
+The commands, denials and guard messages shown were produced by running the v0.17.0 guards; some messages are shortened.
+The destroyed infrastructure is an illustration.
+
+</details>
 
 > These are guardrails against an agent's mistakes, not a security boundary.
 > They read command lines and file text; a determined person, or a script
