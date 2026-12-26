@@ -687,7 +687,7 @@ const runsPrinted = (text: string) => RUNS_TEXT.test(text) || SHELL.test(text)
 const isProgramPlace = (text: string, at: number) => /(?:^|[\n;&|({]|\w=)[ \t]*$/.test(text.slice(Math.max(0, at - 64), at))
 // A $( ) or ` ` that is the program itself, after a keyword, an assignment or a program that runs another too (then $(...), sudo $(...)).
 const PROGRAM_LEAD =
-  /(?:^|[\n;&|(){])[ \t]*(?:(?:then|do|else|elif|if|while|until|!|coproc|\w+=[^\s"'$`]*|\d*[<>]+&?[ \t]*[^\s"'$`<>]+)[ \t]+)*(?:(?:time|exec|command|builtin|env|sudo|doas|nohup|nice|ionice|timeout|setsid|stdbuf|busybox)[ \t][^\n;&|(){}]*)?$/
+  /(?:^|[\n;&|(){])[ \t]*(?:(?:then|do|else|elif|if|while|until|!|coproc|\w+=[^\s"'$`]*|\d*[<>]+&?[ \t]*[^\s"'$`<>&][^\s"'$`<>]*)[ \t]+)*(?:(?:time|exec|command|builtin|env|sudo|doas|nohup|nice|ionice|timeout|setsid|stdbuf|busybox)[ \t][^\n;&|(){}]*)?$/
 const standsAsProgram = (text: string, at: number) => PROGRAM_LEAD.test(text.slice(Math.max(0, at - 128), at))
 // A variable run as the program ($x, sudo $x, "$@"), not one assigned to ($x = ...).
 const RUNS_VARIABLE = /(?:^|[\n;&|(){]|\b(?:then|do|else|exec|command|builtin|env|sudo|doas|time|nohup)[ \t])[ \t]*"?\$\{?[\w@*!]+(?![\w}]*[ \t]*(?:[-+*/%]|\?\?)?=)/
