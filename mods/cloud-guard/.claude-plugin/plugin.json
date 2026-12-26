@@ -1,6 +1,6 @@
 {
   "name": "cloud-guard",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Denies Azure (az and Az PowerShell), Google Cloud (gcloud and gsutil), Kubernetes (kubectl and helm), Pulumi and AWS CDK calls that turn off logging or detection, change access, open storage or management ports to the internet, delete accounts, projects or clusters' core objects, or deploy without review, so the user runs them",
   "author": {
     "name": "Dustin Arrington",

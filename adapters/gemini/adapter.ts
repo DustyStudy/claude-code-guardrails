@@ -65,6 +65,8 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
     const glob = [input.include_pattern, input.include].filter(Boolean).join(' ')
     return [{ ...base, tool: NAMES[tool], input: { ...input, path: folderOf(input) ?? input.path, ...(glob ? { glob } : {}) } }]
   }
+  // Under another name the guards would judge no file.
+  if (['read_file', 'write_file', 'replace'].includes(tool) && !str(input.file_path)) throw new Error(`${tool} without a file_path`)
   if (Object.hasOwn(NAMES, tool)) return [{ ...base, tool: NAMES[tool], input }]
   const isDelegated = tool === 'invoke_agent' || tool === 'delegate_to_agent'
   if (HARMLESS.has(tool) || AGENTS.has(isDelegated ? String(input.agent_name) : tool)) return [{ ...base, tool, input }]

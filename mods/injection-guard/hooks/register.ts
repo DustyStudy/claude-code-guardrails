@@ -53,12 +53,19 @@ const NETWORK = new RegExp(
     `${withOptions('(?:poetry|docker|podman)(?:\\.exe)?')}\\s+search\\b`,
     /\bpip[\d.]*(\.exe)?\s+(index|search)\b/.source,
     // A bucket's file, a queue's message, a ticket or a review: whoever may write there wrote the text.
-    /\baws(\.exe)?\b[^;|&\n]{0,200}?\s(s3\s+(cp|sync|mv)|s3api\s+get-object|sqs\s+receive-message|codecommit\s+get-\w+)\b/.source,
+    /\baws(\.exe)?\b[^;|&\n]{0,200}?\s(s3\s+(cp|sync|mv)|s3api\s+get-object|sqs\s+receive-message|codecommit\s+get-\w+|dynamodb\s+(scan|query|get-item|batch-get-item|execute-statement)|kinesis\s+get-records)\b/.source,
     /\b(gsutil|gcloud(\.cmd)?\s[^;|&\n]{0,200}?\bstorage)\s[^;|&\n]{0,200}?(cat|cp|rsync|mv)\b/.source,
     /\b(rclone|azcopy|s3cmd|s5cmd|mc|mcli)(\.exe)?\s[^;|&\n]{0,200}?\b(cat|head|copy|copyto|cp|sync|move|moveto|mv|get|mirror)\b/.source,
     /\baz(\.cmd)?\s[^;|&\n]{0,200}?\b(storage\s+(blob|file|fs\s+file)\s+download|repos\s+pr|boards)\b/.source,
     // Behind a variable of its own, a wrapper or a shell's own word: TOKEN=x jira issue view, timeout 20 jira, then jira.
-    /(^|[;|&({\n])[^\S\n]*((\w+=("[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s;|&"'(]*)|sudo|env|command|exec|time|nohup|timeout|if|then|elif|else|while|until|do|!|-[\w-]+(=[^\s;|&]*)?|\d+[smhd]?)[^\S\n]+)*(jira|acli)(\.exe)?\s+\w/.source,
+    /(^|[;|&({\n])[^\S\n]*((\w+=("[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s;|&"'(]*)|sudo|env|command|exec|time|nohup|timeout|if|then|elif|else|while|until|do|!|-[\w-]+(=[^\s;|&]*)?|\d+[smhd]?)[^\S\n]+)*(jira|acli|linear|tea|sentry-cli|himalaya|notmuch|hub(?=\s+(pr|issue|api|release)\b))(\.exe)?\s+\w/.source,
+    // A program that prints or saves the page, table or repository at the address it is handed.
+    /\b(duckdb|pandoc|monolith|httrack|yt-dlp|youtube-dl|elinks|links2|browsh|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|readability-cli)(\.exe)?(@\S*)?\s[^;|&\n]{0,500}?\b(https?|ftps?|s3|gs):\/\//.source,
+    /\b(google-chrome|chrome|chromium|chromium-browser|msedge|brave)(\.exe)?["']?\s[^;|&\n]{0,1000}?-dump-dom\b/.source,
+    `${withOptions('hg(?:\\.exe)?')}\\s+(clone|pull|incoming)\\b|${withOptions('svn(?:\\.exe)?')}\\s+(co|checkout|export|cat|log|up|update)\\b`,
+    /\b(degit|tiged|giget)(@\S*)?\s+(-\S+\s+)*[^\s-]\S*[\/:]|\bipfs(\.exe)?\s+(cat|get)\b/.source,
+    // A database at the host the line names, or at the address a variable holds: psql "$DATABASE_URL".
+    /\b(psql|pg_dump|pg_dumpall|mysql|mysqldump|mariadb|mariadb-dump|mongosh|mongo|mongoexport|mongodump|redis-cli|valkey-cli|usql|cqlsh|clickhouse-client)(\.exe)?\s([^;|&\n]{0,1000}?\s)?(-h\s*["']?[\w.$]|--host\b|["']?[\w+]+:\/\/|["']?host(addr)?\s*=|(--\w+=)?["']?\$(env:)?\{?\w*(URL|URI|DSN|CONN\w*|DATABASE|DB)\b)/.source,
     /\b(system\.)?net\.(webclient|webrequest|httpwebrequest|http\.httpclient|sockets\.tcpclient)\b/.source,
     // bash's own sockets.
     /\/dev\/(tcp|udp)\//.source,
@@ -218,7 +225,7 @@ const wordsOf = (command: string) => {
 
 // The folder a git clone, gh repo clone or git submodule add writes: the word after the URL and the options, or the URL's last
 // segment without .git.
-const CLONE = new RegExp(`(?:${withOptions(GIT)}\\s+(?:clone|submodule(?:\\s+-\\S+)*\\s+add)|\\bgh(?:\\.exe)?\\s+repo\\s+clone)\\s+([^;|&\\n]+)`, 'gi')
+const CLONE = new RegExp(`(?:${withOptions(GIT)}\\s+(?:clone|submodule(?:\\s+-\\S+)*\\s+add)|\\bgh(?:\\.exe)?\\s+repo\\s+clone|${withOptions('hg(?:\\.exe)?')}\\s+clone|${withOptions('svn(?:\\.exe)?')}\\s+(?:co|checkout|export)|\\b(?:degit|tiged|giget)(?:@\\S*)?)\\s+([^;|&\\n]+)`, 'gi')
 const CLONE_VALUE = /^(-[bocuj]|--(branch|origin|config|upload-pack|reference|reference-if-able|template|separate-git-dir|depth|jobs|name|filter|shallow-since|shallow-exclude|server-option|bundle-uri|revision))$/
 
 // A name in a command and where it stands there.

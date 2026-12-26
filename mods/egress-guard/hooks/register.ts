@@ -109,11 +109,11 @@ const hasFilledUrl = (text: string) =>
 // HTTP clients: a call that sends data (or has a word the shell fills in) is a sink; any call is a source (it downloads).
 const HTTP_PROGRAMS = ['curl', 'wget', 'wget2', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'http', 'https', 'xh', 'xhs', 'httpie', 'curlie', 'aria2c']
 // Programs that print or save what a URL holds: a text browser, a headless one, a page or video reader, a query over a remote file.
-const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|httrack|yt-dlp|youtube-dl|duckdb|svn|svnlite')
+const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|httrack|yt-dlp|youtube-dl|duckdb|svn|svnlite|hg|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|wkhtmltoimage')
 const HEADLESS = bin('firefox|chrome|google-chrome|chromium|chromium-browser|msedge|brave')
 // Raw sockets and mail: any call sends.
-const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
-const RAW_TOO = bin('pastebinit|croc|wormhole|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|(?:neo)?mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
+const RAW_TOO = bin('pastebinit|croc|(?:magic-)?wormhole|ffsend|slackcat|apprise|snmp(?:trap|inform|set)|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
 // A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
 // A name right after an option is that option's value (env -u npm -u install claude), and hides nothing.
 const NOT_RUN =
@@ -124,7 +124,7 @@ const PS_LOOKUP =
 const lookupsDropped = (command: string) => (/&|\$\(|(?:^|[\s;({])\.[ \t]*[$({]/.test(command) ? command : command.replace(PS_LOOKUP, '$1:'))
 // Database and RPC clients send to the host they name; one that names none, or a near one, is local work.
 const PSQL = bin('psql')
-const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|mongoimport|mongorestore|usql|redis-cli|valkey-cli|grpcurl|wscat|mosquitto_pub')
+const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|mongoimport|mongorestore|mongoexport|mongodump|usql|redis-cli|valkey-cli|grpcurl|wscat|mosquitto_pub')
 // Other clients that send to the server an option or a word names, and how each names it.
 const REMOTE_WORD = /^((?!file:)[a-z][\w+.-]+:|[\w.-]+@[\w.-]+:)/i
 // Stands for a server the line does not show (a bucket, a file of settings): it is far, and on no allowlist.
@@ -171,6 +171,20 @@ const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] =
     /^KUBECONFIG$/,
     '--kubeconfig',
   ],
+  // An inventory with a comma in it is a list of hosts, not a file.
+  [
+    bin('ansible|ansible-playbook|ansible-console'),
+    args =>
+      [...shortValues(args, 'i', valuedShorts('aBcefilmMPtTu')), ...flagValues(args, '--inventory', /^--inventory(-file)?$/)]
+        .filter(value => value.includes(','))
+        .flatMap(value => value.split(','))
+        // One of this machine with nothing said of it but how it runs here.
+        .map(host => host.trim().replace(/^(\S+)(?:\s+ansible_(?:connection=local|python_interpreter=[\w./-]+))+$/, '$1'))
+        .filter(Boolean),
+    /^ANSIBLE_INVENTORY$/,
+    '-i',
+  ],
+  [bin('ollama'), args => (has(args, /^(run|create|push|cp)$/) ? optionValues(args, /^ollama-host$/) : []), /^OLLAMA_HOST$/, '--ollama-host'],
   [bin('helm'), args => (has(args, /^(install|upgrade)$/) ? optionValues(args, /^kube-apiserver$/) : []), /^HELM_KUBEAPISERVER$/, '--kube-apiserver'],
   [
     bin('kcat|kafkacat'),
@@ -297,6 +311,20 @@ const DEPLOYS: [RegExp, RegExp, ((args: string[]) => boolean)?][] = [
   [bin('dvc'), /^push$/],
   // --only-hash prints the hash the file would have.
   [bin('ipfs'), /^(add|put)$/, args => args[0] === 'add' && has(args, /^(-n|--only-hash)$/) && !args.some(arg => isFilled(arg) || /^(false|0|no|off)$/i.test(arg) || (arg.startsWith('-') && !/^(-[nrqQw]|--(only-hash|recursive|quiet|quieter))$/.test(arg)))],
+  // Those whose own verb is the first word: deno task deploy runs a script of the project.
+  ...([
+    ['jsr|deno|expo|railway|heroku', /^(publish|deploy|up|builds:create|container:push)$/],
+    // Built on this machine, unless the result is then submitted.
+    ['eas|eas-cli', /^(build|submit|update|deploy)$/, args => has(args, /^--local$/) && !has(args, /^--auto-submit/) && firstWords(args).every(word => !/^(submit|update|deploy)$/.test(word))],
+    ['ollama', /^push$/],
+    // ko build pushes the image too, unless told to keep it here.
+    ['ko', /^(build|publish|resolve|apply|create|run|deploy|up)$/, args => has(args, /^(-L|--local|--push=false)$/)],
+  ] as [string, RegExp, ((args: string[]) => boolean)?][]).map(([program, verb, isLocal]): [RegExp, RegExp, (args: string[]) => boolean] => [agent(program), verb, args => !firstWords(args).some(word => verb.test(word)) || Boolean(isLocal?.(args))]),
+  [bin('himalaya'), /^send$/],
+  // Anyone who knows the topic's name reads what is sent to it.
+  [bin('ntfy'), /^(publish|pub|send|trigger)$/],
+  // Its other put, of a secret, sends no file.
+  [agent('wrangler'), /^put$/, args => !firstWords(args).some(word => /^(r2|kv(:\w+)?)$/.test(word))],
   // It opens this machine to an outside editor.
   [bin('code|code-insiders|cursor'), /^tunnel$/],
 ]
@@ -325,6 +353,20 @@ const npmVerbs = (args: string[]) => {
   }
 
   return found
+}
+/** The words that may be a program's verb: its first, or past any that may be an option's value (wrangler -c x r2). */
+const firstWords = (args: string[]) => {
+  const words: string[] = []
+
+  for (const [i, arg] of args.entries()) {
+    if (arg.startsWith('-')) continue
+
+    words.push(arg)
+
+    if (/^(task|run)$/.test(arg) || !/^-[^=]*$/.test(args[i - 1] ?? '') || /^(-[qy]|--(quiet|silent|yes|verbose))$/.test(args[i - 1] ?? '')) break
+  }
+
+  return words
 }
 // An image build that pushes what it built, or its cache: --push, -o type=registry, --output type=image,push=true.
 const isPushedBuild = (args: string[]) =>
@@ -470,6 +512,9 @@ const SERVICE_READS: [RegExp, { test: (words: string[]) => boolean }][] = [
   [bin('gcloud'), verbs('pubsub subscriptions pull')],
   [bin('jira'), verbs('issue (view|list)|view|list|(epic|sprint) list')],
   [bin('acli'), verbs('(jira|confluence) \\w+ (view|search|list)')],
+  [bin('linear|tea|sentry-cli|himalaya|notmuch'), verbs('issues?|pulls?|pr|notifications?|(events|logs|comments?) list|(message|envelope)s? (read|list|thread|search|export)|show|search|reply')],
+  // A repository's files without its history: npx degit user/repo.
+  [agent('degit|tiged|giget'), { test: (words: string[]) => words.some(word => /[/:]/.test(word)) }],
   [bin('s3cmd'), verbs('get')],
   [bin('s5cmd'), verbs('cat|get')],
   [bin('mc|mcli'), verbs('cat|head|get')],
@@ -1880,6 +1925,20 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     }
   }
 
+  // tea writes to the repository of the folder, as gh does, unless another or another login is named.
+  for (const args of invocations(command, bin('tea'), true)) {
+    const words = nonFlags(args)
+
+    if (/^(comment|c)$/.test(firstWords(args).at(-1) ?? '') || has(words, /^(create|c|edit|e|close|reopen|approve|reject|merge|lgtm|add)$/)) {
+      const isNamed = args.some(arg => /^(-[rl]|--(repo|login|remote)(=|$)|-R)/.test(arg))
+
+      result.sinks.push(isNamed ? { what: 'a tea write to a named repository or login' } : { what: 'a tea write', resolve: {} })
+    }
+  }
+
+  // duckdb's COPY ... TO a bucket or an address.
+  invocations(command, bin('duckdb'), true).some(args => /\bto\s*\(?\s*["'](?!file:)[a-z][\w+-]+:\/\//i.test(args.join(' '))) && result.sinks.push({ what: 'a duckdb copy to a bucket' })
+
   for (const [program, verb, first] of COPIES_TO) {
     for (const args of invocations(command, program, true)) {
       const words = nonFlags(args)
@@ -1962,6 +2021,18 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sinks.push({ what: 'a push or gh write on a line that sets a variable the shell names,' })
   }
 
+  // A database at the person's own address (psql "$DATABASE_URL" -c ...) is no send, but its rows are text others may have written. A
+  // file of statements run there (-f) is taken for a migration.
+  const ownDatabase = /^\$(?:env:)?\{?\w*(?:URL|URI|DSN|CONN\w*|HOST\w*|DATABASE|DB)\}?$/i
+
+  if (
+    [...bothWays(command, bin('mysql|mariadb|mongosh|mongo|redis-cli|valkey-cli|usql')), ...bothWays(command, PSQL).map(withoutQueries).filter(args => !has(args, /^(-\w*f|--file)/) || has(args, /^(-\w*c|--command)/))].some(args =>
+      args.some(arg => ownDatabase.test(arg.replace(/^(-h|--\w+=)/, ''))),
+    )
+  ) {
+    result.sources.push('a database read')
+  }
+
   // sqlcmd's server: tcp:host\instance,port.
   const servers = bothWays(command, bin('sqlcmd|bcp')).flatMap(args => flagValues(args, '-S', /^--server$/)).map(server => server.replace(/^(tcp|np|lpc|admin):/i, '').replace(/(\\|,)[^]*$/, '')).filter(server => !/^(\.|\((local|localdb)\))?$/i.test(server))
   // One sink for a line: its clients read both ways are the same calls.
@@ -2007,6 +2078,13 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
       nested.add(shellLine([name.replace(/\.__main__$/, '').replace(/^awscli$/, 'aws').replace(/^huggingface_hub\.(commands|cli)\.\w+$/, 'hf').replace(/^(\w+)\.cli$/, '$1'), ...words]))
     }
+  }
+
+  // deno run -A npm:jsr publish is jsr publish.
+  for (const args of invocations(command, bin('deno'), true)) {
+    const at = args.findIndex(arg => /^(npm|jsr):/.test(arg))
+
+    at >= 0 && nested.add(shellLine([(args[at] ?? '').replace(/^\w+:\/?/, '').replace(/(?<=.)@[^@/]*$/, ''), ...args.slice(at + 1)]))
   }
 
   // uvx twine upload, pipx run twine upload: an option's value may stand before the program, so the first words are each tried as it.

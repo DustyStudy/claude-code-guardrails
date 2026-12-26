@@ -16,6 +16,7 @@ const SLOW: readonly (readonly [string, string])[] = [
   ['open brackets beside a trust', `${ROLE}${'{('.repeat(100_000)}`],
   ['open descriptions beside a trust', `${ROLE}${'description = "x\\'.repeat(20_000)}`],
   ['many GitHub trusts', ROLE.repeat(700)],
+  ...[`${'ghs'}_eyJ`, `${'ghs'}_1_eyJa`, `${'ghs'}_a_`, `${'cfut'}_`, `${'cfk'}_a1`].map(piece => [`${piece} repeated`, piece.repeat(Math.ceil(200_000 / piece.length))] as const),
   ['trust words in nested blocks', `${'{ Federated '.repeat(15_000)}${'}'.repeat(15_000)}`],
 ]
 

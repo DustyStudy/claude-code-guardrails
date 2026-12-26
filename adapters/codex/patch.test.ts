@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { PROJECT } from '../testing.ts'
@@ -43,6 +43,20 @@ test('a file renamed onto a config file is judged as that file', async () => {
   const { decision } = setup({ 'draft.txt': 'registry=https://packages.example/\nx=1\n' })
   assert.equal(await decision('*** Update File: draft.txt', '*** Move to: .npmrc', '@@', '-x=1', '+x=2'), 'deny')
   assert.equal(await decision('*** Update File: draft.txt', '*** Move to: notes.txt', '@@', '-x=1', '+x=2'), 'allow')
+})
+
+test('a file a patch deletes or moves away is judged as a delete', async () => {
+  const { cwd, decision } = setup({ 'old.txt': 'x\n' })
+  mkdirSync(join(cwd, '.git'))
+  writeFileSync(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  assert.equal(await decision('*** Delete File: .git/HEAD'), 'deny')
+  assert.equal(await decision('*** Update File: .git/HEAD', '*** Move to: head.txt', '@@', ' ref: refs/heads/main'), 'deny')
+  // A change first does not make it the patch's own.
+  assert.equal(await decision('*** Update File: .git/HEAD', '@@', ' ref: refs/heads/main', '*** Delete File: .git/HEAD'), 'deny')
+  assert.equal(await decision('*** Add File: .git/HEAD', '+x', '*** Delete File: .git/HEAD'), 'deny')
+  assert.equal(await decision('*** Update File: old.txt', '@@', '-x', '+y', '*** Delete File: old.txt'), 'allow')
+  assert.equal(await decision('*** Delete File: old.txt'), 'allow')
+  assert.equal(await decision('*** Update File: old.txt', '*** Move to: new.txt', '@@', '-x', '+y'), 'allow')
 })
 
 test('two changes of one file in a patch are read one after the other', async () => {
