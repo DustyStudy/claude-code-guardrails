@@ -37,6 +37,8 @@ const TOKENS = new RegExp(
     String.raw`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}`,
     String.raw`\bGOCSPX-[A-Za-z0-9_-]{24,}`,
     String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}`,
+    // Since 2026 an installation token (Actions' GITHUB_TOKEN too) is ghs_, the app's id and a JWT, with _ and . in it.
+    String.raw`\bghs_(?:[\w.-]{1,60}_)?eyJ[\w-]{10,1000}\.[\w-]{10,}`,
     String.raw`\bgithub_pat_[A-Za-z0-9_]{60,}`,
     String.raw`\bglpat-[A-Za-z0-9_-]{20,}`,
     // GitLab's runner, deploy, trigger, CI build, OAuth, feed, incoming mail and agent tokens.
@@ -64,6 +66,8 @@ const TOKENS = new RegExp(
     String.raw`\bpypi-AgEIcHlwaS5vcmc[\w-]{50,}`,
     String.raw`\bdckr_pat_[\w-]{27,}`,
     String.raw`\bdo[por]_v1_[a-f0-9]{64}\b`,
+    // Cloudflare's prefixed keys and tokens (2026): letters of both cases and a digit tell one from a name.
+    String.raw`\bcf(?:k|ut|at|ast)_(?=[\w-]{0,60}\d)(?=[\w-]{0,60}[A-Z])(?=[\w-]{0,60}[a-z])[\w-]{40,}`,
     String.raw`\bdapi[a-f0-9]{32}(?:-\d)?\b`,
     String.raw`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`,
     String.raw`(?<![\w~.-])[\w~.]{3}\dQ~[\w~.-]{31,34}(?![\w~.-])`,

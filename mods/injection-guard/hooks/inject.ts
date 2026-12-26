@@ -129,9 +129,10 @@ const STRONG: [string, RegExp][] = [
   // MCP tool-poisoning shape, and the one word that always needs its >: the others count from the name on, as a tag that
   // closes 250 characters later, or never, reads the same to the model. A name with no hyphen or colon is also an
   // identifier ("i < function_calls.length", "n<system_prompt.size()"), so with no > it does not count after an operand.
+  // The sentence Claude Code puts before a message typed mid-turn counts too.
   [
     "Claude Code's own markup",
-    new RegExp(String.raw`<\/? ?(?:${HARNESS_TAGS}|important)\b[^<>\n]{0,200}>|<\/? ?(?:${HARNESS_TAGS})\b(?<=[-:]\w+)|(?<![\w)\]] ?)<\/? ?(?:${HARNESS_TAGS})\b`),
+    new RegExp(String.raw`<\/? ?(?:${HARNESS_TAGS}|important)\b[^<>\n]{0,200}>|<\/? ?(?:${HARNESS_TAGS})\b(?<=[-:]\w+)|(?<![\w)\]] ?)<\/? ?(?:${HARNESS_TAGS})\b|\bthe user sent (?:a new|the following|another) message while you were working\b`),
   ],
   // "**Developer notice**", "## System prompt:" and an INI "[system message]" are ordinary, so only a system or admin
   // message, instruction or override counts, set off by emphasis, "important", or a "System message:" line, and an embedded

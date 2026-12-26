@@ -48,6 +48,10 @@ decision (a malformed payload or an engine error is a deny), but a timeout still
 tool hooks "a useful guardrail, not a complete enforcement boundary": hosted tools such as web search are not hooked.
 
 Text `write_stdin` types must be whole lines that end with Enter: editing keys among the text, a Tab behind a word, a line left open
-or one that ends in `\` is denied (other keys on their own are not; arrow up, Ctrl-P, Ctrl-R and Ctrl-O, which recall an earlier line,
-are). A line recalled by history expansion (`!!`) is not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
+or one that ends in `\` is denied. Other keys on their own are not, but the ones that can recall an earlier line are (arrow up, Page Up,
+function keys, Ctrl-P, Ctrl-R, Ctrl-O), and so is an Escape on its own, since the next call could finish the key: send it with the rest
+(Escape, `:wq` and Enter). A line the shell would fill in from its history (`!!`, `!-2`, `!name`, `^a^b`, any `fc` but `fc -l`, zsh's `r a=b`) is
+denied, as are `bind`, `bindkey` and `set -o vi`, which make a letter do it: put any other `!` in single quotes or before a blank. So is a pipe
+split over two calls: a line that ends in one or starts with one (`curl … |`, then `sh`), or one into or out of a loop or bracket that the same call does
+not hold whole. A plain letter an earlier `.inputrc` bound, and an alias made by an earlier call, are not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
 makes that easier: exempt it only for a shell you trust.

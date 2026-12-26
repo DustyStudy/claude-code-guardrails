@@ -1,6 +1,6 @@
 {
   "name": "config-pin",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "At session start and before each prompt, fingerprints the project's files that steer the agent (CLAUDE.md, AGENTS.md and other agents' instruction files, .claude/ settings, agents, commands, skills and hooks, .mcp.json, and the scripts settings name) and the user-level ones (CLAUDE.md and the markdown beside it, rules, skills, agents, commands and output-styles in the user-level Claude folder or CLAUDE_CONFIG_DIR) and compares them with the user's last review; anything added, changed or removed since is named to the user and the model, with an injection and secret scan of the changed files, until the user types /config-pin",
   "author": {
     "name": "Dustin Arrington",

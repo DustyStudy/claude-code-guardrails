@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
 import { persistenceOf, pipelines } from './persist'
 import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
@@ -1765,10 +1766,20 @@ const programWrites = (view: string, shells: readonly Shell[], home: string) => 
   }
 }
 // pwsh -EncodedCommand (any prefix: -e, -enc, -ec; - -- or /; value next or after a colon) runs base64 of UTF-16LE: its script
-// is read as part of the command. Three levels deep; a value that does not decode adds nothing (the parser refuses it).
+// is read as part of the command. One level, as decodedIn takes the next; a value that does not decode adds nothing (the parser refuses it).
 const ENCODED = /(?<![\w-])(?:--?|\/)([a-z]+)(?::|\s+)["']?([A-Za-z0-9+/]+={0,2})/gi
-const decodedScripts = (command: string, depth = 0): string[] =>
-  depth > 2 || !/pwsh|powershell/i.test(command)
+// By hand: the engine's TextDecoder reads UTF-8 alone.
+const wideText = (bytes: string) => {
+  let text = ''
+
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    text += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+  }
+
+  return text
+}
+const decodedScripts = (command: string): string[] =>
+  !/pwsh|powershell/i.test(command)
     ? []
     : [...command.matchAll(ENCODED)].flatMap(([, name = '', base64 = '']) => {
         const lower = name.toLowerCase()
@@ -1778,21 +1789,33 @@ const decodedScripts = (command: string, depth = 0): string[] =>
         }
 
         try {
-          const bytes = atob(base64)
-          let script = ''
-
-          for (let i = 0; i + 1 < bytes.length; i += 2) {
-            script += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
-          }
-
-          return [script, ...decodedScripts(script, depth + 1)]
+          return [wideText(atob(base64))]
         } catch {
           return []
         }
       })
-// The base64 text of a line that decodes some and names what may run it (bash -c "$(base64 -d <<< ...)", & ([scriptblock]::Create(...))), as
-// the parser reads it: one text for all of a line's, so many are read once. Three levels deep.
+// The base64 text of a line that decodes some and names what may run it (bash -c "$(base64 -d <<< ...)", & ([scriptblock]::Create(...)),
+// python's exec(b64decode(...)), node's execSync(atob(...))), as the parser reads it: one text for all of a line's, so many are read once.
 const RUNS_TEXT = /sh\b|eval|iex|invoke|scriptblock|\b(?:icm|sajb|start-job|source)\b|(?:^|[\s;|&({=])[&.]\s*[($<]/i
+// Inline code that runs a text: a call that runs code or a shell's line. An interpreter that may get its code from the decoder itself
+// (base64 -d | python3, python3 -c "$(...)") is mayRunDecoded's.
+// shortcut: base64 and hex only; gzip, chr() or a text put together from variables is not decoded, add one if it is seen.
+const RUNS_CODE = new RegExp(
+  [
+    String.raw`\b(?:exec\w*|system|passthru|popen\w*|proc_open|spawn\w*|startfile)\s*[("']`,
+    String.raw`\bsubprocess\b|\bimport\(|\bnew\s+function\b|\bfunction\s*\(\s*(?:["'\x60]|atob|buffer)`,
+    // Node's and Python's other ways to run a text, and a module written as a data: address.
+    String.raw`\brunIn\w*Context\b|\bvm\b[^\n]{0,40}\bScript\b|\b_compile\b|\bcompileFunction\b|\bconstructor\b|\bdata:(?:text|application)/(?:\w+script|jsx|tsx|wasm)`,
+    String.raw`\brunpy\b|\bFunctionType\b|\bmarshal\b|\bpickle\b`,
+  ].join('|'),
+  'i',
+)
+const DECODES = /base64|openssl|b64|\batob\b|\bunpack1?\b/i
+const DECODES_HEX = /\bxxd\b|fromhex|unhexlify|\\?["']hex\b|\bhex2bin\b/i
+const HEX_RUN = /(?<![\da-z])(?:[\da-f]{2}){12,}(?![\da-z])/gi
+const fromHex = (run: string) => btoa((run.match(/../g) ?? []).map(pair => String.fromCharCode(parseInt(pair, 16))).join(''))
+// The pieces of a text a program joins at run time: '.cla'+'ude'.
+const joinedOf = (text: string) => text.replace(/(\\?["'])[ \t]*\+[ \t]*\1/g, '')
 const PRINTED_RUN = /[\t\n\r\x20-\x7E]{12,}/g
 const textOf = (token: string): string[] => {
   let bytes: string
@@ -1804,7 +1827,8 @@ const textOf = (token: string): string[] => {
   }
 
   const isWide = (bytes.match(/\0/g) ?? []).length * 4 > bytes.length
-  const read = new TextDecoder(isWide ? 'utf-16le' : 'utf-8').decode(Uint8Array.from(bytes, char => char.charCodeAt(0))).replaceAll('\0', '')
+  // Big-endian, its NULs come first: without them its ASCII is left.
+  const read = (isWide ? (bytes.startsWith('\0') ? bytes : wideText(bytes)) : new TextDecoder().decode(Uint8Array.from(bytes, char => char.charCodeAt(0)))).replaceAll('\0', '')
 
   if (/^[\t\n\r\x20-\x7E]+$/.test(read)) return [read]
 
@@ -1814,12 +1838,59 @@ const textOf = (token: string): string[] => {
 
   return runs.length === 0 ? [] : odd * 10 > read.length ? runs : [read.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFD]/g, '')]
 }
-const decodedText = (command: string, depth = 0): string[] => {
-  if (depth > 2 || !/base64|openssl/i.test(command) || !RUNS_TEXT.test(command)) return []
+const decodedText = (command: string): string[] => {
+  const isLine = /base64|openssl/i.test(command) && RUNS_TEXT.test(command)
 
-  const text = [...new Set((command.match(/[A-Za-z\d+/]{12,}={0,2}/g) ?? []).flatMap(textOf))].join('\n')
+  const isHex = DECODES_HEX.test(command)
 
-  return text === '' ? [] : [text, ...decodedText(text, depth + 1)]
+  if (!isLine && !((isHex || DECODES.test(command)) && (RUNS_TEXT.test(command) || RUNS_CODE.test(command) || unreadable(command) !== undefined || mayRunDecoded(command)))) return []
+
+  const text = [...new Set([...(command.match(/[A-Za-z\d+/]{12,}={0,2}/g) ?? []), ...(isHex ? (command.match(HEX_RUN) ?? []).map(fromHex) : [])].flatMap(textOf))].join('\n')
+
+  // A Python or Node program is no shell line: one the parser cannot read as such is read as the inline code it is.
+  return text === '' ? [] : [isLine || isShellLine(text) ? text : `python3 - <<'DECODED'\n${text}\nDECODED`]
+}
+// A line whose base64 is one path, with the path written in its place: open(b64decode('...'), 'w'), rm "$(echo ... | base64 -d)".
+const A_PATH = /^(?:~|\.|[a-z]:[\\/]|[\\/]|\$\{?(?:env:)?\w+\}?[\\/]|%\w+%)[^\s"'\x60;|&<>()]*(?: (?:Files|Support)\b[^\s"'\x60;|&<>()]*)?$/i
+const pathOf = (token: string) => textOf(token).map(text => text.trim()).find(text => A_PATH.test(text))
+// Only printed (echo ... | base64 -d), it changes nothing.
+const PRINTS_DECODED = /^\s*(?:echo|printf)\s+["']?[\w+/=]+["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\s*$/
+const withPaths = (command: string) =>
+  (DECODES.test(command) || DECODES_HEX.test(command)) && !PRINTS_DECODED.test(command)
+    ? command.replace(HEX_RUN, token => pathOf(fromHex(token)) ?? token).replace(/[A-Za-z\d+/]{8,}={0,2}/g, token => pathOf(token) ?? token)
+    : command
+const isShellLine = (text: string) => {
+  try {
+    return [text, expandVariables(text)].every(one => {
+      if (unreadable(one) !== undefined) return false
+
+      invocations(one, /./)
+      readingOf(one, 'bash')
+      readingOf(one, 'powershell')
+
+      return true
+    })
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+
+    return false
+  }
+}
+// Both, whichever holds the other. Six levels deep: each is at most three quarters of the one it came from.
+const decodedIn = (command: string) => {
+  const found = new Set<string>()
+  let texts = [...new Set([command, joinedOf(command)])]
+  let isText = false
+
+  for (let level = 0; level < 6 && texts.length > 0; level++) {
+    const decoded = texts.flatMap(decodedText)
+
+    isText ||= decoded.length > 0
+    texts = [...new Set([...texts.flatMap(decodedScripts), ...decoded])].filter(text => !found.has(text))
+    for (const text of texts) found.add(text)
+  }
+
+  return { encoded: [...found], isText }
 }
 const CD_WORD = /(^|[\s;&|(){}\\/"'`])(cd|pushd|chdir|Set-Location|sl|Push-Location)(\.exe)?(?=[\s;&|)"'`]|$)/gi
 const MOST_ASSIGNMENTS = 64
@@ -1965,9 +2036,17 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const tool = String(e.tool)
   const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || (tool.startsWith('mcp__') && tool !== 'mcp__workspace__bash') ? ['bash', 'powershell'] : ['bash']
   const unmessaged = [...new Set(shells.map(shell => withoutMessages(command, shell)))]
-  const decoded = decodedText(command)
-  const encoded = [...decodedScripts(command), ...decoded, ...decoded.flatMap(text => decodedScripts(text))]
-  const encodedShells: Shell[] = decoded.length > 0 ? ['bash', 'powershell'] : ['powershell']
+  const { encoded, isText } = decodedIn(command)
+  // The command lines inline code runs (python -c "os.system('...')"): each is read as a line of its own.
+  const inline = inlineLines(command, encoded)
+  const unreadInline = inline.filter(line => /claude|hooks_?path|crontab|schtasks/i.test(line)).map(unreadable).find(reason => reason !== undefined)
+
+  if (unreadInline !== undefined) {
+    return refused(unreadInline)
+  }
+
+  const handed = inline.filter(line => unreadable(line) === undefined)
+  const encodedShells: Shell[] = isText ? ['bash', 'powershell'] : ['powershell']
   const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
   const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
   const cwd = await $.session.cwd()
@@ -1975,7 +2054,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
 
   if (
-    claudeRuns(command).some(isConfigChange) ||
+    [command, ...handed].some(text => claudeRuns(text).some(isConfigChange)) ||
     (printed(command) !== command && claudeRuns(printed(command)).some(isConfigChange)) ||
     (FEEDS.test(command) && claudeRuns(command).some(args => isFedChange(args, fedWords(command)))) ||
     (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange)) ||
@@ -1986,16 +2065,16 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return judged($, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
-  if ((/claude/i.test(flatten(command).replace(/\\/g, '')) ? [command, expandVariables(command), ...encoded] : encoded).some(runsOldClaude)) {
+  if ((/claude/i.test(flatten(command).replace(/\\/g, '')) ? [command, expandVariables(command), ...encoded, ...handed] : encoded).some(runsOldClaude)) {
     return judged($, e, 'claude-config', `this installs or runs a Claude Code too old to load these guards, ${DENY}`, command, () => next(e))
   }
 
-  if ((claudeRuns(command).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded].some(text => movesHome(text) || emptiesEnv(text))) {
+  if (([command, ...handed].some(text => claudeRuns(text).length > 0) || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded, ...handed].some(text => movesHome(text) || emptiesEnv(text))) {
     return judged($, e, 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
   }
 
   // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
-  const agents = (/codex|copilot|gemini|cursor-agent|grok/i.test(command) ? [command, expandVariables(command)] : []).flatMap(text => [
+  const agents = (/codex|copilot|gemini|cursor-agent|grok/i.test(command) ? [command, expandVariables(command), ...handed] : []).flatMap(text => [
     ...invocations(text, AGENT_CLI),
     ...(AGENT_SCRIPT.test(text) ? invocations(text, /./) : []),
     ...invocations(text, bin('gh')).filter(args => args[0] === 'copilot'),
@@ -2009,7 +2088,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return judged($, e, 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
-  const asWritten = [...unmessaged.flatMap(text => [text, expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)])]
+  const asWritten = [...unmessaged.flatMap(text => [text, joinedOf(text), expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)]), ...handed]
   const persistsAsWritten = [...new Set(asWritten)].map(persistenceOf).find(found => found !== undefined)
 
   // The line written out as the shell that runs it reads it, and as it reads with its variables filled in and each encoded script
@@ -2057,7 +2136,11 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   )
   const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
   // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
-  const views = [...new Set([command, expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command))])]
+  // A path a program joins from pieces ('.cla' + "ude/x", ['.cla', 'ude/x'].join('')), or decodes from base64, is that path too.
+  const joined = codesOf(command).flatMap(code => [joinedText(code, true)].filter(text => text !== code).map(text => `python3 - <<'JOINED'\n${text}\nJOINED`))
+  const views = [
+    ...new Set([command, joinedOf(command), ...(shells.includes('powershell') ? [joinedText(command, false)] : []), withPaths(command), expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command)), ...joined, ...handed]),
+  ]
 
   const tooManyFolders = () =>
     judged($, e, 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))

@@ -15,7 +15,7 @@ const PREVIEWS = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Cl
 // hub passes a command it does not know on to git (hub commit).
 const GIT = /^(.*[\\/])?(git|hub)(\.exe)?$/i
 // Git's own programs in its exec path, run by their dashed names (/usr/lib/git-core/git-commit).
-const DASHED = ['commit', 'commit-tree', 'am', 'merge', 'rebase', 'cherry-pick', 'revert', 'add', 'stage', 'update-index'].map(name => [name, new RegExp(String.raw`^(.*[\\/])?git-${name}(\.exe)?$`, 'i')] as const)
+const DASHED = ['commit', 'commit-tree', 'am', 'merge', 'rebase', 'cherry-pick', 'revert', 'add', 'stage', 'update-index', 'fast-import', 'tag', 'notes', 'mktag'].map(name => [name, new RegExp(String.raw`^(.*[\\/])?git-${name}(\.exe)?$`, 'i')] as const)
 // env -C dir, sudo -D dir and wsl --cd dir run the command in another folder, as a cd does.
 const CHDIR = /^(.*[\\/])?(env|sudo|wsl)(\.exe)?$/i
 // Their options that take the next word as a value, alone or ending a cluster (-iC dir): the word after is not the program.
@@ -37,6 +37,12 @@ const FOLDER_OPTIONS = ['--directory', '--working-directory', '--workdir', '--ch
 // Package managers that run a program (pnpm exec git, bundle exec git, bun x git), and their options that name its folder.
 const PACKAGE_RUNNER = /^(.*[\\/])?(npm|pnpm|yarn|bun|bundler?|corepack)(\.exe|\.cmd)?$/i
 const PACKAGE_DIR = /^(?:-C|--(?:dir|cwd|prefix))(?:=([\s\S]*))?$/
+// Programs that commit through git under names of their own: commitizen, Graphite and Jujutsu.
+const COMMITIZEN = /^(.*[\\/])?(cz|git-cz|commitizen|czg)(\.exe|\.cmd|\.js)?$/i
+const PYTHON = /^(.*[\\/])?(python[\d.]*|py|pypy[\d.]*)(\.exe)?$/i
+const NODE = /^(.*[\\/])?(node|nodejs|bun)(\.exe)?$/i
+const GRAPHITE = /^(.*[\\/])?gt(\.exe|\.cmd)?$/i
+const JUJUTSU = /^(.*[\\/])?jj(\.exe)?$/i
 // Programs whose command runs on another machine or in a container; wsl shares the drives of this one.
 const REMOTE = /^(.*[\\/])?(ssh|sshpass|autossh|mosh|plink|vagrant|distrobox(-enter)?|toolbox|multipass|limactl|lima|docker|podman|nerdctl|kubectl|oc|docker-compose|podman-compose|apptainer|singularity)(\.exe)?$/i
 const WSL = /^(.*[\\/])?wsl(\.exe)?$/i
@@ -45,8 +51,8 @@ const CD = /^(.*[\\/])?(cd|pushd|chdir|set-location|sl|push-location)(\.exe)?$/i
 // Git's own commands: git never lets an alias hide one, so these need no alias lookup.
 const BUILTIN = new Set(
   `add am annotate apply archive bisect blame branch bundle cat-file check-ignore checkout cherry clean clone config count-objects
-  describe diff difftool fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree maintenance
-  mergetool mv notes pull push range-diff reflog remote repack replace reset restore rev-list rev-parse rm shortlog show show-ref
+  describe diff difftool fast-export fast-import fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree maintenance
+  mergetool mktag mv notes pull push range-diff reflog remote repack replace reset restore rev-list rev-parse rm shortlog show show-ref
   sparse-checkout stash status submodule switch tag version worktree commit-tree write-tree read-tree stage update-index`.split(/\s+/),
 )
 // Commands that make a commit from the index when they go on after a stop.
@@ -63,6 +69,63 @@ const abbreviates = (word: string, option: string, least: number) => word.length
 // A file the shell hands a command as its stdin (< x, < "my x"); a here-string or process substitution is none.
 const redirectedIn = (command: string) =>
   [...command.matchAll(/(?<!<)<\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&()"']+))/g)].map(([, double, single, bare]) => double ?? single ?? bare ?? '')
+
+// A command as pipelines, each its stages: as written, and with what is quoted blanked and comments left out.
+type Stage = { raw: string; shown: string }
+const pipelinesOf = (command: string): Stage[][] => {
+  const shown = command.replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|(?<![^\s;|&(])#[^\n]*/g, part => (part.startsWith('#') ? ' ' : '_').repeat(part.length))
+  const cut = (from: number, to: number, at: RegExp) => {
+    const ends = [...shown.slice(from, to).matchAll(at)].map(({ index, 0: found }) => [from + index, from + index + found.length] as const)
+
+    return [...ends, [to, to] as const].map(([end], i) => [ends[i - 1]?.[1] ?? from, end] as const)
+  }
+
+  return cut(0, shown.length, /[;\n]|&&|\|\||(?<![<>|])&(?!>)/g).map(([from, to]) => cut(from, to, /\|&?/g).map(([start, end]) => ({ raw: command.slice(start, end), shown: shown.slice(start, end) })))
+}
+// The files git fast-import or mktag reads its stdin from, each call judged by its own statement: a file redirected into it, nothing for
+// a here-document (it is in the command) and for what git fast-export prints (it is in a repo already). undefined for any other stream.
+const streamsOf = (command: string, name: string): string[] | undefined => {
+  const isNamed = new RegExp(String.raw`(?<![\w-])(?:git-)?${name}(?![\w-])`)
+  const judge = ({ raw, shown }: Stage, i: number, stages: Stage[]): string[] | undefined => {
+    const files = [...shown.matchAll(/(?<!<)<(?![<(&])/g)].map(({ index }) => /^<\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&()"']+))/.exec(raw.slice(index, index + 1000))?.slice(1).find(Boolean) ?? '')
+
+    if (/(?<!\S)(?:-h|--help)(?!\S)/.test(shown)) {
+      return []
+    }
+    // Descriptors that are copied, and process substitutions, may be fed by anything.
+    if (/<&|[<>]\(/.test(shown)) {
+      return undefined
+    }
+    if (files.length > 0) {
+      return files.some(file => file === '' || /^(?:-$|\/dev\/|\/proc\/)/.test(file)) ? undefined : files
+    }
+    if (/<</.test(shown)) {
+      return /<<-?\s*["']/.test(raw) && !/<<</.test(raw) ? [] : /\$\(|\x60/.test(command) ? undefined : []
+    }
+
+    return i === 1 && !/[(){}]/.test(stages[0]?.shown ?? '') && readGit(invocations(stages[0]?.raw ?? '', GIT, true)[0] ?? []).command === 'fast-export' ? [] : undefined
+  }
+  const read = (text: string) => pipelinesOf(text).flatMap(stages => stages.flatMap((stage, i) => (isNamed.test(stage.shown) ? [judge(stage, i, stages)] : [])))
+  const own = read(command)
+  const bare = command.replace(/["'\\]/g, '')
+  // A call written in quotes (bash -c "...", git 'fast-import') is judged too, with the quotes taken out.
+  const all = (bare.match(new RegExp(isNamed, 'g'))?.length ?? 0) > own.length ? [...own, ...read(bare)] : own
+
+  return all.length === 0 || all.includes(undefined) ? undefined : all.flatMap(files => files ?? [])
+}
+// A tag's or note's text that git log prints, piped into it or handed as <(git log -3), is in the repo already.
+const LOG_WORDS = String.raw`git\s+(?:log|shortlog)(?:\s+(?:[\w./@=:^~,%-]+|"[\w ./@=:^~,%-]*"))*`
+const LOG_PIPE = new RegExp(String.raw`^\s*${LOG_WORDS}\s*$`)
+const LOG_HANDED = new RegExp(String.raw`(?:-F|--file)[\s=]\s*<\(\s*${LOG_WORDS}\s*\)`)
+const isFromLog = (command: string) => {
+  const tags = pipelinesOf(command).filter(stages => stages.some(({ shown }) => /(?<![\w-])(?:tag|notes)(?![\w-])/.test(shown)))
+
+  return (
+    command.length < 2000 &&
+    tags.length > 0 &&
+    tags.every(stages => (stages.length === 1 && LOG_HANDED.test(stages[0]?.raw ?? '')) || (stages.length === 2 && LOG_PIPE.test(stages[0]?.raw ?? '') && !/[<>]/.test(stages[1]?.shown ?? '')))
+  )
+}
 
 // Bounds: past them the commit is denied, as a hook that runs out of time would let it through.
 const MOST_REPOS = 16
@@ -585,15 +648,109 @@ async function scanNewRepo($: Engine, target: string[], scope: Scope, isDropped:
 const gitCallsIn = (command: string) => [
   ...invocations(command, GIT, true),
   ...DASHED.flatMap(([name, binary]) => invocations(command, binary, true).map(args => [name, ...args])),
-  ...namedByShell(command).filter(args => args.some(word => /commit|--con/.test(word)) || /^(add|stage|update-index|init|am)$/.test(readGit(args).command ?? '')),
+  ...namedByShell(command).filter(args => args.some(word => /commit|--con/.test(word)) || /^(add|stage|update-index|init|am|fast-import|tag|notes|mktag)$/.test(readGit(args).command ?? '')),
+  ...committersIn(command),
+]
+// The folder an option names (--cwd dir, -R dir, --repository=dir), as git's own -C.
+const folderIn = (args: string[], option: RegExp) =>
+  args.flatMap((word, i) => {
+    const [found, glued] = option.exec(word) ?? []
+
+    return found === undefined ? [] : ['-C', glued ?? args[i + 1] ?? DYNAMIC]
+  })
+// A flag that is given, is not the value of the option before it, and is not taken back (--dry-run false, --no-dry-run).
+const isGiven = (args: string[], flag: RegExp, back = /^(?!)/) =>
+  !args.some(word => back.test(word)) &&
+  args.some((word, i) => flag.test(word) && !args.slice(0, i).includes('--') && !COMMIT_VALUED.test(args[i - 1] ?? '') && !/^-[a-zA-Z]*[mFcCt]$/.test(args[i - 1] ?? '') && !/^(false|0|no)$/i.test(args[i + 1] ?? ''))
+const onlyShows = (args: string[]) => isGiven(args, /^(-h|--help|--version)$/)
+// Only for a program that has the option: another one passes it over and commits.
+const isDry = (args: string[]) => isGiven(args, /^--(dry-run|get-next)$/, /^--(no-dry-run|dry-run=)/)
+// Python's cz names a command after its own options; npm's takes git commit's options with no word before them, and its commit is
+// what any other call is read as.
+const CZ_COMMAND = /^(init|commit|c|ls|example|info|schema|bump|changelog|ch|check|version)$/
+const commitizen = (args: string[]): string[][] => {
+  const at = args.findIndex((word, i) => !word.startsWith('-') && !/^(-n|--name|-nr|--no-raise|--config)$/.test(args[i - 1] ?? ''))
+  const isPython = args.slice(0, Math.max(at, 0)).every((word, i) => !word.startsWith('-') || /^(-n|--name|-nr|--no-raise|--config|--debug)(=|$)/.test(args[i] ?? word))
+  const name = isPython && CZ_COMMAND.test(args[at] ?? '') ? args[at] : undefined
+
+  return onlyShows(args) || isDry(args) ? [] : name === undefined ? [['commit', ...args]] : /^c(ommit)?$/.test(name) ? [['commit', ...args.slice(at + 1)]] : name === 'bump' ? [['commit', '-a']] : []
+}
+// Release and message tools that run git commit: on the index, or on every tracked change too.
+const program = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe|\.cmd|\.js)?$`, 'i')
+const STAGED = [['commit']]
+const TRACKED = [['commit', '-a']]
+// A package manager's own words, without its options and the values of those before its command.
+const namedIn = (args: string[]) => args.filter((word, i) => !word.startsWith('-') && !/^(-C|-w|-F|--(prefix|dir|cwd|workspace|filter|registry|userconfig|loglevel))$/.test(args[i - 1] ?? ''))
+const bumps = (args: string[]) => /^(version|verison)$/.test(namedIn(args)[0] ?? '') && !isGiven(args, /^--no-git-tag-version$/, /^--git-tag-version/)
+const OTHERS: readonly (readonly [RegExp, (args: string[]) => string[][]])[] = [
+  [program('git-absorb'), () => STAGED],
+  [program('git-spr'), args => (/^(update|amend|land|diff)$/.test(args[0] ?? '') ? STAGED : [])],
+  [program('gitmoji|gitmoji-cli'), args => (args.some(word => /^(-c|--commit)$/.test(word)) ? STAGED : [])],
+  // npm version alone lists versions.
+  [program('npm|pnpm'), args => (bumps(args) && namedIn(args).length > 1 ? STAGED : [])],
+  [program('yarn'), args => (bumps(args) ? STAGED : [])],
+  [program('standard-version|commit-and-tag-version|release-it'), args => (isDry(args) ? [] : TRACKED)],
+  [program('lerna'), args => (args.some(word => /^(version|publish)$/.test(word)) ? TRACKED : [])],
+  [program('oco|opencommit'), args => (/^(config|hook|models)$/.test(args[0] ?? '') ? [] : STAGED)],
+  [program('aicommits|aic'), args => (/^(config|hook)$/.test(args[0] ?? '') ? [] : args.some(word => /^(-a|--all)$/.test(word)) ? TRACKED : STAGED)],
+  [program('stg'), args => (/^(refresh|new|squash)$/.test(args[0] ?? '') ? TRACKED : [])],
+  [program('sl|hg'), args => (/^(commit|ci|amend|am)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? TRACKED : [])],
+  [program('but'), args => (/^(commit|amend|absorb)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? [['add', '-A'], ['commit']] : [])],
+  [program('aider'), args => (args.includes('--commit') ? TRACKED : [])],
+]
+// node node_modules/commitizen/bin/git-cz: a program run as a script, by its file's name or its package's.
+const scriptsIn = (command: string, name: RegExp) =>
+  invocations(command, NODE, true).flatMap(args => {
+    const at = args.findIndex(word => !word.startsWith('-'))
+    const script = args[at] ?? ''
+
+    return name.test(script) || name.test(/node_modules[\\/](?:@[\w.-]+[\\/])?([\w-]+)[\\/]/.exec(script)?.[1] ?? '') ? [args.slice(at + 1)] : []
+  })
+// uv add commitizen, poetry add commitizen: the parser takes uv and poetry for programs that run the next word. Only where no other
+// word of the line names it.
+const isOnlyAdded = (command: string) =>
+  (command.match(/\b(?:cz|czg|commitizen)\b/gi)?.length ?? 0) ===
+  (command.match(/(?<![\w-])(?:uv|poetry|pdm|rye|hatch|pipx|uv[ \t]+tool)[ \t]+(?:add|remove|install|uninstall|upgrade)(?:[ \t]+(?:-G|--group)[ \t]+[\w-]+|[ \t]+--?[\w-]+){0,5}[ \t]+commitizen(?![\w./\\-])/gi)?.length ?? 0)
+// The git calls commitizen, Graphite and Jujutsu make for a command that commits. Their messages are in the command, which is read whole.
+// shortcut: a jj repo with no .git beside its .jj is no repo to this guard's git, so it is not read; read .jj/repo/store if one is seen.
+const committersIn = (command: string): string[][] => [
+  ...[
+    ...(isOnlyAdded(command) ? [] : invocations(command, COMMITIZEN, true)),
+    // python -m commitizen commit, node node_modules/commitizen/bin/git-cz.
+    ...invocations(command, PYTHON, true).flatMap(args => {
+      const at = args.findIndex((word, i) => /^-[a-zA-Z]*mcommitizen$/.test(word) || (/^-[a-zA-Z]*m$/.test(args[i - 1] ?? '') && word === 'commitizen'))
+
+      return at < 0 ? [] : [args.slice(at + 1)]
+    }),
+    ...scriptsIn(command, COMMITIZEN),
+  ].flatMap(commitizen),
+  ...OTHERS.flatMap(([name, commits]) => [...invocations(command, name, true), ...scriptsIn(command, name)].flatMap(args => (onlyShows(args) ? [] : commits(args)))),
+  ...invocations(command, GRAPHITE, true).flatMap(args => {
+    const [name = '', second = ''] = onlyShows(args) ? [] : args.filter((word, i) => !word.startsWith('-') && args[i - 1] !== '--cwd')
+    const has = (short: RegExp, long: string) => args.some(word => word === long || short.test(word))
+    const dir = folderIn(args, /^--cwd(?:=([\s\S]*))?$/)
+
+    return /^(create|c|modify|m|cc|ca|absorb|ab|squash|sq|split|sp)$/.test(name) || (name === 'commit' && /^(create|c|amend|a)$/.test(second))
+      ? [...(has(/^-[a-z]*a/, '--all') ? [[...dir, 'add', '-A']] : []), [...dir, 'commit', ...(has(/^-[a-z]*[up]/, '--update') || args.includes('--patch') ? ['-a'] : [])]]
+      : []
+  }),
+  // Every file of the work tree is in jj's commit: it has no index.
+  ...invocations(command, JUJUTSU, true).flatMap(args => {
+    const words = args.filter((word, i) => !word.startsWith('-') && !/^(-R|--repository|--at-op(eration)?|--color|--config(-file|-toml)?)$/.test(args[i - 1] ?? ''))
+    const dir = folderIn(args, /^(?:-R|--repository)(?:=([\s\S]*))?$/)
+
+    return !onlyShows(args) && !(words[0] === 'git' && isDry(args)) && (/^(commit|ci|describe|desc|new|squash|split)$/.test(words[0] ?? '') || /^(git push|gerrit upload|util exec)$/.test(words.slice(0, 2).join(' '))) ? [[...dir, 'add', '-A'], [...dir, 'commit']] : []
+  }),
 ]
 
 // Words back as a command line the parser reads again, behind a wrapper (nohup), so any word of it may be the program.
 const lineOf = (words: string[]) => `nohup ${words.map(word => (unread(word) ? '"$X"' : `'${word.replace(/'/g, "'\\''")}'`)).join(' ')}`
+// yarn cz and pnpm release-it name the program first; npm install cz only names a package.
+const RUN_AS_PACKAGE = [COMMITIZEN, ...OTHERS.map(([name]) => name)]
 // The command lines a package manager runs (pnpm exec git commit), which the parser takes for its arguments.
 const packageLines = (command: string) =>
   invocations(command, PACKAGE_RUNNER, true)
-    .filter(args => args.some(word => /^(?:exec|x|dlx|run)$/.test(word) || GIT.test(word)))
+    .filter(args => args.some(word => /^(?:exec|x|dlx|run)$/.test(word) || GIT.test(word)) || RUN_AS_PACKAGE.some(name => name.test(args.find(word => !word.startsWith('-')) ?? '')))
     .map(args => {
       const dirs = args.flatMap((word, i) => {
         const [found, glued] = PACKAGE_DIR.exec(word) ?? []
@@ -671,6 +828,11 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
       throw new Refusal(`could not read git's alias ${name}`)
     })
     ran.exitCode === 0 && meanings.add(ran.stdout.trim())
+  }
+
+  // git cz is commitizen's git-cz, unless an alias says otherwise; git-absorb and git-spr commit what is staged.
+  if (meanings.size === 0 && (/^(cz|absorb)$/.test(name) || (name === 'spr' && /^(update|amend|land|diff)$/.test(call.rest[0] ?? '')))) {
+    return onlyShows(call.rest) ? [] : [{ ...call, command: 'commit', rest: name === 'cz' ? call.rest : [] }]
   }
 
   if (meanings.size === 0) {
@@ -958,10 +1120,25 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
           (await plan($, call.rest.slice(call.rest.indexOf('foreach') + 1).filter(word => !word.startsWith('--')).join(' '), bases, isAnyAlias, placed))?.isCommit === true)
       ) {
         throw new Refusal('git submodule foreach commits in each submodule, folders this guard does not read. Commit in each one with git -C <submodule> commit')
-      } else if (call.command === 'merge' && call.rest.some(word => /^(?:-[a-zA-Z]*[mF]|--(?:mes|fil))/.test(word))) {
-        // A merge that commits on its own: the message it is given is new.
+      } else if (call.command === 'fast-import' || call.command === 'mktag') {
+        // It stores what its stream holds.
+        const streams = streamsOf(command, call.command)
+
+        if (streams === undefined) {
+          throw new Refusal(`git ${call.command} reads what it stores from a pipe or stdin, which this guard cannot read. Write it to a file and redirect it (git ${call.command} < file)`)
+        }
+
         says.push(call.globals)
-        scope = merge(scope, { read: commitScope(call.rest).read })
+        scope = merge(scope, { read: streams })
+      } else if (
+        (call.command === 'merge' || call.command === 'tag' || (call.command === 'notes' && /^(add|append|edit)$/.test(call.rest.find((word, i) => !word.startsWith('-') && call.rest[i - 1] !== '--ref') ?? ''))) &&
+        call.rest.some(word => /^(?:-[a-zA-Z]*[mF]|--(?:mes|fil|tra))/.test(word))
+      ) {
+        // A merge that commits on its own, a tag or a note: the message it is given is new, and is pushed.
+        const read = commitScope(call.rest).read ?? []
+
+        says.push(call.globals)
+        scope = merge(scope, { read: call.command !== 'merge' && isFromLog(command) ? read.filter(file => file !== '-' && !unread(file) && !file.startsWith('<')) : read })
       } else if (call.command === 'init') {
         const dir = call.rest.find((word, i) => !word.startsWith('-') && !INIT_VALUED.test(call.rest[i - 1] ?? ''))
         inits.push([...call.globals, ...(dir === undefined ? [] : ['-C', placed(dir)])])
@@ -1024,7 +1201,9 @@ export const register: Register = on => {
     // A tool named only commit may be a database's: one that is handed no folder and no message is.
     const isLocal = MCP_GIT_COMMIT.test(name) && (/git/i.test(tool) || Object.keys(input).some(key => MCP_REPO.test(key) || /message|msg|title|subject/i.test(key)))
 
-    if (!isLocal && ((!MCP_COMMIT.test(name) && !MCP_HOST_COMMIT.test(name)) || isLocalEdit(name, input))) {
+    const isText = MCP_TEXT.test(name) || MCP_HOST_TEXT.test(name)
+
+    if (!isLocal && !isText && ((!MCP_COMMIT.test(name) && !MCP_HOST_COMMIT.test(name)) || isLocalEdit(name, input))) {
       return next(e)
     }
 
@@ -1034,7 +1213,7 @@ export const register: Register = on => {
     const [what, fix] = whatIn(names)
     const denial: Denial | undefined =
       names.length > 0
-        ? [names.every(isPii) ? 'pii-in-mcp-commit' : 'secret-in-mcp-commit', `this call would commit ${what} (${names.join(', ')}). ${fix}`]
+        ? [names.every(isPii) ? 'pii-in-mcp-commit' : 'secret-in-mcp-commit', `this call would ${isText ? 'publish' : 'commit'} ${what} (${names.join(', ')}). ${fix}`]
         : isLocal
           ? await mcpGitCommit($, tool, input).catch(refused)
           : undefined
@@ -1065,6 +1244,14 @@ const snakeCase = (tool: string) => tool.replace(/([a-z0-9])([A-Z])/g, '$1_$2').
 const MCP_COMMIT = /^mcp__.+__(?:\w+_)?((?:push|commit)_(?:\w+_)?files?(?:_\w+)?|create_or_update_(?:\w+_)?files?(?:_\w+)?|(?:create|edit|update)_(?:repo(?:sitory)?_)?file(?:_contents?)?|create_(?:git_)?(?:commits?(?:_on_\w+)?|blobs?|trees?)|(?:create|update|edit)_(?:gist|snippet)|(?:gist|snippet)_(?:create|update|edit))$/i
 // On a server named for a git host, any name that writes files does (upload_file, create_new_file, update_files).
 const MCP_HOST_COMMIT = /^mcp__(?:(?!__).)*(?:git_?hub|git_?lab|gitea|forgejo|gogs|codeberg|bitbucket|azure_?devops)(?:(?!__).)*__(?:\w+_)?(?:push|commit|create|update|edit|add|upload|write|put|replace)_(?:\w+_)?(?:files?|commits?|contents?)(?:_\w+)?$/i
+// The text of a tag, release or pull request, on any server, and of an issue, comment or review on a git host's: anybody who can read the
+// repo reads it, and a deleted one stays in the mails sent for it.
+const MCP_TEXT =
+  /^mcp__.+__(?:\w+_)?(?:(?:create|update|edit|open|publish|draft|submit|merge|accept)_(?:\w+_)?(?:pull_request|merge_request|pr|mr|release|annotated_tag|git_tag)(?:_\w+)?|(?:pull_request|merge_request|pr|mr|release)_(?:create|update|edit|write|open|publish|merge))$/i
+// On a git host's server, or the git one, any name with a word that writes (merge_pull_request, wiki_create_or_update_page), but for one
+// that starts by reading.
+const MCP_HOST_TEXT =
+  /^mcp__(?:git|(?:(?!__).)*(?:git_?hub|git_?lab|gitea|forgejo|gogs|codeberg|bitbucket|azure_?devops)(?:(?!__).)*)__(?!(?:\w+_)?(?:get|list|search|read|download|fetch|view)(?:_|$))(?:\w+_)?(?:create|update|edit|add|submit|post|reply|write|merge|accept|open|draft|publish|comment|assign|upsert|set)(?:_\w+)?$/i
 // A local server's edit_file changes a file on this disk and commits nothing; one told its repo or branch does.
 const isLocalEdit = (name: string, input: Record<string, unknown>) =>
   /__edit_file$/i.test(name) && /^mcp__(?:(?!__).)*(?:file_?system|desktop_?commander|serena|jet_?brains)/i.test(name) && !Object.keys(input).some(key => /^(?:owner|repo|branch|message|commit_?message)$/i.test(key))

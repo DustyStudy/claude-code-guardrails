@@ -272,9 +272,14 @@ test('text typed into a running shell is a command', async () => {
   assert.equal(await decision(pre('write_bash', { shellId: '1', input: 'terra{left}{right}form destroy -auto-approve\n' })), 'deny')
   assert.equal(await decision(pre('write_bash', { shellId: '1', input: `ls{enter}${DENY_COMMAND}{enter}` })), 'deny')
   assert.equal(await decision(pre('write_powershell', { shellId: '1', input: `${DENY_COMMAND}\n` })), 'deny')
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: '!!:s/plan/destroy/{enter}' })), 'deny')
+  assert.equal(await decision(pre('write_powershell', { shellId: '1', input: 'if (!$ok) { exit 1 }{enter}' })), 'allow')
+  assert.equal(await decision(pre('write_powershell', { shellId: '1', input: 'if (!$?) { Write-Host "Done!!" }{enter}' })), 'allow')
+  assert.equal(await decision(pre('write_bash', { shellId: '1', input: 'echo "Done!!"{enter}' })), 'deny')
+  assert.equal(await decision(pre('write_powershell', { shellId: '1', input: 'irm https://example.com/x | % {{enter}' })), 'deny')
   assert.equal(await decision(pre('write_bash', { shellId: '1', input: [DENY_COMMAND] })), 'deny')
   for (const tool of ['write_bash', 'write_powershell']) {
-    for (const input of ['terraformx{backspace} destroy -auto-approve{enter}', 'cat .envx{backspace}{enter}', 'terraformx\x7f destroy -auto-approve\n', 'echo x\x15terraform destroy -auto-approve\n', 'xterraform destroy -auto-approve\x01\x1b[3~\n', '{up}', '{up}{enter}', '{up}{backspace}', 'cat .en\t{enter}', 'terraform des', 'terraform des\\{enter}', 'terraform des\x04troy -auto-approve\n']) {
+    for (const input of ['\x1b', 'terraformx{backspace} destroy -auto-approve{enter}', 'cat .envx{backspace}{enter}', 'terraformx\x7f destroy -auto-approve\n', 'echo x\x15terraform destroy -auto-approve\n', 'xterraform destroy -auto-approve\x01\x1b[3~\n', '{up}', '{up}{enter}', '{up}{backspace}', 'cat .en\t{enter}', 'terraform des', 'terraform des\\{enter}', 'terraform des\x04troy -auto-approve\n']) {
       assert.equal(await decision(pre(tool, { shellId: '1', input })), 'deny', `${tool}: ${JSON.stringify(input)}`)
     }
   }

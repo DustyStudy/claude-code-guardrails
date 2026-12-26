@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ALLOW_COMMAND, DENY_COMMAND, PLAIN_FILE, PROJECT, runHook, SECRET_FILE } from '../testing.ts'
@@ -47,11 +47,26 @@ test('hook.ts answers on stdout with exit 2 on deny', () => {
   assert.equal(runHook('cursor', shell(ALLOW_COMMAND)).status, 0)
 })
 
+test('a delete of .git itself, or by another name of it, is judged as rm is', async () => {
+  const repo = join(PROJECT, 'repo')
+  mkdirSync(join(repo, '.git', 'refs', 'heads'), { recursive: true })
+  for (const name of ['HEAD', 'index.lock', 'refs/heads/main']) writeFileSync(join(repo, '.git', name), 'x')
+  symlinkSync(join(repo, '.git'), join(repo, 'link'), 'junction')
+  const remove = async (path: string, cwd: string) => (await handle(JSON.stringify({ ...common, hook_event_name: 'preToolUse', tool_name: 'Delete', tool_input: { path }, cwd }))).exitCode
+  for (const path of ['.git', './.git', join(repo, '.git'), '.git/', '.GIT', 'link/HEAD', ...(process.platform === 'win32' ? ['.git./HEAD'] : [])]) assert.equal(await remove(path, repo), 2, path)
+  for (const path of ['HEAD', 'refs/heads/main']) assert.equal(await remove(path, join(repo, '.git')), 2, path)
+  for (const path of ['index.lock', '../a.txt']) assert.equal(await remove(path, join(repo, '.git')), 0, path)
+  for (const path of ['HEAD', '.gitignore', '.github/x.yml', '.git/index.lock', 'link/index.lock']) assert.equal(await remove(path, repo), 0, path)
+})
+
 test('preToolUse checks file writes and deletes', async () => {
   const pre = (tool_name: string, tool_input: Record<string, unknown>) => ({ ...common, hook_event_name: 'preToolUse', cwd: PROJECT, tool_name, tool_input })
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: '.cursor/hooks.json', content: '{}' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('StrReplace', { path: '.cursor/hooks.json', new_string: '{}' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('Delete', { file_path: '.cursor/hooks.json' })))).exitCode, 2)
+  // What a shell's rm may not take, the tool may not either.
+  for (const path of ['.git/HEAD', '.git/refs/heads/main', join(PROJECT, '.git', 'packed-refs')]) assert.equal((await handle(JSON.stringify(pre('Delete', { path })))).exitCode, 2, path)
+  for (const path of ['src/a.ts', "it's here.md", '.git/index.lock', '.env', '.npmrc', 'main.tf', '.claude/skills/x/SKILL.md', '.github/workflows/x.yml', 'terraform.tfstate.backup', 'C:\\work\\x\\a b.txt', 'node_modules/x/package.json']) assert.equal((await handle(JSON.stringify(pre('Delete', { path })))).exitCode, 0, path)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', content: 'x' })))).exitCode, 0)
   assert.equal((await handle(JSON.stringify(pre('Write', { content: 'x' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', path: '.cursor/hooks.json' })))).exitCode, 2)

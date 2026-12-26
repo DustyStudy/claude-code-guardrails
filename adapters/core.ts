@@ -1,6 +1,6 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { evaluate, liveEnv, type ToolEvent, type Verdict } from '../engine/evaluate.ts'
 import { readRegular } from '../engine/host.ts'
@@ -80,8 +80,152 @@ export function parseObject(text: string): Record<string, unknown> {
 export const shellEvent = (base: Omit<ToolEvent, 'tool' | 'input'>, input: Record<string, unknown>, platform: string = process.platform): ToolEvent =>
   ({ ...base, tool: 'Bash', input, ...(platform === 'win32' ? { also: ['PowerShell'] } : {}) })
 
-// Nothing but keys: arrows and other escape sequences, control characters.
-const KEYS = /^(?:\x1b[[O][\d;]*[A-Za-z~]|[\x00-\x1f\x7f])*$/
+// Nothing but keys: arrows (not up), Home, End, Insert, Delete, Page Down, Shift-Tab, F10 and control characters. Page Up and other
+// function keys fetch an earlier line in some shells, and a lone Escape makes a key of what the next call types ([A is then an up arrow).
+const KEYS = /^(?:\x1b(?:O[B-DFH]|\[[\d;]*[B-DFHZ]|\[(?:[1-4678]|21)(?:;\d+)?~)|[\x00-\x1a\x1c-\x1f\x7f])*$/
+
+// A ! that an interactive bash or zsh fills in from its history: not one before a blank or =, in ${!x}, $! or [!a], and not
+// PowerShell's !$x or Python's {x!r}.
+// shortcut: a line fetched as data (eval "$(history -p '!!')") is not followed; read history's -p and -s if one turns up.
+const EVENT = /(?<!\$\{|\$|\[(?!!!))!(?![rsa]\})(?=[\w!?#*^%:/.~{-]|\$(?![\w{(]))/
+const QUOTED = /\\.|"(?:\\.|[^"\\])*"|'[^']*'/g
+
+// What reads as an event and changes no command. A tag closed at the end of its line or before another: were it filled in, its last >
+// names no file, and a shell runs nothing of such a line. SQL's !~ in a line that starts as a clause. PowerShell's (!$?).
+const TAG = /<!(?:doctype [\w ]+|--[^\n<#"'`\\$]*--)>(?=\s*(?:<|$))/gi
+const CLAUSE = /^\s*(?:select|from|where|and|or|on|having|update|delete|with)\s[^;|&$`<>]*/i
+const NOT_OK = /\(\s*!\$\?(?=\s*\)|\s+-(?:and|or)\s)/g
+const unmarked = (line: string): string => line.replace(TAG, '').replace(CLAUSE, clause => clause.replace(/(\s)!~\*?(?=\s)/g, '$1')).replace(NOT_OK, '')
+// PowerShell fills no !! in: "Done!!" is text and (!!$x) a cast. The other shapes stay denied there, for a bash started in it.
+const POWERSHELL = /(?<=\w)!!+(?=["'])|(?<=[=(,]\s?)!!(?=\$[\w{(]|\()/g
+
+// Words that may stand before a command: keywords, !, assignments, flags and redirects.
+const BEFORE = /^(?:if|then|elif|else|while|until|do|!|eval|command|builtin|exec|time|coproc|trap|noglob|nocorrect|-.*|\w+\+?=.*|\d*[<>].*)$/
+
+// A command that runs an earlier line changed, or makes a key do it. fc, and zsh's r, replace a part of it or open it in an editor of
+// the caller's choice: only fc -l just lists, with no -s or -e behind it. A key bound to a function or to keys, and vi's keys, make a
+// plain letter fetch a line. Python's fc = 1 and r = 1, PowerShell's fc -Depth 2, gdb's r <arguments>, tmux's bind and a server's
+// bind *:80 are none of these.
+const RERUNS: Record<string, (rest: string) => boolean> = {
+  fc: rest => !/^(?:-[lnrdfiDE]*l[lnrdfiDE]*(?:\s|$)|[-+*/]?=|-[A-Z][a-z])/.test(rest),
+  r: rest => /^(?:--\s+)?[\w./][^\s=]*=(?!=)/.test(rest),
+  bind: rest => /^(?:-m\s*\S+\s+)?(?:-[xf]|\S+:\s*[a-z(])/i.test(rest),
+  bindkey: rest => !/^(?:-[eLlM]+)?$/.test(rest),
+  set: rest => /^(?:\S+\s+)?-o\s+vi\b/.test(rest),
+  ihy: () => true,
+}
+const isRerun = (line: string, isPowerShell: boolean): boolean => {
+  const bare = line.replace(/["'\\]/g, '')
+  if (!isPowerShell && /(?<![\w./$-])fc(?:\s+-[lnr]+)*\s+-[lnr]*[se]/.test(bare)) return true
+  if (/\bbind\s+(?:-m\s*\S+\s+)?["'\\]+ ["'\\]*:/.test(line) || /\bediting-mode\s+vi\b|(?<![\w-])set-psreadlinekeyhandler\s/i.test(bare)) return true
+  // Quoted text is a command of its own to eval and trap, and one word anywhere else.
+  const joined = line.replace(QUOTED, part => (part[0] === '\\' ? part.slice(1) : part.slice(1, -1).replace(/\s/g, '_'))).replace(/["'\\]/g, '')
+
+  return [bare, joined].some(view =>
+    // print(fc) is no command.
+    view.replace(/\b(?!(?:if|then|elif|else|while|until|do|time)\()\w+\(fc\)/g, '').replace(/[<>][&|]|&>/g, '>').replace(/\balias\s+[^\s=]+=/g, ';').split(/[;&|(){}`]/).some(command => {
+      const words = command.trim().split(/\s+/)
+      let at = 0
+      while (at < words.length && BEFORE.test(words[at])) at += /^\d*[<>]+$/.test(words[at]) ? 2 : 1
+      const name = words[at] ?? ''
+      if (/^(?:invoke-history|ihy)$/i.test(name)) return true
+      return !(isPowerShell && (name === 'fc' || name === 'r')) && Object.hasOwn(RERUNS, name) && RERUNS[name](words.slice(at + 1).join(' '))
+    }))
+}
+
+// Whether a shell would put text of an earlier line into one of these. Single quotes and a \ hold a ! off, but only while each line
+// closes its own quotes: behind an apostrophe in a heredoc, what is quoted is not known.
+const isRecalled = (text: string, isPowerShell: boolean): boolean => {
+  const lines = text.split('\n').map(line => line.replace(/^#!(?=\s*\/)/, ''))
+  const isKnown = lines.every(line => !line.includes("$'") && !/["']/.test(line.replace(QUOTED, '')))
+  const events = (isPowerShell ? lines.map(line => line.replace(POWERSHELL, '')) : lines).map(unmarked)
+  const views = isKnown ? events.map(line => line.replace(QUOTED, part => (part[0] === "'" ? "''" : part.replace(/\\./g, '_')))) : events
+
+  return views.some(line => line.startsWith('^') || EVENT.test(line)) || lines.some(line => isRerun(line, isPowerShell))
+}
+
+// A shell's text without what it only carries: comments, quoted text and the bodies of its heredocs, in the order they stand there.
+const structureOf = (typed: string, quoted: string): string => {
+  const carried = new RegExp(String.raw`(?<![^\s;&|()])#[^\n]*|\\[^]|\$'(?:\\[^]|[^'\\])*'|${quoted}|'[^']*'|(?<!<)<<[ \t]*(["']?)([\w.-]+)\1(?=[\s;&|<>])|\n`, 'g')
+  let [out, from, lineStart] = ['', 0, 0]
+  // The body of the first heredoc of this line: from the line's end up to the end of the line that closes it.
+  let body: { at: number; to: number } | undefined
+  const missing = new Set<string>()
+
+  for (let found = carried.exec(typed); found; found = carried.exec(typed)) {
+    const { 0: part, 2: end, index } = found
+    out += typed.slice(from, index) + (part === '\n' ? '\n' : part[0] === '#' ? '' : '_')
+    if (part === '\n') {
+      if (body?.at === index) carried.lastIndex = body.to
+      body = undefined
+      lineStart = carried.lastIndex
+    } else if (end !== undefined && body === undefined && !missing.has(end) && !typed.slice(lineStart, index).includes('((')) {
+      // In (( )) a << is a shift.
+      const at = typed.indexOf('\n', index)
+      const last = at < 0 ? -1 : typed.indexOf(`\n${end}\n`, at)
+      if (last < 0) missing.add(end)
+      else body = { at, to: last + 1 + end.length }
+    }
+    from = carried.lastIndex
+  }
+  return out + typed.slice(from)
+}
+
+const CLOSES: Record<string, string> = { ')': '(', '}': '{', fi: 'if', done: 'do', esac: 'case' }
+const OPENS: Record<string, string> = { '(': '(', '<(': '(', '{': '{', if: 'if', while: 'do', until: 'do', for: 'do', select: 'do', case: 'case' }
+const BRACKETS = ['(', '<(', '{']
+const KEEPS = /^(?:then|else|elif|do|!|time)$/
+const TOKENS = /[<>]&|&>|>\||<\(|<<<|\|[|&]?|&&?|[;\n(){}"']|[^\s;&|(){}<>"']+/g
+
+// Whether a pipe goes into a loop, bracket or quote that is not closed here, or comes out of one that was not opened here. quote: one
+// is left open, and all behind it is unknown.
+const pipeEnd = (structure: string): 'half' | 'quote' | undefined => {
+  const open: { word: string; isPiped: boolean }[] = []
+  // isPiped: behind a pipe of the same pipeline. isTail: behind a closing word that nothing here opened. isFirst: where a command starts.
+  let [isPiped, isTail, isFirst, last] = [false, false, true, '']
+
+  for (const { 0: token, index } of structure.matchAll(TOKENS)) {
+    const isPipe = token === '|' || token === '|&'
+    if (isTail && (isPipe || token === '<(' || token === '<<<')) return 'half'
+    if (token === '"' || token === "'") return isPiped || /^[^\n|]*\|/.test(structure.slice(index)) ? 'quote' : undefined
+
+    if (token === ')' || token === '}' || (isFirst && Object.hasOwn(CLOSES, token))) {
+      const at = open.findLastIndex(({ word }) => word === CLOSES[token] || (token === ')' && word === 'case'))
+      if (at < 0) isTail = true
+      // The ) behind a pattern of a case closes nothing.
+      else if (open[at].word === CLOSES[token]) {
+        isPiped = open[at].isPiped
+        open.length = at
+      }
+      isFirst = token === ')'
+    } else if (BRACKETS.includes(token) || (isFirst && Object.hasOwn(OPENS, token))) {
+      open.push({ word: OPENS[token], isPiped })
+      isPiped = false
+      isFirst = !['for', 'select', 'case'].includes(token)
+    } else if (isPipe) {
+      isPiped = isFirst = true
+    } else if (/^(?:;|&&?|\|\||\n)$/.test(token)) {
+      // A line that ends in a pipe goes on in the next one.
+      if (token !== '\n' || (last !== '|' && last !== '|&')) isPiped = isTail = false
+      isFirst = true
+    } else {
+      isFirst &&= KEEPS.test(token)
+    }
+    if (token !== '\n') last = token
+  }
+  return open.some(({ isPiped }) => isPiped) ? 'half' : undefined
+}
+
+// Whether a pipe is left open for the next call's line (curl ... |, then sh), or starts behind what an earlier call left open. Read with
+// \ as an escape in double quotes and, as PowerShell does ("C:\dir\"), without: a quote is open only when both leave it so.
+const isHalfPipe = (text: string): boolean => {
+  if (/^\s*(?:[)}]|(?:fi|done|esac)\b)?\s*\|/.test(text) || [text, text.replace(/(?<!\S)#[^\n]*/g, '')].some(view => /\|&?[\s({]*$/.test(view))) return true
+  const structures = [String.raw`"(?:\\[^]|[^"\\])*"`, '"[^"]*"'].map(quoted => structureOf(text, quoted))
+  // A backtick left open behind the last pipe.
+  if (structures.some(structure => /\|[^|`\n]*`[^|`\n]*\n$/.test(structure))) return true
+  const ends = structures.map(pipeEnd)
+  return ends.includes('half') || ends.every(end => end === 'quote')
+}
 
 /**
  * What a call types into a program started before, as a command; undefined when it only presses keys. Only text whose line is known
@@ -89,10 +233,11 @@ const KEYS = /^(?:\x1b[[O][\d;]*[A-Za-z~]|[\x00-\x1f\x7f])*$/
  * history, a Tab behind a word completes it (two at the start ask a question that takes the next letter), and a line left open is
  * finished by a later call.
  */
-export const typedText = (chars: string): string | undefined => {
+export const typedText = (chars: string, { isPowerShell = false } = {}): string | undefined => {
   // Up, Ctrl-P, Ctrl-R and Ctrl-O bring an earlier line back, which Enter then runs unseen, in this call or the next.
   if (/\x1b[[O][\d;]*A|[\x0f\x10\x12]/.test(chars)) throw new Error('a key that recalls an earlier line: type the whole command instead')
   if (KEYS.test(chars)) return undefined
+  if (/^[\x00-\x1f]*\x1b$/.test(chars)) throw new Error('an Escape at the end, which makes a key of what the next call types: send it with the rest (Escape, :wq and Enter), or send Ctrl-C')
   // Leaving vim, and the one-key answers that begin no command: a pager's q, a menu's number.
   if (/^(?:\x1b*:[wqax]{1,3}!?[\r\n]+|[q\d ])$/.test(chars)) return chars.replace(/\x1b/g, '')
   // Ctrl-C drops the line and Ctrl-U empties it; Ctrl-D ends the input only where a line starts.
@@ -101,6 +246,8 @@ export const typedText = (chars: string): string | undefined => {
   if (/[^\n]\t/.test(text)) throw new Error('typed text with a Tab behind other characters: write names out, and indent with spaces')
   if (!text.endsWith('\n')) throw new Error('typed text with no Enter behind it: type a whole line in one call')
   if (/[\\`^]\n$/.test(text)) throw new Error('typed text whose last line goes on in the next call: type the whole command in one call')
+  if (isHalfPipe(text)) throw new Error('typed text that pipes into the next call or out of an earlier one: type the whole command in one call')
+  if (isRecalled(text, isPowerShell)) throw new Error('typed text that a shell fills in from its history (!x, ^a^b, fc other than fc -l), or that binds a key which can (bind, set -o vi): write the whole command out, and put any other ! in single quotes or before a blank')
   return text
 }
 
@@ -114,6 +261,23 @@ export const fileOf = (input: Record<string, unknown>): string | undefined => {
   const [file, path] = [str(input.file_path), str(input.path)]
   if (file !== undefined && path !== undefined && file !== path) throw new Error('file_path and path name different files')
   return file ?? path
+}
+
+/**
+ * A repository's .git, or a file of it, that an agent's own tool removes, as the shell command that removes it: which of them hold
+ * history is judged only there. Any other file is left to the Write rules, which let an agent change its project's skills and commands.
+ */
+export const deleted = (file: string, cwd: string): Pick<ToolEvent, 'tool' | 'input'>[] => {
+  const path = resolve(cwd, file)
+  // Windows takes .git. for .git.
+  const names = [process.platform === 'win32' ? path.replace(/[. ]+(?=[\\/]|$)/g, '') : path]
+  // The name on disk: a link may lead there, and GIT~1 is .git too.
+  try {
+    names.push(realpathSync.native(names[0]))
+  } catch {
+    // Not there: judged by the name it was given.
+  }
+  return names.filter(name => /\.git(?:[\\/]|$)/i.test(name)).map(name => ({ tool: 'Bash', input: { command: `rm -r -- '${name.replaceAll("'", `'\\''`)}'` } }))
 }
 
 /** The text of a file a tool is about to change, or undefined when it is not there. One that cannot be read is a throw. */

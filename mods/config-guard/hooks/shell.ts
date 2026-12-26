@@ -997,7 +997,11 @@ const encodedScript = (base64: string, state: State): string => {
 const PRINTS_CODE = /^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|lua|[gmn]?awk|g?sed|jq|yq)(\.exe)?$/i
 const DECODES = /^(?:\S*[\\/])?(?:base64(?:\.exe)?\s(?:\S+\s+)*?(?:-[a-z]*[dD]\b|--decode\b)|openssl(?:\.exe)?\s(?:base64|enc)\s(?:\S+\s+)*?-d\b)/
 // A name of a decoder, quotes and escapes gone (ba''se64). shortcut: rot13, rev, gzip and the like are not read.
-const DECODING = /base64|basenc|b64|base32|b32|openssl|\batob\b|xxd|hex/i
+// A number made a character counts (chr, [char], %c, %o, bytes(...)), and so does an escape undone.
+const DECODING =
+  /base64|basenc|b64|base32|b32|openssl|\batob\b|xxd|hex|\b(?:un)?pack1?\b|\[(?:char|byte)\b|\bto(?:char|u?int(?:16|32)|byte)\b|getstring|from(?:charcode|codepoint)|\bchr\b|\bbyte(?:s|array)\(|buffer\.(?:from|alloc)|uint8array|%0?\d?[coxX](?![a-z])|unescape|decodeuri/i
+// A character written out in code, or put together by printf (printf "\\$c", "\\x$c").
+const WRITTEN_OUT = /\\(?:x|u00)[2-7][\da-f]|\bprintf[ \t]+['"]?\\{1,2}x?0?\$/i
 // Code in another language that runs a command line or more code.
 const RUNS_CODE = /\b(?:system|popen\d?|exec\w*|spawn\w*|subprocess|child_process|qx|eval)\b/i
 const CODE_NAME = /\b(python[\d.]*|node|perl|ruby|php|deno|bun)\b/
@@ -1047,7 +1051,7 @@ const textsOf = (bytes: string): string[] => {
 // What the encoded words of a line decode to: each as written and with its quotes gone (dGVy''cmFm), and each quoted string and heredoc
 // body as one, blanks and line ends in it gone, as base64 prints lines of 76.
 const decodings = (source: string, state: State): Set<string> => {
-  const isHex = /xxd|hex/i.test(source)
+  const isHex = /xxd|hex|pack|\b16\b/i.test(source)
   const is32 = /base32|b32|basenc/i.test(source)
   const blocks = [...source.split("'"), ...source.split('"')]
 
@@ -1097,6 +1101,64 @@ const decodings = (source: string, state: State): Set<string> => {
     ]) {
       textsOf(bytes).forEach(text => found.add(text))
     }
+  }
+
+  // Encoded in pieces ((echo <a>; echo <b>) | base64 -d): the words' own bytes joined, and the words joined.
+  // shortcut: a piece under 8 characters, or pieces out of order, is not joined.
+  const pieces = bare.match(/[\w+/-]{8,}={0,2}/g) ?? []
+
+  if (pieces.length > 1) {
+    const plain = pieces.map(word => decodedBytes(word.replaceAll('-', '+').replaceAll('_', '/'))).filter(bytes => /^[\t\n\r\x20-\x7E]+$/.test(bytes))
+
+    ;[plain.join(''), decodedBytes(pieces.join(''))].flatMap(textsOf).forEach(text => found.add(text))
+  }
+
+  // A list of character codes, decimal, hex or octal, whatever stands between them ([char[]](116,101,...), String.fromCharCode(...),
+  // '74-65-...' -split '-', '%74%65...', '\x74\x65...').
+  for (const [list] of source.matchAll(/(?:(?<!\w)(?:0?x|0o?|u00|u\+?)?[\da-f]{2,3}[^\w]{1,8}){7,}(?:0?x|0o?|u00|u\+?)?[\da-f]{2,3}(?!\w)/gi)) {
+    const codes = list.split(/[^\w]+/).filter(Boolean)
+
+    for (const base of [8, 10, 16]) {
+      const text = codes.map(code => String.fromCharCode(parseInt(code.replace(/^(?:0?x|0o|u00|u)/i, ''), /^(?:0?x|u)/i.test(code) ? 16 : base) & 0xff)).join('')
+
+      // Without its first too, which may be another number ('%c' * 31 % (116,101,...)).
+      ;[text, text.slice(1)].flatMap(textsOf).forEach(one => found.add(one))
+    }
+  }
+
+  // Characters made one at a time and joined (chr(116)+chr(101), [char]116+'erra...', "$([char]116)erra..."): the run of them with the
+  // strings in it, those in ' and those in " apart, as the other kind may be the shell's own.
+  // shortcut: a piece kept in a variable is not joined.
+  for (const quoted of /\bchr|\[char\]|\bfromc/i.test(source) ? ["'([^']*)'", '"([^"]*)"'] : []) {
+    const items = [...source.matchAll(new RegExp(`(?:\\bchr|\\[char\\]|\\bfrom(?:charcode|codepoint))[\\s(]*(0x[\\da-f]{1,4}|\\d{1,5})(?![\\w,])\\)?|${quoted}`, 'gi'))]
+    let run = ''
+    let codes = 0
+    let last = 0
+
+    for (const { 0: whole, 1: code, 2: literal, index } of [...items, { 0: '', 1: undefined, 2: undefined, index: source.length + 33 }]) {
+      // What joins two: + . & or a comma, a method's name (.concat(), a string's end with the next $( ) or nothing.
+      if (!(index - last <= 32 && /^[\s)"']*(?:[+.&,]|\.concat\()?[\s("']*(?:\$\()?[\s(]*(?:string\.)?$/i.test(source.slice(last, index)))) {
+        if (codes > 0) {
+          textsOf(run).forEach(text => found.add(text))
+        }
+
+        run = ''
+        codes = 0
+      }
+
+      run += code === undefined ? (literal ?? '') : String.fromCharCode(Number(code) & 0xffff)
+      codes += code === undefined ? 0 : 1
+      last = index + whole.length
+    }
+  }
+
+  // And the line with each written-out character in its place ("$([char]116)erra...", '\x74erra...').
+  const plain = source
+    .replace(/\$\([\s(]*\[char\][\s(]*(0x[\da-f]{1,4}|\d{1,5})[\s)]*\)/gi, (_, code: string) => String.fromCharCode(Number(code) & 0xffff))
+    .replace(/\\x([\da-f]{2})|\\u00([\da-f]{2})|%([2-7][\da-f])/gi, (_, ...codes: (string | undefined)[]) => String.fromCharCode(parseInt(codes.slice(0, 3).find(code => code !== undefined) ?? '0', 16)))
+
+  if (plain !== source) {
+    found.add(plain.replace(/[\0-\x08\x0B\x0C\x0E-\x1F\x7F\uFDD0-\uFDD5]/g, '\uFFFD'))
   }
 
   return found
@@ -1192,6 +1254,8 @@ type State = {
   isExact: boolean
   // isCmd: this line is what a cmd /c is handed, so it is read as cmd reads it too.
   isCmd: boolean
+  // hasExtglob: the line, or one around it, names bash's extglob, so @( ) and its like may be patterns.
+  hasExtglob: boolean
   isReader: boolean
   // pipesRead: what any command pipes may be read as a script (a defined reader, or too many written files to tell).
   pipesRead: boolean
@@ -1303,6 +1367,117 @@ const braceEnd = (text: string, at: number, state: State, isQuoted: boolean, dep
   return end + 1
 }
 
+// What starts a word before it, in the exact reading.
+const STARTS_WORD = ' \t\n;|&()'
+// Follows a bash text in the exact reading (note: each character outside quotes and substitutions, in order) and tells whether a # that
+// starts a word begins a comment there. In a [[ =~ ]] regular expression and an extended pattern it is text. In (( )) and a
+// subscript it is an operator and what follows on the line runs, but where those end is not sure ((( may open two groups), so that
+// line is refused: no real one holds a # there.
+const hashReader = (state: State) => {
+  let open = 0
+  // How many ( are open inside the arithmetic, the pattern and the array's list ( =( ) this stands in; 0 for none.
+  let arithmeticAt = 0
+  let patternAt = 0
+  // Whether that pattern is a !( ), which may also be a group turned around: a # or a << in it is one to bash there.
+  let isBang = false
+  let listAt = 0
+  let subscripts = 0
+  let isTest = false
+  // Where the regular expression after a =~ starts, and the ( open before it.
+  let regexAt = Infinity
+  let regexOpen = 0
+
+  return {
+    note: (text: string, at: number, isWordStart: boolean) => {
+      const char = text[at] ?? ''
+      const before = text[at - 1] ?? ''
+
+      if (at > regexAt && open === regexOpen && /[\s;&<>)]/.test(char)) {
+        regexAt = Infinity
+      }
+
+      if (char === '(') {
+        open++
+
+        if (at < regexAt && patternAt === 0 && arithmeticAt === 0) {
+          if ('?*+@!'.includes(before || ' ') && (isTest || state.hasExtglob)) {
+            patternAt = open
+            isBang = before === '!'
+          } else if (text[at + 1] === '(') {
+            // bash takes a $(( whole, up to the ) of its first (.
+            arithmeticAt = before === '$' ? open : open + 1
+          }
+        }
+
+        listAt ||= before === '=' ? open : 0
+      } else if (char === ')') {
+        patternAt = open === patternAt ? 0 : patternAt
+        arithmeticAt = open === arithmeticAt ? 0 : arithmeticAt
+        listAt = open === listAt ? 0 : listAt
+        open = Math.max(0, open - 1)
+      } else if (char === '[') {
+        isTest ||= isWordStart && /^\[\s/.test(text.slice(at + 1, at + 3))
+        subscripts += patternAt === 0 && (subscripts > 0 || /[\w$]/.test(before) || (listAt > 0 && isWordStart)) ? 1 : 0
+      } else if (char === ']') {
+        isTest &&= !(isWordStart && text[at + 1] === ']')
+        subscripts = Math.max(0, subscripts - (patternAt === 0 ? 1 : 0))
+      } else if (char === '=' && isTest && /^=~\s/.test(text.slice(at, at + 3))) {
+        regexAt = at + 2
+        regexOpen = open
+
+        while (/\s/.test(text[regexAt] ?? '')) {
+          regexAt++
+        }
+      }
+    },
+    // Whether the << at `at` is a pattern's or a regular expression's text, which opens no heredoc.
+    isText: (at: number) => {
+      if (patternAt > 0 && isBang) {
+        throw new Unreadable('a << inside a !( ) cannot be read')
+      }
+
+      return at > regexAt || patternAt > 0
+    },
+    // Whether what stands at `at` is a pattern's or a regular expression's, so a * in it names no program ([[ $x =~ ^(#.*|b.*)$ ]]).
+    isPattern: (at: number) => at > regexAt || (patternAt > 0 && !isBang),
+    isComment: (text: string, at: number) => {
+      if (at > regexAt) {
+        return false
+      }
+
+      if (arithmeticAt > 0) {
+        throw new Unreadable('a # inside (( )) cannot be read')
+      }
+
+      if (patternAt === 0 && subscripts === 0) {
+        return true
+      }
+
+      const line = text.indexOf('\n', at)
+      const rest = text.slice(at, line < 0 ? text.length : line)
+
+      spend(state, rest.length)
+
+      // Whether what a comment here would hide changes how the lines after it are read.
+      const isPlain = !/['"`\\$<(]/.test(rest)
+
+      if (subscripts > 0) {
+        if (rest.includes(']') || (!isPlain && text.includes(']', at))) {
+          throw new Unreadable('a # inside a subscript cannot be read')
+        }
+
+        return true
+      }
+
+      if (!isPlain && isBang) {
+        throw new Unreadable('a # inside a !( ) cannot be read')
+      }
+
+      return false
+    },
+  }
+}
+
 // Where the $( ) whose ( stands at `at` ends, read for braceEnd: quotes and nested ( ) and ${ } in it.
 const parenEnd = (text: string, at: number, state: State, depth: number): number => {
   let open = 0
@@ -1311,13 +1486,16 @@ const parenEnd = (text: string, at: number, state: State, depth: number): number
   // Whether each ( open here is part of a word ($(x), <(x)), and whether the last ) closed one that is not: a # after that is a comment.
   const inWord: boolean[] = []
   let isOperator = false
+  const hashes = hashReader(state)
+  // Whether the character before was quoted or escaped: a # after it goes on in its word.
+  let isQuoted = false
 
   for (let end = at; end < text.length; ) {
     const char = text[end]
 
     // A comment and a heredoc's body hold no ) or quote bash reads.
     if (state.isExact) {
-      const opener = char === '<' ? heredocAt(text, end, true) : undefined
+      const opener = char === '<' && !(text[end + 1] === '<' && hashes.isText(end)) ? heredocAt(text, end, true) : undefined
 
       if (opener !== undefined) {
         waiting.push(opener.tag)
@@ -1325,7 +1503,7 @@ const parenEnd = (text: string, at: number, state: State, depth: number): number
         continue
       }
 
-      if (char === '#' && (' \t\n;|&('.includes(text[end - 1] ?? '') || (text[end - 1] === ')' && isOperator))) {
+      if (char === '#' && !isQuoted && (' \t\n;|&('.includes(text[end - 1] ?? '') || (text[end - 1] === ')' && isOperator)) && hashes.isComment(text, end)) {
         const line = text.indexOf('\n', end)
 
         if (line < 0) {
@@ -1350,6 +1528,8 @@ const parenEnd = (text: string, at: number, state: State, depth: number): number
         end++
         continue
       }
+
+      hashes.note(text, end, !isQuoted && STARTS_WORD.includes(text[end - 1] ?? ' '))
     }
 
     if (char === '(' || char === ')') {
@@ -1383,6 +1563,7 @@ const parenEnd = (text: string, at: number, state: State, depth: number): number
       throw unclosed()
     }
 
+    isQuoted = char === '\\' || next > end + 1
     end = next
   }
 
@@ -1699,10 +1880,23 @@ const withoutBlocks = (text: string) => {
 // shortcut: a case inside $( ) is refused, not read: its pattern's ) would end the substitution early and hide the rest
 // ($(case x in a) prog ;; esac)). Read the case if that bites.
 // Looked for from the first case only, so a long run of them is read once.
-const holdsCase = (text: string) => {
-  const first = /(?:^|[\s;&|({])case\s/.exec(text)
+// The in may touch its first pattern's ( (case x in(a)), and a backslash-newline may stand in either word.
+const holdsCase = (text: string) =>
+  [text, ...(/\\\r?\n/.test(text) ? [text.replace(/\\\r?\n/g, '')] : [])].some(one => {
+    const first = /(?:^|[\s;&|({])case\s/.exec(one)
 
-  return first !== null && /\sin(?:\s|$)/.test(text.slice(first.index + first[0].length))
+    return first !== null && /\sin(?:[\s(]|$)/.test(one.slice(first.index + first[0].length))
+  })
+// A text's quoted strings, comments and heredoc bodies, each found from where the last one ended.
+const SET_APART = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;|&()])#[^\n]*|<<(-?)[ \t]*(['"\\]?)([\w-]+)\2([^\n]*)\n(?:[\s\S]*?\n)??\t*\3(?=\n|$)/g
+// The exact reading's body of a $( ), refused with a case in it too: the first reading, which counts a quoted ), may not see one there.
+// In a heredoc's body a case in quotes counts too: a stray quote in a comment there would hide a real one.
+const wholeBody = (body: string, inHeredoc = false) => {
+  if (holdsCase(body) && (inHeredoc || holdsCase(body.replace(SET_APART, (_, _dash, _quote, tag?: string, rest?: string) => (tag === undefined ? 'x' : `x ${rest}\n`))))) {
+    throw new Unreadable('a case inside $( ) cannot be read')
+  }
+
+  return body
 }
 // bash 5.3's ${ cmd; } and ${| cmd; } run their body like $( ): a ${ followed by a blank or a |. Its end is found as braceEnd
 // finds one, quotes read (${ echo '}'; prog; }).
@@ -1793,6 +1987,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
   // as arithmetic may span lines.
   let parens = 0
   let brackets = 0
+  const hashes = hashReader(state)
   // ( less ) and ` since the line's first heredoc opened.
   let opened = 0
   let ticks = 0
@@ -1808,18 +2003,32 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
     const end = substitutionEnd(text, from, state, 0)
 
     if (end > from + 1) {
-      nested(text.slice(from + 2, end - 1))
+      nested(wholeBody(text.slice(from + 2, end - 1)))
       out += '\0'
     }
 
     return end
+  }
+  // Each $( ) and ` ` of an unquoted heredoc's body whole, as bash reads it: a ) in a string, a comment or a heredoc of its own does not
+  // end it ($(echo ")"; prog)), and a quote outside one is plain text.
+  const readsBody = (body: string) => {
+    for (let at = 0; at < body.length; ) {
+      const isTick = body[at] === '`'
+      const end = isTick ? tickEnd(body, at, state) : body.startsWith('$(', at) ? substitutionEnd(body, at, state, 0) : 0
+
+      if (end > at + 1) {
+        nested(isTick ? body.slice(at + 1, end - 1).replace(/\\([\\`$])/g, '$1') : wholeBody(body.slice(at + 2, end - 1), true))
+      }
+
+      at = Math.max(end, at + (body[at] === '\\' ? 2 : 1))
+    }
   }
 
   for (let at = 0; at < text.length; ) {
     const end = skip(text, at, shell, state)
 
     if (end > at) {
-      if (isExact && text[at] === '"') {
+      if (isExact && (text[at] === '"' || text.startsWith('${', at))) {
         for (let from = at; from < end; ) {
           const next = text[from] === '$' && text[from + 1] === '(' ? substituted(from) : from + 1
 
@@ -1887,7 +2096,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
     }
 
     // A # where a word starts runs to the end of its line, whatever ends the line. A substitution in it still counts, as it did.
-    if (char === '#' && isWordStart && shell !== 'cmd') {
+    if (char === '#' && isWordStart && shell !== 'cmd' && (!isExact || hashes.isComment(text, at))) {
       const line = text.indexOf('\n', at)
       const stop = line < 0 ? text.length : line
 
@@ -1896,17 +2105,28 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
       continue
     }
 
-    const opener = char === '<' ? heredocAt(text, at, isExact) : undefined
+    const opener = char === '<' && !(isExact && text[at + 1] === '<' && hashes.isText(at)) ? heredocAt(text, at, isExact) : undefined
+    // A $( ) in the tag is part of it as written (E$(x)F), which OPENER does not read: refused.
+    // So is a ${ } that goes on past where OPENER ends the tag (E${x:-)}).
+    if (opener !== undefined && (text[at + opener.length] === '(' || /\$\{[^}]*$/.test(opener.word))) {
+      throw new Unreadable('a heredoc tag with a ( or an open ${ in it cannot be read')
+    }
 
-    if (opener !== undefined) {
+    // A shift in an array item's key (m[1<<2]='prog verb'): its value is no tag.
+    const isShift = opener !== undefined && /\]\+?=/.test(opener.word)
+
+    if (isShift) {
+      spend(state, text.length >> 4)
+
+      if (new RegExp(`\\n${opener.tag}(?:\\r?\\n|$)`).test(text)) {
+        throw new Unreadable('a heredoc tag with a ]= in it cannot be read')
+      }
+    }
+
+    if (opener !== undefined && !isShift) {
       // A mark where the heredoc stood, so lex can hand its body to the command as stdin. In arithmetic a << is a shift, but
       // the count of ( and [ may be wrong (\$[, a case's ((a)): taken as a heredoc whose body is also read as commands, so
       // its lines are read either way and a quote in them hides nothing after it.
-      // A $( ) in the tag is part of it as written (E$(x)F), which OPENER does not read: refused.
-      if (text[at + opener.length] === '(') {
-        throw new Unreadable('a heredoc tag with a ( in it cannot be read')
-      }
-
       // A $( ), ` ` or <( ) opened after the first << of a line and still open at its end: bash reads its lines as commands and
       // starts the body after it; refused at the line's end.
       if (waiting.length === 0) {
@@ -1941,8 +2161,8 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
 
         spend(state, (ends?.index ?? text.length) - from)
 
-        // No end line: no heredoc, and the lines after it run.
-        if (ends === null) {
+        // No end line: no heredoc, and the lines after it run. bash takes one to the end of the text, but in arithmetic it is a shift.
+        if (ends === null || (isArithmetic && ends[0] === '')) {
           continue
         }
 
@@ -1962,11 +2182,22 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
         const lineEnd = text.indexOf('\n', after)
         const pipedTo = opening.trimEnd().endsWith('|') ? text.slice(after, lineEnd < 0 ? text.length : lineEnd) : ''
 
-        if (state.isReader || isArithmetic || readsHeredoc(opening) || readsHeredoc(pipedTo)) {
+        const isRead = state.isReader || isArithmetic || readsHeredoc(opening) || readsHeredoc(pipedTo)
+
+        if (isRead) {
           nested(body)
-        } else if (!quote) {
-          // An unquoted body runs its substitutions wherever it goes: cat <<EOF $(terraform apply) EOF.
-          substitute(body, true, nested, state)
+        }
+
+        if (!quote) {
+          // An unquoted body runs its substitutions wherever it goes: cat <<EOF $(terraform apply) EOF. So does one a shell reads: its
+          // # hides none of them.
+          if (!isRead || isExact) {
+            substitute(body, true, nested, state)
+          }
+
+          if (isExact) {
+            readsBody(body)
+          }
         }
 
         const next = text.indexOf('\n', resume)
@@ -1980,7 +2211,11 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
       }
     }
 
-    out += char
+    out += isExact && '*?[]'.includes(char) && hashes.isPattern(at) ? 'x' : char
+
+    if (isExact) {
+      hashes.note(text, at, isWordStart)
+    }
 
     if (char === '\n') {
       lineAt = out.length
@@ -1999,7 +2234,7 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
 
     // bash starts a comment only after a blank or ; | & ( : not after } { or a CR, nor after the ) that closes a $( ) ($(x)#; prog).
     // After any other ) it does (case x in x)# note), which the exact reading follows, as it reads each $( ) whole.
-    isWordStart = (shell === 'bash' ? (isExact ? ' \t\n;|&()' : ' \t\n;|&(') : ' \t\r\n;|&(){}').includes(char)
+    isWordStart = (shell === 'bash' ? (isExact ? STARTS_WORD : ' \t\n;|&(') : ' \t\r\n;|&(){}').includes(char)
 
     if (isExactPs) {
       isExpression = '\n;|&({'.includes(char) ? undefined : (isExpression ?? (/\s/.test(char) ? undefined : /[$[@\d!+-]/.test(char)))
@@ -2600,7 +2835,9 @@ const isGlob = (word?: string) => {
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
 }
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
-const ASSIGNMENT = /^\w+(\[[^\]]*\])?\+?=/
+// Also an array's item under a key of its own (m=([x]='prog verb')).
+const ASSIGNMENT = /^(?:\w+(\[[^\]]*\])?|\[[^\]]*\])\+?=/
+const ITEM = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(\]\+?=)/g
 
 // Names the line itself sets, and what each stands for: a variable set to a written value (F=-auto-approve, $a = 'x','y',
 // $env:V = 'x', and $p = @{Terminate=$true}, which a splat @p hands on as -Terminate:$true), an alias (alias n=npm, Set-Alias n
@@ -2940,6 +3177,8 @@ const JOINED_LISTS = [
   new RegExp(String.raw`${PS_LIST}[ \t]*-join[ \t]*(${PS_STRING})`, 'gi'),
 ]
 const JOIN_CALL = new RegExp(String.raw`\[(?:system\.)?string\]::join\(\s*(${PS_STRING})\s*,\s*(?:@?\(\s*)?(${PS_STRING}(?:[ \t]*,\s*${PS_STRING})*)\s*\)?\s*\)`, 'gi')
+// -join ('prog', ' verb') puts them together with nothing between.
+const UNARY_JOIN = new RegExp(String.raw`-join[ \t]*@?\(\s*${PS_LIST}\s*\)`, 'gi')
 const withJoinedLists = (text: string): string => {
   if (!/-join|::join/i.test(text)) {
     return text
@@ -2947,7 +3186,7 @@ const withJoinedLists = (text: string): string => {
 
   const joined = (list: string, by: string) => `'${[...list.matchAll(/'([^']*)'|"([^"]*)"/g)].map(([, a, b]) => a ?? b ?? '').join(unquoted(by)).replaceAll("'", "''")}'`
 
-  return JOINED_LISTS.reduce((all, one) => all.replace(one, (_, list: string, by: string) => joined(list, by)), text.replace(JOIN_CALL, (_, by: string, list: string) => joined(list, by)))
+  return JOINED_LISTS.reduce((all, one) => all.replace(one, (_, list: string, by: string) => joined(list, by)), text.replace(JOIN_CALL, (_, by: string, list: string) => joined(list, by)).replace(UNARY_JOIN, (_, list: string) => joined(list, "''")))
 }
 // A table of steps run in a loop ($s = @(@{Exe='prog';Args=@('verb')}); foreach ($x in $s) { & $x.Exe $x.Args }): the line once for each
 // hashtable, its values where a variable's key of that name is used, and the hashtables themselves gone.
@@ -3812,8 +4051,8 @@ const read = (given: string, depth: number, state: State): string[][] => {
 
   // A line that decodes base64 and may run text it makes (bash -c "$(base64 -d <<< ...)", $(... | base64 -d), code with os.system,
   // iex (...FromBase64String('...'))) may run any encoded text it holds, however that gets there.
-  // shortcut: text put together from pieces, or encoded another way, is not read; follow the variables if that is seen.
-  if (DECODING.test(source.replace(/['"\\`^]/g, '')) && (subs.length > 0 || runsMade || RUNS_CODE.test(source) || state.written === undefined || state.written.length > 0)) {
+  // shortcut: text put together from pieces under 8 characters, or encoded another way, is not read; follow the variables if that is seen.
+  if ((DECODING.test(source.replace(/['"\\`^]/g, '')) || WRITTEN_OUT.test(source)) && (subs.length > 0 || runsMade || RUNS_CODE.test(source) || state.written === undefined || state.written.length > 0)) {
     spend(state, 8 * source.length)
 
     const code = RUNS_CODE.test(source) ? CODE_NAME.exec(source)?.[1] : undefined
@@ -3897,11 +4136,14 @@ const read = (given: string, depth: number, state: State): string[][] => {
 
   // Taken where the exact reading can differ from the first (State.isExact).
   const subAt = source.indexOf('$(')
+  const joined = source.replace(/\\\r?\n/g, '')
   const isExactBash =
     /\$\\\n|\\\n[ \t]*#/.test(source) ||
     /\)#|\\\r\n/.test(source) ||
-    // A quoted ( or ) in a $( ), whose end the first reading takes by count.
-    (subAt >= 0 && /['"][^'"\n]*[()]/.test(source.slice(subAt))) ||
+    // A # in arithmetic, a subscript, a regular expression or a pattern, a comment to the first reading.
+    (/[\s;|&()]#/.test(joined) && (state.hasExtglob || /\(\(|[\w$]\[/.test(joined) || (joined.includes('[') && /=\(|=~|[?*+@!]\(/.test(joined)))) ||
+    // A quoted or escaped ( or ) in a $( ), whose end the first reading takes by count.
+    (subAt >= 0 && /['"][^'"]*[()]|\\[()]/.test(source.slice(subAt))) ||
     (source.includes('`') && /[#'"\\]/.test(source)) || (source.includes('$(') && /#|<\\?\n?</.test(source)) || (/<\\?\n?</.test(source) && /[\\\r]|[^\S \t\n]/.test(source))
   // cmd's own reading takes ' for a plain character; the other one reads what the program it starts makes of it (cmd /c "b^ash -c '...'").
   const readings: [Shell, boolean, boolean][] = [
@@ -4578,7 +4820,23 @@ const read = (given: string, depth: number, state: State): string[][] => {
         state.runsWords ||= raw.some(word => /^\$[\w{]|\$[@*]|[[{][@*]/.test(word))
       }
 
-      for (const word of words) {
+      for (const [k, word] of words.entries()) {
+        // An array's item, whatever its key holds, a blank too ([b[0]]=, ["a]b"]=, [1 + 1]=): what stands after each ]= outside quotes.
+        const written = raw[k] ?? word
+
+        for (const match of written.includes(']') ? written.matchAll(ITEM) : []) {
+          if (match[1] !== undefined) {
+            const string = cookedWord(written.slice(match.index + match[0].length))
+
+            spend(state, written.length)
+            strings.add(string)
+
+            if (!state.isEvaluated) {
+              state.strings.add(string)
+            }
+          }
+        }
+
         if (/\s/.test(word) || ASSIGNMENT.test(word)) {
           const string = word.replace(ASSIGNMENT, '').replace(/^\d*<<</, '')
 
@@ -4712,7 +4970,7 @@ const commandsOf = (source: string): string[][] => {
       const readings = isTyped ? [source, source.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [source]
 
       last = {
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set() })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set() })),
       }
     } catch (error) {
       last = { why: error instanceof Unreadable ? error.message : 'the command could not be read' }

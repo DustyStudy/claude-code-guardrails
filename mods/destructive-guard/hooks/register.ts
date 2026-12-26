@@ -3,6 +3,7 @@ import type { Register } from 'claude-code'
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { filledXargs } from './xargs'
 
 type Args = readonly string[]
 
@@ -2482,6 +2483,7 @@ const pipesIntoXargs = (command: string) => {
     ),
   ].slice(0, 200)
 }
+let isXargsFilled = false
 // Programs that delete a tree with no flag of their own, by name, path or package (npm:rimraf@6, .bin/rimraf.ps1, rimraf/bin.js), run on
 // their own, behind a wrapper the parser knows, or as a word of a package runner's call.
 const TREE_PROGRAM = /^(?:npm:|.*[\\/])?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.(?:cmd|ps1|exe))?$|[\\/](?:rimraf|del-cli)[\\/]\S*\.[cm]?js$/i
@@ -2501,6 +2503,8 @@ const treeDeletes = (command: string): Args[] => [
 const AT_PROGRAM = String.raw`(?<=^|[\n;&|(){}\x60"'][ \t]{0,20}|(?<![\w-])(?:npx|pnpx|bunx|pnpm|yarn|dlx|-?exec(?:dir)?|run|x|xargs|sudo|do|then|else|env|time)\s{1,20}(?:-\S{1,40}\s{1,20}(?:(?:\d{1,9}|rimraf\S{0,20})\s{1,20})?){0,4})(?:[^\s"'\x60;&|()]{0,300}[\\/])?`
 const TREE_DELETER = new RegExp(String.raw`${AT_PROGRAM}(?:(?:yarn\s+(?:run\s+)?)?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.cmd)?|rclone(?:\.exe)?\s+purge)(?=\s|$)`, 'g')
 const SHX = new RegExp(String.raw`${AT_PROGRAM}shx(?:@[\w.^~-]+)?(?:\.cmd)?\s+(?=rm\s)`, 'g')
+// xargs npx rm -rf, as TREE_DELETER leaves it, is xargs rm -rf.
+const XARGS_NPX = /(\bxargs\s[^|;&\n]{0,200}?)(?<![\w-])(?:npx|pnpx|bunx|(?:pnpm|yarn)\s+(?:dlx|exec)|npm\s+exec)\s+(?:-\S+\s+){0,4}(?=rm -rf(?:\s|$))/g
 // The same in code, read as rmtree, which is always recursive: rimraf.sync(x), fse.removeSync(x), fse.emptyDirSync(x).
 const TREE_CALL = /(?:\brequire\(\s*["']rimraf["']\s*\)|\brimraf)(?:\.(?:sync|rimrafSync))?\s*\(|\brimrafSync\s*\(|(?<=\.)(?:removeSync|emptyDirSync)\s*\(/g
 // Packages whose calls delete a tree, those calls, and whether the package itself is one (require('rimraf')(x)).
@@ -2553,9 +2557,33 @@ const HOME_CALL =
 const CMD_FOR = /\bfor\s{1,20}(?:\/d\s{1,20})?(?:\/r\s{1,20}("[^"\n]{1,300}"|[^\s"%()]{1,300})\s{1,20})?(?:\/d\s{1,20})?%%?(\w)\s{1,20}in\s{1,20}\(([^()\n]{1,500})\)\s{1,20}do\s{1,20}([^\n]{1,500})/gi
 const withoutCmdFor = (_: string, root: string | undefined, name: string, list: string, body: string) =>
   body.replace(new RegExp(String.raw`"?%%?(?:~\w*)?${name}(?!\w)"?`, 'g'), () => (root === undefined ? list.trim() : `/s ${root.replace(/"/g, '').replace(/[\\/]+$/, '')}\\${list.trim()}`))
+// PowerShell's other spellings of a variable: $global:HOME, ${variable:HOME}, and in a string "$($env:X)", "$(${env:X})", "$(($env:X))" and
+// "$((Get-Item ~).FullName)".
+const SCOPED_HOME = /\$(\{?)(?:global|variable|script|local|private):HOME(?!\w)(\}?)/gi
+const PS_PLACE = String.raw`\s{0,9}\$\{?(env:\w{1,60}|home)\}?\s{0,9}`
+const IN_STRING = new RegExp(String.raw`\$\((?:${PS_PLACE}|\s{0,9}\(${PS_PLACE}\)\s{0,9})\)`, 'gi')
+const HOME_ITEM = /\$\(\s{0,9}\(\s{0,9}(?:get-item|gi)\s{1,9}(?:-(?:literal)?path\s{1,9})?["']?(?:~|\$HOME|\$env:USERPROFILE)["']?\s{0,9}\)\.FullName\s{0,9}\)/gi
+// GitHub Actions keeps the API's address in GITHUB_API_URL: written out, with a default or a trim too (${GITHUB_API_URL:-https://...},
+// ${GITHUB_API_URL%/}), so a name it is copied to and a path added to it (PowerShell's $env:GITHUB_API_URL + '/repos/o/r') are read with it.
+const GITHUB_ADDRESS = /((?:=|\()\s{0,9})?\$(?:env:(?:GITHUB|GH)_API(?:_URL)?(?!\w)|\{(?:env:)?(?:GITHUB|GH)_API(?:_URL)?(?:[:%#/=?+-][^{}\s"']{0,200})?\}|(?:GITHUB|GH)_API(?:_URL)?(?!\w))/gi
+const PIECE = String.raw`\s{0,9}\+\s{0,9}(?:(\$[\w.:]{1,100})|"([^"\n]{0,300})"|'([^'\n]{0,300})')`
+const ADDED_PATH = new RegExp(String.raw`(https:\/\/api\.github\.com[^\s"']{0,300})(["'])((?:${PIECE.replace(/\((?!\?)/g, '(?:')})+)`, 'gi')
+const withGithubAddress = (command: string) => {
+  // Not where the line gives the variable an address of its own.
+  const read = /(?:^|[\s;&|(]|\$env:)(?:GITHUB|GH)_API(?:_URL)?\s{0,9}=/i.test(command) ? command : command.replace(GITHUB_ADDRESS, (_, open?: string) => (open === undefined ? 'https://api.github.com' : `${open}"https://api.github.com"`))
+
+  // All the pieces at once, so that reading the result again changes nothing.
+  return read.replace(ADDED_PATH, (_, url: string, quote: string, pieces: string) => url + [...pieces.matchAll(new RegExp(PIECE, 'g'))].map(([, name = '', double = '', single = '']) => name + double + single).join('') + quote)
+}
 const standIns = (command: string) => {
-  const kept = withKeptPlaces(withKeptLists(command))
-  let read = withTreeCalls(/rimraf|del-cli|srm|shx|rclone/.test(kept) ? kept.replace(SHX, '').replace(TREE_DELETER, 'rm -rf') : kept)
+  const spelled = withGithubAddress(
+    command
+      .replace(SCOPED_HOME, '$$$1HOME$2')
+      .replace(IN_STRING, (_, plain?: string, held?: string) => `$${(plain ?? held ?? '').replace(/^home$/i, 'HOME')}`)
+      .replace(HOME_ITEM, '$$HOME'),
+  )
+  const kept = withKeptPlaces(withKeptLists(spelled))
+  let read = withTreeCalls(/rimraf|del-cli|srm|shx|rclone/.test(kept) ? kept.replace(SHX, '').replace(TREE_DELETER, 'rm -rf').replace(XARGS_NPX, '$1') : kept)
     .replace(TREE_CALL, 'rmtree(')
     .replace(HOME_CALL, (_, open = '', close = '') => (open !== '' && close !== '' ? '$HOME' : `${open}$HOME${close}`))
     .replace(RESOLVED, (_, path: string) => path)
@@ -2770,7 +2798,9 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
       .replace(/%2f/gi, '/')
       .replace(/^api\/(v3\/+|(?=graphql))/i, '')
       .replace(/^repositories\/(?=[\d$%\0])/, 'repos/id/')
-      .replace(/^organizations\/(?=\d)/, 'orgs/'),
+      .replace(/^organizations\/(?=\d)/, 'orgs/')
+      // repos/$R/git/refs: the variable holds owner/name.
+      .replace(/^repos\/[^/\s]*[$%\0{][^/\s]*\/(?=git\/refs\/)/, 'repos/id/r/'),
   )
 
   if (endpoints.some(word => /^graphql\/?$/i.test(word))) {
@@ -2780,8 +2810,8 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
   }
 
   // A repository or a whole organization.
-  // repos/$R: the variable holds owner/name.
-  const isRepo = endpoints.some(word => /^(repos\/[^/\s]*[$%\0][^/\s]*|repos\/[^/\s]+\/[^/\s]+|orgs\/[^/\s]+)\/?$/.test(word))
+  // repos/$R, and xargs's repos/{}: what fills it holds owner/name.
+  const isRepo = endpoints.some(word => /^(repos\/[^/\s]*[$%\0{][^/\s]*|repos\/[^/\s]+\/[^/\s]+|orgs\/[^/\s]+)\/?$/.test(word))
   const isGuardedRef = endpoints.some(word => {
     const ref = /^repos\/[^/\s]+\/[^/\s]+\/git\/refs\/heads\/(.+)$/.exec(word)?.[1]
 
@@ -2794,13 +2824,16 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
     ? `\`gh api\` (or a direct call to GitHub's API) deleting a repository, or deleting or force-moving main, master or a release branch (or moving one with a body the guard cannot read), cannot be undone. ${ASK}`
     : undefined
 }
+const LISTS_REPOS = /(?<![\w-])gh\s{1,9}(?:repo\s{1,9}list\b|api\s[^|;&\n]{0,300}\/repos(?![\w/]))/i
 const asGhApi = (method: string | undefined, isForced: boolean, urls: Args, text: string) =>
   ghRefusal(['api', ...(method === undefined ? [] : ['-X', method]), ...(isForced ? ['--input=-'] : []), ...urls.map(url => url.replace(GITHUB_API, '/'))], movesRef(text))
+// GitHub Actions keeps the API's address in GITHUB_API_URL.
+const GITHUB_API_VARIABLE = /^(--url=|-uri:)?\$(?:env:|\{(?:env:)?)?(?:GITHUB|GH)_API(?:_URL)?\}?(?=\/)/i
 const BODY_FLAG = /^(-[a-zA-Z]*d|--data(-\w+)?|--json|--raw|--body-data|--post-data|-bod?y?)$/i
 // The same call by a web client, read as the gh api call it stands for. One whose address the shell fills in (xargs curl -X DELETE,
 // -Uri ([uri]'...')) is read with the GitHub addresses the line holds.
 const githubCallRefusal = (args: Args, command: string): string | undefined => {
-  const words = args.filter((_, i) => !/^(-H|--header|-headers?)$/i.test(args[i - 1] ?? ''))
+  const words = args.filter((_, i) => !/^(-H|--header|-headers?)$/i.test(args[i - 1] ?? '')).map(word => word.replace(GITHUB_API_VARIABLE, '$1https://api.github.com'))
   const written = words.filter(word => GITHUB_API.test(word))
   const isFilledIn = !words.some(word => !isFlag(word) && /^\S*[\\/]/.test(word)) && words.some(word => /^(?:-?\0|\$\{?\w+\}?)$/.test(word))
   const urls = written.length > 0 || !isFilledIn ? written : [...command.matchAll(GITHUB_URL)].map(match => match[0])
@@ -3171,7 +3204,7 @@ const statementRefusal = (statement: string): string | undefined => {
   }
 
   // Not a privilege or a foreign-key action: GRANT UPDATE, DELETE, TRUNCATE ON t; ON DELETE CASCADE; ON UPDATE SET NULL.
-  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bTRUNCATE\s+(?!ON\b)(TABLE\s+)?(ONLY\s+)?[\w"`[]/i.test(statement)) {
+  if (/(?<!\bON\s+|,\s*|\bGRANT\s+)\bTRUNCATE\s+(?!ON\b)(TABLE\s+)?(ONLY\s+)?[\w"`[{$%\0]/i.test(statement)) {
     return 'TRUNCATE'
   }
 
@@ -3636,6 +3669,23 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
+  // Judged once: what it makes is not filled again.
+  const filled = isXargsFilled ? command : filledXargs(command)
+
+  if (filled !== command) {
+    isXargsFilled = true
+
+    try {
+      const why = refusal(filled)
+
+      if (why !== undefined) {
+        return why
+      }
+    } finally {
+      isXargsFilled = false
+    }
+  }
+
   // Read once more with what a word stands for; this only adds denies.
   const standIn = standIns(command)
 
@@ -4054,7 +4104,10 @@ const refusalOf = (command: string): Refusal => {
   // Read in the whole command, as the body may come from a heredoc.
   const isRefMoved = ghCalls.length > 0 && movesRef(command)
 
-  for (const args of ghCalls) {
+  // gh repo list | xargs gh api -X DELETE: what xargs adds is a repository.
+  const isRepoListed = /\|[^|\n]{0,99}(?<![\w-])(?:xargs|parallel)\s/i.test(command) && LISTS_REPOS.test(command)
+
+  for (const args of ghCalls.map(words => (isRepoListed && /^api$/i.test(words.find(word => !isFlag(word)) ?? '') ? words.map(word => (word === DYNAMIC ? 'repos/{}' : word)) : words))) {
     const at = args.findIndex(word => !isFlag(word))
     const expansion = ghAliases.get((args[at] ?? '').toLowerCase())
     const why = ghRefusal(expansion === undefined ? args : [...args.slice(0, at), ...aliasWords(expansion), ...args.slice(at + 1)], isRefMoved)

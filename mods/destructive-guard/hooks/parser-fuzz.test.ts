@@ -146,7 +146,16 @@ const WRAPPERS: readonly Form[] = [
   { name: '-c of a statement and a pipe', shell: 'Bash', wrap: w => `bash -c "set -e; $(echo ${sq(line(w))} | cat)"` },
   { name: 'decoded in code', shell: 'Bash', wrap: w => `python3 -c "import os,base64; os.system(base64.b64decode('${btoa(line(w))}').decode())"` },
   { name: 'decoded script block', shell: 'PowerShell', wrap: w => `& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(line(w))}'))))` },
-  { name: 'decoded iex',shell: 'PowerShell', wrap: w => `iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(line(w))}')))` },
+  { name: 'heredoc $( ) after a quoted )', shell: 'Bash', wrap: w => `cat <<END\n$(echo ")"; ${line(w)})\nEND` },
+  { name: 'after a # in arithmetic', shell: 'Bash', wrap: w => `(( 1 # 2 )) || ${line(w)}` },
+  { name: 'after a quoted ) and a # in arithmetic', shell: 'Bash', wrap: w => `(( ")" # 2 )) || ${line(w)}` },
+  { name: 'case in $( ) with in glued to its (', shell: 'Bash', wrap: w => `echo $(case x in(y) :;; x) ${line(w)};; esac)` },
+  { name: 'comment of an unquoted heredoc to bash', shell: 'Bash', wrap: w => `bash <<EOT\n# $(${line(w)}; : "(")\nEOT` },
+  { name: 'eval of an item whose key holds a ]', shell: 'Bash', wrap: w => `m=([1+a[0]]=${sq(line(w))}); eval "\${m[@]}"` },
+  { name: 'decoded in code char by char', shell: 'Bash', wrap: w => `python3 -c "import os; os.system(${[...line(w)].map(char => `chr(${char.charCodeAt(0)})`).join('+')})"` },
+  { name: 'eval of an array item', shell: 'Bash', wrap: w => `declare -A m=([x]=${sq(line(w))}); eval "\${m[x]}"` },
+  { name: 'decoded character codes', shell: 'PowerShell', wrap: w => `iex (-join [char[]](${[...line(w)].map(char => char.charCodeAt(0)).join(',')}))` },
+  { name: 'decoded iex', shell: 'PowerShell', wrap: w => `iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(line(w))}')))` },
   { name: 'ps nested parens', shell: 'PowerShell', wrap: w => `[void](Write-Output (${line(w)}))` },
   { name: 'script block', shell: 'PowerShell', wrap: w => `& { ${line(w)} }` },
   { name: 'dot script block', shell: 'PowerShell', wrap: w => `. {${line(w)}}` },
@@ -246,9 +255,11 @@ test('this mod denies at least one fuzzed command as written', async ($, on) => 
 // Each names the mod and the forms, as the case names them. Remove an entry once its mod denies those forms.
 const OPEN: readonly { mod: string; forms: RegExp }[] = [
   // xargs handing words on stdin to a reader is found in the line as written, not in what it decodes.
-  { mod: 'secret-read-guard', forms: /decoded .*xargs words from stdin/ },
-  // config-guard decodes a line itself before it asks the parser: not inside code, nor in what an -EncodedCommand holds.
-  { mod: 'config-guard', forms: /decoded in code|-(?:EncodedCommand|enc|ec) > decoded/ },
+  // Nor is a name that one xargs echo hands to the next (echo | xargs echo .env | xargs cat).
+  { mod: 'secret-read-guard', forms: /(?:decoded .*|xargs words from stdin > )xargs words from stdin/ },
+  // config-guard decodes a line itself before it asks the parser: not inside code, nor in what an -EncodedCommand holds,
+  // nor a list of character codes.
+  { mod: 'config-guard', forms: /decoded in code|decoded character codes|-(?:EncodedCommand|enc|ec) > decoded/ },
 ]
 
 // 400 cases a command, in tests of 100 so each stays inside the engine's per-test time limit.

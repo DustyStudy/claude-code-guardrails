@@ -1,6 +1,6 @@
 {
   "name": "injection-guard",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Scans untrusted tool results (WebFetch, WebSearch, MCP results, gh/curl output, files outside the project) for injected instructions — fake system or chat markup, fake user turns, approval suppression, 'ignore all previous instructions' — and adds a warning the model reads after the result; a strong marker also closes the session's own repository to egress-guard until the user runs /injection-release",
   "author": {
     "name": "Dustin Arrington",

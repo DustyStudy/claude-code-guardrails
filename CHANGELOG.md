@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- all mods: the shared parser places comments, the end of `$( )`, `case` blocks, heredocs and array items more like bash, and reads more commands spelled as character codes.
+- secret-read-guard: follows a secret variable through copies, and denies more dumps, secret files and credential-printing commands.
+- commit-secret-guard: reads more programs and MCP tools that commit or publish, `git fast-import` streams, and tag and note text.
+- config-guard: reads command lines run from inline code, decodes more encoded code, and no longer fails on base64 pictures or UTF-16.
+- destructive-guard: follows the words `xargs` and `parallel` turn into a command, and reads more spellings of the home folder and the GitHub API address.
+- supply-chain-guard: denies more ways a download reaches a shell, and no longer counts URL-only or temp-folder names as project code.
+- egress-guard, injection-guard, config-pin, tf-lint, done-check, aws-guard, cloud-guard, terraform-guard: further fixes from the second review round.
+- adapters and engine: close more ways to split or recall a typed command, and judge a Cursor delete or a patch of `.git` files; fewer false denies on `!` and HTML lines.
 - all mods: the shared shell parser reads more bash and PowerShell lines the way the shell does (braces, quoted words, nested groups, text a substitution prints and the line runs, encoded text that is decoded and run).
 - all mods with the organization policy: a deny rule also holds for a program named by its file, quoted or in another letter case, and beside a variable that is not set.
 - secret-read-guard: guards more credential files, more commands that print a stored credential, and more indirect ways to read a credential variable.
