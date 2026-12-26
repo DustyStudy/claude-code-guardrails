@@ -1,6 +1,6 @@
 {
   "name": "prompt-secret-guard",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Stops a prompt that holds a live credential (an AWS secret access key, a private key, or a GitHub, GitLab, npm, Slack, Anthropic, OpenAI, Stripe live, Google, Azure storage or Supabase token) before the model sees it, and says which kind and where, never the value",
   "author": {
     "name": "Dustin Arrington",

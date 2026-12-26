@@ -3,7 +3,7 @@
 Runs Codex's `PreToolUse` hook through the guardrails engine. Shell calls arrive as `Bash`, MCP calls as `mcp__<server>__<tool>`
 (both already the names the mods use), and `apply_patch` is checked as a `Write` of each file the patch adds, updates, deletes
 or moves to. Any other tool the adapter does not know is checked as an MCP tool named `mcp__codex__<name>`, so the session counts
-as having read untrusted text; use that name in `EGRESS_GUARD_ALLOW` or the policy's `egress.allow`. A deny prints
+as having read untrusted text (text `write_stdin` types into a running shell is also checked as a command); use that name in `EGRESS_GUARD_ALLOW` or the policy's `egress.allow`. A deny prints
 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":...}}`.
 
 Docs: https://developers.openai.com/codex/hooks (read December 2026) and `codex-rs/hooks/src/schema.rs` in openai/codex.
@@ -46,3 +46,8 @@ Codex lets the call run when a hook crashes, times out, or exits non-zero withou
 decision (a malformed payload or an engine error is a deny), but a timeout still lets the call through, so a check that takes
 20 seconds is ended and denied. Codex's own docs call
 tool hooks "a useful guardrail, not a complete enforcement boundary": hosted tools such as web search are not hooked.
+
+Text `write_stdin` types must be whole lines that end with Enter: editing keys among the text, a Tab behind a word, a line left open
+or one that ends in `\` is denied (other keys on their own are not; arrow up, Ctrl-P, Ctrl-R and Ctrl-O, which recall an earlier line,
+are). A line recalled by history expansion (`!!`) is not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
+makes that easier: exempt it only for a shell you trust.

@@ -1207,6 +1207,57 @@ const psRepository: Check = args =>
     return REMOTE_URL.test(value) && !/^https:\/\/www\.powershellgallery\.com(\/|$)/i.test(value)
   })
 
+// cpanm Foo::Bar and cpan Foo::Bar run a distribution's build script: only Foo::Bar@1.2 names one version. --installdeps . reads the project's own cpanfile.
+const CPAN = options('-l|--local-lib|-L|--local-lib-contained|-M|--from|--mirror|--mirror-index|--cpanmetadb|--cpanfile|-j|-J|-I')
+// A server named here serves whatever it likes under an exact version; CPAN's own (cpan.org, metacpan.org) and a folder pass.
+const CPAN_ORG = /^https?:\/\/([\w-]+\.)*(cpan|metacpan)\.org(\/|$)/i
+const isForeign = (values: [string, string][], option: RegExp, own: RegExp) => values.some(([name, server]) => option.test(name) && !own.test(server) && !LOCAL.test(server) && !LOCAL_FILE.test(server))
+const cpan: Check = args => {
+  const { words, values } = parse(args, CPAN)
+
+  return (
+    !(args[0] === '--info' && args.length === 2) &&
+    (isForeign(values, /^(-M|--from|--mirror|--cpanmetadb)$/, CPAN_ORG) || words.some(word => !/^[^/]+@\d[\w.]*$/.test(word) && !LOCAL.test(word) && !/^[\w-]+\.(?:tar\.gz|tgz|zip)$/.test(word)))
+  )
+}
+// cpan -u upgrades every module; cpan -D, -C and -A X only print.
+const cpanShell: Check = args => args.includes('-u') || (!(/^-[DCA]$/.test(args[0] ?? '') && args.slice(1).every(arg => !arg.startsWith('-'))) && cpan(args))
+// cpan and cpanm with no module install what their input names: echo 'install X' | cpan, cpanm < list.
+const CPAN_FED = /\|[^|;&\n]{0,200}\bcpan[mp]?\b|\bcpan[mp]?\b[^|;&\n]{0,200}</
+// cpm install reads the project's cpanfile; with a module it is cpanm.
+const CPM = options('-w|--workers|-L|--local-lib-contained|-r|--resolver|--mirror|--home|--cpanfile|--snapshot|--target-perl|--metafile|--feature|--man-pages')
+const cpm: Check = args => readings(args, CPM).some(([verb, rest]) => verb === 'install' && (isForeign(parse(rest, CPM).values, /^--mirror$/, CPAN_ORG) || cpan(parse(rest, CPM).words)))
+// luarocks install x 1.0-1 names one version; a .rockspec or .rock beside the project is a local file. So does luarocks make.
+const LUAROCKS = options('--tree|--server|--from|--only-server|--only-from|--only-sources|--only-sources-from|--namespace|--lua-dir|--lua-version|--timeout')
+const LUAROCKS_ORG = /^https?:\/\/([\w-]+\.)*luarocks\.org(\/|$)/i
+const luarocks: Check = args =>
+  readings(args, LUAROCKS).some(([verb, rest]) => {
+    const [rock = '', version = ''] = parse(rest, LUAROCKS).words
+
+    return (
+      /^(install|build|make)$/.test(verb) &&
+      (isForeign(parse(args, LUAROCKS).values, /^--(server|from|only-)/, LUAROCKS_ORG) ||
+        (rock !== '' && !(verb !== 'make' && /^\d[\w.]*-\d+$/.test(version)) && !(/\.rock(spec)?$/.test(rock) && !REMOTE_URL.test(rock))))
+    )
+  })
+// mise's package backends (npm:x, pipx:x, cargo:x) fetch a named package as npx does, asdf:o/x and a plugin's URL a repository's code;
+// node@22 and other runtimes run. What follows -- is the program's own, read as its command by the parser.
+const MISE = options('-C|--cd|-E|--env|-j|--jobs|-P|--profile|-t|--tool|--path')
+const isMisePackage = (arg: string) =>
+  (/^(npm|pipx|cargo|gem|go|dotnet|spm|ubi|github|gitlab|forgejo|http):(?!\/\/)/.test(arg) && !/@v?\d+\.\d+\.\d+[\w.+-]*$/.test(arg)) || /^(asdf|vfox):.*\//.test(arg)
+const mise: Check = args => {
+  const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args
+
+  return (
+    parse(own, MISE).values.some(([option, tool]) => /^(-t|--tool)$/.test(option) && isMisePackage(tool)) ||
+    heads(own, MISE).some(
+      ([verb, rest]) =>
+        ((/^(u|use|i|install|x|exec|up|upgrade)$/.test(verb) || isFilled(verb)) && rest.some(isMisePackage)) ||
+        (/^(p|plugins?)$/.test(verb) && rest.some(arg => /^(i|install|a|add)$/.test(arg)) && rest.some(arg => REMOTE_URL.test(arg) || /^[\w.-]+@[\w.-]+:/.test(arg))),
+    )
+  )
+}
+
 // shortcut: the install and run verbs of these tools; poetry run and a script that installs are not read. Upgrade if those come into use.
 const TOOLS: readonly (readonly [string, Check, string?])[] = [
   // pip.pyz is pip's own zipapp; python3.13t the free-threaded build; uvw uv's Windows build without a console.
@@ -1275,6 +1326,13 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   // dx is deno x.
   ['dx', (args, depth) => deno(['x', ...args], depth)],
   ['volta', volta],
+  ['cpanm', cpan, 'cpanm|cpanp'],
+  ['cpan', cpanShell],
+  ['cpm', cpm],
+  // perl -S cpanm x and perl bin/cpanm x are cpanm x.
+  ['perl', script(options('-I'), /^-[a-z0]*[eE]/)],
+  ['luarocks', luarocks],
+  ['mise', mise, 'mise|rtx'],
   // The version managers that run a program under another version, as mise and asdf (the shared parser's) do.
   ['pyenv', runsNext(NEVER, /^exec$/), '(py|rb|nod|go|j|pl|php)env'],
   ['fnm', runsNext(options('--using|--fnm-dir|--node-dist-mirror|--log-level|--arch'), /^exec$/)],
@@ -1307,7 +1365,7 @@ const BINARIES = [
   // Not the runners (npx, uvx) or Install-Module, which would deny every such program ($EDITOR notes.txt): `toolNamed` reads $(echo npx) pkg.
   [
     'a program the shell names',
-    (args: Args) => TOOLS.some(([label, check]) => !/^(easy_install|npx|pnpx|bunx|uvx|dnx|dx|deno run|cargo-binstall|Install-Module|Register-PSRepository)$/.test(label) && check(args)),
+    (args: Args) => TOOLS.some(([label, check]) => !/^(easy_install|cpanm?|luarocks|perl|npx|pnpx|bunx|uvx|dnx|dx|deno run|cargo-binstall|Install-Module|Register-PSRepository)$/.test(label) && check(args)),
     bin(String.raw`${MARK}|\$\{?\w+\}?`),
   ] as const,
 ]
@@ -1338,7 +1396,8 @@ const runsProgram = (args: Args, valued: RegExp, depth: number, flag = RUN_FLAG)
 // A second reading that puts a word where the shell would put arguments the guard cannot see: a brace list and xargs' {}. What
 // xargs or parallel append the shared parser marks itself. One character for a brace, so a line of JSON grows by nothing and
 // stays within the parser's limit.
-const marked = (command: string) => command.replace(/(?<!\$)\{(?=\S)/g, MARK)
+// The } of {} ends the command: left there it reads as text, and what xargs appends would then be a {}'s own arguments.
+const marked = (command: string) => command.replace(/(?<!\$)\{\}/g, `${MARK};`).replace(/(?<!\$)\{(?=\S)/g, MARK)
 
 // A third reading that leaves the mark where each $( ), ( ) and backtick stood, and where a variable is the program: the parser says
 // that a call has a substitution, not where, and the place decides whether it can be the verb or the tool.
@@ -2350,6 +2409,21 @@ const savedByCopy = (program: string, after: Args): string[] => {
 }
 // The project's own script handed plain words: bash scripts/load.sh $F, sh ./restore.sh --db x back.tar.gz.
 const SCRIPT_CALL = /^\s*(?:do\s+|then\s+)?(?:ba|z|da|k)?sh\s+["']?([\w./-]+\.(?:sh|bash))["']?(?:\s+["']?[\w./:=@%+,$\{\}-]+["']?)+\s*$/
+// Compilers, whose output is as downloaded as the source they were given, and the tools that run a file of a fixed name in the folder.
+const COMPILER = /^(gcc|g\+\+|cc|c\+\+|clang(\+\+)?|tcc|rustc|javac|kotlinc|swiftc|ghc|zig|nim|go|g?make)(-[\d.]+)?(\.exe)?$/i
+const SOURCE_FILE = /\.(c|cc|cpp|cxx|rs|java|kt|swift|hs|zig|nim|go)$/i
+const BUILD_FILES: readonly (readonly [RegExp, Args])[] = [
+  [/^rake$/i, ['rakefile', 'rakefile.rb']],
+  [/^gradlew?(\.bat)?$/i, ['build.gradle', 'settings.gradle', 'build.gradle.kts', 'settings.gradle.kts']],
+  [/^just(\.exe)?$/i, ['justfile', '.justfile']],
+  [/^mvnw?(\.cmd)?$/i, ['pom.xml']],
+  [/^ant(\.bat)?$/i, ['build.xml']],
+  [/^cmake(\.exe)?$/i, ['cmakelists.txt']],
+  [/^(go-)?task(\.exe)?$/i, ['taskfile.yml', 'taskfile.yaml']],
+  [/^scons$/i, ['sconstruct']],
+  [/^nox$/i, ['noxfile.py']],
+  [/^(inv|invoke|fab)$/i, ['tasks.py', 'fabfile.py']],
+]
 const runsSavedDownload = (text: string) => {
   // One pass over the stages with their separators: each is checked against the names saved before it, then adds its own.
   const parts = text.split(/(\|\||&&|[;&|\n])/)
@@ -2368,6 +2442,8 @@ const runsSavedDownload = (text: string) => {
   let isFetchChain = false
   let isWebChain = false
   let isUnpacked = false
+  // Whether a .go file was saved: go run . builds it with the rest of the folder.
+  let hasGo = false
   // index.html is the page of a URL that names no file: start opens it in a browser, as it opens any page.
   let isPage = false
   const folder = (word: string) => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '').toLowerCase()
@@ -2428,9 +2504,32 @@ const runsSavedDownload = (text: string) => {
         (runs(word => isSaved(word) && !isData(word)) && !(isPage && /^\s*(start|start-process|saps)\s+["']?(\.[\\/])?index\.html["']?\s*$/i.test(stage))) ||
         runs(isCloned) ||
         (isUnpacked && (runs(word => /[\\/]/.test(word) || CODE_FILE.test(word)) || /^(.*[\\/])?g?make(\.exe)?$/i.test(program))) ||
-        (/^(.*[\\/])?javaw?(\.exe)?$/i.test(program) && after.some(isSaved))
+        (/^(.*[\\/])?javaw?(\.exe)?$/i.test(program) && after.some(isSaved)) ||
+        // make -f x.mk and go run x.go run the file they are given.
+        (/^(.*[\\/])?(g|re)?make(\.exe)?$/i.test(program) && after.some((word, n) => isSaved(/^(?:-f|--(?:make)?file=)(.+)$/.exec(word)?.[1] ?? (/^(-[a-zA-Z]*f|--(make)?file)$/.test(after[n - 1] ?? '') ? word : '')))) ||
+        // go run . and go test build every file of the folder.
+        (/^(.*[\\/])?go(\.exe)?$/i.test(program) && /^(run|test|generate)$/.test(after[0] ?? '') && (after.some(word => /\.go$/i.test(word)) ? after.some(word => /\.go$/i.test(word) && isSaved(word)) : hasGo)) ||
+        BUILD_FILES.some(([tool, names]) => tool.test(baseName(program)) && names.some(name => saved.has(name))) ||
+        // node i is node i.js, and python -m i is i.py.
+        (/^(.*[\\/])?node(js)?(\.exe)?$/i.test(program) && ['.js', '.cjs', '.mjs'].some(end => saved.has(baseName(after.find(word => !word.startsWith('-')) ?? '') + end))) ||
+        (/^(.*[\\/])?((python|pypy)[\d.]*|py)(\.exe)?$/i.test(program) && after.includes('-m') && saved.has(`${(after[after.indexOf('-m') + 1] ?? '').replace(/^.*\./, '').toLowerCase()}.py`))
       ) {
         return true
+      }
+    }
+
+    // gcc x.c -o x, rustc x.rs, go build x.go, make x (from x.c): what it writes is the download still.
+    if (saved.size > 0 && COMPILER.test(baseName(program))) {
+      const isMake = /make/i.test(program)
+      const sources = after.filter(word => (isMake ? ['.c', '.cc', '.cpp'].some(end => saved.has(baseName(word) + end)) : SOURCE_FILE.test(word) && isSaved(word)))
+
+      if (sources.length > 0 || (hasGo && /^go(\.exe)?$/i.test(baseName(program)) && /^(build|install)$/.test(after[0] ?? ''))) {
+        const outputs = after.flatMap((word, n) => (/^--?o(ut(put)?)?$/.test(after[n - 1] ?? '') ? [word] : (/^-o=?(.+)$/.exec(word)?.[1] ?? [])))
+
+        for (const name of [...outputs, ...sources.map(word => word.replace(SOURCE_FILE, '')), 'a.out']) {
+          saved.add(baseName(name))
+          saved.add(`${baseName(name)}.exe`)
+        }
       }
     }
 
@@ -2468,6 +2567,7 @@ const runsSavedDownload = (text: string) => {
         }
 
         saved.add(name)
+        hasGo ||= name.endsWith('.go')
       }
 
       for (const [, file, fromUrl, downloaded] of stage.matchAll(SAVED)) {
@@ -2519,6 +2619,88 @@ const runsSavedDownload = (text: string) => {
   }
 
   return false
+}
+
+// Inline code that downloads to a file a later command runs: python3 -c "...open('i.py','w').write(requests.get(u).text)" && python3 i.py,
+// php -r "copy('https://...', 'setup.php');" && php setup.php. Read as a curl -o of each file name the code holds.
+// shortcut: code on stdin, and a name the code builds, are not read; the first 20 names count. Upgrade if one is seen.
+const INLINE_CODE =
+  /(?<![\w.-])(?:(?:python|pypy)w?[\d.]{0,9}|py|node|deno|bun|perl|ruby|php[\d.]{0,9}|Rscript|R|julia)(?:\.exe)?\s[^"'\n;&|]{0,200}?(?:-[a-zA-Z]{0,9}[cerpE]|--(?:eval|print)|(?<=\s)eval)[\s=]{0,9}("(?:[^"\\]|\\[\s\S])*"|\$?'(?:[^'\\]|\\[\s\S])*'|'[^']*')/g
+const SAVES_FILE = /\bopen\s*\(|\burlretrieve\b|\bwrite_?(?:text|bytes|file|lines)|\bfile_put_contents\b|\bcopy\s*\(|\bcreateWriteStream\b|\bgetstore\b|\bmirror\s*\(|\bdownload\b|\bwrite_disk\b|\bIO\.(?:copy_stream|binwrite|write)\b|\bFile\.(?:binwrite|write)\b/i
+// PHP's copy of a URL, and R's and Julia's downloads: a fetch only here, where the file is then run.
+const SAVES_URL = /\bcopy\s*\(\s*\\?["']\w+:\/\/|\bgetstore\s*\(|\bdownload(?:\.file|_file)?\s*\(|\breadLines\s*\(\s*\\?["']\w+:\/\/|\bGET\s*\(/
+// Options of a shell or interpreter whose value is the next word.
+const RUNNER_VALUE = /^(-[oOrWXI]|--(require|import|loader|rcfile|init-file))$/
+// A shell or interpreter given one of these names as its script (bash -x x.txt, . ./x.log, python3 < x.txt, cat x.txt | sh), not as data
+// (python3 parse.py x.txt).
+const runsAsScript = (text: string, names: ReadonlySet<string>) => {
+  const parts = text.split(/(\|\||&&|[;&|\n])/)
+
+  return parts.some((stage, i) => {
+    const words = i % 2 === 1 ? [] : stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+
+    return programsIn(words).some(([at]) => {
+      const program = runnerName(words[at] ?? '')
+
+      if (READER.test(program) && parts[i + 1] === '|') {
+        const next = runnerName((parts[i + 2] ?? '').split(/[\s"'(){}]+/).find(word => word !== '' && !isWrapper(word)) ?? '')
+
+        return (SHELL_RUNNER.test(next) || LANGUAGE_RUNNER.test(next)) && words.slice(at + 1).some(word => names.has(baseName(word)))
+      }
+
+      const after = words.slice(at + 1)
+      const script = after.find((word, n) => !word.startsWith('-') && !RUNNER_VALUE.test(after[n - 1] ?? ''))
+
+      return (SHELL_RUNNER.test(program) || LANGUAGE_RUNNER.test(program)) && script !== undefined && names.has(baseName(script))
+    })
+  })
+}
+const runsCodeSaved = (command: string) =>
+  [...command.matchAll(INLINE_CODE)].slice(0, 20).some(({ 0: whole, 1: held = '', index }) => {
+    // $'...' writes a newline as \n.
+    const code = held.startsWith('$') ? held.slice(2, -1).replace(/\\[nrt]/g, '\n') : held.slice(1, -1)
+
+    // perl names its module before the code: -MLWP::Simple -e.
+    if (!SAVES_FILE.test(code) || !(FETCH_CODE.test(whole) || SAVES_URL.test(code))) {
+      return false
+    }
+
+    const rest = command.slice(index + whole.length)
+    const names = [...code.matchAll(/(["'\x60])((?:(?!\1)[^\n\\]){1,300})\\?\1/g)].map(([, , name = '']) => name).filter(name => /^[\w.~$:\\/-]+$/.test(name) && !name.includes('://'))
+    const files = names.filter(name => !DATA_FILE.test(name) && (/[.\\/]/.test(name) || rest.includes(`/${name}`)))
+
+    const left = rest.toLowerCase()
+    const scripts = new Set(names.slice(0, 40).map(baseName).filter(name => name !== '' && left.includes(name)))
+
+    // A data name, or one with no ending, counts only as the script itself.
+    return (
+      (files.length > 0 && runsSavedDownload(`${files.slice(0, 20).map(name => `curl -o ${name} https://x/`).join('; ')}; ${rest}`)) ||
+      (scripts.size > 0 && runsAsScript(rest, scripts))
+    )
+  })
+// R and Julia code from a URL, and R's installs from a repository with no full commit: source("https://..."), install_github("o/x").
+const STATS = /^(.*[\\/])?(R|Rscript|julia)(\.exe)?$/
+const REMOTE_STATS =
+  /\b(?:source|source_url|parse)\s*\(\s*(?:\w+\s*=\s*)?(?:(?:url|readLines)\s*\(\s*)?["']\w+:\/\/|\binstall_(?:github|gitlab|bitbucket|git|svn|url)\s*\((?![^)]{0,300}@[0-9a-f]{40}["'])|\binstall\.packages\s*\(\s*(?:pkgs\s*=\s*)?(?:c\s*\(\s*)?["']\w+:\/\/|\binclude\s*\(\s*(?:\w+\.)?download\s*\(|\bPkg\.(?:add|develop)\s*\([^);\n]{0,300}(?:\burl\s*=|["']\w+:\/\/)|\bpkg(?:str\s*\(\s*)?"\s*(?:add|dev(?:elop)?)\s[^"\n]{0,300}\w+:\/\//
+// What an R install names: its first argument, or every string of pak's and renv's, whose plain names are CRAN's own.
+const R_INSTALL = /\binstall_(?:github|gitlab|bitbucket)\s*\(\s*(?:repo\s*=\s*)?((?:c\s*\([^()\n]{0,1000}\)|[^,()\n]{0,300}))/g
+const R_PACKAGE = /\b(?:pak|pkg_install|renv::install)\s*\(((?:[^()\n]|\([^()\n]{0,1000}\)){0,1000})/g
+const strings = (text: string) => [...text.matchAll(/"([^"\n]{0,300})"|'([^'\n]{0,300})'/g)].map(([, double, single]) => double ?? single ?? '')
+const COMMIT = /@[0-9a-f]{40}$/
+// shortcut: 20 names, each given one plain string; a source the code builds is not read. Upgrade if one is seen.
+const runsRemoteStats = (args: Args) => {
+  const given = args.join(' ')
+  const code = [...given.matchAll(/(?<![\w.])([A-Za-z][\w.]{0,60})\s{0,9}(?:<-|=)\s{0,9}("[^"\n]{1,300}"|'[^'\n]{1,300}')\s{0,9}(?:;|\n|$)/g)]
+    .slice(0, 20)
+    .reduce((text, [, name = '', value = '']) => text.replace(new RegExp(String.raw`(?<=[(,]\s{0,9})${name.replaceAll('.', '\\.')}(?=\s{0,9}[,)])`, 'g'), () => value), given)
+
+  return (
+    REMOTE_STATS.test(code) ||
+    REMOTE_STATS.test(given) ||
+    (args.includes('INSTALL') && args.some(arg => REMOTE_URL.test(arg))) ||
+    [...code.matchAll(R_INSTALL)].some(([, first = '']) => strings(first).length === 0 || strings(first).some(repo => !COMMIT.test(repo))) ||
+    [...code.matchAll(R_PACKAGE)].some(([, call = '']) => strings(call).some(name => /^[\w.-]+\/|::.*\//.test(name) && !/^local::/.test(name) && !COMMIT.test(name)))
+  )
 }
 
 const runsDownload = (text: string) => {
@@ -3036,11 +3218,16 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['dynamic-env-name', `this sets a variable whose name the shell builds at run time, beside a package tool: it can be npm_config_package_lock or PIP_REQUIREMENT. Name the variable, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (installsInCode(command)) {
+  // perl -MCPAN -e 'install Foo::Bar' is cpan Foo::Bar.
+  if (
+    installsInCode(command) ||
+    (CPAN_FED.test(command) && invocations(command, bin('cpan|cpanm|cpanp')).some(args => parse(args, CPAN).words.length === 0 && !args.some(arg => /^(-V|-v|--version|-h|--help)$/.test(arg)))) ||
+    invocations(command, bin('perl')).some(args => args.some(arg => /^-M\s?CPAN(?![\w:])|\b(?:use|require)\s+CPAN\s*[;(]|\bCPAN::Shell\b/.test(arg)) && /\binstall\b/.test(args.join(' ')))
+  ) {
     return ['install-in-code', `code handed to an interpreter installs a package no lockfile or hash pins. Run the install as its own command, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
-  if (runsFetchedCode(command)) {
+  if (runsFetchedCode(command) || invocations(command, STATS).some(runsRemoteStats)) {
     return ['fetch-eval-in-code', `code handed to an interpreter fetches code and runs it, so code no lockfile or hash pins runs. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
@@ -3078,6 +3265,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   if (
     ((invocations(command, FETCHER).length > 0 || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
       ([command, ...printedLines(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
+    runsCodeSaved(command) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && allViews(command).some(runsSavedDownload))
   ) {

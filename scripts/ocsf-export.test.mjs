@@ -86,7 +86,26 @@ test('hostile: a log whose hashes were stripped is named on stderr and its event
   }
 })
 
-test('hostile: a first prev_hash that is no hash fails the check and never reaches the terminal', () => {
+test('hostile: a log whose first lines were removed is named on stderr and its events are marked; a rotated one is not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
+  try {
+    const first = line({})
+    const second = line({ decision: 'observe' }, first.hash)
+    writeFileSync(join(dir, 's1.aws-guard.jsonl'), `${second.text}\n`)
+    writeFileSync(join(dir, 's2.aws-guard.1.jsonl'), `${first.text}\n`)
+    writeFileSync(join(dir, 's2.aws-guard.jsonl'), `${second.text}\n`)
+
+    const run = spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8' })
+    assert.match(run.stderr, /s1\.aws-guard\.jsonl: INCOMPLETE/)
+    assert.doesNotMatch(run.stderr, /s2/)
+    assert.deepEqual(run.stdout.trim().split('\n').map(one => JSON.parse(one).unmapped.log_chain), ['incomplete', undefined, undefined])
+    assert.equal(run.status, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hostile: a first prev_hash that is no hashfails the check and never reaches the terminal', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ccg-ocsf-'))
   try {
     const file = join(dir, 's1.aws-guard.jsonl')

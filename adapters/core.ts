@@ -31,7 +31,8 @@ export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdi
   if (stopped !== undefined) return { decision: 'deny', reason: stopped }
   try {
     const built = typeof event === 'function' ? event() : event
-    const verdict = await evaluate({ ...built, env: built.env ?? liveEnv() })
+    // With no session named, nothing an earlier call brought in is on record: the call is judged as one that came after untrusted text.
+    const verdict = await evaluate({ ...built, env: built.env ?? liveEnv(), ...(built.sessionId ? {} : { isResumed: true }) })
     if (verdict?.decision === 'allow') return verdict
     // The slash commands egress-guard's deny names exist only in Claude Code.
     const release = /\/(egress|injection)-release/.test(verdict?.reason ?? '') ? ' (That command exists only in Claude Code: here, the user starts a new session.)' : ''
@@ -78,6 +79,30 @@ export function parseObject(text: string): Record<string, unknown> {
  */
 export const shellEvent = (base: Omit<ToolEvent, 'tool' | 'input'>, input: Record<string, unknown>, platform: string = process.platform): ToolEvent =>
   ({ ...base, tool: 'Bash', input, ...(platform === 'win32' ? { also: ['PowerShell'] } : {}) })
+
+// Nothing but keys: arrows and other escape sequences, control characters.
+const KEYS = /^(?:\x1b[[O][\d;]*[A-Za-z~]|[\x00-\x1f\x7f])*$/
+
+/**
+ * What a call types into a program started before, as a command; undefined when it only presses keys. Only text whose line is known
+ * is taken, any other is a throw: whole lines of plain characters. A key among them edits the line or fetches one from the shell's
+ * history, a Tab behind a word completes it (two at the start ask a question that takes the next letter), and a line left open is
+ * finished by a later call.
+ */
+export const typedText = (chars: string): string | undefined => {
+  // Up, Ctrl-P, Ctrl-R and Ctrl-O bring an earlier line back, which Enter then runs unseen, in this call or the next.
+  if (/\x1b[[O][\d;]*A|[\x0f\x10\x12]/.test(chars)) throw new Error('a key that recalls an earlier line: type the whole command instead')
+  if (KEYS.test(chars)) return undefined
+  // Leaving vim, and the one-key answers that begin no command: a pager's q, a menu's number.
+  if (/^(?:\x1b*:[wqax]{1,3}!?[\r\n]+|[q\d ])$/.test(chars)) return chars.replace(/\x1b/g, '')
+  // Ctrl-C drops the line and Ctrl-U empties it; Ctrl-D ends the input only where a line starts.
+  const text = chars.replace(/^[\x03\x15]+/, '').replace(/\r\n?|\x03/g, '\n').replace(/^\x04+/gm, '\n')
+  if (/[^\P{Cc}\n\t]/u.test(text)) throw new Error('typed text with keys that edit the line in one call: send the keys on their own')
+  if (/[^\n]\t/.test(text)) throw new Error('typed text with a Tab behind other characters: write names out, and indent with spaces')
+  if (!text.endsWith('\n')) throw new Error('typed text with no Enter behind it: type a whole line in one call')
+  if (/[\\`^]\n$/.test(text)) throw new Error('typed text whose last line goes on in the next call: type the whole command in one call')
+  return text
+}
 
 export const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 

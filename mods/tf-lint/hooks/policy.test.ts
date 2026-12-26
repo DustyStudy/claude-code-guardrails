@@ -35,6 +35,8 @@ const RULES: Rule[] = [
   { id: 'prod-module', effect: 'deny', mods: ['tf-lint'], when: { command: 'modules/prod/' }, reason: 'prod is frozen' },
   { id: 'no-tickets', effect: 'deny', mods: ['tf-lint'], when: { command: '^mcp__tickets__' } },
   { id: 'other', effect: 'deny', mods: ['aws-guard'], when: { command: 'modules/dev/' } },
+  { id: 'top-only', effect: 'deny', mods: ['tf-lint'], when: { command: '^top\\.tf$' } },
+  { id: 'no-plan',effect: 'deny', mods: ['tf-lint'], when: { command: '\\bterraform plan\\b' } },
 ]
 const CALLS: readonly (readonly [Record<string, unknown>, boolean])[] = [
   ...['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash'].flatMap(tool => [
@@ -42,11 +44,20 @@ const CALLS: readonly (readonly [Record<string, unknown>, boolean])[] = [
     [{ tool, command: 'cp x modules/prod/notes.txt' }, true] as const,
     [{ tool, command: 'sed -i s/a/b/ modules/dev/main.tf' }, false] as const,
     [{ tool, command: 'git status' }, false] as const,
+    // A program by its file, in another case, or beside a variable that is not set.
+    [{ tool, command: 'terraform.exe plan' }, true] as const,
+    [{ tool, command: '"C:\\Program Files\\x\\terraform.exe" -no-color plan' }, true] as const,
+    [{ tool, command: 'TERRAFORM plan' }, true] as const,
+    [{ tool, command: 'terraform $NONE plan' }, true] as const,
+    [{ tool, command: 'terraform.exe version' }, false] as const,
   ]),
   [{ tool: 'Write', file_path: 'modules/prod/main.tf', content: 'a = 2\n' }, true],
   [{ tool: 'Edit', file_path: 'modules/prod/main.tf', old_string: 'a = 1', new_string: 'a = 2' }, true],
   [{ tool: 'NotebookEdit', notebook_path: 'modules/prod/a.ipynb', new_source: 'x' }, true],
   [{ tool: 'mcp__tickets__create', body: 'x' }, true],
+  [{ tool: 'Write', file_path: 'top.tf', content: 'a = 2\n' }, true],
+  // A path's folder is part of it, unlike a program's.
+  [{ tool: 'Write', file_path: 'modules/dev/top.tf', content: 'a = 2\n' }, false],
   [{ tool: 'Write', file_path: 'modules/dev/main.tf', content: 'a = 2\n' }, false],
   [{ tool: 'Edit', file_path: 'modules/dev/main.tf', old_string: 'a = 1', new_string: 'a = 2' }, false],
   [{ tool: 'mcp__mail__send', body: 'x' }, false],

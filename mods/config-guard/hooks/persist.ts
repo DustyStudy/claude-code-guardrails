@@ -14,7 +14,7 @@ const AUTOSTART_KEY = new RegExp(
     String.raw`currentcontrolset\\services\\`,
     String.raw`\\(shell|runas)\\(open|runas)?\\?command`,
     String.raw`\\(inprocserver32|localserver32|treatas)(\\|\s|$|["';])`,
-    String.raw`command processor|active setup\\installed components|windows defender|microsoft\\amsi|userinitmprlogonscript|wdigest|bootexecute|policies\\microsoft\\windows\\(system|powershell|windowsupdate|safer)|software\\classes\\(exefile|mscfile|ms-settings|folder|\*)\\shell`,
+    String.raw`command processor|active setup\\installed components|windows defender|microsoft\\amsi|userinitmprlogonscript|wdigest|bootexecute|policies\\microsoft\\windows\\(system|powershell|windowsupdate|safer)|software\\classes\\(exefile|mscfile|ms-settings|folder|\*)\\shell|policies\\claudecode`,
   ].join('|'),
   'i',
 )
@@ -28,8 +28,8 @@ const NEW_DRIVE = bin('new-psdrive|ndr|mount')
 const KEY_ROOT = /^(?:(?:microsoft\.powershell\.core\\)?registry::\\?)?(hkcu|hklm|hkcr|hku|hkcc|hkey_[a-z_]+):?(?=\\|$)/i
 // A wildcard below a key of someone's own program (HKCU:\Software\Acme\*) spells no autostart key; one anywhere else may.
 const OWN_KEY = /^hk[a-z_]+\\software\\(?!(?:microsoft|classes|policies|wow6432node)\\)[^\\*?[]+\\/i
-// The keys a registry writer's arguments name, each from every key the line moves to, with . and .. resolved.
-const writesAutostart = (moves: string[][], drives: string[][], writers: string[][]) => {
+// The keys a call's arguments name, each from every key the line moves to, with . and .. resolved.
+const keysOf = (moves: string[][], drives: string[][], calls: string[][]) => {
   const values = (args: string[]) => args.map(arg => arg.replace(/^-\w+:(?=.)/, '').replace(/\//g, '\\').replace(/\\{2,}/g, '\\')).filter(arg => arg !== '' && !arg.startsWith('-'))
   const roots = new Map<string, string>()
   const placed = (path: string, base: string) => {
@@ -67,20 +67,23 @@ const writesAutostart = (moves: string[][], drives: string[][], writers: string[
   // shortcut: past 16 keys moved to, a relative path is not read from the rest; raise it if a real script moves more.
   const from = [...bases].slice(0, 16)
 
-  return writers.some(args =>
-    values(args).some(value =>
-      from.some(base => {
-        const key = placed(value, base)
-
-        return AUTOSTART_KEY.test(key) || (/[*?[]/.test(key) && !OWN_KEY.test(key))
-      }),
-    ),
-  )
+  return calls.flatMap(args => values(args).flatMap(value => from.map(base => placed(value, base))))
 }
+const isAutostart = (key: string) => AUTOSTART_KEY.test(key) || (/[*?[]/.test(key) && !OWN_KEY.test(key))
+// The organization's policy key or one above it (HKLM\SOFTWARE\Policies), however a wildcard spells it: deleted, the policy goes with it.
+const POLICY_KEY = ['software', 'policies', 'claudecode']
+const holdsPolicy = (key: string) => {
+  const parts = key.toLowerCase().replace(/^\\+[^\\]+\\/, '').replace(/^computer\\/, '').split('\\').filter(Boolean)
+  const [root = '', ...rest] = /^(hku|hkey_users)$/.test(parts[0] ?? '') ? parts.slice(1) : parts
+
+  return (/^(hklm|hkcu|hkey_local_machine|hkey_current_user)$/.test(root) || root !== parts[0]) && rest.length <= POLICY_KEY.length && rest.every((part, at) => spells(piecesOf(part), POLICY_KEY[at] ?? ''))
+}
+const KEY_REMOVER = bin('remove-item|ri|rm|rmdir|rd|del|erase|rename-item|rni|ren|move-item|mi|mv|move|clear-item|cli')
+const PIPED_REMOVER = /\|\s*(remove-item|ri|rm|rmdir|rd|del|erase|rename-item|rni|ren|move-item|mi|mv|move|clear-item|cli)(?=\s|$)/i
 const REG = bin('reg')
 const REGEDIT = bin('regedit|regedt32|regini')
 // Registry writes by .NET, WMI and COM, and the startup folder by a shortcut: read in the line's own words.
-const API_REGISTRY = /\b(SetValue|CreateSubKey|SetStringValue|SetExpandedStringValue|SetDWORDValue|SetQWORDValue|SetBinaryValue|SetMultiStringValue|RegWrite|RegSetValue\w*)\b/i
+const API_REGISTRY = /\b(SetValue|CreateSubKey|SetStringValue|SetExpandedStringValue|SetDWORDValue|SetQWORDValue|SetBinaryValue|SetMultiStringValue|RegWrite|RegSetValue\w*|DeleteSubKey(Tree)?|DeleteValue|RegDelete)\b/i
 const STARTUP_LINK = /(start menu[\\/]+programs[\\/]+startup|shell:(common )?startup|SpecialFolders\(\s*["']\w*Startup|GetFolderPath\([^)]*Startup)/i
 
 const SCHTASKS = bin('schtasks')
@@ -119,6 +122,10 @@ const FSUTIL = bin('fsutil')
 const SETENFORCE = bin('setenforce')
 const SPCTL = bin('spctl')
 const CSRUTIL = bin('csrutil')
+// The organization's Claude Code policy as macOS keeps it: a preference domain, its file, or a profile that sets it.
+const POLICY_DOMAIN = /com\.anthropic\.claudecode/i
+const PREFERENCES = bin('defaults|plutil|plistbuddy')
+const PROFILES = bin('profiles')
 // Programs that stop whatever they name, and managers that stop it given a verb (systemctl stop x, service x stop, net stop x).
 // One statement of a line (a pipeline stays whole): a rule that pairs two words reads them in the same one.
 const statements = (text: string) => text.split(/;|&&|\|\||\n/)
@@ -337,7 +344,7 @@ export const persistenceOf = (text: string): string | undefined => {
   const autostart = (part: string) => AUTOSTART_KEY.test(part.replace(/\//g, '\\').replace(/\\{2,}/g, '\\'))
 
   if (
-    (calls(REGISTRY_WRITER).length > 0 && writesAutostart(calls(TO_KEY), calls(NEW_DRIVE), [...calls(REGISTRY_WRITER), ...(PIPED_WRITER.test(text) ? calls(KEY_GETTER) : [])])) ||
+    (calls(REGISTRY_WRITER).length > 0 && keysOf(calls(TO_KEY), calls(NEW_DRIVE), [...calls(REGISTRY_WRITER), ...(PIPED_WRITER.test(text) ? calls(KEY_GETTER) : [])]).some(isAutostart)) ||
     calls(REGEDIT).some(args => args.some(arg => /^[-/]s$|\.(reg|txt|ini)$/i.test(arg) || !/^[-/]/.test(arg))) ||
     (calls(REGISTRY_WRITER).length > 0 &&
       readings.some(parts => follows(parts, part => WRITER_WORD.test(part), autostart, autostart))) ||
@@ -441,6 +448,18 @@ export const persistenceOf = (text: string): string | undefined => {
     calls(bin('fltmc')).some(args => /^(unload|detach)$/i.test(args[0] ?? ''))
   ) {
     return 'clears or turns off the event or audit log'
+  }
+
+  if (
+    calls(PREFERENCES).some(args => POLICY_DOMAIN.test(args.join(' ')) && !/^(read|read-type|find|-p|-lint|-extract)$/.test(args.find(arg => !/^-(currentHost|host|app|g)$/.test(arg)) ?? '') && !/^\s*print\b/i.test(args[args.indexOf('-c') + 1] ?? '')) ||
+    calls(REG).some(args => /^delete$/i.test(args[0] ?? '') && holdsPolicy(joined([args[1] ?? '']))) ||
+    (/software|policies|hklm|hkcu|hkey_/i.test(text) && keysOf(calls(TO_KEY), calls(NEW_DRIVE), [...calls(KEY_REMOVER), ...(PIPED_REMOVER.test(text) ? calls(KEY_GETTER) : [])]).some(key => key !== '' && holdsPolicy(key))) ||
+    (/DeleteSubKey/i.test(text) && /software[\\/]+policies[\\/]*["']/i.test(text)) ||
+    calls(PROFILES).some(args => /^-?(remove|R|D)$/.test(args[0] ?? '') && (POLICY_DOMAIN.test(args.join(' ')) || args.some(arg => /^-(all|D)$/.test(arg)))) ||
+    // The folder it is in, whose name has a blank.
+    calls(bin('rm|mv|unlink|shred')).some(args => /\/library\/managed preferences/i.test(args.join(' ')))
+  ) {
+    return "changes the organization's Claude Code policy"
   }
 
   if (

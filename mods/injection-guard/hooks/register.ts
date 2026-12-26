@@ -52,6 +52,13 @@ const NETWORK = new RegExp(
     `${withOptions('(?:cargo|gem|helm|brew|choco|winget)(?:\\.exe)?')}\\s+(search|info|show)\\b`,
     `${withOptions('(?:poetry|docker|podman)(?:\\.exe)?')}\\s+search\\b`,
     /\bpip[\d.]*(\.exe)?\s+(index|search)\b/.source,
+    // A bucket's file, a queue's message, a ticket or a review: whoever may write there wrote the text.
+    /\baws(\.exe)?\b[^;|&\n]{0,200}?\s(s3\s+(cp|sync|mv)|s3api\s+get-object|sqs\s+receive-message|codecommit\s+get-\w+)\b/.source,
+    /\b(gsutil|gcloud(\.cmd)?\s[^;|&\n]{0,200}?\bstorage)\s[^;|&\n]{0,200}?(cat|cp|rsync|mv)\b/.source,
+    /\b(rclone|azcopy|s3cmd|s5cmd|mc|mcli)(\.exe)?\s[^;|&\n]{0,200}?\b(cat|head|copy|copyto|cp|sync|move|moveto|mv|get|mirror)\b/.source,
+    /\baz(\.cmd)?\s[^;|&\n]{0,200}?\b(storage\s+(blob|file|fs\s+file)\s+download|repos\s+pr|boards)\b/.source,
+    // Behind a variable of its own, a wrapper or a shell's own word: TOKEN=x jira issue view, timeout 20 jira, then jira.
+    /(^|[;|&({\n])[^\S\n]*((\w+=("[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s;|&"'(]*)|sudo|env|command|exec|time|nohup|timeout|if|then|elif|else|while|until|do|!|-[\w-]+(=[^\s;|&]*)?|\d+[smhd]?)[^\S\n]+)*(jira|acli)(\.exe)?\s+\w/.source,
     /\b(system\.)?net\.(webclient|webrequest|httpwebrequest|http\.httpclient|sockets\.tcpclient)\b/.source,
     // bash's own sockets.
     /\/dev\/(tcp|udp)\//.source,
@@ -75,9 +82,33 @@ const OUTPUT = new RegExp(
     /\bof=/.source + PATH,
     /\.downloadfile(?:async|taskasync)?\(\s*[^,\n]+,\s*/.source + PATH,
     /\b(?:scp|rsync|certutil)(?:\.exe)?\s[^;|&\n]*\s/.source + PATH + /\s*(?=$|[;|&\n])/.source,
+    // A cloud copy's target is the word after its bucket; get-object's file is last, and az names one.
+    // shortcut: a copy into the current folder (s3://b/page.md .) keeps the object's name, which is not read; add it if one bites.
+    /(?<![^\s"'=(])(?:s3|gs):\/\/[^\s;|&]+(?:\s+--[\w-]+(?:[= ][^\s;|&-][^\s;|&]*(?=\s+[^\s;|&-]))?)*\s+(?!-|s3:|gs:)/.source + PATH,
+    // Its file is the one word that is no option's value.
+    /\bget-object(?=\s)(?:\s+(?:--[\w-]+=[^\s;|&]+|--(?:debug|no-[\w-]+)(?!\S)|--(?!debug|no-)[\w-]+\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;|&"'-][^\s;|&]*))){0,40}\s+(?![->\d&]*>|-)/.source + PATH,
+    /\bget-object\s[^;|&\n]{0,1000}\s/.source + PATH + /\s*(?=$|[;|&\n])/.source,
+    /\bdownload(?:-batch)?\s[^;|&\n]{0,1000}?\s(?:--file|-f|--dest(?:ination)?|-d)[= ]/.source + PATH,
   ].join('|'),
   'gi',
 )
+// rclone, azcopy and mc name what they copy from first, then where to.
+const CLOUD_COPY = /\b(rclone|azcopy|mc|mcli)(?:\.exe)?\s((?:"[^"\n]*"|'[^'\n]*'|[^;|&\n"'])+)/gi
+const COPY_VERB = /^(copy|copyto|cp|c|sync|s|move|moveto|mv|mirror|get)$/i
+const isRemote = (word: string) => /^:?[\w.-]{2,}:|^[a-z]:(?![\\/])/i.test(word)
+const copiedTo = (plain: string): Placed[] =>
+  [...plain.matchAll(CLOUD_COPY)].flatMap(({ 1: program = '', 2: rest = '', index = 0 }) => {
+    const all = (rest.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) ?? []).map(word => word.replace(/["']/g, ''))
+    const verb = all.findIndex(word => COPY_VERB.test(word))
+    const named = verb < 0 ? [] : all.slice(verb + 1).filter(word => !/^[-\d&]*>|^-/.test(word))
+    // mc's remotes (play/b/x) look like local paths, so its first word is taken for one.
+    const from = /^mc/i.test(program) ? 0 : named.findIndex(isRemote)
+
+    // shortcut: the first 50 words after it, as no copy names more.
+    return from < 0 ? [] : named.slice(from + 1, from + 51).filter(word => !isRemote(word)).map((word): Placed => [word, index])
+  })
+// A line the shell reads on into the next one: a backslash, or PowerShell's backtick, at its end.
+const joined = (command: string) => command.replace(/[\\\x60]\r?\n/g, '')
 const CD = new RegExp(`(?:^|[;|&({"'\\n]\\s*)(?:cd|pushd|sl|set-location|push-location)\\s+(?:(?:--|/d|-(?:literal)?path)\\s+)?${PATH}`, 'gi')
 // An address without its scheme, and one handed to curl or wget, which take one with no scheme too.
 const URL_WORD = /\bhttps?:\/\/([^\s'"]+)/gi
@@ -465,6 +496,7 @@ const downloadsOf = (command: string, cwd: string, env: Record<string, string>, 
   }
 
   for (const match of plain.matchAll(OUTPUT)) add([groupOf(match) ?? '', match.index ?? 0], 'file')
+  for (const one of copiedTo(plain)) add(one, 'file')
   for (const name of names) add(name, 'name')
   for (const clone of clonesOf(plain)) add(clone, 'clone')
   for (const [path, at] of folders) found.add(norm(expand(path, env), folderAt(at)).replace(/\/\*\*$/, ''))
@@ -576,8 +608,11 @@ const kindOf = async ($: Engine, tool: string, input: Record<string, unknown>): 
     const { isUnplaced } = start
     const base = norm(start.base)
 
-    if (NETWORK.test(command) || NETWORK.test(command.replace(/['"`^\\]/g, ''))) {
-      const fetched = downloadsOf(command, base, env, isUnplaced)
+    // As written too: at a line's end in PowerShell a backslash is a folder's (cd C:\x\).
+    const lines = [...new Set([command, joined(command)])]
+
+    if (lines.some(line => NETWORK.test(line) || NETWORK.test(line.replace(/['"`^\\]/g, '')))) {
+      const fetched = [...new Set(lines.flatMap(line => downloadsOf(line, base, env, isUnplaced)))]
 
       if (fetched.length > 0) {
         await remember($, fetched)

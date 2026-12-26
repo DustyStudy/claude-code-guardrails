@@ -170,7 +170,8 @@ const unquoted = (word: string) =>
 // way. A redirection is left out, as it may stand between any two words, and what $(...) or <(...) runs is put behind the line.
 // moved: each call's options, with their values, put behind its other words, so "aws ssm --region x send-command" holds
 // "aws ssm send-command"; 'long' reads a value after --option only, 'all' after -o as well (sudo -E aws, kubectl -n prod).
-const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): string => {
+// isNamed: a program's file by its plain name, x/terraform.exe as terraform.
+const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0, isNamed = false): string => {
   type Level = { words: string[]; options: string[]; isValue: boolean }
   // The calls a $( or <( stands in; undefined for a plain (.
   const outer: (Level | undefined)[] = []
@@ -187,7 +188,9 @@ const spelled = (text: string, moved: 'none' | 'long' | 'all', depth = 0): strin
   const read = (token: string) => {
     const word = unquoted(token)
 
-    return !/\s/.test(word) ? word : depth < MOST_NESTED ? spelled(word, moved, depth + 1) : word.replace(/["'\\\s]+/g, ' ')
+    if (!/\s/.test(word)) return isNamed ? (PROGRAM_WORD.exec(word)?.[1].toLowerCase() ?? word) : word
+
+    return depth < MOST_NESTED ? spelled(word, moved, depth + 1, isNamed) : word.replace(/["'\\\s]+/g, ' ')
   }
   const endCall = () => {
     for (const option of options) words.push(option)
@@ -283,15 +286,102 @@ const ansi = (text: string) =>
     return `'${read.replace(/'/g, '')}'`
   })
 
+// A program by its file, as Windows takes it: terraform.exe, "C:\Program Files\x\aws.cmd"; and as one word, its quotes gone.
+const LAUNCHER = 'exe|cmd|bat|com|ps1'
+const PROGRAM_FILE = new RegExp(String.raw`(?<![^\s"';&|()])(?:(["'])(?:[^"'\n]*[\\/])?([\w.-]+?)\.(?:${LAUNCHER})\1|(?:[^\s"';&|()]*[\\/])?([\w.-]+?)\.(?:${LAUNCHER}))(?=[\s"';&|()<>]|$)`, 'gi')
+const PROGRAM_WORD = new RegExp(String.raw`^(?:\S*/)?([\w.-]+?)\.(?:${LAUNCHER})$`, 'i')
+const HAS_LAUNCHER = new RegExp(String.raw`\.(?:${LAUNCHER})(?!\w)`, 'i')
+// Where a call starts, and what may stand before its program: VAR=x, $x =, a program or word of the shell that starts another, and
+// that one's options.
+const CALL = new RegExp(
+  String.raw`(^|[;&|()\n] |\{ ?)((?:(?:sudo|doas|command|exec|time|nohup|env|nice|timeout|setsid|stdbuf|xargs|if|then|else|elif|do|while|until|return|!|\.|\w+=[^\s{]*|\$[^\s={]+ ?\+?=|(?:ba|z|da|k)?sh|pwsh|powershell|cmd|[-/][\w-]+|[\d.]+[smhd]?) ?(?<= ))*)([^\s{]*/)?([^\s{}]+)([^;&|()\n{]*)`,
+  'gi',
+)
+// Each call's program without its folder and in lower case, which Windows and macOS take for the same: TERRAFORM plan.
+const headed = (line: string) => line.replace(CALL, (_, start: string, before: string, _folder: string | undefined, name: string, rest: string) => start + before + name.toLowerCase() + rest)
+
+// PowerShell takes a cmdlet and its parameters in any case, and other programs' options as they are (git branch -d is not -D).
+const CMDLET = /^(?:add|clear|compress|connect|convert(?:to|from)?|copy|disable|disconnect|enable|enter|exit|expand|export|find|foreach|format|get|grant|import|initialize|install|invoke|measure|mount|move|new|out|publish|push|pop|read|receive|register|remove|rename|reset|resolve|restart|restore|resume|revoke|save|search|select|send|set|sort|start|stop|submit|suspend|switch|tee|test|unblock|uninstall|unregister|update|wait|where|write)-[a-z]\w*$/i
+
+// A text with its programs, and all of a cmdlet's call, in the case the rule has for them.
+const recased = (text: string, source: string) => {
+  const words = new Map([...source.replace(/\\[a-z]/gi, ' ').matchAll(/[a-z]+/gi)].map(([word]) => [word.toLowerCase(), word]))
+  const own = (part: string) => part.replace(/[a-z]+/gi, word => words.get(word.toLowerCase()) ?? word)
+
+  return text.replace(CALL, (_, start: string, before: string, folder: string | undefined, name: string, rest: string) => start + before + (folder ?? '') + own(name) + (CMDLET.test(name) ? own(rest) : rest))
+}
+
+// What the shell may take for nothing: an expansion of a variable that is not set (or the word given in its place), a command
+// whose output is empty, PowerShell's @x and @().
+const BRACED = /\$\{([^{}]*)\}/g
+const NAMED = /\$(?:\d|[@*!]|(?:(?:env|script|global|local|private|using|variable):)?\w+)|(?<=\s)@\w+(?=\s|$)/gi
+const RUN = /[$@]\(([^()]*)\)/g
+const GONE = '\0'
+// shortcut: seven levels of one inside another; raise it if a rule is got around with more.
+const MOST_WITHIN = 7
+
+// A line with those marked as gone, and what the commands among them run behind it.
+const emptied = (line: string) => {
+  const later: string[] = []
+  let text = line
+
+  for (let level = 0; level < MOST_WITHIN; level++) {
+    const next = text
+      .replace(BRACED, (_, body: string) => (/^IFS\b/.test(body) ? ' ' : (/^!?[\w@*#]+(?:\[[^\]]*\])?:?[-=+]([\s\S]*)$/.exec(body)?.[1] ?? GONE)))
+      .replace(/\$IFS\b/g, ' ')
+      .replace(NAMED, GONE)
+      .replace(RUN, (_, body: string) => {
+        later.push(body)
+        return GONE
+      })
+
+    if (next === text) break
+    text = next
+  }
+
+  return [text, ...later].join('\n')
+}
+
+// A spelled line without them. One that ends a call is kept as a word: terraform apply $PLAN is not a bare terraform apply.
+const settled = (line: string) =>
+  line.replace(/\0+/g, GONE).replace(/\0(?=\S)|(?<=\S)\0/g, '').replace(/\0(?: \0)*/g, GONE).replace(/\0 (?=[^;&|()\n])/g, '').replace(/\0/g, '$')
+
 // The texts a deny rule is matched against, and in the first two of which a profile or folder of the command's own is looked for.
-const viewsOf = (command: string) => {
+// The third is the second with its programs by their plain names. A path or a tool's name (not isCommand) starts no program.
+const viewsOf = (command: string, isCommand: boolean) => {
   // A line continued with \ (bash), ` (PowerShell) or ^ (cmd) is one line; $'x' and $"x" are quotes.
   const line = ansi(command).replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' ').replace(/\$(?=["'])/g, '')
 
   // bash's `x` is its $(x); to PowerShell the same marks are escapes, so both readings are kept.
   const lines = /`[^`]*`/.test(line) ? [line, line.replace(/`([^`]*)`/g, '$($1)')] : [line]
 
-  return [command, spelled(line, 'none'), ...lines.flatMap(one => [spelled(one, 'long'), spelled(one, 'all')])]
+  const named = (text: string) => text.replace(PROGRAM_FILE, (_, _quote, inQuotes?: string, name = '') => (inQuotes ?? name).toLowerCase())
+  // A line is spelled again only where a name or a variable changes it: a long one takes a while.
+  const both = (text: string) => [spelled(text, 'long'), spelled(text, 'all')]
+  const plain = spelled(line, 'none')
+
+  if (!isCommand) return [command, plain, plain, ...lines.flatMap(both)]
+
+  // To bash a \ is an escape (terraform.ex\e), to PowerShell a folder's end: both readings.
+  const slashed = (text: string) => text.replace(/\\(?=[\w.-])/g, '/')
+  const byFile = (text: string) => (HAS_LAUNCHER.test(text.replace(/["'\\`^]/g, '')) ? [...new Set([text, slashed(text)])] : [])
+  const others = lines.flatMap(one => {
+    const read = both(one)
+    const own = named(one)
+    const empty = emptied(one)
+    const files = byFile(empty)
+
+    return [
+      ...read,
+      ...[
+        ...(own === one ? read : both(own)),
+        ...byFile(one).flatMap(text => [spelled(text, 'long', 0, true), spelled(text, 'all', 0, true)]),
+        ...(empty === one ? [] : files.length === 0 ? [spelled(empty, 'all')] : files.map(text => spelled(text, 'all', 0, true))).map(settled),
+      ].map(headed),
+    ]
+  })
+
+  return [command, plain, headed(byFile(line).length === 0 ? plain : spelled(slashed(named(line)), 'none', 0, true)), ...others]
 }
 // A pattern that looks for something missing (aws s3 cp (?!.*--sse)) would find it missing where an option was moved away.
 const NEGATED = /\(\?<?!/
@@ -702,7 +792,7 @@ async function spend($: EngineInterface, id: string, ttlSeconds: number) {
 // unknown: an allow then does not apply, and a deny does.
 function holds(rule: Rule, call: Call, ctx: Context, views: string[]) {
   const isAllow = rule.effect === 'allow'
-  const [, plain = ''] = views
+  const [, plain = '', bare = ''] = views
 
   for (const field of FIELDS) {
     const pattern = rule.when[field]
@@ -710,8 +800,18 @@ function holds(rule: Rule, call: Call, ctx: Context, views: string[]) {
     if (pattern === undefined) continue
 
     if (field === 'command') {
-      // An exemption's command matches as it was written; a deny rule's in any of the ways the same command can be.
-      if (!(isAllow ? [call.input] : NEGATED.test(pattern.source) ? [call.input, plain] : views).some(view => pattern.test(view))) return false
+      // An exemption's command matches as it was written; a deny rule's in any of the ways the same command can be, its programs
+      // and cmdlets in any case.
+      if (isAllow) {
+        if (!pattern.test(call.input)) return false
+        continue
+      }
+
+      const isNegated = NEGATED.test(pattern.source)
+      // Another case can matter only where the pattern matches in any case, unless it says what must not be there.
+      const loose = isNegated || pattern.source.includes('[^') ? /^/ : new RegExp(pattern.source, 'i')
+
+      if (!(isNegated ? [call.input, plain, bare] : views).some(view => pattern.test(view) || (loose.test(view) && pattern.test(recased(view, pattern.source))))) return false
       continue
     }
 
@@ -746,7 +846,7 @@ export async function finalize($: EngineInterface, d: Call): Promise<Final> {
     let ctx: Context | undefined
     let views: string[] | undefined
     const denies = policy.rules.filter(rule => rule.effect === 'deny')
-    const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($, denies.some(one => one.when.repo !== undefined))), (views ??= viewsOf(d.input)))
+    const matches = async (rule: Rule) => (rule.mods.includes('*') || rule.mods.includes(d.mod)) && holds(rule, d, (ctx ??= await context($, denies.some(one => one.when.repo !== undefined))), (views ??= viewsOf(d.input, APPROVABLE.has(d.tool) || ELSEWHERE.has(d.tool))))
     let denied: Rule | undefined
 
     for (const rule of denies) if (await matches(rule)) { denied = rule; break }

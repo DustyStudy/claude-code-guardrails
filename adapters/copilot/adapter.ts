@@ -22,7 +22,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { patchCallEvents } from '../codex/patch.ts'
-import { checkAll, fileOf, obj, parseObject, str, textOf, type HookResult, type ToolEvent } from '../core.ts'
+import { checkAll, fileOf, obj, parseObject, str, textOf, typedText, type HookResult, type ToolEvent } from '../core.ts'
 
 const NAMES: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell', view: 'Read', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', glob: 'Glob', grep: 'Grep', rg: 'Grep', web_fetch: 'WebFetch', web_search: 'WebSearch', 'gh-advisory-database': 'mcp__copilot__query_advisories' }
 // Tools that type into a shell started before, and the shell.
@@ -142,11 +142,11 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
   if (mcp) return { ...base, tool: `mcp__${mcp[1]}__${toolOf(mcp[1], mcp[2] ?? mcp[3])}`, input }
   if (Object.hasOwn(TYPES, tool)) {
     if (input.input !== undefined && typeof input.input !== 'string') throw new Error(`${tool} with an input that is no text`)
-    // {enter} is the key; the ones that only move or erase would stand between the letters of a word.
+    // {enter} is the key; the ones that move or erase are read as what a terminal sends for them.
     // shortcut: read as run in the project's folder, whatever folder an earlier command in that shell went to; the mods' rule for an
     // unknown folder (tab_id) denies nearly every command, and the plain answers (y) a prompt waits for.
-    const command = String(input.input ?? '').replace(/\{enter\}/gi, '\n').replace(/\{(?:up|down|left|right|backspace)\}/gi, '')
-    return { ...base, tool: TYPES[tool], input: { command } }
+    const chars = (input.input ?? '').replace(/\{enter\}/gi, '\n').replace(/\{up\}/gi, '\x1b[A').replace(/\{down\}/gi, '\x1b[B').replace(/\{(?:left|right)\}/gi, '\x1b[D').replace(/\{backspace\}/gi, '\x7f')
+    return { ...base, tool: TYPES[tool], input: { command: typedText(chars) ?? '' } }
   }
   // Claude's own names (the PreToolUse mode) start with a capital or mcp__.
   const name = Object.hasOwn(NAMES, tool) ? NAMES[tool] : HARMLESS.has(tool) || /^(?:[A-Z]|mcp__)/.test(tool) ? tool : mcpName(tool)

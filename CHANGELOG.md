@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- all mods: the shared shell parser reads more bash and PowerShell lines the way the shell does (braces, quoted words, nested groups, text a substitution prints and the line runs, encoded text that is decoded and run).
+- all mods with the organization policy: a deny rule also holds for a program named by its file, quoted or in another letter case, and beside a variable that is not set.
+- secret-read-guard: guards more credential files, more commands that print a stored credential, and more indirect ways to read a credential variable.
+- commit-secret-guard: scans what more MCP tools commit or publish.
+- commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: recognise GitHub's 2026 installation tokens and Cloudflare's prefixed tokens, and a real token padded to look like a placeholder.
+- destructive-guard: judges more delete tools, library calls, loops and API calls like the deletes they make.
+- supply-chain-guard: denies more ways of running downloaded code and of installing unpinned packages.
+- config-guard: denies more ways to replace the guard's settings, policy and startup files, and to run a Claude Code too old to load mods.
+- egress-guard and injection-guard: more clients count as sends, and text read from more outside sources is scanned and marks the session.
+- codex and copilot adapters: text typed into a running shell is checked as a command; a call that names no session is judged as one that came after untrusted text.
+- gemini adapter: a `web_fetch` URL is read whole, as Gemini reads it.
+- guardrails-check: refuses more flags that would move a run away from the hook.
+- scripts: `ocsf-export.mjs` marks a log whose first lines are missing.
 - docs: point `CLAUDE.md` to `docs/rules.md` and `docs/development.md`.
 - repo: CI runs the mod tests in four jobs side by side. "Mod tests" stays the one required check and passes only when all four did.
 - repo: RELEASE_CHECKLIST.md marks v0.17.0 released.

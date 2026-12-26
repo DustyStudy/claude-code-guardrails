@@ -44,6 +44,20 @@ const WRITE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
 // (a cloud trigger, a Claude Project, a subagent in a separate session) that acts on what it is handed untainted.
 const SOURCE_TOOLS = ['ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ListMcpResourcesTool', 'McpTaskCheck', 'ReadNotifications', 'FetchInboxMessage']
 const SINK_TOOLS = ['RemoteTrigger', 'SendToProject', 'SendToProjectContext']
+// Pages, comments, documents and project files that other people write or are shown: read, they are untrusted text; written, a send.
+const SHARED_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'Projects']
+const SHARED_READ = /^(project_(info|read|search|memory_\w+)|(get|list|read|search|query|status|watch|unwatch|pin|unpin)(_\w+)?)$/
+/**
+ * What a call of one does: it reads, writes where others may see it, or publishes a new page, which only its owner sees until they share
+ * it. A page named by its link may be another person's, open to this account to edit.
+ */
+const sharedUse = (tool: string, input: Record<string, unknown>) => {
+  const verb = [input.action, input.method, input.op, input.operation].find(one => typeof one === 'string') as string | undefined
+
+  if (tool === 'Artifact' && (verb === undefined || verb === 'publish')) return [input.url, input.slug, input.id].every(one => one === undefined) ? 'new' : 'write'
+
+  return verb === undefined ? 'unknown' : SHARED_READ.test(verb) ? 'read' : 'write'
+}
 // SendMessage reaches this process's own subagents, which share its record, and other sessions, which do not: only a subagent this
 // process started, or its main conversation, is written to once tainted.
 const AGENTS = { plugin: 'egress-guard', key: 'agents' } as const
@@ -99,7 +113,7 @@ const PAGE_READER = bin('lynx|w3m|links|links2|elinks|browsh|pandoc|monolith|htt
 const HEADLESS = bin('firefox|chrome|google-chrome|chromium|chromium-browser|msedge|brave')
 // Raw sockets and mail: any call sends.
 const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
-const RAW_TOO = bin('pastebinit|croc|wormhole|lt|localtunnel|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+const RAW_TOO = bin('pastebinit|croc|wormhole|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
 // A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
 // A name right after an option is that option's value (env -u npm -u install claude), and hides nothing.
 const NOT_RUN =
@@ -110,7 +124,92 @@ const PS_LOOKUP =
 const lookupsDropped = (command: string) => (/&|\$\(|(?:^|[\s;({])\.[ \t]*[$({]/.test(command) ? command : command.replace(PS_LOOKUP, '$1:'))
 // Database and RPC clients send to the host they name; one that names none, or a near one, is local work.
 const PSQL = bin('psql')
-const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|redis-cli|valkey-cli|grpcurl|wscat|mosquitto_pub')
+const DB_CLIENT = bin('pg_dump|pg_dumpall|pg_restore|pg_basebackup|mysql|mysqldump|mysqlimport|mariadb|mariadb-dump|mariadb-import|mongosh|mongo|mongoimport|mongorestore|usql|redis-cli|valkey-cli|grpcurl|wscat|mosquitto_pub')
+// Other clients that send to the server an option or a word names, and how each names it.
+const REMOTE_WORD = /^((?!file:)[a-z][\w+.-]+:|[\w.-]+@[\w.-]+:)/i
+// Stands for a server the line does not show (a bucket, a file of settings): it is far, and on no allowlist.
+const ANYWHERE = '$?'
+// A file of settings where the user's own are kept, or a variable of theirs. One in the working folder may be anyone's.
+const OWN_SETTINGS = /^(?:(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\/(?:root|home\/[\w.-]+|Users\/[\w.-]+))[\\/]\.(?:kube|config|restic|kcat)|[\\/](?:etc|var|run)[\\/]|\$(?:env:)?\{?\w+\}?$)/i
+const ownOrAnywhere = (file: string) => (file === '' || OWN_SETTINGS.test(file) ? [] : [ANYWHERE])
+/** Every value of the options with these names, however many dashes: --host x, --host=x, -address=x. */
+const optionValues = (args: string[], names: RegExp) =>
+  args.flatMap((arg, i) => {
+    const [, name = '', value] = /^--?([\w.-]+)(?:=([^]*))?$/.exec(arg) ?? []
+
+    return names.test(name) ? [value ?? args[i + 1] ?? ''] : []
+  })
+/** Every value of one short option, which may stand last in a word of them (-Pb x). valued: the letters that take a value. */
+const shortValues = (args: string[], letter: string, valued: RegExp) =>
+  args.flatMap((arg, i) => {
+    const [flag, glued] = shortOf(arg, valued)
+
+    return flag === letter ? [glued.replace(/^=/, '') || (args[i + 1] ?? '')] : []
+  })
+const kafkaServers = (settings: string[]) => settings.flatMap(setting => /^\s*(?:bootstrap\.servers|metadata\.broker\.list)\s*=([^]*)$/.exec(setting)?.[1] ?? [])
+const has = (args: string[], verb: RegExp) => args.some(arg => verb.test(arg))
+const CQLSH_VALUED = /^(-[ukpefbt]|--(username|password|keyspace|execute|file|encoding|cqlshrc|credentials|cqlversion|protocol-version|connect-timeout|request-timeout|consistency-level|serial-consistency-level|browser|secure-connect-bundle|execute-timeout))$/
+// A repository in a bucket: whose it is, its name does not say. s3:host/b names a host.
+const BUCKET = /^(?:boto3\+s3|b2|gs|azure|swift|rclone|opendal|gdrive|dropbox|onedrive|mega\w*|par2\+[\w+]+):/i
+const repositoryHosts = (args: string[]) => [
+  ...args
+    .map(arg => arg.replace(/^(-r|--repo(sitory)?=)/, ''))
+    .filter(arg => REMOTE_WORD.test(arg))
+    .map(arg => arg.replace(/^(?:s3|rest):(?=https?:)/, '').replace(/^s3:(?=[\w.-]+[:/])(?!\/)/i, '').replace(/^sftp:(?!\/\/)/i, ''))
+    .flatMap(arg => (!BUCKET.test(arg) ? [arg] : has(args, /^(backup|copy|init|create|sync|full|incremental|incr)$/) || !args.some(word => /^(snapshots|ls|list|check|stats|restore|cat|find|dump|mount|forget|prune|unlock|verify|cleanup)$/.test(word)) ? [ANYWHERE] : [])),
+  ...(has(args, /^(backup|copy|init)$/) ? optionValues(args, /^repository-file$/).flatMap(ownOrAnywhere) : []),
+]
+// With the variable that names its server too, and the option each stands for.
+const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] = [
+  [
+    bin('kubectl|oc'),
+    written => {
+      const args = written.slice(0, written.includes('--') ? written.indexOf('--') : written.length)
+
+      return [...flagValues(args, '-s', /^--server$/), ...(has(args, /^(apply|create|replace|patch|cp|run|annotate|label|set)$/) ? optionValues(args, /^kubeconfig$/).flatMap(ownOrAnywhere) : [])]
+    },
+    /^KUBECONFIG$/,
+    '--kubeconfig',
+  ],
+  [bin('helm'), args => (has(args, /^(install|upgrade)$/) ? optionValues(args, /^kube-apiserver$/) : []), /^HELM_KUBEAPISERVER$/, '--kube-apiserver'],
+  [
+    bin('kcat|kafkacat'),
+    args => {
+      const valued = valuedShorts('btpGXocKDFfsrmHzd')
+
+      return [...shortValues(args, 'b', valued), ...kafkaServers(shortValues(args, 'X', valued))]
+    },
+  ],
+  [bin('kafka-console-producer(?:\\.sh|\\.bat)?'), args => [...optionValues(args, /^(broker-list|bootstrap-server)$/), ...kafkaServers(optionValues(args, /^(producer|command)-property$/))]],
+  [bin('nats'), args => flagValues(args, '-s', /^--server$/), /^NATS_URL$/, '--server'],
+  [bin('amqp-publish'), args => [...flagValues(args, '-u', /^--(url|server)$/), ...flagValues(args, '-s', /(?!)/)]],
+  [bin('influx'), args => optionValues(args, /^host$/), /^INFLUX_HOST$/, '--host'],
+  // getopt takes any prefix of --server that no other option has.
+  [bin('logger'), args => [...shortValues(args, 'n', valuedShorts('fnPptSu')), ...optionValues(args, /^ser(v(er?)?)?$/)]],
+  [bin('clickhouse-client|clickhouse'), args => [...flagValues(args, '-h', /^--host$/), ...args.filter(arg => /^clickhouse:\/\//i.test(arg))], /^CLICKHOUSE_HOST$/, '--host'],
+  // Its first word that is no option's value is the host.
+  [bin('cqlsh'), args => [...args.filter((arg, i) => !arg.startsWith('-') && !CQLSH_VALUED.test(args[i - 1] ?? '')).slice(0, 1), ...optionValues(args, /^cqlsh-host$/)], /^CQLSH_HOST$/, '--cqlsh-host'],
+  [bin('etcdctl'), args => (has(args, /^(put|txn)$/) ? optionValues(args, /^endpoints?$/) : []), /^ETCDCTL_ENDPOINTS$/, '--endpoints'],
+  [bin('consul'), args => (has(args, /^(put|import)$/) ? optionValues(args, /^http-addr$/) : []), /^CONSUL_HTTP_ADDR$/, '--http-addr'],
+  [bin('vault'), args => (has(args, /^(put|write|patch)$/) ? optionValues(args, /^address$/) : []), /^VAULT_ADDR$/, '--address'],
+  [bin('rabbitmqadmin'), args => (has(args, /^publish$/) ? flagValues(args, '-H', /^--host$/) : [])],
+  // A backup to a repository that is not a folder here: s3:x, sftp:h:/x, ssh://h/x, me@h:x.
+  [bin('restic|rustic'), repositoryHosts, /^(?:RESTIC|RUSTIC)_REPOSITORY$/, '-r'],
+  [bin('restic|rustic'), repositoryHosts, /^RESTIC_REPOSITORY_FILE$/, '--repository-file'],
+  [bin('borg|duplicity'), repositoryHosts, /^BORG_REPO$/, '-r'],
+  [
+    bin('kopia'),
+    args => {
+      const servers = optionValues(args, /^(host|url|endpoint)$/)
+
+      return [...repositoryHosts(args), ...(has(args, /^repo(sitory)?$/) && has(args, /^(create|connect|sync-to)$/) && !has(args, /^filesystem$/) ? (servers.length > 0 ? servers : [ANYWHERE]) : [])]
+    },
+  ],
+]
+const HOST_VARS = HOST_CLIENTS.flatMap(([, , variable]) => variable?.source.replace(/[$^]/g, '') ?? []).join('|')
+/** What a line gives one of those variables: X=y client, export X=y, $env:X = 'y'. */
+const hostVarsIn = (command: string) => [...command.matchAll(new RegExp(String.raw`(?:^|[\s;&|({'"])(?:\$env:|\$\{env:)?(${HOST_VARS})\}?[ \t]*=[ \t]*["']?([^\s"';&|)]+)`, 'g'))].map(([, name = '', value = '']) => ({ name, value }))
+const ANY_HOST_CLIENT = new RegExp(HOST_CLIENTS.map(([program]) => program.source).join('|'), 'i')
 // A word of short options, read letter by letter as curl and getopt do (-4sT, -qe, -vo): the first that takes a value, and the
 // rest of the word, which is its value when not empty. ['', ''] when none takes one.
 const shortOf = (arg: string, valued: RegExp): [string, string] => {
@@ -185,11 +284,21 @@ const COPIES_TO: [RegExp, RegExp, number][] = [
   [bin('svn'), /^(import|copy|cp|mkdir)$/, 0],
 ]
 // Those that have a rehearsal: --dry-run or --help sends nothing.
-const DEPLOYS: [RegExp, RegExp][] = [
+const DEPLOYS: [RegExp, RegExp, ((args: string[]) => boolean)?][] = [
   [bin('mvnw?'), /^([\w.-]+:)*(deploy|deploy-file|site-deploy)(@\S*)?$/],
   [bin('(?:gradle|gradlew)(?:\\.bat)?'), /^(:?[\w-]+:)*(publish(?!\w*ToMavenLocal$)\w*|uploadArchives)$/],
   [bin('sbt(?:\\.bat)?'), /^\+?([\w-]+\/)?publish(Signed)?$/],
   [agent('netlify|netlify-cli|ntl|firebase|firebase-tools|flyctl|fly|wrangler'), /^([\w:]+:)?(deploy|publish)$/],
+  // A model, a dataset or a run's files, sent to a hub.
+  [agent('hf|huggingface-cli|modelscope'), /^upload(-large-folder)?$/],
+  // Its verb is the second word: a list searched for the word create (-s create) sends nothing.
+  [bin('kaggle'), /^(create|version|push|submit)$/, args => /^[a-z]+ (list|files|status|download|pull|output|leaderboard|submissions|get)$/.test(args.slice(0, 2).join(' '))],
+  [bin('wandb'), /^(sync|put)$/],
+  [bin('dvc'), /^push$/],
+  // --only-hash prints the hash the file would have.
+  [bin('ipfs'), /^(add|put)$/, args => args[0] === 'add' && has(args, /^(-n|--only-hash)$/) && !args.some(arg => isFilled(arg) || /^(false|0|no|off)$/i.test(arg) || (arg.startsWith('-') && !/^(-[nrqQw]|--(only-hash|recursive|quiet|quieter))$/.test(arg)))],
+  // It opens this machine to an outside editor.
+  [bin('code|code-insiders|cursor'), /^tunnel$/],
 ]
 /**
  * Whether a call has an option that makes it only print (--help) or rehearse, which is no other option's value (--message --help) and stands
@@ -353,6 +462,26 @@ const CLOUD_GETS: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('aws'), verbs('s3api get-object')],
   [bin('az'), verbs('storage (blob|file) download')],
 ]
+// Text other people write, brought by a service's own CLI: an issue, a pull request, a queue's message, a table's rows, a file of a bucket.
+// Not in CLOUD_GETS: a table read and then an upload of the user's own on one line is ordinary.
+const SERVICE_READS: [RegExp, { test: (words: string[]) => boolean }][] = [
+  [bin('aws'), verbs('sqs receive-message|codecommit get-(file|blob|pull-request|comments-for-\\w+)|dynamodb (scan|query|get-item|batch-get-item|execute-statement)|kinesis get-records')],
+  [bin('az'), verbs('repos pr (show|list)|boards query|boards work-item show|storage fs (file|directory) download|servicebus \\w+ receive')],
+  [bin('gcloud'), verbs('pubsub subscriptions pull')],
+  [bin('jira'), verbs('issue (view|list)|view|list|(epic|sprint) list')],
+  [bin('acli'), verbs('(jira|confluence) \\w+ (view|search|list)')],
+  [bin('s3cmd'), verbs('get')],
+  [bin('s5cmd'), verbs('cat|get')],
+  [bin('mc|mcli'), verbs('cat|head|get')],
+  [bin('hf|huggingface-cli|modelscope'), verbs('download')],
+  [bin('dvc'), verbs('pull|fetch|get|get-url|import|import-url')],
+  [bin('ipfs'), verbs('cat|get')],
+  [bin('kaggle'), verbs('\\w+ (download|pull|output)')],
+  [bin('nats'), verbs('sub|subscribe')],
+  [bin('kafka-console-consumer(?:\\.sh|\\.bat)?|mosquitto_sub|amqp-(?:consume|get)'), { test: () => true }],
+]
+// kcat reads a topic unless told to produce, list or query.
+const readsTopic = (args: string[]) => args.length > 1 && !args.some(arg => /^-(?!-)[^btpGXocKDFfsrmHzd]*[PLQVh]/.test(arg))
 // A bucket's file printed: whoever writes there wrote the text.
 const READS_CLOUD: [RegExp, ReturnType<typeof verbs>][] = [
   [bin('gsutil'), verbs('cat')],
@@ -561,7 +690,7 @@ const KNOWN = [
   SHELLS,
   DB_CLIENT,
   PSQL,
-  ...[...PUBLISH, ...COPIES_TO, ...DEPLOYS, ...CLOUD, ...FLAG_SENDS, ...STARTS].map(([program]) => program),
+  ...[...PUBLISH, ...COPIES_TO, ...DEPLOYS, ...CLOUD, ...FLAG_SENDS, ...STARTS, ...HOST_CLIENTS].map(([program]) => program),
   bin('git|hub|gh|glab|ssh|sftp|scp|rsync|openssl|dotnet|env|sudo|doas|xargs|find|tee|sponge|cp|mv|ln|install|sed|sort|dd|cat|base64'),
 ]
 // $(which curl), $(command -v nc 2>/dev/null), $(which -a gh | head -1); $(echo .claude), $(printf %s curl): one line, plain words.
@@ -831,9 +960,9 @@ const writesFoundHooks = (command: string) =>
 // One plain reader of files: a submodule's or a worktree's own config may be shown.
 const SHOWS_FILES = /^\s*(ls|cat|head|tail|stat|wc|file)\s[^;|&<>$\x60()\n'"]*$/
 // Files every later session reads as instructions: CLAUDE.md, AGENTS.md and the like, Claude's memory, and a project's agents,
-// commands, skills, rules, output styles and launch.json. Written from a tainted session, an injected instruction outlives it.
+// commands, skills, rules, output styles, workflows, saved schedules and launch.json. Written from a tainted session, an injected instruction outlives it.
 const INSTRUCTIONS =
-  /(^|[\s\\/'"=:])(CLAUDE(\.local)?\.md|CLAUDE~\d\.MD|AGENTS\.md|AGENTS~\d\.MD|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions\.md|(\.claude|claude~\d)[\\/](agents|commands|skills|rules|output-styles|memory|launch\.json)|(\.claude|claude~\d)[\\/]projects[\\/][^\\/\s]+[\\/]memory)\.*(::\$DATA)?([\\/\s'"]|$)/i
+  /(^|[\s\\/'"=:])(CLAUDE(\.local)?\.md|CLAUDE~\d\.MD|AGENTS\.md|AGENTS~\d\.MD|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions\.md|(\.claude|claude~\d)[\\/](agents|commands|skills|rules|output-styles|memory|workflows|launch\.json|scheduled_tasks\.json|scheduled-tasks[\\/][^\\/\s]+[\\/]SKILL\.md)|(\.claude|claude~\d)[\\/]projects[\\/][^\\/\s]+[\\/]memory)\.*(::\$DATA)?([\\/\s'"]|$)/i
 // A shell writer: a redirection (not 2> or >&), tee, a copy, move or link, an in-place edit, or a language's own file writer.
 const SHELL_WRITES =
   /(^|[^\d&>])>(?!&)|\bsort\s[^;|&\n]{0,200}?(-\w*o|--o)|\byq\s[^;|&\n]{0,200}?-\w*i|\b(tee|sponge|truncate|cp|mv|ln|install|rsync|dd|mklink|copy|move|ren|rename|xcopy|robocopy|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Rename-Item|New-Item|cpi|mi|rni|ni|sc|ac|tee-object|checkout|restore|apply|patch|ed|ex|unzip|tar|7z|curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b|\bg?sed\s([^;|&\n]{0,200}?\s)?(-[nrEsuz]*i|--i)|\b(perl|ruby)\s([^;|&\n]{0,200}?\s)?-[pnlaw0-7sF]*i|inplace|copyfile|copy2?\s*\(|shutil|WriteAll|AppendAll|writeFile|appendFile|write_text|write_bytes|createWriteStream|\bopen\s*\([^)]*["'][wax+]|["']r\+/i
@@ -1745,9 +1874,9 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     }
   }
 
-  for (const [program, verb] of [...PUBLISH, ...DEPLOYS]) {
+  for (const [program, verb, isQuiet] of [...PUBLISH.map(([program, verb]) => [program, verb] as (typeof DEPLOYS)[number]), ...DEPLOYS]) {
     for (const args of invocations(command, program, true)) {
-      nonFlags(args).some(word => verb.test(word)) && !(DEPLOYS.some(([deploys]) => deploys === program) && asksOnly(args, /^--(help|dry-run)$/)) && result.sinks.push({ what: `publishing (${nonFlags(args).find(word => verb.test(word))})` })
+      nonFlags(args).some(word => verb.test(word)) && !isQuiet?.(args) && !(DEPLOYS.some(([deploys]) => deploys === program) && asksOnly(args, /^--(help|dry-run)$/)) && result.sinks.push({ what: `publishing (${nonFlags(args).find(word => verb.test(word))})` })
     }
   }
 
@@ -1842,6 +1971,20 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sinks.push({ what: 'a database or RPC client on another host', dests: databases.some(isFilled) ? undefined : databases.map(host => destOf(host) ?? host.toLowerCase()), reads: true })
   }
 
+  // One look for any of them first: most lines name none.
+  const hasClient = bothWays(command, ANY_HOST_CLIENT).length > 0
+  // Its variable stands before the call's own words, as the option it stands for.
+  const given = hasClient ? hostVarsIn(command) : []
+
+  for (const [program, hostsOf, variable, option = ''] of hasClient ? HOST_CLIENTS : []) {
+    const before = given.filter(({ name }) => variable?.test(name)).flatMap(({ value }) => [option, value])
+    const hosts = [...new Set(bothWays(command, program).flatMap(args => hostsOf([...before, ...args])).flatMap(host => host.split(',')).filter(host => host !== '' && isFar(command, host)))]
+
+    if (hosts.length > 0) {
+      result.sinks.push({ what: 'a client of a server on another host', dests: hosts.some(isFilled) ? undefined : hosts.map(host => destOf(host) ?? host.toLowerCase()), reads: true })
+    }
+  }
+
   for (const [program, quiet, what] of STARTS) {
     for (const args of startsOf(run, program)) {
       quiet(args) || result.sinks.push({ what })
@@ -1862,7 +2005,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     if (glued !== undefined) {
       const [name = '', ...words] = glued === '' ? args.slice(at + 1) : [glued, ...args.slice(at + 1)]
 
-      nested.add(shellLine([name.replace(/\.__main__$/, '').replace(/^awscli$/, 'aws'), ...words]))
+      nested.add(shellLine([name.replace(/\.__main__$/, '').replace(/^awscli$/, 'aws').replace(/^huggingface_hub\.(commands|cli)\.\w+$/, 'hf').replace(/^(\w+)\.cli$/, '$1'), ...words]))
     }
   }
 
@@ -1991,7 +2134,15 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sources.push("another session's transcript")
   }
 
+  if (SERVICE_READS.some(([program, verb]) => invocations(command, program, true).some(args => verb.test(verbText(args)))) || invocations(command, bin('kcat|kafkacat'), true).some(readsTopic)) {
+    result.sources.push("a service's text")
+  }
+
   // gcloud prints a command's help wherever --help stands.
+  if (CLOUD_GETS.some(([program, verb]) => invocations(command, program, true).some(args => verb.test(verbText(args))))) {
+    result.sources.push('a cloud download')
+  }
+
   const isHelp = (program: RegExp, args: string[]) => program.test('gcloud') && !args.includes('storage') && asksOnly(args, /^--help$/)
   const callsOf = (table: typeof CLOUD) => table.flatMap(([program, verb]) => invocations(command, program, true).filter(args => verb.test(verbText(args)) && !isHelp(program, args)))
   const cloudCalls = callsOf(CLOUD)
@@ -2398,8 +2549,15 @@ const writtenBy = (command: string): string[] => [
 // A .claude folder copied, moved or linked whole to where a session reads it: beside or above the session's folder, or home. So is
 // anything linked as .claude, or another folder's contents copied into it.
 // shortcut: cp -r tpl .claude makes a new .claude when there is none, but is also how a file is put in it: not denied.
-const CLAUDE_COPY = /(\.claude|claude~\d)/i
+const CLAUDE_COPY = /(\.claude|claude~\d|scheduled-tasks)/i
+// ~/.claude/scheduled-tasks or one task's folder there, whose SKILL.md a later session runs. A task's own data files are written there too.
+const TASKS = /(^|\/)(\.claude|claude~\d)\/scheduled-tasks(\/[^/]+)?$/i
+const isTasks = (path: string, folders: string[]) => folders.some(folder => TASKS.test(norm(path.replace(/^-+\w*[=:]?(?=[~/\\$.])/, ''), folder)))
+const DATA_FILE = /^(?!.*[*?[{$])(?!(?:.*[\\/])?skill\.md$).*\.(json|jsonl|txt|log|md|csv|ya?ml)$/i
+const EXTRACTOR = bin('tar|bsdtar|unzip|7z|7za|expand-archive|rclone')
 const copiesClaude = (command: string, folders: string[]) =>
+  callsTo(command, EXTRACTOR).some(args => args.some(arg => isTasks(arg, folders)) && !args.some(arg => /^-*[ac-wyz]*c[a-z]*$/.test(arg))) ||
+  callsTo(command, bin('git')).some(args => args.includes('clone') && isTasks(args.at(-1) ?? '', folders)) ||
   [bin('rsync'), bin('ln'), bin('cp|mv|install|copy|move|copy-item|move-item|cpi|mi|xcopy|robocopy')].some((program, kind) =>
     callsTo(command, program).some(args => {
       // rsync's -t keeps times.
@@ -2409,6 +2567,7 @@ const copiesClaude = (command: string, folders: string[]) =>
       const dest = (at < 0 ? words.pop() : (named(args[at] ?? '')?.[1] ?? args[at + 1])) ?? ''
       const isClaude = (path: string) => /(^|[\\/])(\.claude|claude~\d)[\\/]*$/i.test(path)
 
+      if (isTasks(dest, folders)) return kind === 1 || args.some(arg => /^-(?!-)\w*[aRr]|^--(recursive|archive)$/i.test(arg)) || /scheduled-tasks[\\/]*$/i.test(dest) || words.some(word => !DATA_FILE.test(word))
       if (isClaude(dest)) return kind === 1 || words.some(word => /(^|[\\/])\.[\\/]*$/.test(word) || (kind === 0 && /[\\/]$/.test(word)))
 
       const isLive = /^(~|\$\{?HOME\}?|\$env:USERPROFILE)[\\/]*$/i.test(dest) || folders.some(folder => isUnder(folders[0] ?? '', norm(dest, folder)))
@@ -3185,6 +3344,27 @@ export const register: Register = on => {
       if (typeof id === 'string' && input.isolation !== 'remote') await addAgent($, [input.name, id]).catch(() => undefined)
 
       return out
+    }
+
+    // A durable job is saved and its prompt runs in a later session, which starts clean.
+    if (tool === 'CronCreate' && ![undefined, null, false, 'false'].includes(input.durable as undefined) && why) {
+      const out = await deny('session-sink', 'a scheduled job that outlives this session', tool)
+
+      if (out) return out
+    }
+
+    if (SHARED_TOOLS.includes(tool)) {
+      const use = sharedUse(tool, input)
+
+      if (why && (use === 'write' || (marked && use !== 'read'))) {
+        const out = await deny('mcp-sink', `${tool}, which writes where other people may see it,`, tool)
+
+        if (out) return out
+      }
+
+      if (use !== 'new') await taint($, `a ${tool} result`)
+
+      return next(e)
     }
 
     if (SOURCE_TOOLS.includes(tool)) {

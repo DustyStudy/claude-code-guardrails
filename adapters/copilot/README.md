@@ -47,6 +47,10 @@ An edit whose `old_str` is not in the file word for word, spaces included, is de
 accept some of these as a "fuzzy" match, but which ones is in compiled code. An edit or insert that touches a key already in the
 file (such as a line added right after a key that ends the file) is denied as writing that key.
 
+Text `write_bash` and `write_powershell` type must be whole lines that end with `{enter}`: an arrow or `{backspace}` among the text, a
+Tab behind a word, a line left open or one that ends in `\` is denied (other keys on their own are not; `{up}` and the other keys that
+recall an earlier line are). A line recalled by history expansion (`!!`) is not seen.
+
 Copilot asks the hook about every call in one response before it runs any of them, so each edit is checked against the file as it
 was before the response. Edits of one file in the same response are not checked together, so text that only their sum makes is not
 caught. Keep a secret scan on commits as well.

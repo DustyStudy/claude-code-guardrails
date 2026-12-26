@@ -1,6 +1,6 @@
 {
   "name": "approve",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "When the managed guardrails policy sets approval.enabled, lets the user approve one denied shell command once: the deny names an approval id, the user types /guardrails-approve <id>, and the guard that denied lets that exact command run once within approval.ttlSeconds, logged as approved. Only the user's own typed command counts; the model, plugins, peer sessions and tool results cannot approve",
   "author": {
     "name": "Dustin Arrington",
