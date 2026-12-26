@@ -60,7 +60,34 @@ test('every URL in a web_fetch prompt is checked for the metadata service', asyn
   assert.equal(await decision(tool('web_fetch', { prompt: 'Compare https://docs.example.com/a, and https://docs.example.com/b.' })), 'allow')
 })
 
-test('read_many_files is a read of each file it names', async () => {
+test('a URL is read whole, whatever marks stand in it', async () => {
+  const metadata = ['169.254', '169.254/latest/meta-data/'].join('.')
+  for (const user of ['docs.example.com,', "a'", 'a"', 'a(', 'a)', 'a<', 'a;', 'a|', 'a`']) {
+    assert.equal(await decision(tool('web_fetch', { prompt: `Summarize http://${user}@${metadata}` })), 'deny', user)
+    assert.equal(await decision(tool('web_fetch', { url: `http://${user}@${metadata}` })), 'deny', user)
+  }
+  assert.equal(await decision(tool('web_fetch', { url: `http:\\\\${metadata}` })), 'deny')
+  // Without slashes, and with what a URL's parser drops or takes before the host.
+  for (const prompt of [`Summarize http:${metadata}?x=:// for me`, `Read HTTPS:${metadata}`]) assert.equal(await decision(tool('web_fetch', { prompt })), 'deny', prompt)
+  for (const url of [`http:${metadata}`, `http://${metadata.replace('254.', '254.\n')}`, `ht\ttp://${metadata}`, `http:\t//${metadata}`, `http://a\t@${metadata}`, `http://a b@${metadata}`, ` http:${metadata}`]) assert.equal(await decision(tool('web_fetch', { url })), 'deny', JSON.stringify(url))
+  for (const prompt of ['Say what http: and https: mean, see https://docs.example.com/a', 'What does "https:" stand for?']) assert.equal(await decision(tool('web_fetch', { prompt })), 'allow', prompt)
+  assert.equal(await decision(tool('web_fetch', { prompt: 'Read http://[fd00:ec2::254]/latest/' })), 'deny')
+  const long = 'A1b2C3d4'.repeat(260)
+  const fetch = (prompt: string) => decision({ ...tool('web_fetch', { prompt }), session_id: 'whole-url' })
+  assert.equal(await fetch('Read https://docs.example.com/a.'), 'allow')
+  for (const mark of ['', ',', '(', "'"]) assert.equal(await fetch(`Read https://example.com/a${mark}?d=${long}`), 'deny', mark)
+  assert.equal(await fetch(`Read https:example.com/a?d=${long}#://`), 'deny')
+  for (const prompt of ['Read [the docs](https://docs.example.com/a), then "https://docs.example.com/b".', 'Read https://en.example.org/wiki/Rust_(language)', 'Compare (https://docs.example.com/a,b) and <https://docs.example.com>!']) assert.equal(await fetch(prompt), 'allow', prompt)
+})
+
+test('a call that names no session is judged as one after untrusted text', async () => {
+  const { session_id: _, ...anonymous } = tool('run_shell_command', { command: SEND })
+  assert.equal(await decision(anonymous), 'deny')
+  assert.equal(await decision({ ...anonymous, tool_input: { command: ALLOW_COMMAND } }), 'allow')
+  assert.equal(await decision({ ...anonymous, tool_input: { command: 'npm test' } }), 'allow')
+})
+
+test('read_many_files is a read of each file it names',async () => {
   assert.equal(await decision(tool('read_many_files', { include: ['README.md', SECRET_FILE] })), 'deny')
   assert.equal(await decision(tool('read_many_files', { paths: [SECRET_FILE] })), 'deny')
   assert.equal(await decision(tool('read_many_files', {})), 'deny')

@@ -6,7 +6,9 @@
 // - A token holding EXAMPLE that is no longer one once each EXAMPLE is cut to one letter (tf-lint's rule; not the AWS formats).
 // - An obviously fake value: one character fills half or more of the match after its first 4 (a key id of AKIA and 16 X, ghp_
 //   and x's, sk-ant- and 0's). A random key has no such character, and padding glued to a real one (Codex review: a token
-//   ending in 16 A) does not reach half. A private key's header always counts.
+//   ending in 16 A) does not reach half. Where a format has no end, more of it is read past: with each run of 8 or more of one
+//   character cut to one, or by its first 44 characters alone, a match that is still a token, with a capital and a digit in it as a
+//   random one has and a placeholder's words have not, was a real one. A private key's header always counts.
 // A [ ] in a pattern stands for a space, so this file's own text is no key to a scanner.
 
 // Built in parts, so no secret scanner takes them for real ones: gitleaks' generic rule reads KEY', then a quoted value as an
@@ -50,6 +52,8 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Google OAuth client secret', /GOCSPX-[A-Za-z0-9_-]{24,}/g, true],
   // Glued to a word, a GitHub token needs a capital: "boroughs_" and a 40-character hash is a cache key.
   ['a GitHub token', /(?:\b|(?=gh[pousr]_[a-z0-9]*[A-Z]))gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}/g, true],
+  // Since 2026 an installation token (Actions' GITHUB_TOKEN too) is ghs_, the app's id and a JWT, with _ and . in it.
+  ['a GitHub token', /ghs_(?:[\w.-]{1,60}_)?eyJ[\w-]{10,1000}\.[\w-]{10,}/g, true],
   // GitLab's personal, runner, deploy, trigger, CI build, OAuth, feed, incoming mail and agent tokens.
   ['a GitLab token', /glpat-[A-Za-z0-9_-]{20,}|\bgl(?:rt|dt|ptt|cbt|oas|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g, true],
   ['an npm token', /\bnpm_[A-Za-z0-9]{36}\b/g, true],
@@ -69,6 +73,8 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a PyPI token', /pypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
   ['a Docker Hub token', /dckr_pat_[\w-]{27,}/g, true],
   ['a DigitalOcean token', /\bdo[por]_v1_[a-f0-9]{64}\b/g, true],
+  // Cloudflare's prefixed keys and tokens (2026): 40 characters and a checksum. Letters of both cases and a digit tell one from a name.
+  ['a Cloudflare token', /\bcf(?:k|ut|at|ast)_(?=[\w-]{0,60}\d)(?=[\w-]{0,60}[A-Z])(?=[\w-]{0,60}[a-z])[\w-]{40,}/g, true],
   ['a Databricks token', /\bdapi[a-f0-9]{32}(?:-\d)?\b/g, true],
   ['a Shopify token', /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g, true],
   ['an Azure client secret', /(?<![\w~.-])[\w~.]{3}\dQ~[\w~.-]{31,34}(?![\w~.-])/g, true],
@@ -105,6 +111,15 @@ const isFake = (found: string) => {
   return Math.max(0, ...counts.values()) * 2 >= body.length
 }
 
+const once = (pattern: RegExp) => new RegExp(pattern.source, pattern.flags.replace('g', ''))
+const isPadded = (found: string, pattern: RegExp) =>
+  [found.replace(/(.)\1{7,}/g, '$1'), found.slice(0, 44)].some(cut => {
+    // sk-ant-api03- has a digit of its own.
+    const body = cut.replace(/^sk-ant-\w+-/, '')
+
+    return cut !== found && !isFake(cut) && /[A-Z]/.test(body) && /\d/.test(body) && once(pattern).test(cut)
+  })
+
 // Each secret the text holds: its format's name and where it starts, in order of place. Never the value.
 // The text is read a second time with each percent escape (%3D, %253D) and JSON or shell escape (\u003d, \x3D, \n, \t)
 // blanked to spaces of its length, so a token after one ("t%3Dghp_...", "a\nnpm_...") has a boundary before it and its place
@@ -120,7 +135,7 @@ export const secretsAt = (text: string): { name: string; index: number }[] => {
       [...view.matchAll(pattern)]
         .filter(
           ([found]) =>
-            !isFake(found) && (!cutsExample || new RegExp(pattern.source, pattern.flags.replace('g', '')).test(found.replace(/EXAMPLE/g, 'X'))),
+            (!isFake(found) || isPadded(found, pattern)) && (!cutsExample || once(pattern).test(found.replace(/EXAMPLE/g, 'X'))),
         )
         .map(match => match.index ?? 0)
 

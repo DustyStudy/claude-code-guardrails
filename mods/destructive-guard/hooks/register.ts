@@ -1877,6 +1877,47 @@ const mirrorRefusal = (args: Args, isRobocopy: boolean, cwd: Cwd, command: strin
     : `${emptied.replace(/: a recursive delete[\s\S]*$/, '')}: --remove-source-files deletes every file it sends from there. Copy without it, or name the folder you mean, ${USER}`
 }
 
+// rclone's verbs that delete: purge and delete what they name, move its source, sync its target, and a forced bisync either side.
+// Its options that take a word which could be read as a folder; a number is none.
+const RCLONE = /^(.*[\\/])?rclone(\.exe)?$/i
+const RCLONE_VALUED = /^(-f|--(config|log-level|log-file|log-format|order-by|suffix|backup-dir|compare-dest|copy-dest|temp-dir|cache-dir|include|exclude|filter|[a-z-]+-from|bwlimit|cutoff-mode|stats))$/
+// delete --include '*.tmp' picks some files, as find -name does; '*' and a brace list do not.
+const isRcloneNarrowed = (args: Args) => optionValues(args, ['include'], '').some(value => /[\w-]/.test(value) && !/[{}\0$]/.test(value))
+const rcloneRefusal = (args: Args, cwd: Cwd, command: string): string | undefined => {
+  const after = (verb: string) => (args.includes(verb) ? args.slice(args.indexOf(verb) + 1) : undefined)
+  const deleted = [after('purge'), after('rmdirs'), after('delete')].find((rest, i) => rest !== undefined && !(i === 2 && isRcloneNarrowed(rest)))
+  const moved = after('move') ?? after('moveto')
+  const both = after('bisync')
+  const mirrored = after('sync') ?? (both?.includes('--force') === true ? ['x', ...both] : undefined)
+
+  return (
+    (deleted === undefined ? undefined : deleteRefusal(['-r', ...deleted], false, command, cwd)) ??
+    deleteRefusal(after('deletefile') ?? [], false, command, cwd) ??
+    (moved === undefined ? undefined : mirrorRefusal(['--remove-source-files', ...moved.filter((word, i) => !/^\d[\w.]*$/.test(word) && !RCLONE_VALUED.test(moved[i - 1] ?? ''))], false, cwd, command)) ??
+    (mirrored === undefined ? undefined : mirrorRefusal(['--delete', ...mirrored], false, cwd, command))
+  )
+}
+
+// Archivers that delete what they packed: tar --remove-files, zip -rm, 7z -sdel, rar m. The folders they name are read as a recursive delete's.
+const PACKERS: readonly (readonly [RegExp, (args: Args) => boolean])[] = [
+  [/^(.*[\\/])?(g|bsd)?tar(\.exe)?$/i, args => args.some(word => /^--rem/.test(word))],
+  [/^(.*[\\/])?zip(\.exe)?$/i, args => args.some(word => /^(-[a-zA-Z\d]*[rR]|--recurse)/.test(word)) && args.some(word => word === '--move' || /^-[a-zA-Z\d]*m/.test(word))],
+  [/^(.*[\\/])?7z[azr]?(\.exe)?$/i, args => args.some(word => /^-sdel$/i.test(word))],
+  [/^(.*[\\/])?(win)?rar(\.exe)?$/i, args => /^mf?$/i.test(args.find(word => !isFlag(word)) ?? '') || args.some(word => /^-d[frw]$/i.test(word))],
+]
+// tar -C ~ dist packs ~/dist. A bundle of letters or an archive's name among the words guards nothing, so it does no harm.
+const packedAway = (args: Args): Args => {
+  const from = args.findIndex(word => /^(-C|--directory)$/.test(word))
+  const [folder] = optionValues(args, ['directory'], 'C')
+
+  return [
+    '-r',
+    ...args
+      .filter((word, i) => !isFlag(word) && !(from >= 0 && i === from + 1) && !/^\/dev\//.test(word))
+      .map(word => (folder === undefined || /^([\\/~]|[a-z]:)/i.test(word) ? word : `${folder}/${word}`)),
+  ]
+}
+
 // Deleting a folder through code: .NET's [IO.Directory]::Delete(path, $true) and (Get-Item x).Delete($true), Python's
 // shutil.rmtree, Node's fs.rm/rmSync with recursive, Ruby's rm_rf. Read per statement: a call that deletes, beside a root, home,
 // working or parent folder named any common way, or a path that is one.
@@ -2125,7 +2166,9 @@ const pathValue = (word: string) => {
 const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): string | undefined => {
   const endAt = args.indexOf('--')
   const options = endAt < 0 ? args : args.slice(0, endAt)
-  const history = args.find(isGitHistory)
+  const history = [...new Set(args)].find(isGitHistory)
+  // A target is judged by its own text, so one the line repeats is judged once.
+  const judged = new Set<string>()
 
   if (history !== undefined) {
     return historyRefusal(history, 'deleting')
@@ -2149,7 +2192,14 @@ const deleteRefusal = (args: Args, isCmd: boolean, command: string, cwd: Cwd): s
 
     // PowerShell takes a comma list of paths: build,C:\.
     for (const target of (value ?? named).split(',')) {
-      const why = placeRefusal(target, args[i - 1] === DYNAMIC && /^[\\/]/.test(target))
+      const isAfterFilled = args[i - 1] === DYNAMIC && /^[\\/]/.test(target)
+
+      if (judged.has(`${isAfterFilled} ${target}`)) {
+        continue
+      }
+
+      judged.add(`${isAfterFilled} ${target}`)
+      const why = placeRefusal(target, isAfterFilled)
 
       if (why !== undefined) {
         return `${why}: a recursive delete there cannot be undone. Delete the folder you mean by its own path (\`rm -rf ./build\`); for a variable, stop on an empty value with \`"\${DIR:?}/build"\`, ${USER}`
@@ -2432,8 +2482,87 @@ const pipesIntoXargs = (command: string) => {
     ),
   ].slice(0, 200)
 }
+// Programs that delete a tree with no flag of their own, by name, path or package (npm:rimraf@6, .bin/rimraf.ps1, rimraf/bin.js), run on
+// their own, behind a wrapper the parser knows, or as a word of a package runner's call.
+const TREE_PROGRAM = /^(?:npm:|.*[\\/])?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.(?:cmd|ps1|exe))?$|[\\/](?:rimraf|del-cli)[\\/]\S*\.[cm]?js$/i
+const SHX_PROGRAM = /^(?:npm:|.*[\\/])?shx(?:@[\w.^~-]+)?(?:\.(?:cmd|ps1|exe))?$/i
+const JS_RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node(js)?|corepack|deno)(\.(exe|cmd|ps1))?$/i
+const treeDeletes = (command: string): Args[] => [
+  ...invocations(command, TREE_PROGRAM, true).map(args => ['-r', ...args]),
+  ...invocations(command, SHX_PROGRAM, true).flatMap(args => (args[0] === 'rm' ? [args.slice(1)] : [])),
+  ...invocations(command, JS_RUNNER, true).flatMap(args => {
+    const at = args.findIndex(word => TREE_PROGRAM.test(word))
+    const shx = args.findIndex((word, i) => word === 'rm' && SHX_PROGRAM.test(args[i - 1] ?? ''))
+
+    return [...(at < 0 ? [] : [['-r', ...args.slice(at + 1)]]), ...(shx < 0 ? [] : [args.slice(shx + 1)])]
+  }),
+]
+// The same read from the text as rm -rf, for the pipes and loops that feed one (ls ~ | xargs rimraf); shx rm is rm.
+const AT_PROGRAM = String.raw`(?<=^|[\n;&|(){}\x60"'][ \t]{0,20}|(?<![\w-])(?:npx|pnpx|bunx|pnpm|yarn|dlx|-?exec(?:dir)?|run|x|xargs|sudo|do|then|else|env|time)\s{1,20}(?:-\S{1,40}\s{1,20}(?:(?:\d{1,9}|rimraf\S{0,20})\s{1,20})?){0,4})(?:[^\s"'\x60;&|()]{0,300}[\\/])?`
+const TREE_DELETER = new RegExp(String.raw`${AT_PROGRAM}(?:(?:yarn\s+(?:run\s+)?)?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.cmd)?|rclone(?:\.exe)?\s+purge)(?=\s|$)`, 'g')
+const SHX = new RegExp(String.raw`${AT_PROGRAM}shx(?:@[\w.^~-]+)?(?:\.cmd)?\s+(?=rm\s)`, 'g')
+// The same in code, read as rmtree, which is always recursive: rimraf.sync(x), fse.removeSync(x), fse.emptyDirSync(x).
+const TREE_CALL = /(?:\brequire\(\s*["']rimraf["']\s*\)|\brimraf)(?:\.(?:sync|rimrafSync))?\s*\(|\brimrafSync\s*\(|(?<=\.)(?:removeSync|emptyDirSync)\s*\(/g
+// Packages whose calls delete a tree, those calls, and whether the package itself is one (require('rimraf')(x)).
+const TREE_PACKAGES: readonly (readonly [string, string, boolean])[] = [
+  ['rimraf|del', String.raw`default|sync|(?:rimraf|native|posix|windows|manual|moveRemove)(?:Sync)?|del(?:ete)?(?:Sync|Async)?`, true],
+  ['fs-extra', String.raw`(?:remove|empty[dD]ir)(?:Sync)?`, false],
+]
+// Their calls in code as rmtree, also under a name the code gives one: const r = require('rimraf'); r.sync(x), {remove: x} = require('fs-extra').
+// shortcut: 20 names, and only code that loads the package by its written name; follow require's argument if that is seen.
+const withTreeCalls = (command: string) =>
+  TREE_PACKAGES.reduce((text, [name, calls, isCall]) => {
+    const loads = String.raw`\b(?:require|import|from)\s{0,9}\(?\s{0,9}[\\\x60]?["'\x60](?:npm:)?(?:${name})(?:@[\w.^~-]{1,40})?[\\\x60]?["'\x60]\)?`
+
+    if (!new RegExp(loads).test(text)) {
+      return text
+    }
+
+    const named = [
+      String.raw`(?<![\w$.])(?:${calls})\s{0,9}(?::|\bas\b)\s{0,9}([A-Za-z_$][\w$]*)`,
+      String.raw`(?<![\w$.])([A-Za-z_$][\w$]*)\s{0,9}=\s{0,9}(?:await\s{1,9})?(?:[\w$]{1,60}|\(?${loads}\)?)\.(?:${calls})(?![\w$])`,
+      ...(isCall ? [String.raw`(?<![\w$.])([A-Za-z_$][\w$]*)\s{0,9}=\s{0,9}(?:await\s{1,9})?${loads}`, String.raw`\bimport\s{1,9}(?:\*\s{0,9}as\s{1,9})?([A-Za-z_$][\w$]*)\s{1,9}${loads}`] : []),
+    ].flatMap(find => [...text.matchAll(new RegExp(find, 'g'))].map(match => (match[1] ?? '').replaceAll('$', '\\$')))
+    const read = text.replace(new RegExp(String.raw`(?<![\w$])(?:${[calls, ...new Set(named.slice(0, 20))].join('|')})(?:["']\])?\s{0,9}\(`, 'g'), 'rmtree(')
+
+    return isCall ? read.replace(new RegExp(String.raw`(${loads})\s{0,9}\(`, 'g'), '$1.rmtree(') : read
+  }, command)
+    // shelljs's rm('-rf', x).
+    .replace(/(?<![\w$])rm\(\s{0,9}["']-\w{0,9}[rR]\w{0,9}["']\s{0,9},/g, command.includes('shelljs') ? 'rmtree(' : '$&')
+// COM's and Visual Basic's: $fso.DeleteFolder(x), $fso.GetFolder(x).Delete(), [...FileSystem]::DeleteDirectory(x, 'DeleteAllContents'); and
+// .NET's own on a variable. One the line sets to a string is read as each string it is given.
+const TREE_METHOD = /(?:(?:\$\w{1,100}\.|\[[^[\]\n]{1,200}\]::|(?<=\))\.)(?:DeleteFolder|DeleteDirectory)\s{0,9}\(\s{0,9}([^,()\n]{1,300})(?:,[^()\n]{0,300})?|\.GetFolder\(\s{0,9}([^,()\n]{1,300})\)\s{0,9}\.\s{0,9}Delete\s{0,9}\([^()\n]{0,50}|\[(?:System\.)?IO\.Directory\]::Delete\s{0,9}\(\s{0,9}(\$\w{1,100})\s{0,9},[^()\n]{0,50})\)/gi
+const asTreeMethod = (command: string) =>
+  command.replace(TREE_METHOD, (_, folder?: string, got?: string, own?: string) => {
+    const path = (folder ?? got ?? own ?? '').trim()
+    const name = /^\$(\w+)$/.exec(path)?.[1]
+    const values = name === undefined ? [] : [...command.matchAll(new RegExp(String.raw`\$${name}\s{0,9}=\s{0,9}("[^"\n]{1,300}"|'[^'\n]{1,300}')`, 'gi'))].slice(0, 20).map(match => match[1] ?? '')
+
+    return (values.length > 0 ? values : [path]).map(value => `[IO.Directory]::Delete(${value}, $true)`).join('; ')
+  })
+// (Resolve-Path x) is x.
+const RESOLVED = /(?<![\w-])\$?\(\s{0,20}(?:resolve-path|rvpa|convert-path|cvpa)\s{1,20}(?:-(?:literal)?path\s{1,20})?("[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s()"';|&]{1,300})\s{0,20}\)(?:\.(?:Path|ProviderPath)\b)?/gi
+// (gci x -Recurse).Delete() is gci x -Recurse | Remove-Item, and emptying what a listing finds loses as much as deleting it.
+const LISTED_DELETE = /[@$]?\(\s{0,20}((?:get-childitem|gci|ls|dir)\s[^()\n;&]{0,500})\)\s{0,20}\.\s{0,20}(?:Delete\s{0,20}\([^()\n]{0,50}\)|ForEach\s{0,20}\(\s{0,20}(?:["']Delete["'][^()\n]{0,50}|\{([^{}\n]{0,300})\}\s{0,20})\))/gi
+const LOOPED_CLEAR = /(\bforeach\s{0,9}\([^{}\n]{1,500}\{[^{}\n]{0,300}?)(?<![\w-])(?:clear-content|clc)(?=\s)/gi
+const LISTED_CLEAR = /(\|\s{0,20}(?:(?:%|foreach|foreach-object)\s{0,20}(?:-process\s{1,20})?\{\s{0,20})?)(?:clear-content|clc)(?![\w-])/gi
+// Join-Path of it and a name is a folder below it, so it is left as written.
+const HOME_CALL =
+  /(?<!join-path\s{1,9}(?:-path\s{1,9})?\(?\s{0,9})((?<!\w)\$?\(\s{0,20})?\[(?:System\.)?Environment\]::(?:GetFolderPath\(\s{0,9}(?:["']UserProfile["']|\[(?:System\.)?Environment\+SpecialFolder\]::UserProfile)|GetEnvironmentVariable\(\s{0,9}["'](?:USERPROFILE|HOME)["'](?:\s{0,9},[^()\n]{1,60})?)\s{0,9}\)(\s{0,20}\))?/gi
+// cmd's for %i in (list) do command, as the command run on the list; /r x walks the folders below x.
+const CMD_FOR = /\bfor\s{1,20}(?:\/d\s{1,20})?(?:\/r\s{1,20}("[^"\n]{1,300}"|[^\s"%()]{1,300})\s{1,20})?(?:\/d\s{1,20})?%%?(\w)\s{1,20}in\s{1,20}\(([^()\n]{1,500})\)\s{1,20}do\s{1,20}([^\n]{1,500})/gi
+const withoutCmdFor = (_: string, root: string | undefined, name: string, list: string, body: string) =>
+  body.replace(new RegExp(String.raw`"?%%?(?:~\w*)?${name}(?!\w)"?`, 'g'), () => (root === undefined ? list.trim() : `/s ${root.replace(/"/g, '').replace(/[\\/]+$/, '')}\\${list.trim()}`))
 const standIns = (command: string) => {
-  let read = withKeptPlaces(withKeptLists(command))
+  const kept = withKeptPlaces(withKeptLists(command))
+  let read = withTreeCalls(/rimraf|del-cli|srm|shx|rclone/.test(kept) ? kept.replace(SHX, '').replace(TREE_DELETER, 'rm -rf') : kept)
+    .replace(TREE_CALL, 'rmtree(')
+    .replace(HOME_CALL, (_, open = '', close = '') => (open !== '' && close !== '' ? '$HOME' : `${open}$HOME${close}`))
+    .replace(RESOLVED, (_, path: string) => path)
+    .replace(LISTED_DELETE, (_, list: string, body?: string) => `${list} | ${body === undefined ? 'Remove-Item -Recurse' : `% {${body}}`}`)
+    .replace(LOOPED_CLEAR, '$1Remove-Item -Recurse')
+    .replace(LISTED_CLEAR, '$1Remove-Item')
+    .replace(CMD_FOR, withoutCmdFor)
     .replace(ECHOED_LIST, (_, list: string) => list)
     .replace(CD_PWD, (_, path?: string) => bareWord(path))
     .replace(CD_LS, (_, open: string, path: string | undefined, flags: string) => `${open}ls${flags} ${bareWord(path)}`)
@@ -2481,6 +2610,8 @@ const standIns = (command: string) => {
   if (/\bcrontab\b/.test(read) && /\bcrontab\b/.test(withoutProse(read))) {
     read = read.replace(CRON_TIME, '').replace(/(^|[\s;&|(])crontab(?:\s+-u\s+\S+)?(?:\s+(?:-|\/dev\/stdin))?(?=\s*(?:$|[\n;&|)<]))/g, '$1sh')
   }
+
+  read = asTreeMethod(read)
 
   const moves = [...read.matchAll(CD)].map(match => (match[1] ?? '').replace(/["']/g, ''))
   const at = moves.findIndex(path => isGitFolder(path) || isGitHistory(path))
@@ -2583,7 +2714,14 @@ const DISK = /^(.*[\\/])?(diskpart(\.exe)?|format-volume|clear-disk|initialize-d
 
 // ---- GitHub ----
 
-const GH = /^(.*[\\/])?gh(\.exe)?$/i
+const GH = /^(.*[\\/])?(gh|hub)(\.exe)?$/i
+// A web client that calls GitHub's API itself: curl -X DELETE https://api.github.com/repos/o/r, irm -Method Delete -Uri ...
+const HTTP_CLIENT = /^(.*[\\/])?(curl|curlie|wget2?|xhs?|https?|invoke-restmethod|irm|invoke-webrequest|iwr)(\.exe)?$/i
+const GITHUB_API = /^(?:--url=|-uri:)?(?:\[[\w.]+\])?(?:https?:\/\/)?(?:[^/@\s]*@)?(?:api\.github\.com\.?(?::\d+)?\/|[^/\s]+\/api\/(?:v3\/|(?=graphql)))/i
+const GITHUB_URL = /https?:\/\/(?:[^/@\s"'\x60]{1,200}@)?(?:api\.github\.com\.?(?::\d+)?|[^/\s"'\x60]{1,200}\/api\/v3)\/[^\s"'\x60]*/gi
+// A guarded branch may be moved only by a body the guard can read: one with a sha, and no force but false.
+const isPlainMove = (body: string) => /\bsha[\\"']*\s*:?[:=]/.test(body) && !/\bforce[\\"']*\s*:?[:=]\s*(?![\s:=]|\$?false\b|0\b)/i.test(body)
+const CODE_REPO_DELETE = /\bdelete\s*\(\s*f?["'\x60]https:\/\/api\.github\.com\/repos\/[^/\s"'\x60]+\/[^/\s"'\x60]+\/?["'\x60]/i
 // GraphQL's deleteRef and a forced updateRef, which name the branch by an id.
 const movesRef = (text: string) =>
   /\bdeleteRef\b/.test(text) || (/\bupdateRefs?\b/.test(text) && /\bforce\\?["'\]]*\s*[:=]\s*(?!false\b)[\w$]/.test(text.replace(/\$force\s*:\s*Boolean/g, '')))
@@ -2593,7 +2731,8 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
   const words = args.filter(word => !isFlag(word))
   const [noun = '', verb = ''] = words
 
-  if (/^repo$/i.test(noun) && /^delete$/i.test(verb)) {
+  // hub delete x is gh repo delete x.
+  if ((/^repo$/i.test(noun) && /^delete$/i.test(verb)) || /^delete$/i.test(noun)) {
     return `\`gh repo delete\` deletes the repository, its issues and pull requests for good. ${ASK}`
   }
 
@@ -2628,6 +2767,7 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
       .replace(/^https?:\/\/[^/]+/i, '')
       .replace(/[?#].*$/, '')
       .replace(/^\/+/, '')
+      .replace(/%2f/gi, '/')
       .replace(/^api\/(v3\/+|(?=graphql))/i, '')
       .replace(/^repositories\/(?=[\d$%\0])/, 'repos/id/')
       .replace(/^organizations\/(?=\d)/, 'orgs/'),
@@ -2648,11 +2788,58 @@ const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
     return ref !== undefined && isGuarded(ref)
   })
   // A body read with --input (a file, a heredoc, stdin) can hold "force": true where the guard cannot read it.
-  const isForced = args.some(word => /(^|=|^-i*[fF])force=(true|1)$/i.test(word) || /^--input(=|$)/.test(word))
+  const isForced = args.some(word => /(^|=|^-i*[fF])force=(?!(false|0)$)/i.test(word) || /^--input(=|$)/.test(word))
 
   return (method === 'DELETE' && (isRepo || isGuardedRef)) || (method === 'PATCH' && isGuardedRef && isForced)
-    ? `\`gh api\` deleting a repository, or deleting or force-moving main, master or a release branch, cannot be undone. ${ASK}`
+    ? `\`gh api\` (or a direct call to GitHub's API) deleting a repository, or deleting or force-moving main, master or a release branch (or moving one with a body the guard cannot read), cannot be undone. ${ASK}`
     : undefined
+}
+const asGhApi = (method: string | undefined, isForced: boolean, urls: Args, text: string) =>
+  ghRefusal(['api', ...(method === undefined ? [] : ['-X', method]), ...(isForced ? ['--input=-'] : []), ...urls.map(url => url.replace(GITHUB_API, '/'))], movesRef(text))
+const BODY_FLAG = /^(-[a-zA-Z]*d|--data(-\w+)?|--json|--raw|--body-data|--post-data|-bod?y?)$/i
+// The same call by a web client, read as the gh api call it stands for. One whose address the shell fills in (xargs curl -X DELETE,
+// -Uri ([uri]'...')) is read with the GitHub addresses the line holds.
+const githubCallRefusal = (args: Args, command: string): string | undefined => {
+  const words = args.filter((_, i) => !/^(-H|--header|-headers?)$/i.test(args[i - 1] ?? ''))
+  const written = words.filter(word => GITHUB_API.test(word))
+  const isFilledIn = !words.some(word => !isFlag(word) && /^\S*[\\/]/.test(word)) && words.some(word => /^(?:-?\0|\$\{?\w+\}?)$/.test(word))
+  const urls = written.length > 0 || !isFilledIn ? written : [...command.matchAll(GITHUB_URL)].map(match => match[0])
+
+  if (urls.length === 0) {
+    return undefined
+  }
+
+  const method = ['DELETE', 'PATCH'].find(name => args.some(word => new RegExp(String.raw`^(?:-[a-z]*X=?|--request=|--method=|-(?:me|cu)\w*:)?${name}$`, 'i').test(word)))
+  const text = args.join(' ')
+  // The body's words: a data flag's value, attached or next, and httpie's sha=x.
+  const bodies = args.filter((word, i) => BODY_FLAG.test(args[i - 1] ?? '') || /^(-d.|--data[\w-]*=|--json=|--(?:body|post)-data=|-body:|(?:sha|force)[\\"']*:?[:=])/i.test(word))
+  const isRead = bodies.length > 0 && isPlainMove(bodies.join(' ')) && bodies.every(word => !isFilled(word) || /\bsha\b/.test(word))
+  const isFromFile = args.some(word => /^(-[a-z]*d|--data[\w-]*=|--json=)?@|^(--body-file|--post-file|-inf\w*)\b/i.test(word))
+
+  return asGhApi(method, !isRead || isFromFile, urls, text)
+}
+// The same from code, statement by statement: requests.delete('https://...'), fetch('https://...', {method: 'DELETE'}), $c.DeleteAsync('...').
+const CODE_DELETES = /\bdelete(?:_?async)?\s*\(|["'\x60]DELETE["'\x60]|\bHttp(?:Method\]?)?(?:::|\.)Delete\b/i
+const CODE_PATCHES = /\bpatch(?:_?async)?\s*\(|["'\x60]PATCH["'\x60]|\bHttp(?:Method\]?)?(?:::|\.)Patch\b/i
+const NAMED_URL = /(?<![\w$.])\$?([A-Za-z_]\w*)\s{0,9}=\s{0,9}[fFrR]?["'\x60](https?:\/\/[^"'\x60\n]{1,300})["'\x60]/g
+const githubCodeRefusal = (code: string): string | undefined => {
+  if (!/api\.github\.com|\/api\/v3\//i.test(code)) {
+    return undefined
+  }
+
+  // An address kept in a name counts where the name stands alone, not where a path is added to it.
+  // shortcut: the first 20 names.
+  const names = [...code.matchAll(NAMED_URL)].slice(0, 20).map(({ 1: name = '', 2: url = '' }) => [new RegExp(String.raw`(?<![\w.{])${name}(?![\w}]|\s*[=+/%.])`), url] as const)
+
+  return code
+    .split(/;|(?<![(,{[\\])\n(?![ \t)\]}])/)
+    .map(statement => {
+      const method = CODE_DELETES.test(statement) ? 'DELETE' : CODE_PATCHES.test(statement) ? 'PATCH' : undefined
+      const urls = method === undefined ? [] : [...[...statement.matchAll(GITHUB_URL)].map(match => match[0]), ...names.flatMap(([name, url]) => (name.test(statement) && GITHUB_API.test(url) ? [url] : []))]
+
+      return urls.length === 0 ? undefined : asGhApi(method, !isPlainMove(statement), urls, statement)
+    })
+    .find(why => why !== undefined)
 }
 
 // ---- SQL ----
@@ -3163,7 +3350,7 @@ const RUNS_STRING = /\b(system|popen|exec(Sync|File\w*|[lv]\w*)|spawn\w*|check_(
 
 // The name of a program this guard has a rule for, anywhere in a text: a string without one needs no read when a code holds many.
 const MAY_GUARD =
-  /(?<![\w-])(?:rm|ri|rd|del|erase|rmdir|rmtree|rmsync|rm_rf|remove_tree|unlink|shred|srm|truncate|git|hub|gh|g?find|fd|fdfind|robocopy|rsync|mv|move|cp|copy|tee|install|ln|dd|dcfldd|dc3dd|mk[a-z\d]+|newfs\w*|wipefs|blkdiscard|[lpv]v[a-z]+|\w*disk\w*|c?gdisk|parted|badblocks|hdparm|mdadm|cryptsetup|sgdisk|nvme|zpool|zfs|vssadmin|wbadmin|bcdedit|reagentc|wmic|wsl(?:config)?|format|chmod|psql|mysql\w*|mariadb\w*|sqlite3|sqlcmd|sqlplus|duckdb|\w+cli|usql|cqlsh|snowsql|clickhouse|bq|pg_restore|mongo\w*|dropdb|claude)(?:\.exe)?(?![\w-])|\b(?:git|redis|valkey|keydb|remove|clear|set|out|format|initialize|move|rename|copy|new)-[a-z]|>\s*\S*(?:\/dev\/|\.git\b)/i
+  /(?<![\w-])(?:rm|ri|rd|del|erase|rmdir|rmtree|rmsync|rm_rf|remove_tree|unlink|shred|srm|truncate|git|hub|gh|g?find|fd|fdfind|robocopy|rsync|mv|move|cp|copy|tee|install|ln|dd|dcfldd|dc3dd|mk[a-z\d]+|newfs\w*|wipefs|blkdiscard|[lpv]v[a-z]+|\w*disk\w*|c?gdisk|parted|badblocks|hdparm|mdadm|cryptsetup|sgdisk|nvme|zpool|zfs|vssadmin|wbadmin|bcdedit|reagentc|wmic|wsl(?:config)?|format|chmod|rimraf|del-cli|shx|rclone|forfiles|psql|mysql\w*|mariadb\w*|sqlite3|sqlcmd|sqlplus|duckdb|\w+cli|usql|cqlsh|snowsql|clickhouse|bq|pg_restore|mongo\w*|dropdb|claude)(?:\.exe)?(?![\w-])|\b(?:git|redis|valkey|keydb|remove|clear|set|out|format|initialize|move|rename|copy|new)-[a-z]|>\s*\S*(?:\/dev\/|\.git\b)/i
 // SQL or a wipe a database library runs in inline code: cur.execute('DROP TABLE x'), $pdo->exec(...), db.run(...), r.flushall().
 const SQL_CALL =
   /\.\s*exec\s*\(\s*["'\x60]|\.\s*(?:execute\w*|query\w*|prepare|unsafe|\$(?:execute|query)Raw\w*)\s*[(\x60]|\b(?:db|conn\w*|cur\w*|pool|client|sqlite\w*|sql)\.(?:run|exec|raw)\s*\(|->\s*(?:exec|query|do|prepare|execute)\s*\(|\b(?:mysqli?|pg|sqlite)_\w*(?:query|exec)\s*\(|\bsql\s*[(\x60]|\bdb(?:Execute|SendStatement|SendQuery|GetQuery)\s*\(/i
@@ -3333,7 +3520,18 @@ const RUNS_OPTION: readonly (readonly [RegExp, readonly string[], string])[] = [
   [/^(.*[\\/])?g?sort(\.exe)?$/i, ['compress-program'], ''],
   [/^(.*[\\/])?rsync(\.exe)?$/i, ['rsh'], 'e'],
 ]
+// forfiles /P x /C "cmd /c del @path" as its command run on what it walks; under /S a del reaches the folders below, unless /D picks by age.
+const FORFILES = /^(.*[\\/])?forfiles(\.exe)?$/i
+const forfilesLine = (args: Args): string[] => {
+  const valueAt = (name: RegExp) => (args.some(word => name.test(word)) ? args[args.findIndex(word => name.test(word)) + 1] : undefined)
+  const line = valueAt(/^(\/{1,2}|-)c$/i)
+  const isWalking = args.some(word => /^(\/{1,2}|-)s$/i.test(word)) && !args.some(word => /^(\/{1,2}|-)d$/i.test(word))
+  const found = `${(valueAt(/^(\/{1,2}|-)p$/i) ?? '.').replace(/[\\/]+$/, '')}\\${valueAt(/^(\/{1,2}|-)m$/i) ?? '*'}`
+
+  return line === undefined ? [] : [(isWalking ? line.replace(/\b(del|erase)\b/gi, '$1 /s') : line).replace(/"?@(?:path|file|relpath)\b"?/gi, () => found)]
+}
 const optionLines = (command: string) => [
+  ...invocations(command, FORFILES, true).flatMap(forfilesLine),
   ...RUNS_OPTION.flatMap(([binary, long, short]) => invocations(command, binary, true).flatMap(args => optionValues(args, long, short))),
   ...invocations(command, /^(.*[\\/])?schtasks(\.exe)?$/i, true).flatMap(args => args.filter((_, i) => /^(\/{1,2}|-)tr$/i.test(args[i - 1] ?? ''))),
 ]
@@ -3504,6 +3702,23 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
+  for (const args of treeDeletes(command)) {
+    const why = deleteRefusal(args, false, command, cwd)
+
+    if (why !== undefined) {
+      return ['recursive-delete', why]
+    }
+  }
+
+  // Clear-Content ~\*, truncate -s 0 ~/* and shred ~/* lose every file there, as a delete does.
+  for (const args of invocations(command, OVERWRITER, true)) {
+    const why = deleteRefusal(['-r', ...args.filter(word => /[*?]/.test(word))], false, command, cwd)
+
+    if (why !== undefined) {
+      return ['recursive-delete', why]
+    }
+  }
+
   // $X -rf ~: with a delete's own flags and a root or home folder, it is read as one whatever the shell names.
   for (const args of shellNamed.filter(args => args.some(isRecursive) && args.some(word => /^-[a-zA-Z]*f/.test(word) || isLong(word, 'force')))) {
     const why = args.filter(word => !isFlag(word)).map(word => placeRefusal(word, false)).find(why => why !== undefined)
@@ -3580,6 +3795,24 @@ const refusalOf = (command: string): Refusal => {
       if (why !== undefined) {
         return ['mirror-delete', why]
       }
+    }
+  }
+
+  for (const [binary, isMove] of PACKERS) {
+    for (const args of invocations(command, binary, true).filter(isMove)) {
+      const why = deleteRefusal(packedAway(args), false, command, cwd)
+
+      if (why !== undefined) {
+        return ['recursive-delete', why]
+      }
+    }
+  }
+
+  for (const args of invocations(command, RCLONE, true)) {
+    const why = rcloneRefusal(args, cwd, command)
+
+    if (why !== undefined) {
+      return ['mirror-delete', why]
     }
   }
 
@@ -3661,6 +3894,8 @@ const refusalOf = (command: string): Refusal => {
     calls(/^(.*[\\/])?sgdisk$/i).some(args => args.some(word => /^(-[DeEfFgGLOpPsvV]*[ZzodlR]|--(zap|zap-all|clear|delete|load-backup|replicate)(=|$))/.test(word))) ||
     calls(/^(.*[\\/])?nvme$/i).some(args => /^(format|sanitize)$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
     calls(/^(.*[\\/])?(zpool|zfs)$/i).some(args => /^destroy$/i.test(args.find(word => !isFlag(word)) ?? '')) ||
+    // btrfs subvolume delete, also cut short (su de).
+    calls(/^(.*[\\/])?btrfs$/i).some(args => /^su\w* de\w*$/i.test(args.filter(word => !isFlag(word)).slice(0, 2).join(' '))) ||
     calls(/^(.*[\\/])?(cp|pv|install)$/i).some(args => DISK_DEVICE.test(args.at(-1) ?? '')) ||
     // tee writes every file it names: tee /tmp/log /dev/sda.
     calls(/^(.*[\\/])?tee$/i).some(args => args.some(word => DISK_DEVICE.test(word)))
@@ -3805,6 +4040,15 @@ const refusalOf = (command: string): Refusal => {
 
   if (ghCalls.some(args => /^alias$/i.test(args.find(word => !isFlag(word)) ?? '') && args.some(word => /^import$/i.test(word)))) {
     return ['gh-destructive', `\`gh alias import\` reads aliases the guard cannot see, and an alias can run any gh command. Set them one at a time with \`gh alias set\`, ${USER}`]
+  }
+
+  const calledWhy = calls(HTTP_CLIENT)
+    .map(args => githubCallRefusal(args, command))
+    .concat([...new Set([...codes, ...(/\b(?:Delete|Patch|Send)Async\b/i.test(command) ? [command] : [])])].map(githubCodeRefusal))
+    .find(why => why !== undefined)
+
+  if (calledWhy !== undefined || (codes.length > 0 && CODE_REPO_DELETE.test(command))) {
+    return ['gh-destructive', calledWhy ?? `deleting a repository through GitHub's API cannot be undone. ${ASK}`]
   }
 
   // Read in the whole command, as the body may come from a heredoc.

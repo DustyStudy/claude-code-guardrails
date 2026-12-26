@@ -1,6 +1,6 @@
 {
   "name": "config-guard",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "Denies the agent changing its own guardrails: Claude Code settings (user, project, managed), .mcp.json, ~/.claude.json, user-level steering files (CLAUDE.md and the markdown beside it, rules, skills, agents, commands and output-styles in the user-level Claude folder), hook and mod code (~/.claude/hooks, ~/.claude/plugins, project .claude/hooks, every CLAUDE_CODE_PLUGIN_DIRS folder), the hook and config files of Cursor, Codex, Gemini CLI and Copilot, shell startup files and PowerShell profiles, by file tool, shell or the claude CLI, the guard decision log and session records, and setting CLAUDE_CODE_PLUGIN_DIRS, CLAUDE_CONFIG_DIR, SECRET_READ_ALLOW, EGRESS_GUARD_ALLOW, GUARDRAILS_LOG or GUARDRAILS_LOG_VERBOSE from a command. At session start, and when a settings file changes, it also warns of a literal secret in a Claude settings file or MCP server entry and of a settings.local.json git would commit (formerly secret-allow-guard)",
   "author": {
     "name": "Dustin Arrington",

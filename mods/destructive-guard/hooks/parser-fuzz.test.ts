@@ -139,6 +139,15 @@ const WRAPPERS: readonly Form[] = [
   { name: 'sudo', shell: 'Bash', wrap: w => `sudo -E ${line(w)}` },
   { name: 'stdbuf', shell: 'Bash', wrap: w => `stdbuf -oL ${line(w)}` },
   { name: 'trap', shell: 'Bash', wrap: w => `trap ${sq(line(w))} EXIT` },
+  { name: 'decoded -c', shell: 'Bash', wrap: w => `bash -c "$(echo ${btoa(line(w))} | base64 -d)"` },
+  { name: 'decoded eval', shell: 'Bash', wrap: w => `eval "$(base64 --decode <<< ${btoa(line(w))})"` },
+  { name: 'eval of a pipe', shell: 'Bash', wrap: w => `eval "$(echo ${sq(line(w))} | cat)"` },
+  { name: 'eval of two statements', shell: 'Bash', wrap: w => `eval "$(true; echo ${sq(line(w))})"` },
+  { name: '-c of a statement and a pipe', shell: 'Bash', wrap: w => `bash -c "set -e; $(echo ${sq(line(w))} | cat)"` },
+  { name: 'decoded in code', shell: 'Bash', wrap: w => `python3 -c "import os,base64; os.system(base64.b64decode('${btoa(line(w))}').decode())"` },
+  { name: 'decoded script block', shell: 'PowerShell', wrap: w => `& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(line(w))}'))))` },
+  { name: 'decoded iex',shell: 'PowerShell', wrap: w => `iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(line(w))}')))` },
+  { name: 'ps nested parens', shell: 'PowerShell', wrap: w => `[void](Write-Output (${line(w)}))` },
   { name: 'script block', shell: 'PowerShell', wrap: w => `& { ${line(w)} }` },
   { name: 'dot script block', shell: 'PowerShell', wrap: w => `. {${line(w)}}` },
   { name: 'Invoke-Command', shell: 'PowerShell', wrap: w => `Invoke-Command -ScriptBlock { ${line(w)} }` },
@@ -236,6 +245,10 @@ test('this mod denies at least one fuzzed command as written', async ($, on) => 
 // Misses the shared parser reads right but a mod's own register.ts does not deny yet (Dec 19 fuzz; reported to that mod's owner).
 // Each names the mod and the forms, as the case names them. Remove an entry once its mod denies those forms.
 const OPEN: readonly { mod: string; forms: RegExp }[] = [
+  // xargs handing words on stdin to a reader is found in the line as written, not in what it decodes.
+  { mod: 'secret-read-guard', forms: /decoded .*xargs words from stdin/ },
+  // config-guard decodes a line itself before it asks the parser: not inside code, nor in what an -EncodedCommand holds.
+  { mod: 'config-guard', forms: /decoded in code|-(?:EncodedCommand|enc|ec) > decoded/ },
 ]
 
 // 400 cases a command, in tests of 100 so each stays inside the engine's per-test time limit.

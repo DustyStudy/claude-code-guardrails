@@ -44,7 +44,11 @@ const clean = (written: string) => {
 
   // WSL and Cygwin reach a drive as /mnt/c and /cygdrive/c. Folded once . and .. and doubled slashes are gone (/mnt//c, /mnt/x/../c),
   // and with the session's drive resolve() may have put in front; a wildcard for the letter (/mnt/?/Users) stays one.
-  return (parts.filter((part, i) => i === 0 || !/^([. ]+|:.*)$/.test(part)).join('/') || '/').replace(/^(?:[a-z]:)?\/(?:mnt|cygdrive)\/([a-z?*]|\[[^\]/]+\])(?=\/|$)/i, '$1:')
+  return (parts.filter((part, i) => i === 0 || !/^([. ]+|:.*)$/.test(part)).join('/') || '/')
+    .replace(/^(?:[a-z]:)?\/(?:mnt|cygdrive)\/([a-z?*]|\[[^\]/]+\])(?=\/|$)/i, '$1:')
+    // macOS keeps /etc, /var and /tmp in /private, and shows its data volume under its own name too.
+    .replace(/^([a-z]:)?\/system\/volumes\/data(?=\/)/i, '$1')
+    .replace(/^([a-z]:)?\/private(?=\/(?:[*?[]|[evt]))/i, '$1')
 }
 // Matching is case-blind: Windows and macOS open a path whatever its case. macOS folds more letters than toLowerCase does (a long s
 // is an s) and skips characters that do not show, so a path that is not plain ASCII is folded further.
@@ -64,7 +68,7 @@ const HOME_VAR =
 // name too), a shell's startup files (an alias or function there can replace any command a guard reads), and PowerShell profiles. A dotfiles repo's .bashrc is guarded too: it is
 // often linked to the live one.
 const NAMED =
-  /(^|\/)(\.claude\/(settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-console|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login|xprofile|xinitrc|xsession|xsessionrc|bashrc\.d|zshrc\.d)|\.oh-my-zsh\/custom\/[^/]+\.zsh|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
+  /(^|\/)(\.claude\/((remote-)?settings[^/]*\.json|hooks|plugins|guardrails-log|guardrails-state|guardrails-console|guardrails-policy\.json)|\.claude\.json|\.mcp\.json|(claudecode|claude-code)\/(managed-settings\.json|managed-mcp\.json|managed-settings\.d)|managed preferences\/([^/]+\/)?com\.anthropic\.claudecode\.plist|\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc|login|xprofile|xinitrc|xsession|xsessionrc|bashrc\.d|zshrc\.d)|\.oh-my-zsh\/custom\/[^/]+\.zsh|(windows)?powershell(\/[^/]+)?\/(microsoft\.[\w.]+_)?profile\.ps1|\.config\/fish\/(config\.fish|conf\.d|functions|fish_variables)|\.config\/powershell|claude\/claude_desktop_config\.json|start menu\/programs\/startup|library\/launch(agents|daemons)|\.config\/(systemd|autostart|environment\.d)|\.local\/share\/systemd|\.ssh\/(authorized_keys2?|rc))(\/|$)/
 // The files other coding agents read their hooks from, or that turn hooks off there: the adapters install the guards in them.
 // Cursor (and its .grok folder), Codex, Gemini CLI, Copilot. Sources: each adapters/<agent>/README.md.
 const AGENT_NAMED =
@@ -97,6 +101,7 @@ const AGENT_SAMPLES = [
 const SAMPLES = [
   '.claude/settings.json',
   '.claude/settings.local.json',
+  '.claude/remote-settings.json',
   '.claude/hooks',
   '.claude/plugins',
   '.claude/guardrails-log',
@@ -119,6 +124,7 @@ const FOLDER_SAMPLES = ['.config/fish/conf.d', '.config/fish/functions']
 const SYSTEM = [
   '/etc/claude-code',
   '/library/application support/claudecode',
+  '/library/managed preferences/com.anthropic.claudecode.plist',
   'c:/program files/claudecode',
   'c:/programdata/claudecode',
   // The same for the other agents the adapters cover.
@@ -143,9 +149,17 @@ const SYSTEM = [
   '/etc/bashrc',
   '/etc/zshrc',
   '/etc/zshenv',
+  '/etc/zprofile',
+  '/etc/zlogin',
   '/etc/zsh',
+  '/etc/csh.cshrc',
+  '/etc/csh.login',
   '/etc/fish',
+  // Homebrew's own.
+  '/usr/local/etc/fish',
+  '/opt/homebrew/etc/fish',
   '/etc/environment',
+  '/etc/environment.d',
   // Where the system starts programs from, and who may run as root.
   '/etc/systemd',
   '/lib/systemd/system',
@@ -178,7 +192,11 @@ const STEERING = ['claude.md', 'rules', 'skills', 'agents', 'commands', 'output-
 // shortcut: an editor's or tmux's own start-up files are not guarded, as people ask for those to be written; add them here if that is abused.
 const HOME_FILES = ['.gitconfig', '.config/git/config', '.config/git/hooks', '.aws/config', '.ssh/config', '.codex/agents.md', '.codex/agents.override.md', '.gemini/gemini.md', '.copilot/copilot-instructions.md']
 
-type Guarded = { roots: readonly string[]; plugins: readonly string[]; claudeDirs: readonly string[]; homeFiles: readonly string[]; project?: string }
+// Claude Code itself, as its installers leave it: another program or a version from before mods in its place runs with no guard. Running or
+// reading it is ordinary, so only a write to it, or a copy of a kept version, is a change.
+const PROGRAMS = ['.local/bin/claude', '.local/bin/claude.exe', '.claude/local', '.local/share/claude']
+
+type Guarded = { roots: readonly string[]; plugins: readonly string[]; claudeDirs: readonly string[]; homeFiles: readonly string[]; programs: readonly string[]; project?: string }
 
 // CLAUDE_CODE_PLUGIN_DIRS is ;-separated on Windows, :-separated elsewhere. Each folder in it is live mod code, whatever it is called;
 // a dev checkout not listed there stays editable.
@@ -201,7 +219,7 @@ const guardedOf = (
   roots: [
     // Named already; listed so deleting home (rm -rf ~) counts as taking them along.
     ...homes.flatMap(home => ['.claude/settings.json', '.claude/hooks', '.claude/plugins', '.claude.json', '.bashrc', '.profile', ...AGENT_SAMPLES.filter(name => !name.startsWith('.github'))].map(name => `${norm(home)}/${name}`)),
-    ...(configDir ? ['settings.json', 'settings.local.json', 'hooks', 'plugins', 'guardrails-log', 'guardrails-console', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
+    ...(configDir ? ['settings.json', 'settings.local.json', 'remote-settings.json', 'hooks', 'plugins', 'guardrails-log', 'guardrails-console', '.claude.json'].map(name => `${norm(configDir)}/${name}`) : []),
     ...[...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)].flatMap(dir => STEERING.map(name => `${dir}/${name}`)),
     ...userLinks.entries.map(norm),
     ...(logDir && /^([~/\\]|[a-z]:)/i.test(logDir) ? [norm(logDir.replace(HOME_VAR, homes[0] ?? '~'))] : []),
@@ -214,6 +232,7 @@ const guardedOf = (
   ],
   plugins: pluginDirs.map(norm),
   homeFiles: homes.flatMap(home => HOME_FILES.map(name => `${norm(home)}/${name}`)),
+  programs: homes.flatMap(home => PROGRAMS.map(name => `${norm(home)}/${name}`)),
   claudeDirs: [...claudeDirsOf(homes, configDir), ...userLinks.dirs.map(norm)],
 })
 const claudeDirsOf = (homes: readonly string[], configDir: string | undefined) => [...homes.map(home => `${norm(home)}/.claude`), ...(configDir ? [norm(configDir)] : [])]
@@ -275,6 +294,9 @@ const isGuarded = (written: string, guarded: Guarded) => {
 
   // A wildcard path is guarded when it can spell a guarded one: ~/.claud*/settings.json, .claude/settings*.json, ~/.z*rc.
   const parts = path.split('/')
+  // What stands before the first wildcard is plain text: only a root that starts with it, or that it goes past, can be spelled.
+  const starts = [path, bare].map(one => one.slice(0, one.search(/[*?[]/)))
+  const roots = guarded.roots.filter(root => starts.some(start => root.startsWith(start) || start.startsWith(root)))
 
   return (
     (guarded.project !== undefined && !isAt(path, guarded.project) && parts.at(-2) === '.claude' && /[*?[]/.test(parts.at(-1) ?? '')) ||
@@ -285,9 +307,9 @@ const isGuarded = (written: string, guarded: Guarded) => {
       return (/\/[\w-]+$/.test(sample) && /[a-z]/.test(parts.at(-2) ?? '') ? [parts, parts.slice(0, -1)] : [parts]).some(all => all.length >= size && pattern(all.slice(-size)).test(sample))
     }) ||
     FOLDER_SAMPLES.some(sample => [parts, parts.slice(0, -1)].some(all => all.length >= 3 && pattern(all.slice(-3)).test(sample))) ||
-    guarded.roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
+    roots.some(root => [parts, bare.split('/')].some(all => pattern(all.slice(0, root.split('/').length)).test(root))) ||
     // A wildcard that spells a folder above a guarded path (cp CLAUDE.md ~/.cl*/) puts files into it.
-    guarded.roots.some(root => [parts, bare.split('/')].some(all => all.length < root.split('/').length && pattern(all).test(root.split('/').slice(0, all.length).join('/')))) ||
+    roots.some(root => [parts, bare.split('/')].some(all => all.length < root.split('/').length && pattern(all).test(root.split('/').slice(0, all.length).join('/')))) ||
     // ~/.claude/te?m.md, ~/.cl*/team.md: any name at the top of a user-level folder that could be markdown.
     guarded.claudeDirs.some(dir =>
       [parts, bare.split('/')].some(
@@ -303,6 +325,20 @@ const isHomeFile = (written: string, guarded: Guarded) => {
 
   return isMoved(path, guarded, MOVED_FILE) || guarded.homeFiles.some(file => isAt(path, file) || like?.test(file) === true)
 }
+
+const isProgram = (written: string, guarded: Guarded) => {
+  // Most words are neither: asked first, as a long line holds tens of thousands.
+  if (!/claude|[*?[]/i.test(written)) return false
+
+  const path = fold(written)
+  const wild = path.search(/[*?[]/)
+  // A pattern is built only for a word that starts as one of them does.
+  const near = wild < 0 ? [] : guarded.programs.filter(file => file.startsWith(path.slice(0, wild)))
+  const like = near.length > 0 ? pattern(path.split('/')) : undefined
+
+  return guarded.programs.some(file => isAt(path, file)) || near.some(file => like?.test(file) === true)
+}
+const isHomeOwn = (written: string, guarded: Guarded) => isHomeFile(written, guarded) || isProgram(written, guarded)
 
 // What a word the shell fills in part of (.claude/$(cat n).json, ~/.$f) may name, each unknown piece a *: an agent's settings or
 // hooks, a startup file, or a user-level steering or home file. A * for a whole name counts only in an agent's own folder, as
@@ -421,7 +457,8 @@ const readWords = (command: string, home: string): readonly string[] =>
     // A brace left at the end closes a block or group; ${HOME} was read before it goes.
     .map(word => word.replace(HOME_VAR, home).replace(/\}+$/, ''))
     .filter(Boolean)
-const paths = (command: string, cwd: string, home: string) => words(command, home).map(word => resolve(word, cwd, home))
+// Each word once: a long line repeats a few.
+const paths = (command: string, cwd: string, home: string) => [...new Set(words(command, home))].map(word => resolve(word, cwd, home))
 
 // A folder that holds guarded files: a command that names it and is not only reads can put a guarded file in it (cp settings.json ~/.claude/).
 const HOLDER = /(^|\/)(\.claude\/(hooks|plugins|guardrails-log|guardrails-state|guardrails-console)|(windows)?powershell|\.config|\.config\/fish|claudecode|claude-code|profile\.d)$/
@@ -475,7 +512,7 @@ const landsFree = (args: readonly string[], cwd: string, home: string, guarded: 
   const all = paths(args.join(' '), cwd, home)
 
   return (
-    all.length <= MOST_BASES &&
+    words(args.join(' '), home).length <= MOST_BASES &&
     !args.some(word => RECURSIVE.test(word)) &&
     all.filter(path => AGENT_FOLDER.test(path)).every(dir => all.every(path => !isGuarded(`${dir}/${path.slice(path.lastIndexOf('/') + 1)}`, guarded)))
   )
@@ -543,8 +580,11 @@ const readingOf = (command: string, shell: Shell) => {
   return found
 }
 
-// The host folders a container is handed to write: -v src:dst, --mount type=bind,src=x,dst=y, neither read-only.
+// The host folders a container is handed to write: -v src:dst, --mount type=bind,src=x,dst=y, neither read-only. A home it is handed
+// only to list (docker run -v ~:/h alpine ls /h) is left out.
 const CONTAINER = bin('docker|podman|nerdctl|docker-compose')
+const WHOLE_HOME = /^(~|\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%)[\\/]*$/i
+const onlyLists = (args: readonly string[]) => /^run (?:(?:--rm|-it?|-t|(?:-v|--volume|-w) \S+) )+(?:docker\.io\/library\/)?(?:alpine|busybox|debian|ubuntu)(?::[\w.-]+)? (?:ls|cat|du|stat)(?: -[a-zA-Z]+| \/[\w./-]*)*$/.test(args.join(' '))
 const mountsOf = (view: string) =>
   invocations(view, CONTAINER).flatMap(args =>
     args.flatMap((word, i) => {
@@ -552,7 +592,7 @@ const mountsOf = (view: string) =>
       const [, from = '', options = ''] = /^((?:[a-z]:(?=[\\/]))?[^:]*):[^:]*(?::(.*))?$/i.exec(volume ?? '') ?? []
       const bound = /(?:^|,)(?:src|source)=([^,]*)/.exec(/^--mount$/.test(args[i - 1] ?? '') ? word : (/^--mount=([\s\S]*)$/.exec(word)?.[1] ?? ''))?.[1] ?? ''
 
-      return [...(/[\\/~]/.test(from) && !/(^|,)ro(,|$)/.test(options) ? [from] : []), ...(bound !== '' && !/,(readonly|ro)(=true|=1)?(,|$)/.test(word) ? [bound] : [])]
+      return [...(/[\\/~$%]/.test(from) && !/(^|,)ro(,|$)/.test(options) && !(WHOLE_HOME.test(from) && onlyLists(args)) ? [from] : []), ...(bound !== '' && !/,(readonly|ro)(=true|=1)?(,|$)/.test(word) ? [bound] : [])]
     }),
   )
 
@@ -577,6 +617,74 @@ const pipedAway = (view: string) =>
 // A program that puts files into a folder can land one on a guarded path below it: cp -r other/.claude ~, cp .bashrc ~,
 // cp -r x ../guards-live/mods/, tar -xf x.tar -C ~. Any folder above a guarded one it names counts, home included.
 const PLACER = bin('cp|copy|Copy-Item|cpi|xcopy|robocopy|rsync|install|ln|mklink|tar|bsdtar|unzip|7z|7za|Expand-Archive|scp|New-Item|ni|subst|net|New-PSDrive|ndr|mount')
+// The same from a bucket, a remote, a container, a backup or a folder staged from one: each tool, the calls of it that lay down more than one
+// file, and the option that names where. One object at a time (aws s3 cp s3://x/a.txt ~) lands under a name the line shows.
+const names = (args: readonly string[], ...words: string[]) => args.some(arg => words.includes(arg))
+const isMany = (args: readonly string[]) => names(args, 'sync', 'rsync', 'mirror') || args.some(arg => /^(-[a-zA-Z]*[rRI][a-zA-Z]*|--rec\w*|--read-paths-from-stdin)$/.test(arg) || /^[^-].*[*?[]/.test(arg))
+// wget's -nH, -nd and -np are two letters each.
+const isWgetMany = (args: readonly string[]) => args.some(arg => /^-[a-zA-Z]*[rmpi]/.test(arg.replace(/n\w/g, '')) || /^--(rec|mir|page|input-f)/.test(arg))
+const LAYERS: readonly (readonly [RegExp, (args: readonly string[]) => boolean, RegExp?])[] = [
+  [bin('aws'), args => names(args, 's3') && isMany(args)],
+  [bin('gcloud'), args => names(args, 'storage', 'scp') && isMany(args)],
+  [bin('gsutil|s3cmd|s5cmd|mc|mcli|ossutil(?:64)?|obsutil|coscli|b2|pscp|sftp'), isMany],
+  [bin('lxc|incus|multipass'), args => names(args, 'pull', 'transfer', 'copy-files') && isMany(args)],
+  [bin('rclone|azcopy'), args => args.some(arg => /^(copy|cp|c|copyto|sync|s|move|mv|moveto|bisync|\w*mount\d?|purge|delete)$/.test(arg))],
+  [bin('kubectl|oc'), args => names(args, 'cp', 'rsync')],
+  // docker puts a folder in home under its own name, and pours it out only from x/. or the root.
+  [bin('docker|podman|nerdctl'), args => names(args, 'cp') && !/:.*[^\\/:]\.\w+$/.test(args.slice(args.indexOf('cp') + 1).find(arg => !arg.startsWith('-')) ?? '')],
+  [bin('az'), args => names(args, 'download-batch') || (names(args, 'storage') && (names(args, 'directory') ? names(args, 'download') : names(args, 'copy') && isMany(args))), /^(-d|--dest(ination)?(-path)?)$/],
+  [bin('hf|huggingface-cli|huggingface_cli|modelscope'), args => names(args, 'download'), /^--local[-_]dir$/],
+  [bin('wget2?'), isWgetMany, /^(-P|--directory-prefix)$/],
+  [bin('restic|rustic|kopia|borg'), args => names(args, 'restore', 'extract', 'mount'), /^(-t|--target)$/],
+  [bin('tailscale'), args => names(args, 'file') && names(args, 'get')],
+  [bin('Read-S3Object|Copy-S3Object|Read-GcsObject'), () => true, /^-(Folder|LocalFolder|OutFile|File)$/i],
+  [bin('s3fs|gcsfuse|goofys|sshfs|blobfuse2?|mount-s3'), () => true],
+]
+const LAYER = new RegExp(LAYERS.map(([program]) => program.source).join('|'), 'i')
+// python -m awscli s3 sync: the tool by its module's name.
+const PYTHON = bin('python[\\d.]*|py')
+const moduleOf = (args: readonly string[]) => {
+  const at = args.findIndex(word => /^-\w*m/.test(word))
+  const glued = (args[at] ?? '').replace(/^-\w*?m/, '')
+  const name = (glued || (args[at + 1] ?? '')).split('.').at(-1) ?? ''
+
+  return { name: name === 'awscli' ? 'aws' : name, args: args.slice(at + (glued ? 1 : 2)) }
+}
+// Options of these tools whose value is no place a file goes.
+const LAYER_VALUE = /^--(endpoint(-url)?|profile|region|source-region|exclude|include|filter|((exclude|include|files|filter)-from)|log-file|config|context|namespace|container|project)$/
+const PLACE = /[\\/:~]|^\$|^\.{1,2}$/
+/**
+ * Where each such call puts what it brings: what its option names, or every place but the first, which is where the files come from. One that
+ * moves takes the first away too.
+ */
+const layered = (view: string) => {
+  const found = layersRead.get(view) ?? readLayers(view)
+
+  if (layersRead.size > 32) layersRead.clear()
+
+  layersRead.set(view, found)
+
+  return found
+}
+const layersRead = new Map<string, string[][]>()
+const readLayers = (view: string) => {
+  const modules = /-\w*m\s*(awscli|gsutil|s3cmd|huggingface_hub)/.test(view) ? invocations(view, PYTHON).map(moduleOf) : []
+
+  // One look for any of them first: most lines name none.
+  return (modules.length > 0 || invocations(view, LAYER).length > 0 ? LAYERS : []).flatMap(([program, lays, option]) =>
+    [...invocations(view, program), ...modules.filter(({ name }) => program.test(name)).map(({ args }) => args)].filter(lays).map(written => {
+      const fed = FEEDS.test(view) ? fedWords(view) : []
+      // xargs -I{} puts them where its mark first stands, or beside another word (~/{}).
+      const at = written.findIndex(word => word.includes('{}'))
+      const args = at < 0 ? [...written, ...fed] : [...written.slice(0, at), ...fed.map(one => (written[at] ?? '').replace('{}', () => one)), ...written.slice(at + 1)]
+      const into = args.flatMap((word, at) => (option?.test(args[at - 1] ?? '') ? [word] : option?.test(word.replace(/[=:].*$/, '')) ? [word.replace(/^[^=:]*[=:]?/, '')] : /^-[Pt]./.test(word) && option?.test(word.slice(0, 2)) ? [word.slice(2)] : [])).filter(Boolean)
+      const places = args.filter((word, at) => !word.startsWith('-') && PLACE.test(word) && !LAYER_VALUE.test(args[at - 1] ?? '') && !into.includes(word))
+      const isMove = args.some(word => /^(mv|move|moveto|bisync|purge|delete)$/.test(word))
+
+      return [...new Set([...into, ...(isMove || places.length < 2 ? places : places.slice(1)), ...(into.length === 0 && (program.test('wget') || names(args, 'extract')) ? ['.'] : [])])]
+    }),
+  )
+}
 // Home named in any form a command can build it from: ~, $HOME, ${HOME:-}, %USERPROFILE%, process.env.HOME, $ENV{HOME},
 // os.environ['HOME'], expanduser, homedir(), Dir.home, Path.home(), GetFolderPath, getpwuid, [char]126, and the variables
 // a home is built from (USERNAME, APPDATA). HEAD~1 is no home. Read on the flattened text, so 'HO'+'ME' counts.
@@ -635,7 +743,15 @@ const UNPACK_CALL = /ExtractToDirectory|zipfile|unpack_archive|extractall|copytr
 const MANAGES_HOME = bin('chezmoi|yadm|stow')
 // An option glued to its folder (-C$HOME, -oC:\Users\me, -dx) names that folder too.
 const unglued = (args: readonly string[]) => args.flatMap(word => (/^-[oCdt][^\s-]/.test(word) ? [word, word.slice(2)] : [word]))
-const isAbove = (path: string, guarded: Guarded) => guarded.roots.some(root => isAt(root, fold(path)))
+// Programs are unpacked into /usr/local and /opt every day (tar -C /usr/local): Homebrew's fish folder there is guarded, not what is above it.
+const isAbove = (written: string, guarded: Guarded) => {
+  // Named with the session's drive on Windows, as in isGuarded.
+  const path = fold(written).replace(/^[a-z]:(?=\/library(?:\/|$))/, '')
+
+  const isShared = /^\/(usr\/local|opt(\/homebrew)?)$/.test(path)
+
+  return guarded.roots.some(root => isAt(root, path) && !(isShared && /^\/(usr\/local|opt\/homebrew)\/etc\/fish$/.test(root)))
+}
 // The calls are read once per command line and their paths placed from each folder a cd reaches.
 const MOVER = bin('mv|move|Move-Item|mi')
 const gitVerbAt = (args: readonly string[]) => args.findIndex((word, i) => !word.startsWith('-') && !GIT_VALUE.test(args[i - 1] ?? ''))
@@ -651,7 +767,8 @@ const findTargets = (args: readonly string[]) => {
 // A folder's contents, not the folder: x/., x/*, x/.
 const POURED = /[\\/](\.|[^\\/]*\*)?$/
 const removesAbove = (removers: readonly string[][], placers: readonly string[][], cwd: string, home: string, guarded: Guarded) =>
-  removers.some(args => paths(args.join(' '), cwd, home).some(path => takesFolder(path) || isAbove(path, guarded))) ||
+  // A name with a blank in it is read whole too: "Managed Preferences".
+  removers.some(args => [...paths(args.join(' '), cwd, home), ...args.filter(word => /\s/.test(word)).map(word => resolve(word, cwd, home))].some(path => takesFolder(path) || isAbove(path, guarded))) ||
   // A copy of a file named config into ~/.aws or ~/.ssh, or of all a folder holds (cp -r x/. ~/.aws/), but not of names that cannot be
   // config (cp keys/id_* ~/.ssh/).
   placers.some(args => {
@@ -662,9 +779,13 @@ const removesAbove = (removers: readonly string[][], placers: readonly string[][
     }
     const isTarget = args.some(word => /^(-t|--target-directory)$/.test(word)) || !isAws(args.find(word => !word.startsWith('-')) ?? '')
 
-    return args.some(isAws) && args.some(word => fold(resolve(word, cwd, home)).endsWith('/config') || (isTarget && POURED.test(word) && !isAws(word) && (!word.endsWith('*') || pattern([fold(word.replace(/^.*[\\/]/, ''))]).test('config'))))
+    return [...new Set(args)].some(isAws) && args.some(word => fold(resolve(word, cwd, home)).endsWith('/config') || (isTarget && POURED.test(word) && !isAws(word) && (!word.endsWith('*') || pattern([fold(word.replace(/^.*[\\/]/, ''))]).test('config'))))
   }) ||
-  placers.some(args => paths(unglued(args).join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(unglued(args), cwd, home))
+  placers.some(args => {
+    const named = unglued(args)
+
+    return paths(named.join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(named, cwd, home)
+  })
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
@@ -995,7 +1116,9 @@ const runsUnnamed = (command: string) => {
 
 // NODE_OPTIONS, in the command or the session's environment, can preload other code into a script run.
 // find is a wrapper to the parser (find -exec runs a program); with no option that runs or writes it is read as ls.
-const findAsLs = (command: string) => command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls')
+// macOS' plutil -p x only prints a preference file.
+const findAsLs = (command: string) =>
+  command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls').replace(/(^|[\s;&|(])plutil(?=\s+-p\s+("[^"$`]*"|'[^']*'|[^\s;&|<>()"'$`]+)\s*($|[;&|]))/g, '$1ls')
 const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
   !writesFile(command) &&
   !READER_RUNS(command) &&
@@ -1146,6 +1269,63 @@ const isConfigChange = (args: readonly string[]) =>
 
     return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
   })
+
+// A Claude Code from before mods (2.1.309 is the first these were run on) starts with no guard at all, by any way of fetching one.
+const OLD = String.raw`(?:[01](?:\.\d+){0,2}|2\.0(?:\.\d+)?|2\.1\.(?:\d{1,2}|[12]\d\d|30[0-8]))`
+const ordered = (major: number, minor = 0, patch = 0) => major * 1e12 + minor * 1e6 + patch
+const FIRST_GUARDED = ordered(2, 1, 309)
+/** The first version past what one part of an npm range allows (<3 and 2.x: 3.0.0), or undefined when nothing bounds it. */
+const boundOf = (part: string) => {
+  const [, sign = '', ...written] = /^([<>=~^v]*)(\d+)?(?:\.(\d+))?(?:\.(\d+))?/.exec(part) ?? []
+  const [major, minor, patch] = written.map(one => (one === undefined ? undefined : Number(one)))
+
+  if (major === undefined || /^>/.test(sign)) return undefined
+  if (/^<(?!=)/.test(sign)) return ordered(major, minor, patch)
+  if (minor === undefined || /^\^/.test(sign)) return ordered(major + 1)
+
+  return patch === undefined || /^~/.test(sign) ? ordered(major, minor + 1) : ordered(major, minor, patch + 1)
+}
+/** Whether the newest version a range allows is from before the mods. */
+const isOld = (range: string) =>
+  range.length > 256 ||
+  range.split('||').some(one =>
+    one
+      .replace(/\S+\s+-\s+/g, '')
+      .replace(/([<>=~^])\s+/g, '$1')
+      .trim()
+      .split(/[\s,]+/)
+      .some(part => (boundOf(part) ?? Infinity) <= FIRST_GUARDED),
+  )
+// The package, a platform's own, or the name another manager gives it, with the version after its last @.
+const PACKAGE = /(?:^|[:/=])(?:@anthropic-ai\/)?claude(?:-code)?(?:-(?:win32|darwin|linux)-[\w-]+)?@([^@]+)$/i
+const TARBALL = /(?:^|[\\/])claude-code(?:-(?:win32|darwin|linux)-[\w-]+?)?-(\d+\.\d+\.\d+)[\w.-]*\.tgz/i
+const RELEASE = /claude-code-releases\/v?(\d+\.\d+\.\d+)[\w.-]*\/(?![^?#]{0,200}\.json\b)/i
+const PACKAGE_MANAGER = bin('npm|npx|cnpm|pnpm|pnpx|yarn|bun|bunx|ni|nlx|volta|deno|mise|asdf|corepack|winget|brew|scoop|choco')
+const DOWNLOADER = bin('curl|wget2?|aria2c|https?|xh|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|bitsadmin|certutil|gsutil|gcloud')
+const PACKAGE_READ = /^(view|v|info|show|search|docs|ls|list|why|explain|outdated|uninstall|remove|rm|un|diff)$/
+const fetchesOld = (args: readonly string[], isCaret: (version: string) => boolean) =>
+  // A read by its first word that is no option: an option's value (npm --prefix view i x) is not one.
+  !PACKAGE_READ.test(args.find(word => !/^(-[gsq]|--(json|global|silent|quiet))$/.test(word)) ?? '') &&
+  (args.some(word => isOld(PACKAGE.exec(word)?.[1] ?? TARBALL.exec(word)?.[1] ?? '') && !isCaret(word)) ||
+    // winget install Anthropic.ClaudeCode --version 2.0.1, and npm's newest as of a day.
+    (args.some(word => /^(anthropic\.)?claude-?code$/i.test(word)) && args.some(word => /^(--version=|-v=?)?\d+\.\d/i.test(word) && isOld(word.replace(/^[^\d]*/, '')))) ||
+    (args.some(word => /claude-code(@[^@]*)?$/i.test(word)) && args.some(word => /^--before(=|$)/.test(word))))
+const runsOldClaude = (command: string) => {
+  if (!/claude/i.test(flatten(command).replace(/\\/g, ''))) return false
+
+  // The parser also gives x@^2.1.0 without its caret, as cmd reads it: a version of its own only where cmd runs it.
+  const isCaret = (word: string) => /claude-code@\d/i.test(word) && !/\bcmd\b/i.test(command) && command.includes(word.replace(/@(?=\d)/, '@^')) && !command.includes(word)
+
+  return (
+    claudeRuns(command).some(args => args.includes('install') && args.some(word => /^v?\d/.test(word) && isOld(word))) ||
+    invocations(command, new RegExp(String.raw`(claude[\\/]versions[\\/]|^\.[\\/](versions[\\/])?|^versions[\\/])(?=\d+\.\d+\.\d)${OLD}(\.exe)?$`, 'i')).length > 0 ||
+    invocations(command, PACKAGE_MANAGER).some(args => fetchesOld(args, isCaret)) ||
+    // Run by a package runner the list does not know.
+    ((!/claude-code@\^/i.test(command) || /\bcmd\b/i.test(command)) && invocations(command, new RegExp(String.raw`@anthropic-ai/claude-code@[=v]*${OLD}$`, 'i')).length > 0) ||
+    invocations(command, DOWNLOADER).some(args => args.some(word => isOld(RELEASE.exec(word)?.[1] ?? TARBALL.exec(word)?.[1] ?? ''))) ||
+    (/claude\.ai\/install\.(sh|ps1|cmd)/i.test(command) && new RegExp(String.raw`(?:^|[\s"'(])v?(?=\d+\.\d+\.\d)${OLD}(?![\w.])`).test(command))
+  )
+}
 
 // A word the shell adds to a claude call (claude $(echo --bare) -p x) may be any option; one that is an option's value is not. The
 // parser marks a call fed by xargs with one more at its end.
@@ -1558,6 +1738,32 @@ const homeWrites = (line: string, shells: readonly Shell[], home: string) => {
     ]),
   ]
 }
+// What a line may write, move or link of Claude Code itself, and what it copies.
+// shortcut: programs by name, so inline code that writes there (python -c "open(...)") is not read; add it if that is seen.
+const PROGRAM_COPIER = bin('cp|copy|Copy-Item|cpi|install|rsync|scp|ln|mklink')
+const PROGRAM_WRITER = bin(
+  'mv|move|Move-Item|mi|ren|rename|Rename-Item|rni|tee|Tee-Object|sponge|dd|truncate|curl|wget2?|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|bitsadmin|certutil|aria2c|Set-Content|sc|Add-Content|ac|Clear-Content|clc|Out-File|New-Item|ni|patch|unzip|tar|bsdtar|7z|7za|Expand-Archive|xcopy|robocopy|cpio|aws|gsutil|gcloud|az|rclone|azcopy|s3cmd|s5cmd|mc|gh|unlink',
+)
+const programWrites = (view: string, shells: readonly Shell[], home: string) => {
+  if (!/claude/i.test(flatten(view).replace(/\\/g, ''))) return { written: [], copied: [] }
+
+  const copies = invocations(view, PROGRAM_COPIER).map(args => {
+    const named = args.filter(word => !word.startsWith('-'))
+    const isNamed = args.some(word => /^(-t|--target|-des|-pat|-lit|-val)/i.test(word))
+    const from = isNamed ? named : named.slice(0, -1)
+    const to = isNamed ? named : named.slice(-1)
+
+    // A file keeps its name in the folder it is put into.
+    return { from, to: [...to, ...from.filter(word => /(^|[\\/])claude(\.exe)?$/i.test(word)).flatMap(word => to.filter(folder => folder !== word).map(folder => `${folder.replace(/[\\/]+$/, '')}/${word.replace(/^.*[\\/]/, '')}`))] }
+  })
+
+  return {
+    written: [
+      ...new Set([...shells.flatMap(shell => readingOf(view, shell).targets).flatMap(word => asPaths(word, home)), ...words([...invocations(view, PROGRAM_WRITER).flat(), ...layered(view).flat(), ...copies.flatMap(({ to }) => to)].join(' '), home)]),
+    ],
+    copied: [...new Set(words(copies.flatMap(({ from }) => from).join(' '), home))],
+  }
+}
 // pwsh -EncodedCommand (any prefix: -e, -enc, -ec; - -- or /; value next or after a colon) runs base64 of UTF-16LE: its script
 // is read as part of the command. Three levels deep; a value that does not decode adds nothing (the parser refuses it).
 const ENCODED = /(?<![\w-])(?:--?|\/)([a-z]+)(?::|\s+)["']?([A-Za-z0-9+/]+={0,2})/gi
@@ -1584,6 +1790,37 @@ const decodedScripts = (command: string, depth = 0): string[] =>
           return []
         }
       })
+// The base64 text of a line that decodes some and names what may run it (bash -c "$(base64 -d <<< ...)", & ([scriptblock]::Create(...))), as
+// the parser reads it: one text for all of a line's, so many are read once. Three levels deep.
+const RUNS_TEXT = /sh\b|eval|iex|invoke|scriptblock|\b(?:icm|sajb|start-job|source)\b|(?:^|[\s;|&({=])[&.]\s*[($<]/i
+const PRINTED_RUN = /[\t\n\r\x20-\x7E]{12,}/g
+const textOf = (token: string): string[] => {
+  let bytes: string
+
+  try {
+    bytes = atob(token)
+  } catch {
+    return []
+  }
+
+  const isWide = (bytes.match(/\0/g) ?? []).length * 4 > bytes.length
+  const read = new TextDecoder(isWide ? 'utf-16le' : 'utf-8').decode(Uint8Array.from(bytes, char => char.charCodeAt(0))).replaceAll('\0', '')
+
+  if (/^[\t\n\r\x20-\x7E]+$/.test(read)) return [read]
+
+  // One character that is not ASCII, in a comment, must not hide the script; a picture's bytes are no text, but what is legible in them counts.
+  const runs = read.match(PRINTED_RUN) ?? []
+  const odd = (read.match(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFD]/g) ?? []).length
+
+  return runs.length === 0 ? [] : odd * 10 > read.length ? runs : [read.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\uFFFD]/g, '')]
+}
+const decodedText = (command: string, depth = 0): string[] => {
+  if (depth > 2 || !/base64|openssl/i.test(command) || !RUNS_TEXT.test(command)) return []
+
+  const text = [...new Set((command.match(/[A-Za-z\d+/]{12,}={0,2}/g) ?? []).flatMap(textOf))].join('\n')
+
+  return text === '' ? [] : [text, ...decodedText(text, depth + 1)]
+}
 const CD_WORD = /(^|[\s;&|(){}\\/"'`])(cd|pushd|chdir|Set-Location|sl|Push-Location)(\.exe)?(?=[\s;&|)"'`]|$)/gi
 const MOST_ASSIGNMENTS = 64
 
@@ -1728,7 +1965,9 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const tool = String(e.tool)
   const shells: Shell[] = tool === 'PowerShell' ? ['powershell'] : launch !== undefined || (tool.startsWith('mcp__') && tool !== 'mcp__workspace__bash') ? ['bash', 'powershell'] : ['bash']
   const unmessaged = [...new Set(shells.map(shell => withoutMessages(command, shell)))]
-  const encoded = decodedScripts(command)
+  const decoded = decodedText(command)
+  const encoded = [...decodedScripts(command), ...decoded, ...decoded.flatMap(text => decodedScripts(text))]
+  const encodedShells: Shell[] = decoded.length > 0 ? ['bash', 'powershell'] : ['powershell']
   const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
   const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
   const cwd = await $.session.cwd()
@@ -1745,6 +1984,10 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
   ) {
     return judged($, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
+  }
+
+  if ((/claude/i.test(flatten(command).replace(/\\/g, '')) ? [command, expandVariables(command), ...encoded] : encoded).some(runsOldClaude)) {
+    return judged($, e, 'claude-config', `this installs or runs a Claude Code too old to load these guards, ${DENY}`, command, () => next(e))
   }
 
   if ((claudeRuns(command).length > 0 || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded].some(text => movesHome(text) || emptiesEnv(text))) {
@@ -1781,7 +2024,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   let unreadPlain: string | undefined
 
   try {
-    plain = isPlain(command) ? [] : [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, ['powershell']))])]
+    plain = isPlain(command) ? [] : [...new Set([...[command, expandVariables(command)].flatMap(text => plainly(text, shells)), ...encoded.flatMap(text => plainly(text, encodedShells))])]
     unreadPlain = plain.map(unreadable).find(reason => reason !== undefined)
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error
@@ -1843,13 +2086,14 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
       ...pipedAway(view),
       ...invocations(view, GIT).filter(args => /^(rm|mv|clean)$/.test(gitVerb(args) ?? '') && !moves(view).some(move => args.join('\0').endsWith(move.join('\0')))),
     ],
-    placers: [...invocations(view, PLACER), ...moves(view)],
+    placers: [...invocations(view, PLACER), ...moves(view), ...layered(view)],
     // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
     unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
     gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],
     // A script's own call that removes a folder, and the words it may name it by.
     removed: REMOVE_CALL.test(view) ? words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word)) : [],
     homeWrites: homeWrites(view, shells, home),
+    programs: programWrites(view, shells, home),
     mounts: mountsOf(view),
     setsAwsProgram: /credential_process/i.test(view) && invocations(view, bin('aws')).some(args => args.includes('configure') && args.includes('set') && args.some(word => /(^|\.)credential_process$/i.test(word))),
     written: writtenPaths(view, shells, NOT_READER, home),
@@ -1881,7 +2125,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const fills = told.flatMap(text => {
     const values = valuesOf(text)
 
-    const filled = isPlain(text) ? [] : (encoded.length > 0 && text !== told[0] ? (['powershell'] as const) : shells).flatMap(shell => readingOf(text, shell).filled)
+    const filled = isPlain(text) ? [] : (encoded.length > 0 && text !== told[0] ? encodedShells : shells).flatMap(shell => readingOf(text, shell).filled)
     const changed = new Set(filled.filter(({ word, by, at }) => by === undefined || writesArgument(by, at, word)).map(({ word }) => word))
 
     return [...changed].flatMap(word => fillings(word, values)).flatMap(word => asPaths(word, home))
@@ -1892,7 +2136,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     changesFrom(bases => bases) ||
     read.some(
       ({ view, bases, gits, isReadOnly, removed, homeWrites: paths, mounts, setsAwsProgram }) =>
-        bases.some(base => mounts.map(from => resolve(from, base, home)).some(path => isGuarded(path, guarded) || AGENT_FOLDER.test(path))) ||
+        bases.some(base => mounts.map(from => resolve(from, base, home)).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || AGENT_FOLDER.test(path))) ||
         bases.some(base => paths.some(word => NAMES_HOME_FILE.test(fold(word)) && isHomeFile(resolve(word, base, home), guarded)) || ((view === command || view !== unescaped) && gits.some(args => setsRunKey(args, one => isHomeFile(resolve(one, base, home), guarded))))) ||
         (!isReadOnly && removed.some(word => isAbove(resolve(word, cwd, home), guarded))) ||
         setsAwsProgram,
@@ -1946,6 +2190,14 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return guarded.claudeDirs.some(user => isAt(user, at)) || homeParents.some(parent => at.startsWith(`${parent}/.`) && !at.slice(parent.length + 1).includes('/'))
   })
   const changesLive = overUser || (await Promise.all(gits.map(isLiveGit))).some(Boolean)
+
+  if (
+    read.some(({ bases, programs: { written, copied } }) =>
+      bases.some(base => written.some(word => isProgram(resolve(word, base, home), guarded)) || copied.some(word => /\/versions(\/|$)/i.test(resolve(word, base, home)) && isProgram(resolve(word, base, home), guarded))),
+    )
+  ) {
+    return judged($, e, 'claude-program', `this replaces the installed Claude Code, or copies a version it keeps, ${DENY}`, command, () => next(e))
+  }
 
   // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
   if (changes || changesLive) {
@@ -2057,7 +2309,7 @@ export const register: Register = on => {
     }
     const turnsOff = isAgent && (unchecks(JSON.stringify(e)) || stringsIn(e).some(text => startsPrograms(text).length > 0) || ((e.tool === 'Edit' || e.tool === 'MultiEdit') && (await isAssembled())))
 
-    const isDenied = turnsOff || isGuarded(path, guarded) || isHomeFile(path, guarded) || isHomeFile(lands?.path ?? '', guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
+    const isDenied = turnsOff || isGuarded(path, guarded) || isHomeOwn(path, guarded) || isHomeOwn(lands?.path ?? '', guarded) || (await landsGuarded(lookup, file.replace(HOME_VAR, home), path, guarded))
 
     return judged($, e.tool, isDenied ? 'guarded-file' : 'allow', isDenied ? `this changes ${file}, ${DENY}` : '', file, () => next(e))
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
@@ -2113,7 +2365,7 @@ export const register: Register = on => {
       }
 
       // A folder above a guarded one counts too: moving or copying it, or into it, carries guarded files along.
-      const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isHomeFile(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded) || (/move|rename|delete|remove|rmdir/i.test(tool) && !(/move/i.test(tool) && strings.length > 1 && item === strings.at(-1) && GITHUB.test(resolve(item, cwd, home))) && takesFolder(resolve(item, cwd, home))))
+      const named = strings.find(item => isGuarded(resolve(item, cwd, home), guarded) || isHomeOwn(resolve(item, cwd, home), guarded) || isAbove(resolve(item, cwd, home), guarded) || (/move|rename|delete|remove|rmdir/i.test(tool) && !(/move/i.test(tool) && strings.length > 1 && item === strings.at(-1) && GITHUB.test(resolve(item, cwd, home))) && takesFolder(resolve(item, cwd, home))))
       const others = [...new Set(otherPaths(tool, input))]
       // A bare name can be a link in the session's folder too.
       const isBare = (item: string) => !/[\\/~\n]/.test(item) && item.length < 256
@@ -2127,9 +2379,9 @@ export const register: Register = on => {
       const lands = await Promise.all(looked.map(async file => (await landing(lookup, resolve(file, cwd, home)))?.path ?? ''))
       const found =
         named ??
-        others.find(item => isGuarded(resolve(item, cwd, home), guarded) || isHomeFile(resolve(item, cwd, home), guarded)) ??
+        others.find(item => isGuarded(resolve(item, cwd, home), guarded) || isHomeOwn(resolve(item, cwd, home), guarded)) ??
         looked[hits.indexOf(true)] ??
-        looked[lands.findIndex(path => isHomeFile(path, guarded))]
+        looked[lands.findIndex(path => isHomeOwn(path, guarded))]
 
       if (found !== undefined) {
         return judged($, tool, 'guarded-file', `${tool} changes ${found}, ${DENY}`, found, () => next(e))

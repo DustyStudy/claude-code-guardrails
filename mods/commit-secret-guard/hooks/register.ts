@@ -1024,12 +1024,13 @@ export const register: Register = on => {
     // A tool named only commit may be a database's: one that is handed no folder and no message is.
     const isLocal = MCP_GIT_COMMIT.test(name) && (/git/i.test(tool) || Object.keys(input).some(key => MCP_REPO.test(key) || /message|msg|title|subject/i.test(key)))
 
-    if (!isLocal && !MCP_COMMIT.test(name)) {
+    if (!isLocal && ((!MCP_COMMIT.test(name) && !MCP_HOST_COMMIT.test(name)) || isLocalEdit(name, input))) {
       return next(e)
     }
 
     // Content handed over in base64 is committed decoded.
-    const names = [...new Set([asText(stringsOf(input).join('\n')), ...stringsOf(input).map(decoded)].flatMap(sensitiveIn))]
+    const handed = stringsOf(/__edit_file$/i.test(name) ? withoutOld(input) : input)
+    const names = [...new Set([asText(handed.join('\n')), ...handed.map(decoded)].flatMap(sensitiveIn))]
     const [what, fix] = whatIn(names)
     const denial: Denial | undefined =
       names.length > 0
@@ -1060,7 +1061,21 @@ export const register: Register = on => {
 
 // git-commit and gitCommit are git_commit.
 const snakeCase = (tool: string) => tool.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/-/g, '_')
-const MCP_COMMIT = /^mcp__.+__(push_files|create_or_update_files?|create_commit|create_file|update_file|commit_files?)$/i
+// repo_create_commit, create_or_update_file_contents and a git blob or tree commit what they are handed; a gist publishes it.
+const MCP_COMMIT = /^mcp__.+__(?:\w+_)?((?:push|commit)_(?:\w+_)?files?(?:_\w+)?|create_or_update_(?:\w+_)?files?(?:_\w+)?|(?:create|edit|update)_(?:repo(?:sitory)?_)?file(?:_contents?)?|create_(?:git_)?(?:commits?(?:_on_\w+)?|blobs?|trees?)|(?:create|update|edit)_(?:gist|snippet)|(?:gist|snippet)_(?:create|update|edit))$/i
+// On a server named for a git host, any name that writes files does (upload_file, create_new_file, update_files).
+const MCP_HOST_COMMIT = /^mcp__(?:(?!__).)*(?:git_?hub|git_?lab|gitea|forgejo|gogs|codeberg|bitbucket|azure_?devops)(?:(?!__).)*__(?:\w+_)?(?:push|commit|create|update|edit|add|upload|write|put|replace)_(?:\w+_)?(?:files?|commits?|contents?)(?:_\w+)?$/i
+// A local server's edit_file changes a file on this disk and commits nothing; one told its repo or branch does.
+const isLocalEdit = (name: string, input: Record<string, unknown>) =>
+  /__edit_file$/i.test(name) && /^mcp__(?:(?!__).)*(?:file_?system|desktop_?commander|serena|jet_?brains)/i.test(name) && !Object.keys(input).some(key => /^(?:owner|repo|branch|message|commit_?message)$/i.test(key))
+// What an edit takes out (old_str, oldText) is not committed by it.
+const OLD_TEXT = /^old_?(?:str|string|text|content)$/i
+const withoutOld = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(withoutOld)
+    : value !== null && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).filter(([key]) => !OLD_TEXT.test(key)).map(([key, one]) => [key, withoutOld(one)]))
+      : value
 const stringsOf = (value: unknown): string[] =>
   typeof value === 'string'
     ? [value]

@@ -25,7 +25,7 @@ test('adds a PreToolUse hook to claude -p through --settings', () => {
 })
 
 test('refuses a claude flag that would drop the hook or load the repository settings', () => {
-  for (const flag of ['--bare', '--safe-mode', '--settings', '--settings={}', '--setting-sources', '--setting-sources=project', '--cloud', '--environment', '--environment=ccpool_x', '--desktop']) {
+  for (const flag of ['--bare', '--safe-mode', '--settings', '--settings={}', '--setting-sources', '--setting-sources=project', '--cloud', '--environment', '--environment=ccpool_x', '--desktop', '--remote', '--remote=fix it', '--managed-settings', '--managed-settings={}', '--sdk-url', '--sdk-url=wss://example.com', '--attach-serve']) {
     assert.throws(() => withHook(['claude', flag, '-p', 'x']), /would turn the guardrails hook off/, flag)
     assert.throws(() => withHook(['claude', '-p', 'x', flag]), /would turn the guardrails hook off/, flag)
   }
@@ -34,7 +34,8 @@ test('refuses a claude flag that would drop the hook or load the repository sett
 })
 
 test('a prompt read as a flag that starts servers, plugins or agents is refused; the same flag set by the workflow is not', () => {
-  for (const flag of ['--mcp-config', '--plugin-dir', '--plugin-url', '--agents']) {
+  assert.equal(withHook(['claude', '--remote-control-session-name-prefix', 'ci', '-p', 'x']).at(-1), 'x')
+  for (const flag of ['--mcp-config', '--plugin-dir', '--plugin-dir-no-mcp', '--plugin-url', '--agents']) {
     for (const argv of [['-p', `${flag}=./x.json`], ['-p', flag, '--output-format', 'json'], ['-p', flag, './x.json'], ['--print', '--model', 'opus', `${flag}=x`], [`${flag}=x`, '-p'], [flag, '-p', 'x'], [flag, './x.json']]) {
       assert.throws(() => withHook(['claude', ...argv]), /before -p/, argv.join(' '))
     }

@@ -70,7 +70,16 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   if (HARMLESS.has(tool) || AGENTS.has(isDelegated ? String(input.agent_name) : tool)) return [{ ...base, tool, input }]
   if (tool === 'web_fetch') {
     // Up to 20 URLs, each in the prompt's text, where a sentence's own punctuation may follow it.
-    const urls = [str(input.url) ?? '', str(input.prompt) ?? ''].flatMap(text => text.match(/https?:\/\/[^\s"'<>(),]+/gi) ?? []).map(url => url.replace(/[.;:!?}]+$/, ''))
+    // A URL's parser drops tabs and line breaks, and takes a blank before the host's @.
+    const address = (str(input.url) ?? '').replace(/[\t\r\n]/g, '')
+    const texts = [address, str(input.prompt) ?? '']
+    const plain = texts.flatMap(text => text.match(/https?:\/\/[^\s"'<>(),]+/gi) ?? []).map(url => url.replace(/[.;:!?}]+$/, ''))
+    // Gemini parses the whole word, in which a quote, comma or bracket can stand before the host's @ or in the path: read so too,
+    // with the marks a URL's parser leaves as they are escaped, since a guard may end the URL at one.
+    // http:host, with no slash, is http://host.
+    const whole = texts.flatMap(text => text.match(/https?:\S+/gi) ?? []).map(url => url.replace(/[.,;:!?})>'"]+$/, '')).filter(url => !/^https?$/i.test(url))
+    if (URL.canParse(address) && /^https?:$/.test(new URL(address).protocol)) whole.push(address)
+    const urls = [...plain, ...whole.map(url => (URL.canParse(url) ? new URL(url).href.replace(/['()]/g, mark => `%${mark.charCodeAt(0).toString(16)}`) : url))]
     return (urls.length > 0 ? [...new Set(urls)] : ['']).map(url => ({ ...base, tool: 'WebFetch', input: { ...input, url } }))
   }
   if (tool === 'read_many_files') {
