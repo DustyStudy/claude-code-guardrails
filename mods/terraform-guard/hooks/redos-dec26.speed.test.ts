@@ -1,10 +1,10 @@
 // A redirection's & could be read two ways, which made the parser's program-place test exponential (CodeQL js/redos).
-import { test, expect } from 'claude-code/test'
-import { invocations } from './shell.ts'
+import { expect, test } from 'claude-code/testing'
 
-test('a run of redirections before a substitution is read quickly', () => {
-  const line = `\n${'<&!\t'.repeat(30)}x $(echo terraform plan)`
-  const start = performance.now()
-  invocations(line, /^terraform$/)
-  expect(performance.now() - start).toBeLessThan(1000)
+import { invocations } from './shell'
+
+test('a run of redirections before a substitution is read quickly', async () => {
+  const start = Date.now()
+  invocations(`\n${'<&!\t'.repeat(30)}x $(echo terraform plan)`, /^terraform$/)
+  expect(Date.now() - start).toBeLessThan(1_000)
 })
