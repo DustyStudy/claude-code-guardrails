@@ -2538,7 +2538,7 @@ const FOLDER_FILES: readonly (readonly [tool: RegExp, words: RegExp, file: RegEx
 ]
 // Tools that run the file they are given only after these words, and which files where the tool takes its own data too.
 const RUNS_GIVEN: readonly (readonly [tool: RegExp, before: RegExp, file?: RegExp])[] = [
-  [/^(swift|kotlin|dart|crontab)$/, /^(-\S+ ?)*$/],
+  [/^(swift|kotlin|dart|crontab)$/, /^(-\S+( |$))*$/],
   [/^crontab$/, /^-u \S+$/],
   [/^dart$/, /^run( -\S+)*$/],
   [/^nim$/, /^(r|e|c|cpp|js|compile)( -\S+)*$/],

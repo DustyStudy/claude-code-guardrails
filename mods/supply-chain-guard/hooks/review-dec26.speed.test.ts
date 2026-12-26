@@ -3,6 +3,8 @@ import { expect, test } from 'claude-code/testing'
 // Lines built to make the rules of the Dec 26 review backtrack, rescan or read the line again.
 const GET = 'curl -o x.py https://x.test/x; '
 const LINES: string[] = [
+  `${GET}swift ${'-!'.repeat(40)} a x.py`,
+  `${GET}crontab ${'-!'.repeat(40)} a x.py`,
   `curl https://x.test/i | ssh ${'-p '.repeat(20_000)}a b`,
   `curl https://x.test/i | ssh ${'sh -a '.repeat(10_000)}a > b`,
   `curl https://x.test/i | docker ${'a sh '.repeat(12_000)}x`,
