@@ -15,6 +15,7 @@
 - gemini adapter: a `web_fetch` URL is read whole, as Gemini reads it.
 - guardrails-check: refuses more flags that would move a run away from the hook.
 - scripts: `ocsf-export.mjs` marks a log whose first lines are missing.
+- docs: point `CLAUDE.md` to `docs/rules.md` and `docs/development.md`.
 - repo: CI runs the mod tests in four jobs side by side. "Mod tests" stays the one required check and passes only when all four did.
 - repo: RELEASE_CHECKLIST.md marks v0.17.0 released.
 - docs: README.md, docs/admin.md, docs/rules.md and docs/development.md match the code again (issue #174): the mods the managed-settings example locks on, SSN and card number checks, the policy file and log shipping variables config-guard protects, and the shared files.
