@@ -516,7 +516,10 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **secret-read-guard.** A recursive read is denied when `.env` stands in the folder itself, not when it is only in a
   subfolder. `docker inspect` and `aws lambda get-function-configuration` run, and can print a credential kept in a
   container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
-  credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere.
+  credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere,
+  nor through a hashtable, positional or function arguments, or a program's error text. PowerShell strings piped to a block
+  are read only for a simple one (`'.env' | % { gc $_ }`): a block with inner braces, a `Where-Object` stage first, a line
+  break after the pipe or `-Parallel` is not.
   *Harmless but denied:* `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
   `tar` with `--exclude` after the folder (put it first), listing all of `HKCU:`, and a PowerShell regular expression with a
   `*` in double quotes, after `-replace` or on a property (`$_.Name -match 'a.*'`), which is read as a wildcard for files.
@@ -561,6 +564,10 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   another program writes in that command: commit in a separate call. A `cd` that fails is taken to have worked. An approval
   covers the file and the kind of secret, not the exact value. *Harmless but denied:* a file whose secret a repository's own filter
   would strip. Run `git add` first, then commit.
+  A commit made inside a package script, inline code that runs git or a release tool the guard does not list is not seen
+  (scan in CI too). The files a `gh` or `glab` call publishes are read up to 1 MB in total, and not text a variable or
+  another program (`jq`, `grep`, `awk`) makes; comments posted through `gh api` are not scanned.
+- **Harmless but denied, in any guard that reads it.** `python -c` code that reads `sys.argv[1]` (aws-guard).
 - **egress-guard.** Scripts and make targets that send are not read. Short values in a GET's address, a host name lookup or a
   header the guard does not know pass, so keep the sandbox's network allowlist on. A name or redirect that leads to a metadata
   address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not

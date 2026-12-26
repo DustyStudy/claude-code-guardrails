@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
+- secret-read-guard: reads commands `xargs` builds, strings piped to a PowerShell block and dumps of copied credentials, and bounds its work so a long line cannot outrun the hook.
+- commit-secret-guard: scans the text `gh` and `glab` publish, sees more tools that commit, and bounds how much it reads.
+- commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: recognise more vendor token formats.
+- config-guard: reads more inline code that edits settings or runs the `claude` CLI, and runs backslash-continued cloud copies again.
+- egress-guard: in a tainted session more uploads count as sends; a multi-line header table or one `Invoke-Command` block counts once.
+- injection-guard: more sources are scanned, and two patterns no longer take seconds on long input.
+- destructive-guard, supply-chain-guard, terraform-guard, aws-guard, cloud-guard, done-check: close bypasses found by attacking the second round's fixes.
+- adapters: judge more ways a typed command can be left open or recalled.
 - all mods: the shared parser places comments, the end of `$( )`, `case` blocks, heredocs and array items more like bash, and reads more commands spelled as character codes.
 - secret-read-guard: follows a secret variable through copies, and denies more dumps, secret files and credential-printing commands.
 - commit-secret-guard: reads more programs and MCP tools that commit or publish, `git fast-import` streams, and tag and note text.
