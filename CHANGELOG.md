@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- docs: README.md is rewritten as a product page, with install and a real deny near the top and the mods grouped by what they protect.
 - all mods: the shared parser places comments, the end of `$( )`, `case` blocks, heredocs and array items more like bash, and reads more commands spelled as character codes.
 - secret-read-guard: follows a secret variable through copies, and denies more dumps, secret files and credential-printing commands.
 - commit-secret-guard: reads more programs and MCP tools that commit or publish, `git fast-import` streams, and tag and note text.
