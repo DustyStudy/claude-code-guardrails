@@ -801,10 +801,10 @@ const markUnquoted = (text: string): string => {
 // (a heredoc, $'...', an escaped quote, a comment with a quote), and only for a sed that starts its statement in a command that
 // reads no text again as code: ssh host sed '$X' and eval sed '$X' fill it in, a { may be ssh's argument, and what $( )
 // prints may be run. Only a script that prints, deletes or quits: s and a can write a file of commands, which is then run.
-const CERTAIN = /'[^']*'|"(?:[^"\\`$]|\$\w|\$\{\w+\})*"|\\[^'"]|\$\{\w+\}|\$[?!@*]|\$(?=[\w(])|<(?!<)|#[^\n'"]*(?=\n|$)|[^'"\\`$<#\u2018-\u201E]+/y
+const CERTAIN = /'[^'\u2018-\u201E]*'|"(?:[^"\\`$]|\$\w|\$\{\w+\})*"|\\[^'"]|\$\{\w+\}|\$[?!@*]|\$(?=[\w(])|<(?![<#]|\\\r?\n)|#[^\n'"]*(?=\n|$)|[^'"\\`$<#\u2018-\u201E]+/y
 const SED_SCRIPT_NEXT = /^\s*(?:(?:do|then|else)\s+)?sed(?:\s+(?:-[\w.-]+|''))*\s+$/
 const READS_AGAIN =
-  /(?<![\w-])(eval|iex|Invoke-Expression|alias|(?:New|Set|Import)-Alias|[sn]al|ipal|Import-Module|ipmo|function)(?![\w-])|BASH_COMMAND|(?<![\w-])sed["']?\s*\(|=\s*\(|(?:^|[;|&\n{(])\s*(?:source|\.)\s|\|&?\s*(?:[^\s|;&\/]*\/|(?:sudo|env)\s+)*(?:(?:ba|da|z|k)?sh|pwsh|powershell|cmd|wsl|ssh|xargs|parallel|at|batch|crontab|python\d*|node|perl)(?![\w-])/i
+  /(?<![\w-])(eval|iex|Invoke-Expression|alias|(?:New|Set|Import)-Alias|[sn]al|ipal|Import-Module|ipmo|function|filter)(?![\w-])|BASH_COMMAND|(?<![\w-])sed["']?\s*\(|=\s*\(|(?:^|[;|&\n{(])[^\S\n]*(?:source|\.)\s|--%|\|&?\s*(?:[^\s|;&\/]*\/|(?:sudo|env)\s+)*(?:(?:ba|da|z|k)?sh|pwsh|powershell|cmd|wsl|ssh|xargs|parallel|at|batch|crontab|python\d*|node|perl)(?![\w-])/i
 const SED_PRINTS = /^'\s*(?:(?:\d+|\$|\/(?:\\.|[^\/\\'])*\/)(?:,(?:\d+|\$|\/(?:\\.|[^\/\\'])*\/))?!?[pdq=][\s;]*)+'$/
 const plainSed = (text: string): string => {
   let out = ''
@@ -1856,7 +1856,7 @@ const sdkTaskIn = (text: string): string | undefined => {
 // One quoted word with a wildcard ('*node*' in a filter) can carry no aws call: it has no room for the service and the operation.
 // Not one that can stand for aws, whose service and operation may be the list's next words ("aw*","iam","delete-role"), and only as
 // a whole word where a search or a comparison takes it: elsewhere the shell may join it to a path (/usr/bin/'*ws'\ iam).
-const ONE_GLOB = /^(?=.*[*?[])(?!\*\*|\*?(?:$|[a?[]|ws?(?:[*?[]|$)|s(?:[*?[]|$)))[\w.:@+*?[\]-]+$/i
+const ONE_GLOB = /^(?=.*[*?[])(?!\*\*|\*?(?:$|[a?[]|ws?(?:[*?[.]|$)|s(?:[*?[.]|$))|\*\.(?:ex|e?[*?[]))[\w.:@+*?[\]-]+$/i
 const GREP_PATTERN_NEXT = /[;|&\n(]\s*(?:git\s+)?(?:[ef]?grep|rg)(?:\s+[\w./-]+)*\s+$/i
 const PATTERN_NEXT = /\s(?:-(?:[ci]?(?:not)?(?:like|match)|i?name|filter|include|exclude)\s+|--(?:include|exclude|glob)=)$/i
 

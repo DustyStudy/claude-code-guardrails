@@ -786,9 +786,10 @@ const UNPACKER = bin('tar|bsdtar|unzip|unrar|7z|7za|Expand-Archive|cpio|jar|patc
 const UNPACKER_NAMED = /(?<![\w.-])(?:tar|bsdtar|unzip|unrar|7z|7za|Expand-Archive|cpio|jar|patch|stow|chezmoi|yadm|dpkg|msiexec|expand)(?:\.exe)?(?![\w.-])/i
 // A Bash line of plain statements: each a program of this list, none of which can change the shell itself, with its words written out.
 const PLAIN_WORD = String.raw`(?:'[^']*'|"[^"$\x60\\]*"|[^\s"'$\x60\\;&|()<>{}~#!])+`
-const PLAIN_LINE = new RegExp(
-  String.raw`^\s*(?:(?:git|gh|node|npm|npx|bun|python3?|terraform|claude|cp|mv|rm|mkdir|touch|ls|cat|head|tail|grep|egrep|rg|sed|awk|sort|uniq|wc|cut|tr|jq|diff|echo|sleep|true|pwd|date|curl|tar|unzip|tee|stat|file|du)(?:[^\S\n]+(?:${PLAIN_WORD}|[12]?>(?:&[12]|/dev/null)))*[^\S\n]*(?:(?:&&|\|\||[;|\n])\s*|$))+$`,
+const plainLine = (joints: string) => new RegExp(
+  String.raw`^\s*(?:(?:git|gh|node|npm|npx|bun|python3?|terraform|claude|cp|mv|rm|mkdir|touch|ls|cat|head|tail|grep|egrep|rg|sed|awk|sort|uniq|wc|cut|tr|jq|diff|echo|sleep|true|pwd|date|curl|tar|unzip|tee|stat|file|du)(?:[^\S\n]+(?:${PLAIN_WORD}|[12]?>(?:&[12]|/dev/null)))*[^\S\n]*(?:(?:${joints})\s*|$))+$`,
 )
+const PLAIN_LINE = plainLine(String.raw`&&|\|\||[;|\n]`)
 // A variable set by the first statement of a Bash line. IFS would cut the others where they are used.
 const FIRST_SET = new RegExp(String.raw`^\s*(?!IFS=)(\w+)=${PLAIN_WORD}[^\S\n]*(?:;|&&|\n)`)
 // The folder each unpacker on the line is told to unpack into, or [] for a tar that only lists; undefined when one names none, takes an
@@ -807,9 +808,11 @@ const unpacksInto = (command: string, shells: readonly Shell[]): string[] | unde
   const isPlainLine = !shells.includes('powershell') && PLAIN_LINE.test(names.reduce((all, name) => all.replace(new RegExp(String.raw`\$(?:${name}(?!\w)|\{${name}\})`, 'g'), 'x'), rest))
 
   if (
-    /TAR_|UNZIP|DefaultParameterValues|(?<![\w-])(xargs|parallel|find|export|declare|typeset|local|read|printf|eval|source|set|alias|function|env|sudo|LD_PRELOAD)(?![\w-])|\(\s*\)|\bPATH\s*=/.test(command) ||
+    /TAR_|UNZIP|DefaultParameterValues|(?<![\w-])(xargs|parallel|find|export|declare|typeset|local|read|printf|eval|source|set|alias|function|env|sudo|LD_PRELOAD|ln|mklink|New-Item|ni|junction|subst)(?![\w-])|\(\s*\)|\bPATH\s*=/.test(command) ||
     (line !== command && !isPlainLine) ||
     new Set(names).size < names.length ||
+    // Text that reads as setting it again (echo '; S=x'), which would be filled in for it.
+    names.some(name => new RegExp(`(?<!\\w)${name}=`, 'i').test(rest)) ||
     unreadable(line) !== undefined ||
     UNPACK_CALL.test(flatten(line))
   ) return undefined
@@ -835,8 +838,8 @@ const tarInto = (all: readonly string[]) => {
   const args = /^[xtvzjJkf]+$/.test(first) ? [`-${first}`, ...rest] : all
   const flags = args.filter(word => /^-[xtvzjJkf]+$/.test(word)).join('')
   const isList = flags.includes('t') && !flags.includes('x')
-  // An archive named host:file is fetched through another program.
-  const isRemote = args.some((word, i) => /^-\w*f$/.test(args[i - 1] ?? '') && /:/.test(word.replace(/^[a-z]:/i, '')))
+  // An archive named host:file is fetched through another program, and one named -C is no option.
+  const isRemote = args.some((word, i) => /^-\w*f$/.test(args[i - 1] ?? '') && /^-.|:/.test(word.replace(/^[a-z]:/i, '')))
 
   if (isRemote || /f./.test(flags.replace(/-/g, ' ').replace(/f /g, ' ')) || !/[xt]/.test(flags)) return undefined
   if (isList) return args.includes(DYNAMIC) || args.some(word => word.startsWith('-') && !/^-[tvzjJkf]+$/.test(word) && !TAR_OPTION.test(word)) ? undefined : []
@@ -990,7 +993,8 @@ const readsConfig = (words: readonly string[]) => {
   return (
     /^(get|list)$/.test(verb) ||
     options.some((word, i) => /^(--get(-all|-regexp|-urlmatch|-color|-colorbool)?|--list|-l)$/.test(word) && !CONFIG_VALUE.test(options[i - 1] ?? '')) ||
-    (verb === '' && rest.length < 2 && options.some(word => /^--show-(origin|scope)$/.test(word)))
+    // Beside options that are known to read: --show-scope --edit opens the editor.
+    (verb === '' && rest.length < 2 && options.some(word => /^--show-(origin|scope)$/.test(word)) && options.every(word => !word.startsWith('-') || /^(--show-(origin|scope)|--(local|global|system|worktree|name-only|includes|null)|--(file|type)=.*|-[zf])$/.test(word)))
   )
 }
 // git config --global or --system (any prefix), or a file of the home folder, given a key whose value git runs: every repository's
@@ -1160,16 +1164,20 @@ const basesOf = (command: string, cwd: string, home: string) => {
 }
 
 // The folder a line starts by changing to for good: cd <written out> && ..., with only plain statements after it, none of which can
-// lead back to the session's folder or name it through these variables.
+// lead back to the session's folder or name it through these variables. Each is joined by && or |, so none runs where the cd fails:
+// a ; after it would run in the session's folder.
 const LEAVES = /^\s*cd\s+(?:"([^"$`\\]+)"|'([^'\\]+)'|([^\s"'$`\\;&|()<>*?[\]{}~#!]+))\s+&&\s([\s\S]*)$/
+const JOINED_LINE = plainLine(String.raw`&&|\|`)
+// Spellings Windows and Git Bash read as different folders.
+const ODD_FOLDER = /[.\s](?:\/|$)|cygdrive|^\/mnt\/|:(?!\/)/i
 const COMES_BACK = /OLDPWD|CLAUDE_PROJECT_DIR|\/proc\//
 const leavesTo = (command: string, cwd: string) => {
   const [, double, single, bare, rest = ''] = LEAVES.exec(command) ?? []
   const dir = double ?? single ?? bare
 
-  if (dir === undefined || dir.split('/').includes('..') || !(/^[a-z]:/i.test(cwd) ? /^([a-z]:\/|\/[a-z]\/)/i : /^\//).test(dir)) return undefined
+  if (dir === undefined || ODD_FOLDER.test(dir) || !(/^[a-z]:/i.test(cwd) ? /^([a-z]:\/|\/[a-z]\/)/i : /^\//).test(dir)) return undefined
 
-  return PLAIN_LINE.test(rest) && !COMES_BACK.test(rest) ? clean(dir) : undefined
+  return JOINED_LINE.test(rest.trim()) && !COMES_BACK.test(rest) ? clean(dir) : undefined
 }
 
 // Programs that only read, test or move around; anything else that names a guarded path is a change.
@@ -2372,7 +2380,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const into = handed.length > 0 || encoded.length > 0 || !UNPACKER_NAMED.test(command) ? undefined : unpacksInto(command, shells)
   const unpacksAside =
     into !== undefined &&
-    (await Promise.all(into.map(async dir => isAbsolute(dir) && !/[$%*?[\]{}~\0]|(^|[\\/])\.\.([\\/]|$)/.test(dir) && isAside(resolve(dir, cwd, home)) && isAside((await landing(lookup, resolve(dir, cwd, home)))?.path ?? resolve(dir, cwd, home))))).every(Boolean)
+    (await Promise.all(into.map(async dir => isAbsolute(dir) && !/^[\\/]([\\/]|proc\b|dev\b)/i.test(dir) && !/[$%*?[\]{}~\0]|(^|[\\/])\.\.([\\/]|$)/.test(dir) && isAside(resolve(dir, cwd, home)) && isAside((await landing(lookup, resolve(dir, cwd, home)))?.path ?? resolve(dir, cwd, home))))).every(Boolean)
   // A word the shell fills in part of, where it is written to or handed to a program that may write it.
   const told = [printed(command), ...encoded.map(printed)]
   const fills = told.flatMap(text => {

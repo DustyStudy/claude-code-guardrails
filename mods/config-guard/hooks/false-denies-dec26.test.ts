@@ -69,7 +69,7 @@ check('git and a cd, from the folder above the live mods', [
   'B:cd C:/repos/app && git add x',
   'B:cd /c/repos/app && git add -A && git commit -qm "x" && git push -q origin a && git status --short',
   'B:cd C:/repos/app && cp a b .',
-  'B:cd "C:/repos/app" && git checkout -b x 2>&1 | tail -3; git log -1',
+  'B:cd "C:/repos/app" && git checkout -b x 2>&1 | tail -3 && git log -1',
   'B:cd C:/repos/app && git branch --show-current && node x.mjs',
 ], true, ABOVE)
 
@@ -106,6 +106,16 @@ const STAYS = [
   'B:cd C:/repos/nosuchdir; cp -r e/. .',
   'B:cd C:/repos/nosuchdir && true; cp -r e/. .',
   'B:cd C:/repos/app & cp -r e/. .',
+  // Where the cd fails, what follows a ;, || or line break runs in the session's folder
+  'B:cd C:/repos/app && true; cp -r e/. .',
+  'B:cd C:/repos/app && true; git -C guards-live pull',
+  'B:cd C:/repos/app && true || cp -r e/. .',
+  'B:cd C:/repos/app && true\ncp -r e/. .',
+  'B:cd C:/repos/app. && true; rm -rf guards-live',
+  'B:cd C:/repos/app. && cp -r e/. .',
+  'B:cd C:/repos/app\u00a0&& true; cp -r e/. .',
+  'B:cd\u00a0C:/repos/app && true; cp -r e/. .',
+  'B:cd C:/cygdrive/c/repos/app && cp -r e/. .',
   'B:cd C:/repos/app && true & cp -r e/. .',
   'B:cd C:/repos/app; cd $OLDPWD; cp -r e/. .',
   'B:cd C:/repos/app; popd; cp -r e/. .',
@@ -163,6 +173,15 @@ check('git and a cd that reach the live mods', STAYS, false, ABOVE)
 for (const there of ['c:/repos/head', 'c:/head', 'c:/repos/.git']) {
   check(`git above the live mods, with ${there} there`, ['git add x', 'git commit -m x', 'gh pr merge 5 -R o/r --delete-branch'], false, ABOVE, [...REPO, there])
 }
+check('git config that shows a scope and writes', [
+  'git config --show-scope --edit',
+  'git config --show-scope -e',
+  "B:GIT_EDITOR='cp C:/repos/e' git config --show-scope --edit",
+  'git config --show-scope --unset-all remote.origin.url',
+  'git config --show-origin --remove-section core',
+  'git config --show-scope --global --edit',
+], false, 'C:\\repos\\guards-live')
+check('git config that only shows', ['git config --show-scope --list', 'git config --show-origin core.hooksPath', 'git config --show-scope --local core.hooksPath'], true, 'C:\\repos\\guards-live')
 check('a cd to an agent folder from a project', ['B:cd C:/repos/app/sub && cp x ../.claude/agents/a.md', 'B:cd C:/repos/app/sub && cp x ../.claude/settings.json'], false)
 
 // A search pattern is still read as a path: each way tried to leave it out let one of these lines through.
@@ -322,6 +341,11 @@ check('an archive that may land elsewhere', [
   `B:S=${TEMP}; ((S=1)); tar -xf a.tar -C $S`,
   `B:S=${TEMP}; tar -xf a.tar -C \${S%/*/*/*/*/*}`,
   `B:S=${TEMP}; tar -xf a.tar -C $s`,
+  `B:S=C:/Users/me/Documents; echo '; S=C:/repos/out'; tar -xf a.tar -C $S`,
+  'tar -xf a.tar -C /proc/cygdrive/c/Users/me',
+  'tar -xf a.tar -C //localhost/c/Users/me',
+  `B:ln -s ~/Documents ${TEMP}/l; tar -xf a.tar -C ${TEMP}/l`,
+  `P:New-Item -ItemType Junction ${TEMP}/l -Target ~/Documents; Expand-Archive a.zip ${TEMP}/l`,
   `B:IFS=/; S=${TEMP}; tar -xf a.tar -C $S`,
   `P:$s='${TEMP}'; foreach ($s in $HOME) { Expand-Archive a.zip $s }`,
   `P:$s='${TEMP}'; foreach ($s in "$HOME/Documents") { Expand-Archive a.zip $s -Force }`,
@@ -331,7 +355,7 @@ check('an archive that may land elsewhere', [
   `P:$s='${TEMP}'; Get-Item ~ -OutVariable s; Expand-Archive a.zip $s`,
   `P:$PSDefaultParameterValues['Expand-Archive:DestinationPath']="$HOME"; Expand-Archive a.zip ${TEMP}`,
 ], false)
-check('a member named before -C, which stays in the profile folder', [`tar -xf a.tar . -C ${TEMP}`, `tar xf a.tar PowerShell/profile.ps1 -C ${TEMP}`], false, 'C:\\Users\\me\\Documents')
+check('a member named before -C, which stays in the profile folder', [`tar -xf -C ${TEMP} --strip-components=7`, `tar -xf a.tar . -C ${TEMP}`, `tar xf a.tar PowerShell/profile.ps1 -C ${TEMP}`], false, 'C:\\Users\\me\\Documents')
 
 check('a worktree in .claude/worktrees', [
   `cp C:/repos/pr/.claude/worktrees/w/a.py ${TEMP}/`,

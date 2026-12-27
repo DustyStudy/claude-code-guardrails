@@ -1411,7 +1411,7 @@ const marked = (command: string) => {
   // A path that goes on after a list (src/{a,b}/*.ts) is cut at the }, and the glob after it then stands as a program no one can
   // read: there, and only there, that } is marked too. So is the } of a list that ends its word (ls a/{b,c} x/*/y), in the Bash tool
   // and with no quote, \ or heredoc that could hold PowerShell, whose 1/{1,2} is a block that a new statement may follow.
-  const atEnd = isBashTool && !/["'\\]|<<|pwsh|powershell/i.test(command) ? /(?<=\/)\{([^\s{},]*,[^\s{}]*)\}(?=[ \t]|$)/gm : NEVER
+  const atEnd = isBashTool && !/["'\\]|<<|pwsh|powershell|\.ps1/i.test(command) ? /(?<=\/)\{([^\s{},]*,[^\s{}]*)\}(?=[ \t]|$)/gm : NEVER
 
   return unreadable(read) === undefined
     ? read
@@ -1597,9 +1597,9 @@ const allViews = (command: string) => [...new Set([...views(command), ...views(p
 // The idea of terraform-guard's setsDynamicName, copied: mods do not share code beyond shell.ts.
 const EXPORT = /^(export|declare|typeset|local|readonly)$/
 // In the Bash tool env: before { A: or { ...a is a key of JSON, JavaScript or YAML: PowerShell writes Env:NAME, Env:$n or "Env:{0}" -f.
-// Not where the command names PowerShell.
+// Not where the command names PowerShell, or a setting of npm's or pip's.
 const withoutEnvKeys = (command: string) =>
-  !isBashTool || /pwsh|powershell|join-path/i.test(command) ? command : command.replace(/env:(?=[ \t]+\{\s*(?:\.\.\.|["']?[a-z_][\w-]*["']?:\s))/gi, 'env')
+  !isBashTool || /pwsh|powershell|\.ps1|join-path|npm_config|\bpip_/i.test(command) ? command : command.replace(/env:(?=[ \t]+\{\s*(?:\.\.\.|["']?[a-z_][\w-]*["']?:\s))/gi, 'env')
 const DYNAMIC_ENV = /SetEnvironmentVariable\s*\((?!\s*\w+\s*,)|(?<![$\w{])env:/i
 const setsDynamicName = (command: string) =>
   DYNAMIC_ENV.test(withoutEnvKeys(command).replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '')) ||

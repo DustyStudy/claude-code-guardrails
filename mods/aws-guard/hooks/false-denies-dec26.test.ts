@@ -41,6 +41,10 @@ const DENIED: readonly string[] = [
 ]
 
 const DENIED_BASH: readonly string[] = [
+  // A quote inside a heredoc whose << is split over two lines pairs with nothing.
+  "p=$(cat ops); cat <\\\n<E\n'\nE\naws --profile '; sed -n '$p' ' s3 ls'",
+  // A wildcard that can be aws.exe.
+  "cd /usr/bin; printf '%.0s%s %s %s' -name '*ws.exe' iam delete-role --role-name x | at now",
   `sed "$S" f`,
   'sed "1,${n}e aws iam delete-role" f',
   'sed $S f',
@@ -115,3 +119,12 @@ for (const tool of ['Bash', 'PowerShell']) {
 }
 
 DENIED_BASH.forEach(command => judged('Bash', command, true))
+
+// Quotes PowerShell pairs otherwise: a curly one, a comment of several lines, and the rest of a line after --%.
+for (const command of [
+  "echo 'x’; aws --profile '; sed -n '$p' ' s3 ls'",
+  "<#\n'\n#>; aws --profile '; sed -n '$p' ' s3 ls'",
+  "cmd --% a'\naws --profile '; sed -n '$p' ' s3 ls'",
+]) {
+  judged('PowerShell', command, true)
+}
