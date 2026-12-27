@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- aws-guard: denies opening SSH or RDP to the internet, `cloudformation delete-stack`, `eksctl delete` and `sam delete`.
+- cloud-guard: denies `kubectl drain` (also as `k`) and deletes of whole gcloud, az and Az PowerShell resources.
+- destructive-guard: denies writes into `.git` history, deleting a hosted repository, deletes inside `.git` reached by a folder held in a variable or a glob, and more SQL clients.
+- terraform-guard: denies an answered `cdk destroy` or `pulumi destroy` (piped or here-string input).
+- supply-chain-guard: denies more ways a download reaches a shell, git aliases that run a shell command, and installs through mix, cabal, conan and helm plugins.
+- secret-read-guard: reads commands that interpreter heredocs run, secrets put in error messages, and credentials passed through functions, parameters and tables.
+- commit-secret-guard: reads more commit and release tools, inline code, package.json scripts and text taken from files.
+- egress-guard: restores clean-session denials of requests that the branch had counted as one.
+- tf-lint, commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: Fireworks, Tavily and Dynatrace token formats.
+- config-guard, injection-guard, done-check and every mod with the shared parser: reads more spellings of programs and commands, including sed, tr and string edits, and bounds what that costs.
+- adapters and engine: judge commands typed over several calls with the folder and variables the shell kept.
+
 - secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
 - supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).

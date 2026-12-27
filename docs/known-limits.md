@@ -30,7 +30,10 @@ when it would be worth lifting.
   then `npm run`, `Taskfile.yml`, `go run`). Text joined from several writes
   (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile a
   process substitution makes from other files (`make -f <(cat a b)`) are not followed either. A `sed -f` script file is
-  not read for GNU sed's `e` command (one on the line is refused). A `preview_start` is
+  not read for GNU sed's `e` command (one on the line is refused). Text a variable puts in an `s` command's replacement
+  (`v=$(curl …)`, `sed "s/^V=.*/V=$v/"`) is taken for text, though a value with the delimiter in it can end the replacement and add
+  an `e`. A sed script put together from more than one kind of quote, or with `\"` in it, is denied for no harm, with or without a
+  variable (`sed 's/^V=.*/V='"$V"'/'`, `sed "s/V=.*/V=\"$V\"/"`). A `preview_start` is
   read from `.claude/launch.json` as it stands when the call is checked: a write to that
   file racing the call in the same turn is not seen. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
@@ -242,6 +245,15 @@ when it would be worth lifting.
   `[o]bjects`, `ob{j,}ects`), and the working folder in any spelling (`$PWD`,
   `$(pwd -P)`, `` `pwd` ``, `$PWD.Path`, `(Get-Location).Path`) are read as that
   folder's. Paths are read with `./` and `..` resolved (`.git/hooks/../o*`).
+  A `cd` to a variable the command sets to `.git`, a glob or brace list that can be `.git` (`.gi*`, `{.git,}`), and a relative `cd`
+  under `CDPATH=.git` are read as a `cd` into it, once for each place in `.git` the values can give. So are values cut or joined
+  (`${X%ignore}`, `Join-Path`, `+`, `-f`), array items, a hashtable's keys, and a folder piped to `Set-Location`. Not followed: a folder given by
+  `set --`, `printf -v`, `Set-Variable` or a function's argument, one a PowerShell method, `-replace` or an index into a string makes, a cut whose
+  pattern has more than one `*`, a word glued to a `$( )` (`cd $X$(true)`), a `cd` that opens a `bash -c "..."` under a `CDPATH` set outside it,
+  and a history name held in a variable (`cd .git; Y=objects; rm -rf $Y`). *Harmless but denied:* a delete after `cd`s that can move to
+  more than 600 folders in one, or 2,000 in all.
+  After a `cd` to a folder written from the root, a target with a variable in it is read from there (`cd / && rm -rf home/$X`); one that
+  starts with the variable (`cd /home && rm -rf $X`) runs, as it may be a full path.
   fd's `^` anchors at the start of a file's name. psql's `\o |cmd`, `\g |cmd` and
   `COPY ... TO PROGRAM`, and mysql's `pager` and `\P`, run their command through
   the same checks as `\!`. Also denied: `git submodule deinit -f .` (or `:/`),
@@ -536,7 +548,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **cloud-guard.** `az vm create` opens SSH or RDP to the internet by default and runs: pass `--nsg-rule NONE`. Properties given
   to `az resource` from a file, a manifest given to `kubectl delete -f`, and the list `kubectl apply --prune` uses by default
   are not read. A package script under another name (`npm run deploy`) is not opened. A Pulumi or CDK destroy whose prompt is
-  answered through a pipe runs. Under the short name `k`, a verb the shell fills in (`k $OP ns prod`) runs, as `k` may be any
+  answered through a pipe is terraform-guard's to deny, so it runs without that mod. Under the short name `k`, a verb the shell fills in (`k $OP ns prod`) runs, as `k` may be any
   file or key. *Harmless but denied:* a binding and the
   word cluster-admin in one manifest that do not belong together, `--yes false`, and `helm uninstall` or `kubectl delete --all` in a
   namespace kept in a variable (`-n $NS`), unless in Bash the line starts with a plain `NS=name;`: write its name.
@@ -589,7 +601,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   aliases, folders and open brackets that earlier calls left in that shell. Not seen: what a sourced file or a program set there, a shell that
   another program starts (`python -c 'pty.spawn(...)'`), a call that names no session, all but the last 14 or so `cd`s behind a folder the guard
   cannot tell, and all but the last 100 commands that started a shell with a variable or a folder set. What the guards miss in one call
-  (`X=.git`, `cd $X`) they miss in several. A folder the shell fills in (`cd "$(git rev-parse --show-toplevel)"`) is not known, so a `git commit`
+  (`set -- .git`, `cd $1`) they miss in several. A folder the shell fills in (`cd "$(git rev-parse --show-toplevel)"`) is not known, so a `git commit`
   behind it is denied until a `cd` to a full path. A shell takes 64 different `export`s: config-guard reads no more in one command, and
   leaving some out could hide one that matters. A prompt such a text could answer is known only for Terraform, Pulumi, `cdk deploy` and `destroy`, `azd down` and
   `git checkout -p`: those commands are denied. An answer with one
@@ -783,7 +795,10 @@ above:
   is one naming cli/alias run in a quoted folder with a space. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
-  asks); `pulumi up --yes` is read by cloud-guard, and other IaC tools are not read. `terraform
+  asks); `pulumi up --yes` is read by cloud-guard. Of `cdk`, `cdktf` and `pulumi`, a destroy fed any input is denied (a pipe before
+  it, `<` but from `/dev/null`, `<<<`, `expect`, `socat`), and so is inline code that names one and its destroy (`python -c`), so
+  `pulumi stack ls | grep dev && pulumi destroy` and `pulumi destroy | awk '{print $1}'` are denied too: run them apart. An answer piped to
+  their deploy, `up` or `stack rm`, or to a destroy inside a package script (`yes | npm run destroy`), runs. Other IaC tools are not read. `terraform
   refresh`, the same as `apply -refresh-only -auto-approve`, runs: it
   changes only the state to match what exists. `state mv` and `import` run.
   `workspace delete "$WS"` is denied, as the workspace name could be

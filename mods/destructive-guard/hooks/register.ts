@@ -981,9 +981,13 @@ const folderRefusal = (target: string, cwd: Cwd): string | undefined =>
 
 // A name is read from the folder the command moved to: cd / && rm -rf home is rm -rf /home.
 const movedRefusal = (target: string, cwd: Cwd): string | undefined => {
-  if (/^([\\/~-]|[a-z]:)/i.test(target) || isFilled(target)) {
+  // One that starts with what the shell fills in may be a full path (D=$(mktemp -d); cd /; rm -rf "$D").
+  if (/^([\\/~$%`\0-]|[a-z]:)/i.test(target) || target === DYNAMIC) {
     return undefined
   }
+
+  // Written up to a variable: cd / && rm -rf home/$X is rm -rf /home/$X. The project by such a path is not looked for, as by a full one.
+  const isPart = isFilled(target)
 
   if (cwd.folders.length > MOST_FOLDERS) {
     return `a recursive delete after a cd into this many folders cannot be read, and cannot be undone. Split the command up, ${USER}`
@@ -998,7 +1002,7 @@ const movedRefusal = (target: string, cwd: Cwd): string | undefined => {
     }
 
     const path = `${folder.replace(START, () => project[0] ?? '').replace(/[\\/]+$/, '')}/${target}`
-    const what = (isFromStart ? undefined : placeRefusal(path, false)) ?? (holdsProject(path) ? `\`${path}\` is the whole project` : undefined)
+    const what = (isFromStart ? undefined : placeRefusal(path, false)) ?? (!isPart && holdsProject(path) ? `\`${path}\` is the whole project` : undefined)
 
     if (what !== undefined) {
       return `${what}: a recursive delete there cannot be undone. Name the folder outright, ${USER}`
@@ -2283,7 +2287,8 @@ const GIT_SUB = /\$\(\s*git\b[^()]*?\srev-parse\b([^()]*)\)|\x60\s*git\b[^\x60]*
 const PARENT_SUB = /\$\(\s*(?:cd\s+\.\.\s*(?:&&|;)\s*pwd(?:\s+-[PL])?|realpath\s+\.\.|readlink\s+-f\s+\.\.)\s*\)/gi
 // Past --, cd's -P, -L, -e and -@, and -Path or -LiteralPath (also -Path:x); a quoted folder may hold spaces, and quoted and bare
 // parts make one word ("$(...)"/.git/objects).
-const MOVE = String.raw`(?:cd|chdir|pushd|set-location|sl|push-location)(?:\s+(?:--|-[PLe@]+)(?=\s))*(?:\s+-(?:literal)?path(?::|\s+)|\s+)((?:"[^"\n]*"|'[^'\n]*'|[^\s"';&|)]+)+)`
+const MOVES_TO = String.raw`(?:cd|chdir|pushd|set-location|sl|push-location)(?:\s+(?:--|-[PLe@]+)(?=\s))*(?:\s+-(?:literal)?path(?::|\s+)|\s+)`
+const MOVE = String.raw`${MOVES_TO}((?:"[^"\n]*"|'[^'\n]*'|[^\s"';&|)]+)+)`
 const CD = new RegExp(String.raw`(?:^|[\s;&|(])${MOVE}`, 'gi')
 const MOVE_TARGET = new RegExp(CD.source, 'i')
 // The folders a line's deletes run in, as its cds before each write them out: a cd in ( ) ends with it, and one to a folder the shell
@@ -2739,9 +2744,275 @@ const withGithubAddress = (command: string) => {
   // All the pieces at once, so that reading the result again changes nothing.
   return read.replace(ADDED_PATH, (_, url: string, quote: string, pieces: string) => url + [...pieces.matchAll(new RegExp(PIECE, 'g'))].map(([, name = '', double = '', single = '']) => name + double + single).join('') + quote)
 }
+// A cd into .git that does not write it: X=.git; cd $X, cd .gi*, cd {.git,}, cd .gi\t, and cd refs under CDPATH=.git. Read as the folder
+// it can be, once for each place in .git that is (X=.git and X=.git/hooks). Any value a name is given anywhere counts, as scope and order
+// are not followed.
+// shortcut: a name set by set --, printf -v, Set-Variable or a function's argument is not followed; add it if that is seen.
+const FOLDER_WORD = /^(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s;&|()"'])+/
+const FOLDER_WORDS = /(?:"[^"\n]*"|'[^'\n]*'|[^\s,"'])+/g
+const FOLDER_SCOPE = String.raw`(?:(?:env|script|global|local|private|using|variable):)?`
+// X=, X+=, ${X:=.git}, $d =, ${d} =, $script:d =, @{d=...}; and a loop's list (for, foreach, select).
+const SETS_FOLDER = new RegExp(
+  String.raw`(?<![\w$-])(\$?\{?)${FOLDER_SCOPE}(\w+)(\}?)\s{0,9}([+:]?)=(?!=)\s{0,9}|(?<![\w-])(?:for(?:each)?|select)\s{0,9}\(?\s{0,9}\$?(\w+)\s{1,9}in\s{1,9}([^;\n)]{1,300})`,
+  'gi',
+)
+// $X, ${X}, ${X[1]}, ${X:-.git}, and with its value cut (${X%ignore}).
+const FOLDER_USE = new RegExp(String.raw`\$\{${FOLDER_SCOPE}!?(\w+)(?:\[[^\]{}]{0,60}\])?(?::?([-=+])([^{}]*)|([^{}]*))\}|\$${FOLDER_SCOPE}(\w+)`, 'gi')
+const IN_GIT = /(^|[\\/])[^\\/]*\.git([\\/]|$)/i
+// PowerShell's folder in a ( ), and one piped to the cd.
+const MOVES_TO_MADE = new RegExp(String.raw`((?:^|[\s;&|(])${MOVES_TO})(\([^()\n]{0,200}(?:\([^()\n]{0,200}\)[^()\n]{0,200})?\)(?:\.\w+)?)`, 'gi')
+const PIPED_MOVE = /(?<=^|[;\n|{}&])([^;\n|{}&]{1,200})\|\s{0,9}(?:set-location|sl|cd|chdir|push-location|pushd)(?=\s{0,9}(?:$|[;\n)}&|]))/gi
+const EXTGLOB = /([@+?*!])\(([^()\s"']{0,100})\)/g
+const MOST_VALUES = 8
+// How many readings one cd, and all of them, may have, and in how many places in .git.
+const MOST_READINGS = 600
+const MOST_WORK = 2000
+const MOST_PLACES = 5
+
+// ${X%ignore}, ${X##*/}, ${X/a/b} and ${X:0:4} of a value. One with more than a star is left whole, so the work stays small.
+const cutValue = (value: string, how: string): string => {
+  const [, from, count] = /^:\s*\(?(-?\d+)\)?(?::(-?\d+))?$/.exec(how) ?? []
+
+  if (from !== undefined) {
+    const rest = value.slice(Number(from))
+
+    return count === undefined ? rest : rest.slice(0, Number(count))
+  }
+
+  const [, end, trimmed = ''] = /^(##?|%%?)([\s\S]+)$/.exec(how) ?? []
+  const [, place = '', swapped = '', to = ''] = end === undefined ? (/^\/([/#%]?)([^/]+)\/?([\s\S]*)$/.exec(how) ?? []) : []
+  const glob = (trimmed + swapped).replace(/\*+/g, '*')
+
+  if (glob === '' || glob.split('*').length > 2) {
+    return value
+  }
+
+  const source = glob.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, end === '#' ? '.*?' : '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')
+
+  try {
+    return end === '%'
+      ? value.replace(new RegExp(`^(.*)${source}$`), '$1')
+      : value.replace(new RegExp(end === undefined ? `${place === '#' ? '^' : ''}${source}${place === '%' ? '$' : ''}` : end === '%%' ? `${source}$` : `^${source}`, place === '/' ? 'g' : ''), () => to)
+  } catch {
+    return value
+  }
+}
+// The folders a PowerShell expression can give, by its strings: 'a' + 'b', Join-Path a b, '{0}b' -f 'a', Get-Item a, git rev-parse --git-dir.
+const foldersMade = (expression: string): string[] => {
+  if (/\brev-parse\b.*--(?:absolute-)?git-(?:common-)?dir\b/i.test(expression)) {
+    return ['.git']
+  }
+
+  const words = (expression.replace(/\)\.\w+/g, ' ').replace(/[()]/g, ' ').match(/"[^"\n]*"|'[^'\n]*'|[^\s,+"']+/g) ?? [])
+    .map(word => word.replace(/["']/g, ''))
+    .filter(word => word !== '' && !/^(?:-\w*|(?:join|resolve|convert)-path|rvpa|cvpa|get-item|gi|\[[\w.]+\]::\w+)$/i.test(word))
+
+  return [words.join(''), words.join('/'), (words[0] ?? '').replace(/\{(\d)\}/g, (_, at: string) => words[Number(at) + 1] ?? '')]
+}
+// Where in .git a path is, as a key, and the path as one plain word: a name that means nothing to git is x in the key, and an odd
+// character _ in the word, as only the place counts.
+const placeInGit = (path: string): [key: string, folder: string] | undefined => {
+  const at = path.search(IN_GIT)
+  const inside = at < 0 ? '' : resolved(path.slice(at).replace(/^[\\/]+/, '').replace(FOLDER_USE, 'x')).replace(/[\\/]+$/, '')
+
+  if (!IN_GIT.test(inside)) {
+    return undefined
+  }
+
+  const plain = (text: string) => text.replace(/[\s;&|()<>"'\x60{}#!,]/g, '_')
+  const parts = inside.split('/')
+
+  return [
+    parts.map((part, i) => (i === 0 ? '.git' : /^(objects|refs|logs|reftable|packed-refs|HEAD|modules|worktrees)$|\.git$|[*?[]/i.test(part) ? part.toLowerCase() : 'x')).join('/'),
+    plain(path.slice(0, at).replace(/\$\{(\w+)\}/g, '$$$1')) + (/^[\\/]/.test(path.slice(at)) ? path[at] : '') + plain(inside),
+  ]
+}
+// The command as each of those readings has it; none when there are too many to read before a delete.
+const withWrittenFolders = (command: string): string[] | undefined => {
+  if (![...command.matchAll(CD)].some(([, word = '']) => /[$*?[{(\\\x60]/.test(word)) && !/CDPATH/i.test(command) && command.search(PIPED_MOVE) < 0) {
+    return [command]
+  }
+
+  const values = new Map<string, string[]>()
+  let work = 0
+  let isTooMany = false
+  const plain = (word: string) => word.replace(/["']/g, '').slice(-300)
+  // The word with each name's values put in; a name the line does not set stays as it is, or its default.
+  const filled = (word: string, most: number) => {
+    let texts = ['']
+    let from = 0
+
+    // $h.d and $h['d'] are read as the d the line sets, $d[1] and $d.FullName as $d.
+    const named = word
+      .replace(/(\$\{?[\w:]{1,60}\}?)\.(?:Path|FullName|ProviderPath|PSPath|Name|Value)(?!\w)/gi, '$1')
+      .replace(/\$(\w{1,60}|\{\w{1,60}\})(?:\.(\w{1,60})|\[(\w{1,60})\])/g, (whole: string, name: string, key?: string, at?: string) => {
+        const member = (key ?? at ?? '').toLowerCase()
+
+        return member !== 'git' && /\D/.test(member) && values.has(member) ? `\${${member}}` : at === undefined ? whole : `$${name}`
+      })
+
+    for (const { 0: use, 1: braced, 2: how, 3: other = '', 4: cut = '', 5: name, index } of named.matchAll(FOLDER_USE)) {
+      const held = values.get((braced ?? name ?? '').toLowerCase())
+      const given = [...(held ?? []).map(value => (cut === '' ? value : cutValue(value, cut))), ...(how !== undefined ? [other] : held === undefined ? [use] : [])]
+
+      texts = [...new Set(texts.flatMap(text => given.map(value => (text + named.slice(from, index) + value).slice(-300))))]
+      isTooMany ||= texts.length > most && most === MOST_READINGS
+      texts = texts.slice(0, most)
+      from = index + use.length
+    }
+
+    return texts.map(text => text + named.slice(from))
+  }
+  // One value for each place in .git first, so a run of other values cannot push it out.
+  const give = (given: string, value: string, isMore = false) => {
+    const name = given.toLowerCase()
+    const old = values.get(name) ?? []
+    const next = filled(plain(value), MOST_VALUES).flatMap(text => (isMore ? (values.get(name) ?? ['']).map(before => (before + text).slice(-300)) : [text]))
+    const places = new Map([...next, ...old].flatMap((one): [string, string][] => (/git/i.test(one) ? [[placeInGit(one)?.[0] ?? '', one]] : [])))
+
+    places.delete('')
+    isTooMany ||= places.size > MOST_PLACES
+    values.set(name, [...new Set([...[...places.values()].slice(0, MOST_PLACES), ...old, ...next])].slice(0, MOST_VALUES))
+  }
+  const sets = new RegExp(SETS_FOLDER)
+
+  for (let match = sets.exec(command); match !== null; match = sets.exec(command)) {
+    const [, open = '', name, close, how, looped, list = ''] = match
+    const rest = command.slice(sets.lastIndex, sets.lastIndex + 4096)
+
+    if (looped !== undefined) {
+      for (const word of (list.match(FOLDER_WORDS) ?? []).slice(0, 50)) {
+        give(looped, word)
+      }
+    } else if (name !== undefined && !rest.startsWith('@{')) {
+      const word = FOLDER_WORD.exec(rest)?.[0] ?? ''
+      const items = /^@?\(([^()\n]{0,300})/.exec(rest)?.[1]
+
+      for (const item of items === undefined ? [word] : (items.match(FOLDER_WORDS) ?? []).slice(0, 50)) {
+        // ${X:=.git} ends at its brace.
+        give(name, open.endsWith('{') && close === '' ? item.replace(/\}[\s\S]*$/, '') : item, how === '+')
+      }
+
+      const expression = open.startsWith('$') ? (/^(?:"[^"\n]*"|'[^'\n]*'|[^;\n"'|{}])*/.exec(rest.slice(0, 300))?.[0].trim() ?? '') : ''
+
+      if (expression !== word && expression !== '') {
+        for (const folder of foldersMade(expression)) {
+          give(name, folder)
+        }
+      }
+
+      sets.lastIndex += items === undefined ? word.length : 0
+    }
+  }
+
+  // cd (Join-Path $PWD .git) and $d | Set-Location are read as a cd to a name that holds it; .@(git) as .{git,}.
+  let made = 0
+  const asName = (expression: string) => {
+    const name = `cd_${made++}`
+
+    for (const folder of foldersMade(expression)) {
+      give(name, folder)
+    }
+
+    return `\${${name}}`
+  }
+  const text = command
+    .replace(EXTGLOB, (whole: string, how: string, inner: string, at: number) =>
+      /(?:^|[\s;&|(])(?:cd|chdir|pushd)\s[^\n;&|]*$/i.test(command.slice(Math.max(0, at - 200), at)) ? (how === '!' ? '*' : `{${inner.replace(/\|/g, ',')},}`) : whole,
+    )
+    .replace(MOVES_TO_MADE, (_, move: string, expression: string) => move + asName(expression))
+    .replace(PIPED_MOVE, (_, expression: string) => ` cd ${asName(expression)}`)
+
+  const listed = (word: string) => {
+    let texts = [word.replace(/\{(\w)\.\.(\w)\}/g, '[$1-$2]')]
+
+    // Each round reads one list, so 600 readings are reached before the rounds run out.
+    for (let i = 0; i < 20 && texts.some(one => one.includes('{')); i++) {
+      texts = texts.flatMap(one => {
+        const { 0: whole, 1: inner = '', index } = /\{([^{}]*,[^{}]*)\}/.exec(one) ?? { 0: '', index: 0 }
+
+        return whole === '' ? [one] : inner.split(',').map(part => one.slice(0, index) + part + one.slice(index + whole.length))
+      })
+      isTooMany ||= texts.length > MOST_READINGS
+      texts = texts.slice(0, MOST_READINGS)
+    }
+
+    return texts
+  }
+  const matches = new Map<string, boolean>()
+  const isGlobOfGit = (part: string) => {
+    const known = matches.get(part) ?? (/[^*?]/.test(part) && (globRegex(part)?.test('.git') ?? true))
+
+    matches.set(part, known)
+
+    return known
+  }
+  const globbed = (word: string) => (/[*?[]/.test(word) ? word.split(/([\\/])/).map(part => (/[*?[]/.test(part) && isGlobOfGit(part) ? '.git' : part)).join('') : word)
+  const searched = (values.get('cdpath') ?? []).flatMap(value => value.split(/[:;]/)).map(globbed).filter(one => IN_GIT.test(one))
+  const readings = new Map<string, string[]>()
+  const foldersOf = (word: string): string[] => {
+    const known = readings.get(word)
+
+    if (known !== undefined) {
+      return known
+    }
+
+    const bare = plain(word)
+    const found = new Map<string, string>()
+    const add = (path: string) => {
+      const [key, folder] = (/git/i.test(path) ? placeInGit(path) : undefined) ?? []
+
+      if (key !== undefined && folder !== undefined && !found.has(key)) {
+        found.set(key, folder)
+      }
+    }
+
+    // A word cut short by a $( ) is no folder of its own.
+    if ((searched.length > 0 || /[$*?[{\\\x60]/.test(bare)) && !(/^[^"']*\(/.test(word) || work > MOST_WORK)) {
+      const texts = [...new Set(filled(bare, MOST_READINGS).flatMap(listed))]
+
+      work += texts.length
+
+      for (const one of texts.slice(0, MOST_READINGS)) {
+        // A name the line does not set can be empty: cd .git$X, cd .git/$X.
+        for (const form of one.includes('$') ? [one, one.replace(FOLDER_USE, '')] : [one]) {
+          for (const spelled of new Set([form, form.replace(/[\\\x60](?=[\w.])/g, '')])) {
+            add(globbed(spelled))
+          }
+        }
+      }
+
+      for (const from of found.size > 0 ? [] : searched) {
+        for (const one of texts.slice(0, MOST_VALUES).filter(one => !/^([\\/~$%-]|\.\.?([\\/]|$)|[a-z]:)/i.test(one))) {
+          add(`${from.replace(/[\\/]+$/, '')}/${one}`)
+        }
+      }
+    }
+
+    isTooMany ||= work > MOST_WORK
+    readings.set(word, [...found.values()])
+
+    return [...found.values()]
+  }
+  const places = Math.max(0, ...[...text.matchAll(CD)].map(([, word = '']) => foldersOf(word).length))
+
+  if ((isTooMany || places > MOST_PLACES) && CHANGES_FILES.test(command)) {
+    return undefined
+  }
+
+  return places === 0
+    ? [command]
+    : Array.from({ length: Math.min(places, MOST_PLACES) }, (_, i) =>
+        text.replace(CD, (whole: string, word: string) => {
+          const folders = foldersOf(word)
+
+          return folders.length === 0 ? whole : whole.slice(0, whole.length - word.length) + folders[Math.min(i, folders.length - 1)]
+        }),
+      )
+}
 // $x, $y = gci ~ gives each name part of the listing: read as each one given all of it.
 const SETS_SEVERAL = /(?<=(?:^|[;\n{(])\s{0,9})(\$\w{1,60}(?:\s{0,9},\s{0,9}\$\w{1,60}){1,9})\s{0,9}=(?!=)\s{0,9}([^;\n]{1,500})/g
-const standIns = (command: string) => {
+const standIns = (command: string): string[] | undefined => {
   const spelled = withGithubAddress(
     command
       .replace(SETS_SEVERAL, (_, names: string, value: string) => names.split(',').map(name => `${name.trim()} = ${value}`).join('; '))
@@ -2791,8 +3062,6 @@ const standIns = (command: string) => {
     // GIT~1 is .git by its 8.3 short name on Windows.
     .replace(/(?<![\w.~-])git\\?~[\d*?]+(?![\w~^-]|\.\w)/gi, '.git')
     .replace(WORD_SUB, (_, plain?: string, ticked?: string) => plain ?? ticked ?? '')
-    // r{m..z} -rf ~ runs its first word, rm.
-    .replace(/\{([a-z])\.\.[a-z]\}/gi, '$1')
     // choom and logsave run the words after their own.
     .replace(/(^|[\s;&|(])(?:choom\s+(?:-n\s*|--adjust[=\s]\s*)\S+(?:\s+--)?|logsave\s+(?:-\w+\s+)*[^\s-]\S*)\s+/g, '$1')
     // $(realpath x) and $(readlink -f x) are x, with any options: $(realpath .) is the working folder, $(realpath -e -- "$PWD") too.
@@ -2808,8 +3077,12 @@ const standIns = (command: string) => {
     read = read.replace(CRON_TIME, '').replace(/(^|[\s;&|(])crontab(?:\s+-u\s+\S+)?(?:\s+(?:-|\/dev\/stdin))?(?=\s*(?:$|[\n;&|)<]))/g, '$1sh')
   }
 
-  read = asTreeMethod(read)
-
+  // r{m..z} -rf ~ runs its first word, rm. After the folders, as .g{a..j}t can be .git.
+  return withWrittenFolders(asTreeMethod(read))?.map(one => withMovedIntoGit(one.replace(/\{([a-z])\.\.[a-z]\}/gi, '$1')))
+}
+// What a line names after it moved into a .git folder, written out from that folder.
+const withMovedIntoGit = (command: string): string => {
+  let read = command
   const moves = [...read.matchAll(CD)].map(match => (match[1] ?? '').replace(/["']/g, ''))
   const at = moves.findIndex(path => isGitFolder(path) || isGitHistory(path))
   const histories = historiesMovedTo(moves)
@@ -3933,10 +4206,14 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // Read once more with what a word stands for; this only adds denies.
-  const standIn = standIns(command)
+  const standInsRead = standIns(command)
 
-  if (standIn !== command) {
-    const why = refusal(standIn)
+  if (standInsRead === undefined) {
+    return ['recursive-delete', `the folders a cd here can move to are too many to read, and a delete after it cannot be undone. Write the folder out, ${USER}`]
+  }
+
+  for (const standIn of new Set(standInsRead)) {
+    const why = standIn === command ? undefined : refusal(standIn)
 
     if (why !== undefined) {
       return why

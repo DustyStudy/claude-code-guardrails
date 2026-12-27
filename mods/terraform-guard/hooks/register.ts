@@ -338,8 +338,8 @@ const isMultiplexed = (command: string) =>
   invocations(command, NETCAT).some(args => args.some(word => /^(-\w*[ce]|--(sh-)?exec(=.*)?)$/.test(word)))
 
 // Each pipe is read once from where it stands, not the rest of the command from every pipe.
-const isFed = (command: string) => {
-  const lastDestroy = Math.max([...command.matchAll(DESTROY)].at(-1)?.index ?? -1, [...command.matchAll(CALL_AT)].at(-1)?.index ?? -1)
+const isFed = (command: string, callAt = CALL_AT) => {
+  const lastDestroy = Math.max([...command.matchAll(DESTROY)].at(-1)?.index ?? -1, [...command.matchAll(callAt)].at(-1)?.index ?? -1)
   // Functions, groups and aliases (alias w=while, alias d='terraform destroy') can take stdin from a pipe anywhere in the command.
   const grouped = /[{}()]|\bfunction\s+\w+|\b(alias|set-alias|new-alias|sal|nal)\s/i.test(command)
 
@@ -979,16 +979,88 @@ const runsElsewhere = (command: string) => {
 // cdktf deploys and destroys through terraform, and its --auto-approve skips the review as terraform's does; so does a word the
 // shell fills in, which can be that flag. Also as npx cdktf, and as the package's name (npx cdktf-cli).
 const CDKTF = /^(.*[\\/])?cdktf(-cli)?(@[\w.-]+)?(\.(exe|cmd))?$/i
-const cdktfCalls = (command: string) => [
-  ...invocations(command, CDKTF, true),
-  ...invocations(command, LAUNCHER, true).flatMap(args => {
+const cdktfCalls = (command: string, name = CDKTF, launcher = LAUNCHER) => [
+  ...invocations(command, name, true),
+  ...invocations(command, launcher, true).flatMap(args => {
     const words = args.flatMap(word => word.split(/\s+/)).filter(Boolean)
-    const at = words.findIndex(word => CDKTF.test(word))
+    const at = words.findIndex(word => name.test(word))
 
     return at < 0 ? [] : [words.slice(at + 1)]
   }),
 ]
 const isFilledIn = (word: string) => isUnread(word) || HIDDEN.test(word)
+
+// The other tools whose destroy asks first: cdk, pulumi (down and dn too) and cdktf, also as node runs them (node .../aws-cdk/bin/cdk).
+// cloud-guard denies the flags that skip the question; an answer fed to it is denied here, as terraform's is.
+// Also LocalStack's cdklocal and pulumilocal, and a nix package's name (nixpkgs#pulumi, nixpkgs#nodePackages.aws-cdk).
+const CDK = /^(.*[\\/#])?(nodePackages\.)?(cdk(local)?|aws-cdk(-local)?|cdktf(-cli)?)(@[^\s\\/]*)?(\.(exe|cmd|ps1|js))?$/i
+const PULUMI = /^(.*[\\/#])?pulumi(local)?(@[^\s\\/]*)?(\.(exe|cmd|ps1))?$/i
+const NODE_LAUNCHER = new RegExp(`${LAUNCHER.source}|${String.raw`^(.*[\\/])?(node|bun|deno|tsx|ts-node(-\w+)?)(\.(exe|cmd))?$`}`, 'i')
+// As CALL_AT, for these; quotes and escapes inside a name too (pul''umi), as the shell drops them.
+const OTHER_AT = new RegExp(String.raw`(?<![\w.-])(?:${['cdk', 'cdklocal', 'cdktf', 'pulumi', 'pulumilocal'].map(name => [...name].join('["\'\\\\`^]*')).join('|')})(?![\w.-])|\$[\w@*{]|%\w`, 'gi')
+const EXPECT = /^(.*[\\/])?(auto)?expect(\.exe)?$/i
+const OTHER_NAME = /(?<![\w.-])(?:(?:aws-)?cdk(?:-?local)?|cdktf|pulumi(?:local)?)(?![\w.-])/i
+const DESTROYS_IN_CODE = new RegExp(String.raw`${OTHER_NAME.source}[^\n;]{0,1000}(?<![\w.-])(?:destroy|down|dn)(?![\w.-])`, 'i')
+// Code in another language that names one of them and its destroy: in one statement, or with either in a variable (c='pulumi'; system(c + ' destroy'))
+// where the code starts a program, as expect's always does.
+const codeDestroys = (raw: string, startsProgram = false) =>
+  OTHER_NAME.test(decoded(raw).replace(JOINED, '')) &&
+  [raw, decoded(raw)].map(text => text.replace(JOINED, '')).some(code => DESTROYS_IN_CODE.test(code) || ((startsProgram || STARTS_PROGRAM.test(raw)) && OTHER_NAME.test(code) && /(?<![\w.-])destroy(?![\w.-])/.test(code)))
+// An option that hands an interpreter its code (python -c, node -e, perl -E), or stdin (python -). Without one, a word is code only if it
+// names both the tool and the destroy: node node_modules/aws-cdk/bin/cdk destroy is a plain call.
+const TAKES_CODE = /^(-|-\w*[ceE]|--(eval|print|execute|command)(=.*)?)$/
+// Options whose value names no subcommand, so one the shell fills in is none (cdk -a $A synth, pulumi -s "$STACK" up).
+const CDK_VALUED = /^(-[acopr]|--(app|build|context|output|plugin|profile|region|role-arn|toolkit-stack-name|require-approval))$/
+const PULUMI_VALUED = /^(-[Csm]|--(cwd|stack|color|config-file|message|tracing|profiling))$/
+const JOBS = /^:::?:?\+?$/
+const isOtherDestroyFed = (command: string, isAnswered = false) => {
+  const destroys = (args: readonly string[], verb: RegExp, valued: RegExp) => {
+    const stopAt = args.findIndex(word => STOP.test(word) && !JOBS.test(word))
+    const own = stopAt < 0 ? args : args.slice(0, stopAt)
+
+    // Help and a preview destroy nothing; a later --help=false, or a word the shell fills in, can turn that off.
+    if (own.some((word, i) => /^(-h|--help|--preview-only)$/.test(word) && !canBeValue(own, i)) && !args.some(word => /^--(help|preview-only)=/.test(word) || isFilledIn(word))) {
+      return false
+    }
+
+    // The words that can be the subcommand: the first one, and each before it that is a flag's value only if that flag takes one. A word
+    // the shell fills in may be it (yes | pulumi $V, cdk $(echo destroy)), in part too (cdk des$(echo troy)).
+    for (const [i, word] of args.entries()) {
+      const before = args[i - 1] ?? ''
+
+      if (word === DYNAMIC || isFilledIn(word) ? !valued.test(before) : verb.test(word)) {
+        return true
+      }
+
+      if (word === '' || word === DYNAMIC || word.startsWith('-') || JOBS.test(word)) {
+        continue
+      }
+
+      if (args[i + 1] === DYNAMIC && ['destroy', 'down', 'dn'].some(one => one.startsWith(word))) {
+        return true
+      }
+
+      // Not by isValue, whose bare flags are Terraform's: cdk's -a takes a value.
+      if (before === '--' || before === DYNAMIC || !/^-[^=]*$/.test(before)) {
+        break
+      }
+    }
+
+    return false
+  }
+  // An input of /dev/null answers nothing.
+  const isAnyFed = isAnswered || isFed(command.replace(/(?<![<>\d}&])0?<\s*\/dev\/null(?=[\s;&|)]|$)/g, ' '), OTHER_AT)
+  // parallel hands its jobs the words after ::: and an input of its own.
+  const feedsIt = (args: readonly string[]) => isAnyFed || args.some(word => JOBS.test(word))
+
+  return (
+    cdktfCalls(command, CDK, NODE_LAUNCHER).some(args => feedsIt(args) && destroys(args, /^destroy$/, CDK_VALUED)) ||
+    cdktfCalls(command, PULUMI, NODE_LAUNCHER).some(args => feedsIt(args) && destroys(args, /^(destroy|down|dn)$/, PULUMI_VALUED)) ||
+    // expect types the answer (expect -c 'spawn cdk destroy; send y'), and so can other code; socat's other address does.
+    [...invocations(command, EXPECT, true), ...invocations(command, SOCAT, true)].some(args => codeDestroys(args.join(' '), true)) ||
+    invocations(command, INTERPRETER, true).some(args => (args.some(word => TAKES_CODE.test(word)) ? [args.join(' ')] : args).some(code => codeDestroys(code)))
+  )
+}
 
 // State changes no plan shows: state rm forgets resources (the next apply makes them again), state push overwrites the stored
 // state, workspace delete -force drops a workspace's state with its resources still running, and force-unlock breaks another
@@ -1230,6 +1302,10 @@ const judged = (command: string, env: Inherited): Refusal => {
     ) {
       return ['cdktf-auto-approve', `cdktf with --auto-approve, or a word the shell fills in, deploys or destroys without a review. Run \`cdktf diff\`, then \`cdktf deploy\` without it.`]
     }
+  }
+
+  if (isOtherDestroyFed(command, env.isAnswered)) {
+    return ['destroy-fed-input', 'a cdk, cdktf or pulumi destroy takes its approval from the user, not from a pipe, a file or a script. Run `cdk diff` or `pulumi preview`, then give the user the exact command to run themselves with the `!` prefix.']
   }
 
   const flags = flagsOf(command, env.flags ?? [])

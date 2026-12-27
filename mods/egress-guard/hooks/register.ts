@@ -596,8 +596,8 @@ const CHECK_URL = String.raw`https?:\/\/[\w.-]+(?::\d+)?(?:\/[\w./-]*)?`
 const DEPLOY_THEN_CHECK = new RegExp(
   String.raw`^(?:(?:cd [\w./-]+|(?:npm|pnpm|yarn) (?:ci|test|build|lint|run [\w:-]+)) && )*(?:(?:gcloud${GCLOUD_OPTION} (?:(?:alpha|beta) )?(?:(?:run|app|functions) deploy|builds submit)|firebase deploy)(?: ${DEPLOY_WORD})* && )+(?:sleep \d+ && )?curl(?: (?:${CHECK_OPTION}))* (?:${CHECK_URL}|"${CHECK_URL}(?:\?[\w.=&%-]*)?"|'${CHECK_URL}(?:\?[\w.=&%-]*)?')$`,
 )
-/** Whether a line is deploys and then one plain request. Only Bash joins a line that ends in a blank and a backslash; more blanks than one are one. */
-const isDeployThenCheck = (command: string, tool: string) => DEPLOY_THEN_CHECK.test((tool === 'Bash' ? command.replace(/(?<= )\\\n[ \t]*/g, '') : command).trim().replace(/ {2,}/g, ' '))
+/** Whether a line is deploys and then one plain request. Only Bash joins a line that ends in a blank and a backslash. */
+const isDeployThenCheck = (command: string, tool: string) => DEPLOY_THEN_CHECK.test((tool === 'Bash' ? command.replace(/(?<= )\\\n[ \t]*/g, '') : command).trim())
 // Variables set to plain values, then one request that uses them ($b = @{ a = 1 } | ConvertTo-Json; irm https://x -Method Post -Body $b).
 // The parser reads such a call twice, as written and filled in, but only one runs: nothing it brings in reaches a send on the line.
 // Only plain words: no substitution, block, second program (but a filter of the reply) or curl option that starts another transfer.
@@ -610,37 +610,140 @@ const oneRequest = (value: string, set: string, request: string, end: string) =>
   return new RegExp(String.raw`^((?:${set}[ \t]*(?:;|\n|&&)\s*)+)${request}(?![\w-])${words}${filters}${end}\s*$`, 'i')
 }
 const BASH_VALUE = String.raw`(?:${PLAIN_CHAR}|'[^']*'|"(?:[^"\\$\x60]|\\[^\n]|\$\w|\$\{\w+\})*"|\$\w|\$\{\w+\})`
-// A bare word behind a = in a table is a program to run too (@{ a = irm https://x }).
-const PS_TABLE = String.raw`@\{(?:[^(){}&|<>\x60'"$=]|=\s*(?=["'$\d])|'[^']*'|"(?:[^"$\x60]|\$(?!\())*"|\$(?=\w))*\}`
+// A bare word behind a = in a table is a program to run too (@{ a = irm https://x }), and a quote in a comment (# ') opens no string.
+const PS_TABLE = String.raw`@\{(?:[^(){}&|<>\x60'"$=#]|=\s*(?=["'$\d])|'[^']*'|"(?:[^"$\x60]|\$(?!\())*"|\$(?=\w))*\}`
 const PS_VALUE = String.raw`(?:${PLAIN_CHAR}|\\|'[^']*'|"(?:[^"$\x60]|\$(?!\())*"|\$(?=\w)|${PS_TABLE})`
-const ONE_REQUEST: Readonly<Record<string, RegExp>> = {
-  Bash: oneRequest(BASH_VALUE, String.raw`(?:export[ \t]+)?\w+=${BASH_VALUE}*`, 'curl', '(?:;)?'),
+const BASH_SET = String.raw`(?:export[ \t]+)?\w+=${BASH_VALUE}*`
+// A bare word would be a program to run: of those only Get-Content, of a file in the folder.
+const PS_SET = String.raw`\$(?:env:)?\w+[ \t]*=[ \t]*(?:(?:Get-Content|gc)(?:[ \t]+(?:-\w+|(?!\S*\.\.)[\w.][\w./-]*))+|(?=["'$@\d])${PS_VALUE}+)(?:[ \t]*\|[ \t]*ConvertTo-Json(?:[ \t]+-(?:Depth[ \t]+\d+|Compress))*)?`
+const ONE_REQUEST = {
+  Bash: oneRequest(BASH_VALUE, BASH_SET, 'curl', '(?:;)?'),
   PowerShell: oneRequest(
     PS_VALUE,
-    // A bare word would be a program to run: of those only Get-Content, of a file in the folder.
-    String.raw`\$(?:env:)?\w+[ \t]*=[ \t]*(?:(?:Get-Content|gc)(?:[ \t]+(?:-\w+|(?!\S*\.\.)[\w.][\w./-]*))+|(?=["'$@\d])${PS_VALUE}+)(?:[ \t]*\|[ \t]*ConvertTo-Json(?:[ \t]+-(?:Depth[ \t]+\d+|Compress))*)?`,
+    PS_SET,
     String.raw`(?:\$\w+[ \t]*=[ \t]*)?(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)`,
     String.raw`(?:(?:;|\n)[ \t]*(?:\$\w+(?:\.\w+)*[ \t]*(?:\|[ \t]*${FILTER}(?![\w-])(?:[ \t]|${PLAIN_CHAR})*)?)?)*`,
   ),
 }
+const SET_END = String.raw`(?=[ \t]*(?:;|\n|&&))`
+const SETS = { Bash: new RegExp(BASH_SET + SET_END, 'g'), PowerShell: new RegExp(PS_SET + SET_END, 'gi') }
+const READ_NAME = { Bash: /\$\{?(\w+)/g, PowerShell: /\$\{?((?:\w+:)?\w+)/g }
+// Set, they change which program runs, what it loads or where a name leads.
+const STEERS = /^(?:env:)?(?:PATH|PATHEXT|ENV|BASH\w*|SHELLOPTS|(?:LD|DYLD|SSL|OPENSSL|XDG|CURL|PS)_?\w*|HOME|USERPROFILE|(?:LOCAL)?APPDATA|NETRC|\w+_PROXY|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS)$/i
+/** A bash word as curl gets it, its quotes off and its variables filled in. */
+const wordOf = (word: string, values: ReadonlyMap<string, string>) => {
+  const fill = (text: string) => text.replace(/\\(["$\x60\\])|\$\{?(\w+)\}?/g, (_, escaped?: string, name = '') => escaped ?? values.get(name) ?? '')
+
+  return word.replace(/'([^']*)'|"((?:[^"\\]|\\[^])*)"|\$\{?\w+\}?/g, (whole, single?: string, double?: string) => single ?? fill(double ?? whole))
+}
+/**
+ * The variables a line sets before its request, where each it reads is one it set before that, to its own text: not a token of the
+ * environment's, nor the session's variable. Undefined where one is not.
+ */
+const ownValues = (line: string, sets: string, shell: 'Bash' | 'PowerShell') => {
+  const spelling = (name: string) => (shell === 'Bash' ? name : name.toLowerCase())
+  const values = new Map<string, string>(shell === 'Bash' ? [] : ['null', 'true', 'false'].map(name => [name, '']))
+  const isOwn = (text: string) => [...text.matchAll(READ_NAME[shell])].every(([, name = '']) => values.has(spelling(name)))
+
+  if (/[^\s;&]/.test(sets.replace(SETS[shell], ''))) return undefined
+
+  for (const [set] of sets.matchAll(SETS[shell])) {
+    const [, name = '', value = ''] = /^(?:export[ \t]+)?\$?([\w:]+)[ \t]*=([^]*)$/i.exec(set) ?? []
+
+    if (!isOwn(value) || STEERS.test(name)) return undefined
+
+    const text = wordOf(value, values)
+
+    // a=$a$a, again and again, doubles each time.
+    if (text.length > MOST_REQUEST) return undefined
+
+    values.set(spelling(name), text)
+  }
+
+  // $r = irm ...; $r.id
+  const rest = line.slice(sets.length)
+  const [reply = '', kept] = (shell === 'PowerShell' && /^\$(\w+)[ \t]*=/.exec(rest)) || []
+
+  if (kept === undefined) return isOwn(rest) ? values : undefined
+
+  const [request = '', ...after] = rest.slice(reply.length).split(new RegExp(String.raw`(?=[;\n][ \t]*\$${kept}\b)`, 'i'))
+
+  if (!isOwn(request)) return undefined
+
+  values.set(spelling(kept), '')
+
+  return isOwn(after.join('')) ? values : undefined
+}
 const MOST_REQUEST = 8000
 const QUOTED_TEXT = /"(?:[^"\\]|\\[^])*"|'[^']*'/g
 // curl's --next starts a second request and -K reads one from a file. Either can be put together from quotes and variables, so any
-// option a variable may be part of is out: a dash behind a variable, a value that starts with one, a variable in an option's word.
-const MAY_HIDE_OPTION = /--ne|--conf|\bIFS\b|(?:^|\s)-\w*[K:]|(?:^|\s)-\S*[$*?[]|=\s*-|\$\{?\w+\}?-/
-const isOneRequest = (command: string, tool: string) => {
-  if (command.length > MOST_REQUEST) return false
+// option a variable may be part of is out: a dash behind a variable, a value that starts with one (or with the @ of a file), a variable
+// in an option's word.
+const MAY_HIDE_OPTION = /--ne|--conf|--var|--expand|\bIFS\b|(?:^|\s)-[\w#]*[K:]|(?:^|\s)-\S*[$*?[]|=\s*[-@]|\$\{?\w+\}?-/
+// The options a table PowerShell hands over (@p) may name, by their whole names: any other may be a file, a proxy or a session.
+const SPLAT_KEY = /^(["']?)(?:uri|method|body|headers|contenttype|useragent|timeoutsec|outfile|usebasicparsing|maximumredirection|maximumretrycount|retryintervalsec|skiphttperrorcheck|statuscodevariable|responseheadersvariable|erroraction|verbose)\1$/i
+const TABLE_WORD = /("[^"]*"|'[^']*'|[^\s;="'@{}]+)\s*(=)?/g
+const PS_QUOTED = /"[^"]*"|'[^']*'/g
+/**
+ * Whether what a line's options are can be read from it: no proxy, no --% (a quote behind it is plain text), none behind a dash of
+ * another kind, and each table it hands over set on the line, to a table of plain options.
+ */
+const hasPlainOptions = (line: string, sets: string) => {
+  const bare = line.replace(PS_QUOTED, ' ')
+  const splats = new Set([...bare.matchAll(/@(?!\{)([^\s;|@]*)/g)].map(([, name = '']) => name.toLowerCase()))
+
+  if (/\s-pro|--%|[\u2013-\u2015]/i.test(bare)) return false
+
+  const plain = new Set<string>()
+
+  for (const [set] of sets.matchAll(SETS.PowerShell)) {
+    const [, name = '', value = ''] = /^\$([\w:]+)[ \t]*=[ \t]*([^]*)$/.exec(set) ?? []
+
+    if (!splats.has(name.toLowerCase())) continue
+    if (!value.startsWith('@{') || ![...value.matchAll(TABLE_WORD)].every(([, key = '', sign]) => sign === undefined || SPLAT_KEY.test(key))) return false
+
+    plain.add(name.toLowerCase())
+  }
+
+  return plain.size === splats.size
+}
+const CURL_WORD = new RegExp(`(?:${BASH_VALUE})+|[|;]`, 'g')
+/** Whether curl gets one URL: a second, or a word it or the shell reads as several (--url @file is a list), is a second request. */
+const isOneTarget = (request: string, values: ReadonlyMap<string, string>) => {
+  const [, ...words] = request.match(CURL_WORD) ?? []
+  const end = words.findIndex(word => /^[|;]$/.test(word))
+  const args = words
+    .slice(0, end < 0 ? undefined : end)
+    .map(word => wordOf(word, values))
+    .flatMap(arg => (/^--url?(=|$)/.test(arg) ? ['--url', ...(arg.includes('=') ? [arg.slice(arg.indexOf('=') + 1)] : [])] : [arg]))
+  const targets = targetsOf(args, CURL_SHORT, CURL_VALUED)
+
+  return targets.length === 1 && !targets.some(target => /[{*]|\[[^\]:]*-|^[?@]|^\[(?![\da-f:]+\])/i.test(target))
+}
+const isOneRequest = (command: string, tool: string, sinks: Sink[]) => {
+  // Any other send on the line (a proxy, a default parameter, a write to a config) is judged as before.
+  if (command.length > MOST_REQUEST || !sinks.every(({ what }) => /^(?:curl|irm|iwr|invoke-\w+) sending data$|^a URL the shell fills in$/.test(what))) return false
 
   const line = (tool === 'PowerShell' ? command.replace(/(?<=[ \t])\x60\r?\n/g, ' ') : command.replace(/(?<=[ \t])\\\n/g, ' ')).replace(/\r\n/g, '\n').trim()
 
-  // PowerShell takes curly quotes for quotes, and a here-string holds others as text.
-  if (tool === 'PowerShell') return !/@["']|[\u2018-\u201f]/.test(line) && ONE_REQUEST.PowerShell?.test(line) === true
+  if (tool === 'PowerShell') {
+    const [, sets] = ONE_REQUEST.PowerShell.exec(line) ?? []
+
+    // PowerShell takes curly quotes for quotes, and a here-string holds others as text.
+    return sets !== undefined && !/@["']|[\u2018-\u201f]/.test(line) && hasPlainOptions(line, sets) && ownValues(line, sets, 'PowerShell') !== undefined
+  }
   if (MAY_HIDE_OPTION.test(line) || MAY_HIDE_OPTION.test(line.replace(/["'\\]/g, ''))) return false
 
-  const [, sets] = ONE_REQUEST.Bash?.exec(line) ?? []
+  const [, sets] = ONE_REQUEST.Bash.exec(line) ?? []
+  const values = sets === undefined ? undefined : ownValues(line, sets, 'Bash')
 
-  // An unquoted variable is split at its blanks, so a value may then hold none.
-  return sets !== undefined && (!line.replace(QUOTED_TEXT, '').includes('$') || !(sets.match(QUOTED_TEXT) ?? []).some(text => /\s/.test(text)))
+  return (
+    sets !== undefined &&
+    values !== undefined &&
+    // An unquoted variable is split at its blanks, so a value may then hold none.
+    (!line.replace(QUOTED_TEXT, '').includes('$') || !(sets.match(QUOTED_TEXT) ?? []).some(text => /\s/.test(text))) &&
+    isOneTarget(line.slice(sets.length), values)
+  )
 }
 /** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
 const mayBringAndSend = (command: string, calls: string[][], tool: string) => calls.length > 1 && !onlyUploads(command, calls, tool)
@@ -1927,6 +2030,15 @@ const LOOKED_UP = /\b(?:which|where(?:\.exe)?|command\s+-v|type\s+-\w+|get-comma
 
 // Where spelled's reading may not be the shell's: words an echo prints, and a line that defines a function or an alias (echo() { ...; }).
 const RESPELT = /\b(echo|printf|get-command|gcm)\b|\(\s*\)|\b(function|alias)\b|\b(set|new)-(alias|item)\b|\b(sal|nal)\b/i
+
+// A path in double quotes with a variable in it: the shared parser reads it whole, for the folder a delete names.
+// Each character has one way to match: with $\w+ beside \w, eight variables took a second and the engine gave the line up.
+const QUOTED_PATH = /"(?:\.[\\/])?\w[\w.-]*[\\/](?:[\w.\\/ -]|\$(?=\w)|\$\{\w+\})*(?=")/g
+/**
+ * The line with such paths read split at their variables, as any other word is: here one may be an address with a token in it
+ * ("a.example/$TOKEN"). An empty ${_:-} at the end does it, before a backslash that escapes the quote.
+ */
+const withSplitPaths = (command: string) => command.replace(QUOTED_PATH, path => (path.includes('$') ? path.replace(/(?<!\\)\\*$/, end => `\${_:-}${end}`) : path))
 
 /** What a command line sends and fetches. Throws Unreadable for a line it cannot read. */
 // seen: the command lines read so far that others run, over every level, so one inside another is read once and all are counted.
@@ -3513,7 +3625,7 @@ export const register: Register = on => {
       let found: Scan
 
       try {
-        found = scan(launch, 'Bash')
+        found = scan(withSplitPaths(launch), 'Bash')
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error
 
@@ -3554,7 +3666,11 @@ export const register: Register = on => {
 
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
+      // Joined at Bash's line breaks, so a path split over two lines is one (CLAU\<newline>DE.md).
       const command = commandOf({ ...input, command: input.command ?? '' })
+      // What it sends is read as written: joined, a request over several lines with a token in its URL would count as less.
+      const asWritten = { ...input, tool: tool === 'Bash' ? undefined : tool }
+      const written = commandOf({ ...asWritten, command: input.command ?? '' })
       // Judged with its printed words filled in; logged, and matched against the policy, as written.
       const line = spelled(command)
       const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
@@ -3581,7 +3697,8 @@ export const register: Register = on => {
       let found: Scan
 
       try {
-        found = scan(command, tool)
+        // Through commandOf too, which tells the parser that a typed line's # may start no comment.
+        found = scan(commandOf({ ...asWritten, command: withSplitPaths(String(input.command ?? '')) }), tool)
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error
         if (why) return deny('unreadable', `a command the guard cannot read (${error.message})`, command)
@@ -3595,7 +3712,7 @@ export const register: Register = on => {
       }
 
       // A source in the same command (curl x | curl -d @- y, git clone then push) taints the sinks beside it.
-      const reason = why ?? (!isDeployThenCheck(command, tool) && !isOneRequest(command, tool) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
+      const reason = why ?? (!isDeployThenCheck(written, tool) && !isOneRequest(written, tool, found.sinks) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
 
       if (reason) {
         // A log, then a request to the service that wrote it (docker compose logs api, curl -X POST http://localhost:3000/login).

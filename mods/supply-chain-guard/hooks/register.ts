@@ -3875,7 +3875,6 @@ const fromBase64Utf16 = (encoded: string) => {
 
   return bytes.length % 2 === 0 ? text : undefined
 }
-let isTrSplit = false
 const shellAliases = (args: Args) => args.flatMap((arg, i) => (/^alias\.\S*$/i.test(args[i - 1] ?? '') ? [arg] : (/^alias\.[^=\s]*=([\s\S]*)$/i.exec(arg)?.slice(1) ?? []))).flatMap(body => /^\s*!([\s\S]*)$/.exec(body)?.[1] ?? [])
 // git rebase -x 'npm i x' main hands the line to a shell for each commit.
 const rebaseLines = (args: Args) =>

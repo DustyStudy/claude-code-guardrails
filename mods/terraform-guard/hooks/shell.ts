@@ -3266,8 +3266,8 @@ const BRACED = String.raw`\$\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`
 const GLUED = wordTest(new RegExp(String.raw`\S(?:${BRACED}|\$[A-Za-z_]\w*(?!\w))\S`))
 const EXPANSION = new RegExp(String.raw`${BRACED}|\$[A-Za-z_]\w*`)
 // A relative path wholly in double quotes, a folder's name first and no .. in it.
-const QUOTED_PATH = /^"(?![^"]*\.\.)(?:\.[\\/])?\w[\w.-]*[\\/](?:[\w.\\/ -]|\$\w+|\$\{\w+\})*"$/
-const EVAL_WORD = /^(?:eval|source|\.)$/
+const QUOTED_PATH = /^"(?![^"]*\.\.)(?:\.[\\/])?\w[\w.-]*[\\/](?:[\w.\\/ -]|\$(?=\w)|\$\{\w+\})*"$/
+const READS_AGAIN = /^(?:eval|source|\.)$/
 // A path that opens with a variable or, where it is not set, a folder in another: ${CACHE:-$HOME/.cache}/app.
 const DEFAULT_PATH = /^\$\{\w+:?-(?:\$\w+|\$\{\w+\})[\\/][\w.][^\s{}$]*\}[\\/][^\s$]*$/
 // An unquoted *, ? or [...] in a word, beside other text: a glob. A PowerShell type ([int], [void][IO.File]::Open, [ordered]@{) and test's [ and [[
@@ -3299,6 +3299,38 @@ const SETS = new RegExp(
   String.raw`(?<![\w$@%.-])(?:\$${SCOPE}(\w+)[ \t]*\+?|(\w+)\+?)=[ \t]*((?:\[ordered\])?@\{[^{}]*\}|@?\([^()]*\)|${SET_VALUE}(?:[ \t]*,[ \t]*${SET_VALUE})*)`,
   'gi',
 )
+// The quoted arguments of a line's sed calls, each from its opening quote to its closing one. Read up to the first thing that hides which
+// quotes open (a comment, a heredoc, $'...', a backtick, a quote inside "$( )" or "${ }"), and none where the line gives sed another meaning
+// or takes its words up again (sed "s/ V=x"; export $_).
+const SED_TOKEN =
+  /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|[;&|)\n]|(?<=(?:^|[;&|\n]|(?<!=)\(|(?<![\w-])(?:do|then|else|sudo|\{)[ \t])[ \t]{0,40})(?:[\w./]{0,40}\/)?g?sed(?=\s)|(?<![^\s;&|(])#|<<|\$'|\$\{(?!\w+\})|["'`]/g
+const sedArguments = (text: string): [open: number, close: number][] => {
+  const found: [number, number][] = []
+  let isSed = false
+
+  if (/(?<![\w-])(?:alias|function)(?![\w-])|sed['"\\\]]*\s*[=(]|\$\{?[!#]?(?:_|BASH_COMMAND)(?!\w)/.test(text)) {
+    return found
+  }
+
+  for (const { 0: token, index } of text.matchAll(SED_TOKEN)) {
+    if (token.length > 1 && /^["']/.test(token)) {
+      isSed && found.push([index, index + token.length - 1])
+
+      if (token.startsWith('"') && /`|\$\(|\$\{(?!\w+\})/.test(token)) {
+        break
+      }
+    } else if (/sed$/.test(token) || /^[;&|)\n]$/.test(token)) {
+      isSed = token.endsWith('sed')
+    } else if (!token.startsWith('\\')) {
+      break
+    }
+  }
+
+  return found
+}
+// Where a name stands in the pattern of sed's s command or in its address, which no shell sets, runs or prints: first in the argument, a word or
+// two before it ("s/^export V=.*/", "/^V=/s/=.*/"), or glued to a later s/ (not to an s, which braces can open: {s,V=x}).
+const IN_PATTERN = /^[\d,$]{0,20}(?:\/|s[/#,@])\^?(?:\w{1,20}[ \t]){0,2}$|s[/#@]\^?$/
 const CHOSEN = new RegExp(
   String.raw`\$${SCOPE}(\w+)[ \t]*\+?=[ \t]*(?:[$@]?\([ \t]*)?(?:if[ \t]*\([^\n{}]{0,400}\)(\s{0,20}\{[^{}]{0,400}\}(?:\s{0,20}else(?:if[^\n{}]{0,400})?\s{0,20}\{[^{}]{0,400}\}){0,20})|[^\n;{}|?]{1,200}\?([^\n;{}]{0,400}))`,
   'gi',
@@ -4048,7 +4080,21 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   // A list stays one, its quotes kept: -ArgumentList 'a','b'.
   const parameter = (key: string, one: string) => (LIST_VALUE.test(one) ? `-${key} ${one.replace(/^@?\(\s*|\s*\)$/g, '').replace(/\s*,\s*/g, ',')}` : /^(\$\w+|\d+)$/.test(one) ? `-${key}:${one}` : `-${key} ${unquoted(one)}`)
 
-  for (const [, psName, name, value = ''] of looked.matchAll(SETS)) {
+  // V=.*/V= in sed "s/^V=.*/V=$v/" is a pattern, no value of V.
+  const inSed = looked.includes('sed') ? sedArguments(looked) : []
+  let sedAt = 0
+
+  for (const { 1: psName, 2: name, 3: value = '', index } of looked.matchAll(SETS)) {
+    while ((inSed[sedAt]?.[1] ?? Infinity) < index) {
+      sedAt++
+    }
+
+    const open = inSed[sedAt]?.[0] ?? Infinity
+
+    if (name !== undefined && open < index && index - open < 200 && IN_PATTERN.test(looked.slice(open + 1, index))) {
+      continue
+    }
+
     // A list whose words all have their place written is read below.
     if (value.includes(']=') && value.startsWith('(') && value.slice(1, -1).replace(LIST_ITEM, '').trim() === '') {
       continue
@@ -5459,7 +5505,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
       // bash splits an unquoted expansion's value on blanks, and any value may hold one (${IFS[0]}, ${PS4:1}): a word with one
       // glued between other text (terraform${X}destroy) is read split there too.
       if (shell === 'bash' && placed.some(word => GLUED.test(word))) {
-        const takesCode = kept.some(word => WRAPPER_NAME.test(word) || EVAL_WORD.test(word))
+        const takesCode = kept.some(word => WRAPPER_NAME.test(word) || READS_AGAIN.test(word))
 
         add(
           placed.flatMap((word, k) => {
