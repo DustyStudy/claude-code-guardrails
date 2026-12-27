@@ -5309,7 +5309,10 @@ export const register: Register = on => {
       .flatMap(glob => [glob, glob.replace(/^(\*\*\/)+/, '').replace(/^\*\*$/, '*')])
     const under = resolve(e.path ?? '.', world)
     // As it was written: a disk that minds case has no folder of its name in lower case to list.
-    const inPath = (from: World) => secretIn(globs, { ...from, cwd: world.cased.get(under) ?? under })
+    // Globs that only leave files out (!tests/**) open none: the search is judged as the wider one with no glob. A comma outside braces
+    // may start another glob, which can.
+    const opening = globs.every(glob => /^!(?:[\w.@+*?/-]|\{[\w.@+*?/,-]*\})+$/.test(glob)) ? [] : globs
+    const inPath = (from: World) => secretIn(opening, { ...from, cwd: world.cased.get(under) ?? under })
     let secret = e.tool === 'Read' ? secretIn([e.file_path], world) : (secretIn([e.path ?? ''].filter(Boolean), world) ?? inPath(world))
 
     // Grep searches its whole path: one above the home folder walks into it.

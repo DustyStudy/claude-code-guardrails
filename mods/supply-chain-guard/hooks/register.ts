@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { loadPolicy, outsideSandbox, settle } from './policy'
-import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, unreadable } from './shell'
+import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, Unreadable, unreadable } from './shell'
 import { filledXargs } from './xargs'
 
 type Args = readonly string[]
@@ -3480,13 +3480,14 @@ const inTrLines = (command: string) => {
   return text
 }
 let isTrSplit = false
+const notRead = (why: string, rule = 'unreadable'): [rule: string, why: string] => [rule, `${why}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]
 const refusal = (command: string): [rule: string, why: string] | undefined => {
   // Too long, too deep or too costly for the parser: not read, so not run. Asked of the command as written; if only the second
-  // reading cannot be read, invocations throws and the .catch below denies.
+  // reading cannot be read, invocations throws and judged denies with the reason.
   const unread = unreadable(command)
 
   if (unread !== undefined) {
-    return ['unreadable', `${unread}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]
+    return notRead(unread)
   }
 
   // powershell -enc <base64 UTF-16LE>: the command it decodes to is judged instead; one that does not decode is not run.
@@ -3696,7 +3697,14 @@ const judged = (command: string) => {
   exploredLength = 0
   wordsRead = 0
 
-  return refusal(command)
+  try {
+    return refusal(command)
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+
+    // Under the rule of a guard that failed, which observe mode does not let run.
+    return notRead(error.message, 'guard-failed')
+  }
 }
 
 // A package-firewall registry the organization policy lists (registries.npm, registries.pip; managed file only) checks what it

@@ -2540,5 +2540,14 @@ export const register: Register = on => {
     return result
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
-  on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, ($, e, next) => shellCall($, e, next)).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
+  on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
+    try {
+      return await shellCall($, e, next)
+    } catch (error) {
+      // Another reading of the command that the parser could not read: denied with its reason, not as a guard that failed.
+      if (next.called || !(error instanceof Unreadable)) throw error
+
+      return { deny: `${$.plugin.name}: ${error.message}, so it is not run unread. Write it more simply, or give the user the exact command to run themselves with the \`!\` prefix.` }
+    }
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 }

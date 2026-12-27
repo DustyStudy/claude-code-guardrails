@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
+- supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
 - secret-read-guard: reads commands `xargs` builds, strings piped to a PowerShell block and dumps of copied credentials, and bounds its work so a long line cannot outrun the hook.
 - commit-secret-guard: scans the text `gh` and `glab` publish, sees more tools that commit, and bounds how much it reads.
