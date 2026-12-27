@@ -7,6 +7,7 @@ for (const big of [
   `a;${'\n'.repeat(60_000)}b`,
   `a${' \n'.repeat(30_000)}b`,
   `& ${'\n'.repeat(60_000)}`,
+  `sed x f${'\n'.repeat(60_000)}ls`,
 ]) {
   test(`a run of line breaks is judged quickly: ${big.slice(0, 24)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
