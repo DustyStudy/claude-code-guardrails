@@ -2848,7 +2848,7 @@ const withWrittenFolders = (command: string): string[] | undefined => {
       .replace(/\$(\w{1,60}|\{\w{1,60}\})(?:\.(\w{1,60})|\[(\w{1,60})\])/g, (whole: string, name: string, key?: string, at?: string) => {
         const member = (key ?? at ?? '').toLowerCase()
 
-        return member !== 'git' && /\D/.test(member) && values.has(member) ? `\${${member}}` : at === undefined ? whole : `$${name}`
+        return member !== 'git' && /\D/.test(member) && values.has(member) ? '${' + member + '}' : at === undefined ? whole : `$${name}`
       })
 
     for (const { 0: use, 1: braced, 2: how, 3: other = '', 4: cut = '', 5: name, index } of named.matchAll(FOLDER_USE)) {
