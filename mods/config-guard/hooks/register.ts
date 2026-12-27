@@ -910,7 +910,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
   const environment = gits.length === 0 ? [] : [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
   return gits
-    .filter(args => !isGitRead(args) && !gitShows(args) && !isGitVersion(args))
+    .filter(args => !isGitRead(args) && !gitShows(args) && !isGitQuery(args) && !isGitVersion(args))
     .flatMap(args => {
       // -C dir, and -Cdir as git also takes it.
       const at = args.findIndex(word => /^-C/.test(word))
@@ -958,8 +958,8 @@ const makesNoRepo = (view: string) => {
   return (
     invocations(findAsLs(view), /./).length ===
     invocations(findAsLs(view), READER).length +
-      invocations(view, GIT).filter(args => NEEDS_REPO.test(args[0] ?? '') || gitShows(args) || isGitVersion(args)).length +
-      invocations(view, bin('gh')).filter(args => args[0] === 'pr' && /^(merge|close|view)$/.test(args[1] ?? '')).length
+      invocations(findAsLs(view), GIT).filter(args => NEEDS_REPO.test(args[0] ?? '') || gitShows(args) || isGitQuery(args) || isGitVersion(args)).length +
+      invocations(findAsLs(view), bin('gh')).filter(args => args[0] === 'pr' && /^(merge|close|view)$/.test(args[1] ?? '')).length
   )
 }
 
@@ -1202,6 +1202,34 @@ const isGitRead = (args: readonly string[]) => {
     !args.some(arg => /^(--output|-o|-c$|--config-env)/.test(arg))
   )
 }
+// git that only looks something up, after a -C whose folder is written out at most.
+const isGitQuery = (args: readonly string[]) => {
+  const [verb, ...rest] = args[0] === '-C' && !/^$|[*?[$@{`"\0]/.test(args[1] ?? '') ? args.slice(2) : args
+
+  return (
+    (verb === 'worktree' && rest[0] === 'list' && rest.slice(1).every(word => /^(--porcelain|--verbose|-v|-z)$/.test(word))) ||
+    (verb === 'check-ignore' && rest.every(word => /^([^-]|-[qvn]+$|--(quiet|verbose|non-matching|no-index)?$)/.test(word)))
+  )
+}
+// gh that only asks: gh repo list, and gh api with one address written out and no option but these. A method, a field or --input
+// makes it a write, and so may a word the shell fills in.
+const isGhQuery = (args: readonly string[]) => {
+  // Windows PowerShell drops an empty word and splits one at its inner quotes, so a dash after either may start an option.
+  if (args.some(word => word === '' || /[$`\0]|["\s\\]-/.test(word))) return false
+  if (args[0] === 'repo' && args[1] === 'list') return true
+
+  const named: string[] = []
+
+  // In order, as an option's value may look like an option (--jq --jq -XDELETE).
+  for (let at = 1; at < args.length; at++) {
+    const word = args[at] ?? ''
+
+    if (/^(-q|--jq)$/.test(word) || (/^(-H|--header)$/.test(word) && /^Accept: ?[\w./+-]+$/i.test(args[at + 1] ?? ''))) at++
+    else if (word !== '--paginate') named.push(word)
+  }
+
+  return args[0] === 'api' && named.length === 1 && /^\/?\w[\w./?=&%:-]*$/.test(named[0] ?? '')
+}
 // git commit and tag with -F - read a heredoc as their message; git apply or am would read it as a patch. Only -C may come before the
 // subcommand (-c core.editor=sh can run it), and no editor or template (-e, -t) may open it.
 const isGitMessage = (args: readonly string[]) => {
@@ -1277,15 +1305,30 @@ const runsUnnamed = (command: string) => {
 // macOS' plutil -p x only prints a preference file.
 const findAsLs = (command: string) =>
   command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls').replace(/(^|[\s;&|(])plutil(?=\s+-p\s+("[^"$`]*"|'[^']*'|[^\s;&|<>()"'$`]+)\s*($|[;&|]))/g, '$1ls')
-const isReadOnly = (command: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) =>
-  !writesFile(command) &&
-  !READER_RUNS(command) &&
-  !runsUnnamed(command) &&
-  // Every call is a reader: a wrapper (bash -c, xargs, env) counts as a call of its own and is not one.
-  invocations(findAsLs(command), /./).length ===
-    invocations(findAsLs(command), READER).length +
-      invocations(command, GIT).filter(isGitRead).length +
-      (preloads ? 0 : invocations(command, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
+// find -exec wc only counts what it finds: read as find, where those are the call's last words.
+const COUNTS_FOUND = /(?<=[^\s\\<>&|;(])[ \t]+-exec[ \t]+wc(?:[ \t]+-[clmwL]+)*[ \t]+(?:\{\}|'\{\}')[ \t]+(?:\+|\\;|';')(?=\s*(?:[;|&)\n]|$))/g
+// gh's calls that only ask, on a line that hands none of their output or words on: a variable or ( ) may make them another reader's
+// option (find x $(gh ...)), a wildcard or a PowerShell splat outside quotes may be any words, options too, and a value set on the line
+// (GH_CONFIG_DIR=, PATH=, printf -v) may name a program to run.
+// shortcut: a loop is not read, as each way tried let a write through: for d in ...; do git -C "$d" ...; done stays denied.
+const ghQueries = (command: string) => (/[$`]|\\["'\n]/.test(command) || /[*?[{(@<#]|(^|[\s;&|])\w+\+?=/.test(withoutQuoted(command)) || invocations(command, bin('printf')).length > 0 ? [] : invocations(command, bin('gh')).filter(isGhQuery))
+const isReadOnly = (written: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
+  // Every count is of the same text: read as a wrapper beside find as ls, a git among find's words counted as a call of its own.
+  const command = written.replace(COUNTS_FOUND, '')
+  const plain = findAsLs(command)
+
+  return (
+    !writesFile(command) &&
+    !READER_RUNS(command) &&
+    !runsUnnamed(command) &&
+    // Every call is a reader: a wrapper (bash -c, xargs, env) counts as a call of its own and is not one.
+    invocations(plain, /./).length ===
+      invocations(plain, READER).length +
+        invocations(plain, GIT).filter(args => isGitRead(args) || isGitQuery(args)).length +
+        ghQueries(plain).length +
+        (preloads ? 0 : invocations(plain, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
+  )
+}
 
 // The claude CLI changes plugins, MCP servers and config without naming a path.
 // Also a version the native installer puts under claude/versions (~/.local/share/claude/versions/2.1.335), by its number alone after a cd there.

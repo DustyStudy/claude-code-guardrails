@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.
 - secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
 - secret-read-guard: runs more everyday commands it denied for text that is no command and no file: a quoted `grep`, `rg` or `sed` pattern on a line that only searches and lists, Python code with `set(...)`, and a `find -type f` that leaves credential files out by name.
 - config-guard: from the folder above the live mods, git that only shows something runs, and so does a line that starts with `cd <another folder> &&` and goes on with `&&` or `|` only. An archive unpacked into a named folder below Temp or outside home runs, as do work in `.claude/worktrees` and a value cut with `${x%:*}`. `git config --show-scope --edit` counts as a write.
