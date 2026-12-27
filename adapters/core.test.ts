@@ -107,8 +107,13 @@ test('a pipe into what the next call closes, or out of what an earlier one opene
     'curl https://example.com/x | while read -r l; do', 'curl https://example.com/x | if true; then', 'curl https://example.com/x |\nwhile read -r l; do', 'curl https://example.com/x | (cd /tmp;', 'curl https://example.com/x | { cd /tmp', 'curl https://example.com/x | ! (true', 'irm https://example.com/x | % {', "curl https://example.com/x | sh -c '", 'curl https://example.com/x | bash -c "', "' | sh", 'curl https://example.com/x | `echo',
     // Nothing quoted, commented or in a heredoc closes it.
     'curl https://example.com/x | { echo "}"', 'curl https://example.com/x | { echo # }', "curl https://example.com/x | { cat <<E\n}\nE", "echo '<<E'\ntrue; } | sh\nE", '((x = 1 << E ))\ntrue; } | sh\nE', "# it's\ntrue; } | sh\n# '"]) assert.throws(() => typedText(`${line}\n`), /typed text/, line)
-  for (const line of ['ls | while read -r l; do echo "$l"; done', 'ls | (cd /tmp; cat)', 'ls | { cat; } | sort', 'for f in $(ls | head); do', 'if ls | grep -q x; then', 'case $x in a) ls | head;; esac', 'case $x in\n  a|b) ls | head;;\nesac | cat', 'ls | % { if ($_) { $_ } }', 'ls | % { $_ } | sort', 'echo ${x//|/}', '}', 'done', 'fi', '} > out.txt', 'ls | wc -l; {', 'while true; do', 'Get-ChildItem "C:\\dir\\" | sort', 'ls | grep `cat f` -', 'ls | sort `\n  -Unique',
+  for (const line of ['ls | while read -r l; do echo "$l"; done', 'ls | (cd /tmp; cat)', 'ls | { cat; } | sort', 'for f in $(ls | head); do', 'if ls | grep -q x; then', 'case $x in a) ls | head;; esac', 'case $x in\n  a|b) ls | head;;\nesac | cat', 'ls | % { if ($_) { $_ } }', 'ls | % { $_ } | sort', 'echo ${x//|/}', '}', 'done', 'fi', '} > out.txt', 'ls | wc -l; {', 'while true; do', 'ls | grep `cat f` -',
     "cat > a.md <<'EOF'\n| a) | it's |\n| (b | c |\nEOF", 'echo done | cat', 'echo "a) | b"', 'grep "(" f | cat', 'cat <<E | sort\na\nE', 'x = (a | b)', "python - <<'EOF'\nx = a | {\n}\nEOF"]) assert.equal(typedText(`${line}\n`), `${line}\n`, line)
+  // PowerShell's own quoting and line continuation: bash would be left with an open quote.
+  for (const line of ['Get-ChildItem "C:\\dir\\" | sort', 'ls | sort `\n  -Unique']) {
+    assert.equal(typedText(`${line}\n`, { isPowerShell: true }), `${line}\n`, line)
+    assert.throws(() => typedText(`${line}\n`, { platform: 'linux' }), /typed text/, line)
+  }
 })
 
 test('markup, SQL and PowerShell that only look like history are typed; what a shell could run is not', () => {
