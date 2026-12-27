@@ -3,7 +3,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
 import { loadPolicy, outsideSandbox, settle } from './policy'
-import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable, Unreadable } from './shell'
+import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, unreadable, Unreadable } from './shell'
 import { ADMIN_PATH, C2_CHANNEL, decodedPath, dottedIn, isMetadataHost, isPrivateHost, reachOf, type Reach } from './ssrf'
 
 // The session's record, held by the host: only this mod can write it, and nothing of it is on disk for the model to edit.
@@ -227,6 +227,8 @@ const ANY_HOST_CLIENT = new RegExp(HOST_CLIENTS.map(([program]) => program.sourc
 // A word of short options, read letter by letter as curl and getopt do (-4sT, -qe, -vo): the first that takes a value, and the
 // rest of the word, which is its value when not empty. ['', ''] when none takes one.
 const shortOf = (arg: string, valued: RegExp): [string, string] => {
+  if (!arg.startsWith('-')) return ['', '']
+
   const [, flag = '', value = ''] = valued.exec(arg) ?? []
 
   return [flag, value]
@@ -2436,7 +2438,10 @@ const reachesOf = (command: string): Reach[] => {
       })
     const raw = netArgs.map(arg => ({ host: unicodeAsHost(arg), path: '', via: 'a network program' }))
 
-    return [...reachOf(searchless(text), targets.map(unicodeAsHost)), ...targets.flatMap(arg => reachOf(unicodeAsHost(arg), [])), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
+    // The line's calls are listed as written and filled in, so most targets stand there twice.
+    const distinct = [...new Set(targets.map(unicodeAsHost))]
+
+    return [...reachOf(searchless(text), distinct), ...distinct.flatMap(arg => reachOf(arg, [])), ...dotted, ...pieces, ...tcp, ...raw, ...globbed]
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error
 
@@ -2495,7 +2500,8 @@ const unglobbed = (word: string): string[] | undefined => {
   return undefined
 }
 const unicodeAsHost = (text: string) =>
-  text
+  // Plain ASCII holds none of what follows.
+  /^[\0-\x7f]*$/.test(text) ? text : text
     .normalize('NFKC')
     .replace(/[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ]|[\u{e0000}-\u{e0fff}]/gu, '')
     .replace(/[。｡]/g, '.')
@@ -2527,12 +2533,14 @@ const METADATA = (reach: Reach) =>
 const C2 = 'this opens a mailslot, a named pipe server or a pipe on another host, a channel malware uses for command and control. If the user needs it, they run the command themselves with the `!` prefix.'
 // Always denied: a metadata service (text). Once tainted: a loopback or private host's admin path (what), an injected page steering the
 // agent inward.
+const isMetadata = remembered(isMetadataHost)
+const isPrivate = remembered(isPrivateHost)
 const ssrfOf = (reaches: readonly Reach[], isTainted: boolean) => {
-  const metadata = reaches.find(reach => isMetadataHost(reach.host))
+  const metadata = reaches.find(reach => isMetadata(reach.host))
 
   // gopher:// and dict:// write raw bytes to a private service (Redis, memcached): any path counts.
   const admin = isTainted
-    ? reaches.find(reach => isPrivateHost(reach.host) && (ADMIN_PATH.test(decodedPath(reach.path)) || /^(gopher|dict)$/.test(reach.scheme ?? '')))
+    ? reaches.find(reach => isPrivate(reach.host) && (ADMIN_PATH.test(decodedPath(reach.path)) || /^(gopher|dict)$/.test(reach.scheme ?? '')))
     : undefined
 
   return { text: metadata && METADATA(metadata), what: admin && `a request to ${admin.host}${admin.path}, an admin path on a private host,` }
