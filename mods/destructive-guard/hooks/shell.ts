@@ -938,7 +938,10 @@ const sedText = (args: readonly string[], text: string, state: State): string | 
     }
 
     if (verb === 'y') {
-      out = trText([from.replace(/-/g, '\\-'), to.replace(/-/g, '\\-')], out)
+      // A - is a letter to sed, a range to tr; an escape pair stays whole, so a\\- does not end in a range.
+      const asSet = (set: string) => set.replace(/\\[\s\S]|-/g, part => (part === '-' ? '\\-' : part))
+
+      out = trText([asSet(from), asSet(to)], out)
       continue
     }
 
