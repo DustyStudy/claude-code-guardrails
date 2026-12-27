@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { loadPolicy, outsideSandbox, settle } from './policy'
-import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, unreadable } from './shell'
 import { filledXargs } from './xargs'
 
 type Args = readonly string[]
@@ -2378,7 +2378,9 @@ const WRAPPER_WORD = new RegExp(
   String.raw`^(${PLAIN_WRAPPERS}|${WRAPPER_AT_NAMES}|${WRAPPER_ONE_NAMES}|su|if|elif|while|until|!|then|do|else|\{|\(|\d+[smh]?|(sig)?(kill|term|int|hup|quit)|-\S*|\w+=\S*)$`,
   'i',
 )
-const isWrapper = (word: string) => WRAPPER_WORD.test(word) || (/^(\/usr(\/local)?)?\/s?bin\/[^/]+$/.test(word) && WRAPPER_WORD.test(baseName(word)))
+const isWrapper = remembered(word => WRAPPER_WORD.test(word) || (/^(\/usr(\/local)?)?\/s?bin\/[^/]+$/.test(word) && WRAPPER_WORD.test(baseName(word))))
+// A stage's words, for a line of thousands of stages. Shared by its callers: none may change them.
+const wordsIn = remembered((stage): Args => stage.split(/[\s<>"'(){}]+/).filter(word => word !== ''))
 // Options of these wrappers whose value is the next word (sudo -u bob), and the wrappers that take a word of their own first.
 const WRAPPER_VALUE = new RegExp(String.raw`^(-[ugpCDRTUrthkoe]|--(user|group|prompt|chdir|signal|kill-after)|flock|su|${WRAPPER_ONE_NAMES})$`)
 // Each word of a stage that can be its program, with whether it surely is: after an option that is not known, the word may be that
@@ -2425,6 +2427,10 @@ const runnerName = (program: string) => (/[\\/](start|batch|at)$/i.test(program)
 // GNU parallel and sem with no command run the lines of the file they are given: parallel -a cmds, parallel :::: cmds, parallel < cmds.
 const PARALLEL = /^(?:[^\s'"]*[\\/])?(?:parallel|sem)$/i
 const runsLinesOf = (stage: string) => {
+  if (!/parallel|sem/i.test(stage)) {
+    return false
+  }
+
   const words = stage.trim().split(/\s+/)
   const at = words.findIndex(word => !isWrapper(word))
 
@@ -2432,7 +2438,8 @@ const runsLinesOf = (stage: string) => {
 }
 // A stage that only reads the file, piped into a shell: cat i.sh | bash.
 const READER = /^(cat|type|gc|get-content)(\.exe)?$/i
-const baseName = (path: string) => path.replace(/^.*[\\/]/, '').toLowerCase()
+// Most words hold no slash, and the engine's replace costs many times a look for one.
+const baseName = (path: string) => (path.includes('/') || path.includes('\\') ? path.replace(/^.*[\\/]/, '') : path).toLowerCase()
 // gh release download and gh run download save assets under their own names: a -p pattern (or every name, where none is given).
 const GH = /^(.*[\\/])?gh(\.exe)?$/i
 const GIT = /^(.*[\\/])?(git|hg|svn|fossil)(\.exe)?$/i
@@ -2633,7 +2640,7 @@ const runsSaved = (text: string) => {
     }
 
     // $x = [Reflection.Assembly]::LoadFrom('i.dll') runs what follows the =.
-    const words = stage.replace(/^\s*\$[\w:]{1,100}\s*=(?!=)/, ' ').split(/[\s<>"'(){}]+/).filter(word => word !== '')
+    const words = wordsIn(stage.includes('$') ? stage.replace(/^\s*\$[\w:]{1,100}\s*=(?!=)/, ' ') : stage)
     const programs = programsIn(words)
     const at = programs[0]?.[0] ?? 0
     const program = words[at] ?? ''
@@ -2642,8 +2649,8 @@ const runsSaved = (text: string) => {
     const isSaved = (word: string) =>
       saved.has(baseName(word)) ||
       // A loop over a glob: for f in *.sh; do sh $f; done.
-      (/^[^*]{0,100}\*[^*]{0,100}$/.test(baseName(word)) && [...written].some(name => name.startsWith(baseName(word).split('*')[0] ?? '') && name.endsWith(baseName(word).split('*')[1] ?? ''))) ||
-      ((/[\\/]/.test(word) || CODE_FILE.test(word)) && [...globs.values()].some(glob => glob.test(baseName(word))))
+      (word.includes('*') && /^[^*]{0,100}\*[^*]{0,100}$/.test(baseName(word)) && [...written].some(name => name.startsWith(baseName(word).split('*')[0] ?? '') && name.endsWith(baseName(word).split('*')[1] ?? ''))) ||
+      (globs.size > 0 && (/[\\/]/.test(word) || CODE_FILE.test(word)) && [...globs.values()].some(glob => glob.test(baseName(word))))
     // A path in a cloned folder (x/install.sh, /tmp/x/install.sh), or after a cd into one, a relative path or code file (./configure).
     // The folder may sit anywhere in the path: git -C /tmp clone x && sh /tmp/x/install.sh, or sh $PWD/x/install.sh.
     const isCloned = (word: string) =>
@@ -2666,15 +2673,18 @@ const runsSaved = (text: string) => {
 
     if (saved.size > 0 || globs.size > 0 || cloned.size > 0 || isUnpacked) {
       // --install-extension=x.vsix is --install-extension x.vsix.
-      const given = after.slice(0, 50).flatMap(word => (/^--[\w-]+=./.test(word) ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)] : [word]))
-      const toolName = baseName(program).replace(/\.(exe|cmd|bat|ps1)$/, '')
-      const next = (parts[i + 2] ?? '').split(/[\s<>"'(){}]+/).find(word => word !== '' && !isWrapper(word)) ?? ''
+      const given = () => after.slice(0, 50).flatMap(word => (/^--[\w-]+=./.test(word) ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)] : [word]))
+      const programName = baseName(program)
+      const toolName = programName.replace(/\.(exe|cmd|bat|ps1)$/, '')
+      const nextProgram = () => runnerName(wordsIn(parts[i + 2] ?? '').find(word => !isWrapper(word)) ?? '')
       const isNear = outside.size > 0 && (isInTemp || TEMP_PATH.test(stage))
       const has = (name: string) => written.has(name) || (isNear && outside.has(name))
       const runs = (is: (word: string) => boolean) => {
         // Found once and only for a stage that has a runner, so a long chain of stages stays fast.
-        let known: readonly [last: number, lastCode: number] | undefined
-        const lasts = () => (known ??= [words.reduce((found, word, n) => (is(word) ? n : found), -1), words.reduce((found, word, n) => (CODE_FILE.test(word) && is(word) ? n : found), -1)])
+        let knownLast: number | undefined
+        let knownCode: number | undefined
+        const last = () => (knownLast ??= words.findLastIndex(is))
+        const lastCode = () => (knownCode ??= words.findLastIndex(word => CODE_FILE.test(word) && is(word)))
 
         return (
           // A download may carry a wrapper's own name (curl -o strace URL; strace).
@@ -2682,10 +2692,10 @@ const runsSaved = (text: string) => {
           programs.some(([n, isProgram]) => {
             const name = runnerName(words[n] ?? '')
 
-            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && lasts()[0] > n) || (LANGUAGE_RUNNER.test(name) && lasts()[1] > n)
+            return (isProgram && is(words[n] ?? '')) || (SHELL_RUNNER.test(name) && last() > n) || (LANGUAGE_RUNNER.test(name) && lastCode() > n)
           }) ||
-          (runsLinesOf(stage) && lasts()[0] > at) ||
-          (READER.test(program) && parts[i + 1] === '|' && lasts()[0] > at && (SHELL_RUNNER.test(runnerName(next)) || LANGUAGE_RUNNER.test(runnerName(next)) || /^crontab$/i.test(runnerName(next)) || runsLinesOf(parts[i + 2] ?? '')))
+          (runsLinesOf(stage) && last() > at) ||
+          (parts[i + 1] === '|' && READER.test(program) && last() > at && (SHELL_RUNNER.test(nextProgram()) || LANGUAGE_RUNNER.test(nextProgram()) || /^crontab$/i.test(nextProgram()) || runsLinesOf(parts[i + 2] ?? '')))
         )
       }
 
@@ -2693,19 +2703,19 @@ const runsSaved = (text: string) => {
       // java -jar runs any file the command saved, whatever its name; make after an unpack runs the archive's Makefile.
       if (
         (runs(word => isSaved(word) && !isData(word)) && !(isPage && /^\s*(start|start-process|saps)\s+["']?(\.[\\/])?index\.html["']?\s*$/i.test(stage))) ||
-        runs(isCloned) ||
+        ((clonedPaths.size > 0 || isInClone) && runs(isCloned)) ||
         (isUnpacked && (runs(word => /[\\/]/.test(word) || CODE_FILE.test(word)) || /^(.*[\\/])?g?make(\.exe)?$/i.test(program))) ||
         (/^(.*[\\/])?javaw?(\.exe)?$/i.test(program) && after.some(isSaved)) ||
         // make -f x.mk and go run x.go run the file they are given.
         (/^(.*[\\/])?(g|re)?make(\.exe)?$/i.test(program) && after.some((word, n) => isSaved(/^(?:-f|--(?:make)?file=)(.+)$/.exec(word)?.[1] ?? (/^(-[a-zA-Z]*f|--(make)?file)$/.test(after[n - 1] ?? '') ? word : '')))) ||
         // go run . and go test build every file of the folder.
         (/^(.*[\\/])?go(\.exe)?$/i.test(program) && /^(run|test|generate)$/.test(after[0] ?? '') && (after.some(word => /\.go$/i.test(word)) ? after.some(word => /\.go$/i.test(word) && isSaved(word)) : has('#go'))) ||
-        BUILD_FILES.some(([tool, names]) => tool.test(baseName(program)) && names.some(has)) ||
+        BUILD_FILES.some(([tool, names]) => names.some(has) && tool.test(programName)) ||
         FOLDER_FILES.some(([tool, verbs], n) => has(`#${n}`) && tool.test(toolName) && verbs.test(after.slice(0, 50).join(' '))) ||
         // shortcut: the first 50 words.
         (RUNS_GIVEN.some(([tool]) => tool.test(toolName)) &&
-          given.some((word, n) => isSaved(word) && RUNS_GIVEN.some(([tool, before, file]) => tool.test(toolName) && before.test(given.slice(0, n).join(' ')) && (file === undefined || (file.test(word) && !/^(-i|--inventory|-e|--extra-vars)$/.test(given[n - 1] ?? '')))))) ||
-        [...stage.matchAll(PRELOADS)].some(([, value = '']) => value.split(/[\s"'=,;:]+/).some(isSaved)) ||
+          given().some((word, n, all) => isSaved(word) && RUNS_GIVEN.some(([tool, before, file]) => tool.test(toolName) && before.test(all.slice(0, n).join(' ')) && (file === undefined || (file.test(word) && !/^(-i|--inventory|-e|--extra-vars)$/.test(all[n - 1] ?? '')))))) ||
+        (stage.includes('=') && [...stage.matchAll(PRELOADS)].some(([, value = '']) => value.split(/[\s"'=,;:]+/).some(isSaved))) ||
         (isGoBuilt && /^\.[\\/]/.test(program)) ||
         // node -e "require('./i')" loads i.js, and python -c "import i" i.py.
         ((/^(node(js)?|bun|deno|tsx)$/.test(toolName) || (isInCode && /^(require|import|const|let|var|await)$/.test(toolName))) && after.some(word => /^\.{1,2}[\\/]/.test(word) && ['.js', '.cjs', '.mjs', '.ts'].some(end => saved.has(baseName(word) + end)))) ||
@@ -2866,7 +2876,7 @@ const runsAsScript = (text: string, names: ReadonlySet<string>) => {
   const parts = text.split(/(\|\||&&|[;&|\n])/)
 
   return parts.some((stage, i) => {
-    const words = i % 2 === 1 ? [] : stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+    const words = i % 2 === 1 ? [] : wordsIn(stage)
 
     return programsIn(words).some(([at]) => {
       const program = runnerName(words[at] ?? '')
@@ -4322,7 +4332,7 @@ const downloadsOnto = (text: string) => {
 
   for (let i = 0; i < parts.length; i += 2) {
     const stage = parts[i] ?? ''
-    const words = stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+    const words = wordsIn(stage)
     const at = words.findIndex(word => !WRAPPER_WORD.test(word))
     const after = words.slice(at + 1)
 
@@ -4424,7 +4434,7 @@ const inFolders = (command: string) => {
     .map((stage, i) => {
       if (i % 2 === 1) return stage
 
-      const words = stage.split(/[\s<>"'(){}]+/).filter(word => word !== '')
+      const words = wordsIn(stage)
       went = wentTo(stage, words, went)
       const folder = configFolder(went.now)
       const linked = links.size === 0 ? stage : stage.replace(/(?<![\w.\\/-])([\w.-]+)[\\/](?=config|env)/g, (all, name: string) => (links.has(name) ? `${links.get(name)}/` : all))

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- egress-guard, supply-chain-guard and every mod with the shared parser: long lines are judged faster, with the same verdicts. A 64 KB line that calls a `curl` function 3,000 times takes about a third less time, and a chain of 4,500 `xargs sh` stages about half.
 - all mods: the shared parser places comments, the end of `$( )`, `case` blocks, heredocs and array items more like bash, and reads more commands spelled as character codes.
 - secret-read-guard: follows a secret variable through copies, and denies more dumps, secret files and credential-printing commands.
 - commit-secret-guard: reads more programs and MCP tools that commit or publish, `git fast-import` streams, and tag and note text.
