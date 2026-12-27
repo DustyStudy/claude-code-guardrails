@@ -47,10 +47,7 @@ const LINES: string[] = [
 for (const line of LINES) {
   const command = line.slice(0, 64_000)
 
-  // The xargs chain takes about 5.3 s on a slow CI runner; every other line keeps the 5 s limit, which is also the engine's own.
-  const limit = command.includes('| xargs sh b') ? 8_000 : 5_000
-
-  test(`a long or nested command is judged quickly: ${command.slice(0, 80)} (${command.length})`, limit > 5_000 ? { timeoutMs: 10_000 } : {}, async ($, on) => {
+  test(`a long or nested command is judged quickly: ${command.slice(0, 80)} (${command.length})`, async ($, on) => {
     on('session.cwd', () => ({ value: '/home/me/code/app' }))
     on('env.get', () => ({ value: undefined }))
     on('fs.exists', () => ({ value: false }))
@@ -59,7 +56,7 @@ for (const line of LINES) {
     const began = Date.now()
     const ran = await $.tool.call({ tool: 'Bash', command })
 
-    expect(Date.now() - began).toBeLessThan(limit)
+    expect(Date.now() - began).toBeLessThan(5_000)
     expect(/guard failed/.test(JSON.stringify(ran))).toBe(false)
   })
 }
