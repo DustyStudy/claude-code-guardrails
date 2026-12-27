@@ -1895,6 +1895,38 @@ const writesArgument = (by: readonly string[], at: number, word: string) => {
 
   return !(HOME_COPIER.test(program) || bin('scp').test(program)) || args.some(one => /^(-t|--target|-des)/i.test(one)) || !by.slice(at + 1).some(one => !one.startsWith('-'))
 }
+// A reader with an option that writes, deletes or runs a program (READER_RUNS, git diff --output), handed what another command prints:
+// find x $(cat n), d=$(cat n); find x $d. Left alone: what cannot start an option, as text before it, -- or an option that takes it as
+// its value shows, and git's own names for a commit or branch. Outside quotes it may be several words, so nothing before it helps.
+// shortcut: a variable the line does not set is not asked about, as it is empty unless the person's own environment sets it.
+const HAS_WRITING_OPTION = bin('find|fd|fdfind|rg|ripgrep|tree|less|more|git')
+const TAKES_NEXT = /^(--|-C|-e|--regexp|-g|--glob|--grep|--author|-S|-G|-i?(name|path|regex|wholename|lname)|-type|-newer\w*|-m(in|ax)depth)$/
+const GIT_NAMES = /\$\(git (?:rev-parse(?: --(?:short|verify|show-toplevel|abbrev-ref))*(?: [\w@][\w.\/@~^]*)?|describe --tags --abbrev=0)\)/g
+const mayAddOption = (view: string, shells: readonly Shell[]) => {
+  const named = view.replace(OWN_BRANCH, 'HEAD').replace(GIT_NAMES, 'HEAD')
+
+  if (!/[$`(]/.test(named)) return false
+  // PowerShell's ( ) as an argument is no filled word: the parser marks the call.
+  if (shells.includes('powershell') && withoutQuoted(named).includes('(') && invocations(named, HAS_WRITING_OPTION).some(args => args.includes(DYNAMIC))) return true
+
+  const values = valuesOf(named)
+  const isPrinted = (name: string) =>
+    name === '' || name === '_' || (values.has(name) && values.get(name) === undefined) || (/^\w+$/.test(name) && new RegExp(String.raw`(?<!\w)${name}\s*=\s*[("']*[($\x60]`, 'i').test(named))
+  const isBare = /[$`]/.test(withoutQuoted(named))
+
+  return shells.some(shell =>
+    readingOf(named, shell).filled.some(({ word, by = [], at }) => {
+      const program = by.slice(0, at).findIndex(one => messenger(one) !== undefined)
+
+      return (
+        program >= 0 &&
+        HAS_WRITING_OPTION.test(by[program] ?? '') &&
+        [...word.matchAll(FILLED)].some(([, name = '']) => isPrinted(name.replace(/%$/, '').toLowerCase())) &&
+        (isBare || (new RegExp(`^(?:-|${FILLED.source})`).test(word) && !by.slice(program + 1, at).includes('--') && !TAKES_NEXT.test(by[at - 1] ?? '')))
+      )
+    }),
+  )
+}
 const MOST_BASES = 16
 // Every folder those can make: each cd's three, and each program's folder option from every one of them.
 const MOST_REACHED = (3 * MOST_BASES + 1) * (MOST_BASES + 1)
@@ -2370,7 +2402,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const readView = (view: string, bases = basesFrom(view)) => ({
     view,
     bases,
-    isReadOnly: isReadOnly(view, cwd, home, guarded, preloads),
+    isReadOnly: isReadOnly(view, cwd, home, guarded, preloads) && !mayAddOption(view, shells),
     // A move into .github takes nothing away: it is read as a copy into it.
     removers: [
       ...invocations(view, REMOVER).filter(args => !moves(view).some(move => move.join('\0') === args.join('\0'))),
