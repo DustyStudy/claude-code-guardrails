@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
+- secret-read-guard: runs more everyday commands it denied for text that is no command and no file: a quoted `grep`, `rg` or `sed` pattern on a line that only searches and lists, Python code with `set(...)`, and a `find -type f` that leaves credential files out by name.
 - secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
 - supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
