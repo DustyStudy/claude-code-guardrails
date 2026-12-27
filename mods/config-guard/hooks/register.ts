@@ -4,7 +4,7 @@ import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
 import { persistenceOf, pipelines } from './persist'
 import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
+import { commandOf, DYNAMIC, insideOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
 import { FILLED, messenger, type Reading, type Shell, spelled, STARTS_OTHER } from './spelled'
 
 // Built from self-guard (removed in #71), narrowed to what makes or unmakes a guardrail: settings, hook and mod code, shell startup.
@@ -16,7 +16,18 @@ const bin = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(\.exe
 // Any other name there (\\?\GLOBALROOT\..., \\?\Volume{...}) is a place this cannot spell: kept as //?/, which isGuarded takes as guarded.
 const DEVICE = /^\/\/[?.]\/(?=[\w{])(?![a-z]:(?:\/|$)|unc\/)/i
 const HARMLESS_DEVICE = /^\/\/[?.]\/(?:pipe|mailslot|nul|con|conin\$|conout\$|aux|prn|com\d+|lpt\d+|physicaldrive\d+)(?=\/|$)(?!.*\/\.\.(?:\/|$))/i
+// The same paths are asked about by every check of a line, so each is read once.
+const cleaned = new Map<string, string>()
 const clean = (written: string) => {
+  const found = cleaned.get(written) ?? readClean(written)
+
+  if (cleaned.size > 10_000) cleaned.clear()
+
+  cleaned.set(written, found)
+
+  return found
+}
+const readClean = (written: string) => {
   const parts: string[] = []
   // \??\ is \\?\ by its older name.
   const path = written.replace(/\\/g, '/').replace(/^\/\?\?(?=\/)/, '//?')
@@ -59,7 +70,7 @@ const norm = (path: string) => fold(clean(path))
 
 const isAbsolute = (path: string) => /^([\\/]|[a-z]:([\\/]|$))/i.test(path)
 // Run for every path against every root, so no regex here: a 64 KB line can hold tens of thousands of words.
-const isAt = (path: string, root: string) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
+const isAt = (path: string, root: string) => path === root || (path.length > root.length && path.startsWith(root) && (path[root.length] === '/' || root.endsWith('/')))
 
 // Git Bash carries Windows' USERPROFILE too, and HOMEDRIVE with HOMEPATH spells the same folder.
 const HOME_VAR =
@@ -383,8 +394,19 @@ const fillings = (word: string, values: ReturnType<typeof valuesOf>) => {
 const PRINTED = /("?)\$\(\s*(?:echo|printf|Write-Output)\s+([^()|;&<>`$\n]*)\)("?)/gi
 const PRINTED_TICKS = /("?)`\s*(?:echo|printf)\s+([^()|;&<>`$\\\n]*)`("?)/gi
 const plainWords = (text: string) => text.split(/[\s"']+/).filter(word => word !== '' && !/^-[neE]+$|%/.test(word))
+// So is $(echo eA== | base64 -d), where it decodes to plain words: rm $(...) names them all.
+const PRINTED_BASE64 = /"?\$\(\s*(?:echo|printf)\s+["']?([\w+/]{2,2000}={0,2})["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\s*\)"?/g
+const decodedWords = (whole: string, base64: string) => {
+  try {
+    const text = atob(base64).trim()
+
+    return /^[\w./\\~: -]+$/.test(text) ? text : whole
+  } catch {
+    return whole
+  }
+}
 const printed = (command: string) =>
-  [PRINTED, PRINTED_TICKS].reduce((all, one) => all.replace(one, (_, before: string, text: string, after: string) => `${before}${plainWords(text).join(' ')}${after}`), command)
+  [PRINTED, PRINTED_TICKS].reduce((all, one) => all.replace(one, (_, before: string, text: string, after: string) => `${before}${plainWords(text).join(' ')}${after}`), command.includes('base64') && !DECODED_LINE.test(command) ? command.replace(PRINTED_BASE64, decodedWords) : command)
 
 const resolve = (path: string, cwd: string, home: string) => {
   const drive = /^[a-z]:/i.exec(cwd)?.[0] ?? ''
@@ -406,9 +428,12 @@ const JOIN_PATH = /Join-Path\s+(?:-Path\s+)?("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()
 const unquoted = (word: string) => word.replace(/^["']|["']$/g, '')
 const use = (name: string) => new RegExp(String.raw`\$(?:env:)?(?:${name}(?!\w)|\{${name}\})`, 'gi')
 
+// PowerShell's $x = Get-ChildItem *.ts is a command, whose name alone is no value of $x.
+const FROM_COMMAND = /^[;&|\n({]?[^\S\n]*\$\w+\s*=\s*[a-z][\w-]*$/i
+const isFromCommand = (all: string, at: number, text: string) => FROM_COMMAND.test(all) && /^[^\S\n]+[^\s;|&]/.test(text.slice(at + all.length, at + all.length + 200))
 const expandVariables = (command: string) => {
   const joined = command.replace(JOIN_PATH, (_, base: string, child: string) => `${unquoted(base)}/${unquoted(child)}`)
-  const values = new Map([...joined.matchAll(ASSIGNMENT)].map(([, , name, value]) => [name ?? '', unquoted(value ?? '')] as const))
+  const values = new Map([...joined.matchAll(ASSIGNMENT)].filter(match => !isFromCommand(match[0], match.index, joined)).map(([, , name, value]) => [name ?? '', unquoted(value ?? '')] as const))
 
   // A value can name an earlier variable: $c="$d\.claude".
   for (let round = 0; round < 3; round++) {
@@ -419,10 +444,42 @@ const expandVariables = (command: string) => {
 
   // PowerShell's $p[0] of a value written here is that value too: Get-Process[0].Id would be a program's name with a wildcard.
   const isPs = (name: string) => new RegExp(String.raw`\$${name}\s*=`, 'i').test(command)
-  const unindexed = [...values.keys()].filter(isPs).reduce((all, name) => all.replace(new RegExp(String.raw`(\$${name})\[(?:-?\d+|\$\w+)\]`, 'gi'), '$1'), joined)
+  // Nor is a string with a wildcard whose member stands alone ($x = "*.ts"; $x.Count) a program: it reads as $_.Count.
+  const unindexed = [...values].filter(([name]) => isPs(name)).reduce((all, [name, value]) => {
+    const whole = all.replace(new RegExp(String.raw`(\$${name})\[(?:-?\d+|\$\w+)\]`, 'gi'), '$1')
+
+    return /[*?[]/.test(value) ? whole.replace(new RegExp(String.raw`((?:^|[;|\n({])[^\S\n]*)\$${name}(?=\.\w)`, 'gi'), '$1$$_') : whole
+  }, joined)
 
   // The assignments themselves go, so only where a variable is used shows.
-  return [...values].reduce((all, [name, value]) => all.replace(use(name), () => value), unindexed.replace(ASSIGNMENT, (_, lead: string) => lead))
+  return [...values].reduce((all, [name, value]) => all.replace(use(name), () => value), unindexed.replace(ASSIGNMENT, (all: string, lead: string, _name: string, _value: string, at: number, text: string) => (isFromCommand(all, at, text) ? all : lead)))
+}
+
+// A remover handed words a decoder prints, which no reading of the text shows: rm -rf $(base64 -d <<< x), rm $(echo edualc./ | rev).
+// rev and tr count over text the line writes out: $(ls | tr -d '\n') is ordinary.
+const DECODER =
+  /\bbase(?:64|32)\b[^|;)\n]{0,60}?\s(?:-\w{0,8}[dD]|--d)|\bopenssl\s+(?:enc|base64)\b|\bxxd\b[^|;)\n]{0,60}?\s-\w{0,8}r|\buudecode\b|FromBase64String|\b(?:echo|printf)\s[^$|\x60\n]{0,500}\|\s*(?:rev|tr)\b|\b(?:rev|tr)\b[^|;)\n]{0,100}<<</gi
+const TAKES_AWAY = /(?:^|[\s(){}"'\x60\\/])(?:rm|rmdir|rd|ri|del|erase|mv|mi|unlink|shred|trash|rimraf|Remove-Item|Move-Item)(?:\.exe)?["']?\s/i
+const removesDecoded = (command: string) => {
+  const found = [...command.matchAll(DECODER)]
+
+  return (
+    found.length > 500 ||
+    found.some(({ index }) => {
+      const before = command.slice(Math.max(0, index - 2000), index)
+      // The brackets still open where the decoder stands, a backtick among them.
+      const open: number[] = []
+
+      for (let at = 0; at < before.length; at++) {
+        const char = before[at]
+
+        if (char === '(' || (char === '\x60' && before[open.at(-1) ?? -1] !== '\x60')) open.push(at)
+        else if (char === ')' || char === '\x60') open.pop()
+      }
+
+      return open.some(at => TAKES_AWAY.test(before.slice(0, at).split(/[;&|\n]/).at(-1) ?? ''))
+    })
+  )
 }
 
 // A command line's words, quoted runs kept whole (a path can hold spaces), as written paths: -Path:x and of=x name x, and a,b is two.
@@ -709,7 +766,59 @@ const COPIED_FROM = new RegExp(
 )
 const withHostsNamed = (view: string) =>
   !REMOTE_COPIER.test(view) ? view : withRemotesNamed(view, IN_REMOTE).replace(/\b(?:rsync|scp)(?:\.exe)?[^\S\n](?:[^;|&\n\\\x60]|[\\\x60][^])*/gi, call => (call.includes('--remove-s') ? call : withRemotesNamed(call, COPIED_FROM)))
+// A folder below a named one that ends in a slash, its name in a variable (rm -rf "build/$V/"): with its quotes gone the parser reads the
+// word split there, a bare `/`. Read as a name, as "build/$V" is, but where the line itself may give the variable a value.
+const BELOW_FOLDER = new RegExp(String.raw`(?<=(?:^|\s)["']?)(\w[\w-]{0,60}\/)(?:[\w./@%+-]|${NAME_PART}){1,400}`, 'gi')
+const GIVEN_VALUE = /^(?:args|input|psitem|matches|this|foreach|switch|reply|mapfile|optarg|dirstack|bash_\w+)$/i
+// What may give a variable a value under a name the line does not show: text run as code, or a name the shell fills in.
+const SETS_UNSEEN = /\bsource\s|\b(?:eval|iex|invoke-expression|(?:set|new)-variable|sv|nv|set-item)\b|(?:^|[\s;&|({])\.\s/i
+const NAMES_VARIABLE = /\b(?:export|declare|typeset|readonly|local|read|mapfile|readarray|printf\s+-v|getopts|let)\b/i
+const setsUnseen = (text: string) =>
+  SETS_UNSEEN.test(text) ||
+  // The ; of a quoted word ends no statement.
+  text
+    .replace(/\\[^]|"[^"]*"|'[^']*'/g, quoted => quoted.replace(/[;&|\n]/g, ' '))
+    .split(/[;&|\n]/)
+    .some(part => /[$\x60]/.test(part.slice(NAMES_VARIABLE.exec(part)?.index ?? part.length)))
+// A plain name, which leads to no other folder.
+const PLAIN_NAME = String.raw`(?:\w[\w-]*(?:\.[\w-]+)*)`
+const withFoldersNamed = (view: string, command: string, isKept: (folder: string) => boolean) => {
+  // What rsync and scp bring in from a host, or take away after, is not read as a name: only what they copy from is, above.
+  if (!view.includes('/$') || REMOTE_COPIER.test(view) || setsUnseen(command) || setsUnseen(view)) return view
+
+  const known = new Map<string, boolean>()
+  // Every use of the name stands below a slash, or gives it plain names: V=release, for V in a b.
+  const isUnset = (name: string) => {
+    const count = (text: string, shape: string) => (text.match(new RegExp(shape, 'gi')) ?? []).length
+    const uses = String.raw`\/\$\{?${name}(?!\w)`
+    const gives = String.raw`(?:^|[;&|\n({]|\b(?:do|then|else))[^\S\n]*\$?${name}[^\S\n]*=[^\S\n]*(["']?)${PLAIN_NAME}\1(?=[^\S\n]*(?:[;&|\n)}]|$))|\bfor[^\S\n]+${name}[^\S\n]+in(?:[^\S\n]+${PLAIN_NAME}){1,50}(?=[^\S\n]*[;\n])`
+    // shortcut: 20 names in a line, each looked for in the whole of it.
+    const found = known.get(name) ?? (known.size < 20 && /^[a-z]/i.test(name) && !GIVEN_VALUE.test(name) && [command, view].every(text => count(text, String.raw`(?<!\w)${name}(?!\w)`) === count(text, uses) + count(text, gives)))
+
+    known.set(name, found)
+
+    return found
+  }
+  const kept = new Map<string, boolean>()
+  const isKeptOnce = (folder: string) => {
+    const found = kept.get(folder) ?? isKept(folder)
+
+    kept.set(folder, found)
+
+    return found
+  }
+
+  return view.replace(BELOW_FOLDER, (word, folder: string) =>
+    word.includes('..') || isKeptOnce(folder) || ![...word.matchAll(/\$\{?(\w+)/g)].every(([, name = '']) => isUnset(name)) ? word : word.replace(/\$\{?\w+\}?/g, 'x'),
+  )
+}
+// The words such a call must hold (a program's own name, or aws' s3 and docker's cp), or what may put one together: a wildcard, an escape, a
+// list in braces, a variable or a $( ) glued to other letters, strings joined. A line with none of them is not parsed again for these.
+const LAYER_HINT =
+  /\b(?:s3|storage|gsutil|s3cmd|s5cmd|mc|mcli|ossutil\w*|obsutil|coscli|b2|scp|pscp|sftp|pull|transfer|copy-files|rclone|azcopy|cp|rsync|download\w*|copy|wget2?|restore|extract|mount|get|(?:Read|Copy)-(?:S3|Gcs)Object|s3fs|gcsfuse|goofys|sshfs|blobfuse2?|mount-s3|huggingface_hub)\b|[*?^]|\[(?!\s)|\{(?:\d|[^{}\s,]*,)|\\[xuU\d]|\$'|%\w|\+=|["')]\s*\+|-join\b|\breplace\b|\bsubstring\b|\w["'\\]*\$[\w{(]|\$\w+(?:["'\\]+\w|["'\\]*\$)|\}["'\\]*[\w$]|\)["'\\]*[\w$]/i
 const readLayers = (line: string) => {
+  if (!LAYER_HINT.test(line) && !LAYER_HINT.test(flatten(line).replace(/\\/g, ''))) return []
+
   const view = withRemotesNamed(line, IN_REMOTE_OR_FOLDER)
   const modules = /-\w*m\s*(awscli|gsutil|s3cmd|huggingface_hub)/.test(view) ? invocations(view, PYTHON).map(moduleOf) : []
 
@@ -1000,6 +1109,7 @@ const readsConfig = (words: readonly string[]) => {
 // git config --global or --system (any prefix), or a file of the home folder, given a key whose value git runs: every repository's
 // next git command runs it. A plain program name (code --wait, delta, manager) is an ordinary value for an editor, pager or helper.
 const RUN_KEY = /^(core\.(hookspath|sshcommand|askpass|gitproxy|alternaterefscommand)|include\.path|includeif\..*\.path|init\.templatedir|uploadpack\.packobjectshook|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook|remote\..*\.(uploadpack|receivepack)|hook\..*\.command|imap\.tunnel)$/
+const REPO_RUN_KEY = /^(core\.(sshcommand|askpass|gitproxy|alternaterefscommand)|uploadpack\.packobjectshook|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook|remote\..*\.(uploadpack|receivepack)|hook\..*\.command|imap\.tunnel)$/
 const RUN_VALUE_KEY = /^(core\.(editor|pager)|sequence\.editor|pager\..*|interactive\.difffilter|credential\.(.*\.)?helper|gpg\.(.*\.)?program|web\.browser|(browser|man|difftool|mergetool|guitool|trailer|sendemail|tar)\..*|diff\.external|(diff|merge|filter)\..*\.(command|textconv|driver|clean|smudge|process))$/
 // Values a person's set-up holds and no agent can put a program behind: an installed program, by its name or its path where programs are
 // installed (one there runs by its bare name too), git's own placeholders, gh's and AWS's credential helpers, a pager piped to less, ssh
@@ -1019,7 +1129,48 @@ const byName = (value: string) => {
 }
 const HELPER = /^\s*!\s*(?:gh auth git-credential|aws(?:\s+--(?:profile|region)[\s=][\w-]+){0,2}\s+codecommit\s+credential-helper(?:\s+--(?:profile|region)[\s=][\w-]+){0,2}(?:\s+"?\$@"?)?)\s*$/
 const TO_LESS = /\s*\|\s*less(?:\s+(?:--tabs=\d+|-[RFXSx\d]+))*\s*$/
-const SSH_KEY = /^\s*(?:ssh|[a-z]:[\\/]+Windows[\\/]+System32[\\/]+OpenSSH[\\/]+ssh\.exe)(?:\s+-i\s+["']?[~\w.:\\/-]+["']?|\s+-[46]|\s+-p\s+\d+|\s+-o\s+["']?(?:IdentitiesOnly|StrictHostKeyChecking|ServerAlive\w+|ConnectTimeout|BatchMode|AddKeysToAgent)=[\w-]+["']?)*\s*$/i
+const SSH_KEY =
+  /^\s*(?:(?:\/usr\/bin\/)?ssh(?:\.exe)?|[a-z]:[\\/]+Windows[\\/]+System32[\\/]+OpenSSH[\\/]+ssh\.exe)(?:\s+-i\s+["']?[~\w.:\\/-]+["']?|\s+-[46CqTv]+|\s+-p\s+\d+|\s+-l\s+[\w.-]+|\s+-o\s+["']?(?:(?:IdentitiesOnly|StrictHostKeyChecking|ServerAlive\w+|ConnectTimeout|BatchMode|AddKeysToAgent|LogLevel)=[\w-]+|(?:UserKnownHostsFile|IdentityFile)=[~\w.:\\/-]+)["']?)*\s*$/i
+// git's words for on and off; core.fsmonitor is one of them or a program.
+const BOOLEAN = /^(true|false|yes|no|on|off|\d+)$/i
+// An editor or a tool a person installs for themselves, on Windows.
+const INSTALLED_USER = /^\s*(["']?)(?:[a-z]:|\/[a-z])[\\/]+Users[\\/]+[\w.-]+[\\/]+AppData[\\/]+Local[\\/]+Programs[\\/]+(?:(?!\.\.)[\w .()+-]+[\\/]+)*[\w.+-]+\1(?=\s|$)/i
+/** Whether a value git runs in one repository starts a file by its path, a shell or an interpreter, in any of its steps. */
+const runsFile = (value: string) => {
+  const line = byName(value.replace(/^\s*!\s*/, '').replace(INSTALLED_USER, 'x')).replace(TO_LESS, '')
+
+  return (
+    // The parser leaves a blank where a $( ) stands.
+    line.trim() === '' ||
+    /\$\(|\x60|\0/.test(line) ||
+    line.split(/[|&;\n]+/).some(step => {
+      const program = step.trim().replace(/^(?:\w+=\S*\s+)+/, '')
+
+      return /^["']?[^\s"']*[\\/]/.test(program) || RUNNER.test(program.split(/\s/)[0] ?? '')
+    })
+  )
+}
+/** Whether git runs a program for this key and value alone, in one repository or in all: a submodule's own command, a helper as a transport. */
+const startsCommand = (key: string, value: string) =>
+  (/^submodule\..*\.update$/.test(key) && value.trim().startsWith('!')) ||
+  (/^(?:remote|submodule)\..*\.(?:url|pushurl)$/.test(key) && RUNS_AS_URL.test(value)) ||
+  /^url\.(?:ext|fd)::/.test(key) ||
+  (/^protocol\.(?:ext\.)?allow$/.test(key) && /^(?:always|user)$/i.test(value))
+const RUNS_AS_URL = /^\s*(?:ext|fd)::/i
+// In one repository a key no project sets for itself: hooksPath, include, an editor and an alias are ordinary there.
+const runsInRepository = (key: string, value: string) =>
+  value !== '' &&
+  ((REPO_RUN_KEY.test(key) && !(key === 'core.sshcommand' && SSH_KEY.test(value))) ||
+    (key === 'core.fsmonitor' && !BOOLEAN.test(value)) ||
+    (/^credential\.(.*\.)?helper$/.test(key) && value.startsWith('!') && !HELPER.test(value)) ||
+    (RUN_VALUE_KEY.test(key) && !HELPER.test(value) && runsFile(value)) ||
+    startsCommand(key, value))
+/** A section given another name: core.sshCommand is written as foo.sshCommand first. One branch or remote for another is ordinary. */
+const renamesSection = ([from = '', to = '']: readonly string[]) => {
+  const kindOf = (name: string) => `${name.split('.')[0]?.toLowerCase()} ${name.includes('.')}`
+
+  return kindOf(from) !== kindOf(to)
+}
 const ALIAS_STEP =
   /^\s*(?:(?:xargs(?:\s+(?:-r|-n\s*\d+|--no-run-if-empty))*\s+)?git\s+(?:add|commit|push|pull|merge|reset|branch|log|status|fetch|diff|show|checkout|switch|stash|rev-parse|for-each-ref|merge-base|describe|shortlog|remote\s+(?:-v|prune|show))|grep|egrep|sort|head|tail|cut|wc|tr|uniq|gitk|tig)(?:\s+(?:[\w./*:=@^+%'"-]+|"?\$[1-9@]"?))*\s*$/
 // f() { ...; }; f, as an alias takes the words it is given (the parser also gives its body alone, after a blank step), and a
@@ -1033,26 +1184,40 @@ const isOrdinaryAlias = (value: string) => {
   return /^\s*!/.test(value) && !/\n|::|(^|[\s"'])-(-(ou|up|rece|e(x(ec?)?)?(?=[=\s"']|$)|config|argscmd)|[coO])/.test(value) && (ALIAS_FUNCTION.exec(line)?.[2] ?? line).split(/\|\|?|&&|;/).every(step => step.trim() === '' || ALIAS_STEP.test(step))
 }
 const setsRunKey = (args: readonly string[], isInHome: (file: string) => boolean) => {
+  const words = args.slice(gitVerbAt(args) + 1)
+
+  if (/^(clone|remote|submodule|fetch|pull|push|ls-remote)$/.test(gitVerb(args) ?? '') && words.some(word => RUNS_AS_URL.test(word))) return true
+  // git clone -c core.sshCommand=x writes the key into the new repository.
+  if (gitVerb(args) === 'clone') {
+    return words.some((word, i) => {
+      const [, glued] = /^(?:-c|--c[a-z]*=)([^]+)$/.exec(word) ?? []
+      const [name = '', ...value] = (glued ?? (/^(-c|--c[a-z]*)$/.test(words[i - 1] ?? '') ? word : '')).split('=')
+
+      return runsInRepository(name.toLowerCase(), value.join('='))
+    })
+  }
   if (gitVerb(args) !== 'config') return false
 
-  const words = args.slice(gitVerbAt(args) + 1)
   const { options, verb, rest } = configOf(words)
   const files = options.flatMap((word, i) => (/^(-f|--fil[a-z]*)$/.test(word) ? [options[i + 1] ?? ''] : /^(-f|--fil[a-z]*=)./.test(word) ? [word.replace(/^(-f|--fil[a-z]*=)/, '')] : []))
   const isFile = files.some(isInHome)
 
-  if (readsConfig(words) || (!isFile && !options.some(word => /^--(gl[a-z]*|sy[a-z]*)$/.test(word)))) return false
-  if (verb === 'edit' || options.some(word => /^(-e|--ed[a-z]*)$/.test(word))) return true
-
   const [name = '', ...values] = rest
   const key = name.toLowerCase()
   const value = values.join(' ')
+
+  if (readsConfig(words)) return false
+  if ((verb === 'rename-section' || options.some(word => /^--ren[a-z-]*$/.test(word))) && renamesSection(rest)) return true
+  if (!isFile && !options.some(word => /^--(gl[a-z]*|sy[a-z]*)$/.test(word))) return runsInRepository(key, value)
+  if (verb === 'edit' || options.some(word => /^(-e|--ed[a-z]*)$/.test(word))) return true
 
   return (
     values.length > 0 &&
     (isFile ||
       /[$`\0]|^\s*$/.test(name) ||
       (RUN_KEY.test(key) && !(key === 'core.sshcommand' && SSH_KEY.test(value))) ||
-      (key === 'core.fsmonitor' && !/^(true|false)$/i.test(value)) ||
+      (key === 'core.fsmonitor' && !BOOLEAN.test(value)) ||
+      startsCommand(key, value) ||
       // The parser also gives a function under a name of its own, with no ! before it: the alias as written is judged beside it.
       (/^alias\./.test(key) && !/^ccgname\d+\(\)/.test(value) && !isOrdinaryAlias(value) &&/^\s*!|(^|\s)(-c|--config-env|--exec-path)|[$`\0]/.test(value)) ||
       (RUN_VALUE_KEY.test(key) && !HELPER.test(byName(value)) && (/[;&|`$()\\/<>!\0\n]/.test(byName(value).replace(TO_LESS, '').replace(/(?<=\S\s+["']?)\$(?:MERGED|LOCAL|REMOTE|BASE)\b/g, '')) || RUNNER.test(value))))
@@ -1305,6 +1470,22 @@ const runsUnnamed = (command: string) => {
 // macOS' plutil -p x only prints a preference file.
 const findAsLs = (command: string) =>
   command.replace(/(^|[\s;&|(`])find(\.exe)?(?=\s|$)/gi, '$1ls').replace(/(^|[\s;&|(])plutil(?=\s+-p\s+("[^"$`]*"|'[^']*'|[^\s;&|<>()"'$`]+)\s*($|[;&|]))/g, '$1ls')
+// Inline code that is only this: a JSON file read and, whole or a part of it, printed. Any other word in it and it is not.
+const PART = String.raw`\[(?:'[\w.-]+'|"[\w.-]+"|\d+)\]`
+const PRINTS_JSON = [
+  new RegExp(String.raw`^\s*import json\s*[;\n]\s*(?:print\()?json\.load\(open\((?:'[^'"\n\\]+'|"[^'"\n\\]+")(?:,\s*(?:'r'|"r"))?(?:,\s*encoding=(?:'[\w-]+'|"[\w-]+"))?\)\)(?:${PART})*\)?\s*;?\s*$`),
+  new RegExp(String.raw`^\s*console\.log\(JSON\.parse\(require\((?:'(?:node:)?fs'|"(?:node:)?fs")\)\.readFileSync\((?:'[^'"\n\\]+'|"[^'"\n\\]+")(?:,\s*(?:'utf-?8'|"utf-?8"))?\)\)(?:\.\w+|${PART})*\)\s*;?\s*$`),
+]
+// node -p "require('./x.json').hooks": a name that ends in .json is read as data, never run.
+const PRINTS_REQUIRED = new RegExp(String.raw`^\s*require\((?:'[^'"\n\\]+\.json'|"[^'"\n\\]+\.json")\)(?:\.\w+|${PART})*\s*;?\s*$`)
+const printsJson = (args: readonly string[]) =>
+  (args.length === 2 && /^-[ce]$/.test(args[0] ?? '') && PRINTS_JSON.some(shape => shape.test(args[1] ?? ''))) ||
+  (args.length === 2 && /^(-p|--print)$/.test(args[0] ?? '') && PRINTS_REQUIRED.test(args[1] ?? '')) ||
+  // json.tool reads what it is piped where no file is named, and writes to a second one.
+  (args[0] === '-m' && args[1] === 'json.tool' && args.slice(2).every(word => !word.startsWith('-') || /^--(sort-keys|compact|no-ensure-ascii|json-lines)$/.test(word)) && args.slice(2).filter(word => !word.startsWith('-')).length < 2)
+// A shell handed one line written out is that line, when it is all there is and nothing in it is for the shell outside: bash -c 'cat x'.
+const IN_SHELL = /^\s*(?:ba)?sh\s+-c\s+(?:"([^"$`\\\0]*)"|'([^'\\\0]*)')\s*$/
+const DECODED_LINE = /^\s*(?:ba)?sh -c "\$\(echo [\w+/]+={0,2} \| base64 (?:-d|--decode)\)"\s*$/
 // find -exec wc only counts what it finds: read as find, where those are the call's last words.
 const COUNTS_FOUND = /(?<=[^\s\\<>&|;(])[ \t]+-exec[ \t]+wc(?:[ \t]+-[clmwL]+)*[ \t]+(?:\{\}|'\{\}')[ \t]+(?:\+|\\;|';')(?=\s*(?:[;|&)\n]|$))/g
 // gh's calls that only ask, on a line that hands none of their output or words on: a variable or ( ) may make them another reader's
@@ -1312,7 +1493,7 @@ const COUNTS_FOUND = /(?<=[^\s\\<>&|;(])[ \t]+-exec[ \t]+wc(?:[ \t]+-[clmwL]+)*[
 // (GH_CONFIG_DIR=, PATH=, printf -v) may name a program to run.
 // shortcut: a loop is not read, as each way tried let a write through: for d in ...; do git -C "$d" ...; done stays denied.
 const ghQueries = (command: string) => (/[$`]|\\["'\n]/.test(command) || /[*?[{(@<#]|(^|[\s;&|])\w+\+?=/.test(withoutQuoted(command)) || invocations(command, bin('printf')).length > 0 ? [] : invocations(command, bin('gh')).filter(isGhQuery))
-const isReadOnly = (written: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
+const onlyReads = (written: string, cwd: string, home: string, guarded: Guarded, preloads: boolean) => {
   // Every count is of the same text: read as a wrapper beside find as ls, a git among find's words counted as a call of its own.
   const command = written.replace(COUNTS_FOUND, '')
   const plain = findAsLs(command)
@@ -1326,8 +1507,14 @@ const isReadOnly = (written: string, cwd: string, home: string, guarded: Guarded
       invocations(plain, READER).length +
         invocations(plain, GIT).filter(args => isGitRead(args) || isGitQuery(args)).length +
         ghQueries(plain).length +
-        (preloads ? 0 : invocations(plain, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded)).length)
+        (preloads ? 0 : invocations(plain, SCRIPT_RUNNER).filter(args => runsScript(args, cwd, home, guarded) || printsJson(args)).length)
   )
+}
+const isReadOnly = (written: string, cwd: string, home: string, guarded: Guarded, preloads: boolean): boolean => {
+  const inner = IN_SHELL.exec(written)
+  const text = inner?.[1] ?? inner?.[2]
+
+  return onlyReads(text !== undefined && unreadable(text) === undefined ? text : written, cwd, home, guarded, preloads)
 }
 
 // The claude CLI changes plugins, MCP servers and config without naming a path.
@@ -1467,9 +1654,11 @@ const isConfigChange = (args: readonly string[]) =>
   }) ||
   args.some(word => /^\/(plugins?|mcp|config|hooks|permissions)(\s|$)/.test(word)) ||
   args.some((word, at) => {
+    if (!/^(plugins?|mcp|config)$/.test(word)) return false
+
     const rest = args.slice(at + 1).filter(after => !after.startsWith('-'))
 
-    return /^(plugins?|mcp|config)$/.test(word) && (rest.some(after => CHANGE_VERB.test(after)) || !rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
+    return rest.some(after => CHANGE_VERB.test(after)) || (!rest.some(after => /^(list|get|show|help|test|validate|details|info|marketplace|--scope|user|project|local)$/.test(after)) && rest.length > 0)
   })
 
 // A Claude Code from before mods (2.1.309 is the first these were run on) starts with no guard at all, by any way of fetching one.
@@ -1584,6 +1773,11 @@ const HOME_NAMED_PS = new RegExp(String.raw`env:[\\/]*(?:${HOMES})(?![\w])|['"](
 const OTHER_HOME = /(?<![\w.-])(?:sudo|gsudo|su|su-exec|gosu|runuser|doas|pkexec|machinectl|runas|setpriv|systemd-run|chpst|psexec\d*)(?:\.exe)?(?![\w.-])|-Credential\b/i
 // claude named anywhere as a word (a ProcessStartInfo, npx @anthropic-ai/claude-code): with a home move beside it, denied.
 const CLAUDE_NAMED = /@anthropic-ai\/claude-code\b|(?<![\w./\\-])claude(?:\.exe|\.cmd)?(?![\w./\\-])/i
+/** Whether a wildcard with two letters or more of its own may stand for claude's name: cl*de, c?aude.exe. */
+const globsClaude = (command: string) =>
+  /[*?[]/.test(command) &&
+  command.toLowerCase().split(/[\s"'`(),;|&{}=\\/]+/).some(word => /[*?[]/.test(word) && word.replace(/\.\w+$/, '').replace(/[^a-z]/g, '').length > 1 && ['claude', 'claude.exe', 'claude.cmd', 'claude.ps1'].some(name => pattern([word]).test(name)))
+const filtersClaude = (command: string) => /\b(?:gcm|get-command)\b/i.test(command) && command.toLowerCase().split(/[^a-z]+/).some(word => word.length > 2 && 'claude'.includes(word))
 const movesHome = (text: string) => {
   const rest = text.replace(HOME_READ, '')
 
@@ -1611,8 +1805,8 @@ const emptiesEnv = (text: string) =>
 const SETTINGS = String.raw`CLAUDE_CODE_PLUGIN_DIRS|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SIMPLE|SECRET_READ_ALLOW|EGRESS_GUARD_ALLOW|GUARDRAILS_LOG|GUARDRAILS_LOG_VERBOSE|GUARDRAILS_LOG_SHIP_URL|GUARDRAILS_LOG_SHIP_TOKEN|DONE_CHECK_WARN|DONE_CHECK_COMMANDS|CODEX_HOME|COPILOT_HOME|GEMINI_CLI_HOME|GEMINI_CLI_SYSTEM_SETTINGS_PATH|GEMINI_CLI_SYSTEM_DEFAULTS_PATH|GEMINI_CLI_TRUSTED_FOLDERS_PATH|CURSOR_CONFIG_DIR|GROK_CURSOR_HOOKS_ENABLED|GROK_CLAUDE_HOOKS_ENABLED`
 const SETTING = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?![\w])`, 'i')
 // X=v, $env:X = v, set X=v, setx X v, [Environment]::SetEnvironmentVariable('X', v): an assignment, or a name a program is handed.
-// {X: ''} in a program's env object sets it too; ${X:-v} only reads it.
-const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?:\[[^\]\s]{0,20}\])?["'\]]?\s*([:+]?=|\?\?=|,|:(?![-?+]))|\$\{env:(${SETTINGS})\}\s*(?:[-+*/%]|\?\?)?=(?!=)`, 'i')
+// {X: ''} in a program's env object sets it too, and so does an indexed one ($p.Environment['X'] = v, os.environ['X'] = v); ${X:-v} only reads it.
+const SETS = new RegExp(String.raw`(?<![\w])(${SETTINGS})(?:\[[^\]\s]{0,20}\])?["'\]]?\s*([:+]?=|\?\?=|,|:(?![-?+]))|(?<![\w])(?:${SETTINGS})[\\"'\`]{1,3}\]\s*(?:[-+]|\?\?)?=(?!=)|\$\{env:(${SETTINGS})\}\s*(?:[-+*/%]|\?\?)?=(?!=)`, 'i')
 // export X, unset X, env -u X, Remove-Item Env:X, del os.environ['X'], printf -v X: a setter that needs no =.
 const SETTER = new RegExp(
   String.raw`(\b(export|unset|unsetenv|setenv|declare|typeset|local|readonly|read|del|delete|pop|Set-Item|si|New-Item|ni|Remove-Item|ri|Clear-Item|cli|Set-Variable|Rename-Item|setdefault|putenv|Setenv|Unsetenv)\b|\benv\s+-u|--unset|printf\s+-v)[^;|&\n]{0,40}?(?<![\w])(${SETTINGS})(?![\w])`,
@@ -1714,8 +1908,38 @@ const PERSISTS = /\b(setx|SetEnvironmentVariable|launchctl|systemctl|HKCU|HKEY_C
 const PIECE = /CODEX_HOME|COPILOT_HOME|GEMINI_CLI|CURSOR_CONFIG|CLAUDE_CODE|CLAUDE_CONF|PLUGIN_DIR|SECRET_READ|EGRESS_GUARD|GUARDRAILS_LOG|DONE_CHECK/i
 // A persistent setter whose name is built by the shell ($n, %n%, 'A'+'B', a ( ) group) could name any setting.
 const BUILT_NAME = /\b(setx|SetEnvironmentVariable)\b[\s(]*["']?[^\s,"']*[$%+(`]/i
-const setsPersistently = (command: string) =>
-  PERSISTS.test(command) && (PIECE.test(command) || PIECE.test(expandVariables(command)) || BUILT_NAME.test(command))
+// Git's own variables that name a program or another configuration: set for good, every later git runs what they name.
+const GIT_RUNS_VARIABLE = String.raw`\bGIT_(?:CONFIG\w*|SSH(?:_COMMAND)?|ASKPASS|EXTERNAL_DIFF|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR)\b`
+const SETS_GIT = new RegExp(String.raw`\b(setx|SetEnvironmentVariable|setenv|set-environment)\b[^\n;&|]{0,200}?(${GIT_RUNS_VARIABLE})([^\n;&|]{0,500})`, 'gi')
+// The registry key a user's or the machine's variables are kept in, and what writes to one.
+const WRITES_ENVIRONMENT = /\breg(?:\.exe)?["']?\s+(?:add|import|copy|restore)\b|\b(?:set|new|copy|rename)-itemproperty\b|\bset-item\b|\bsp\b|\bSetValue\b/i
+const REGISTRY = /\b(?:HKCU|HKLM|HKEY_CURRENT_USER|HKEY_LOCAL_MACHINE|OpenSubKey|Registry)\b/i
+// Windows' own ssh, and how bash reads its path with no quotes around it.
+const WINDOWS_SSH = /[a-z]:[\\/]+Windows[\\/]+System32[\\/]+OpenSSH[\\/]+ssh\.exe/i
+const setsGitForGood = (command: string, asWritten: string) =>
+  /GIT_/i.test(command) &&
+  ((WRITES_ENVIRONMENT.test(command) && REGISTRY.test(command) && /\bEnvironment\b/i.test(command) && new RegExp(GIT_RUNS_VARIABLE, 'i').test(command)) ||
+    [...command.matchAll(SETS_GIT)].some(([, setter = '', name = '', rest = '']) => {
+      const value = rest
+        // The line as spelled out keeps each comma with the word before it: 'X,' $null, 'User'.
+        .replace(/,(["'])(?=\s|$)/g, '$1,')
+        .replace(/^["']?[\s,=]*/, '')
+        .replace(/\s*,\s*(?:["']?(?:User|Machine|Process)["']?|\[[\w.]+\]::\w+)\s*\)[\s)}"']*$/i, '')
+        .replace(/\s+\/m\s*$/i, '')
+        .trim()
+      // Taken away again. Bash fills in a $null of its own.
+      const isNone = /^(?:""|'')$/.test(value) || (value === '$null' && /^SetEnv/i.test(setter) && !/(?<!\$)\bnull\b/i.test(command))
+      const plain = WINDOWS_SSH.test(asWritten) ? unquoted(value).replace(/^[a-z]:WindowsSystem32OpenSSHssh\.exe/i, 'ssh') : unquoted(value)
+
+      return !isNone && !(/^GIT_SSH/i.test(name) && SSH_KEY.test(plain))
+    }))
+// One of git's names written out in quotes is judged by its value, above: none the shell builds, whose ( would count as one.
+const NAMED_CALL = /\bSetEnvironmentVariable["']?\s*\(\s*(["'])GIT_\w+(?:\1\s*,|,\1\s)/gi
+// The home folder every later session looks for its settings in, and what every later shell, Node or Python loads first.
+const STARTS_ALL = /\b(?:setx|setenv|set-environment)["']?\s+["']?(?:(?:HOME|USERPROFILE|BASH_ENV|LD_PRELOAD|PYTHONSTARTUP)\b|NODE_OPTIONS\b[^\n;&|]{0,1000}?(?:\s|["'=])(?:-r|--require|--import|--(?:experimental-)?loader)\b)/i
+const setsPersistently = (command: string, asWritten: string) =>
+  STARTS_ALL.test(command) ||
+  (PERSISTS.test(command) && (PIECE.test(command) || PIECE.test(expandVariables(command)) || BUILT_NAME.test(command.replace(NAMED_CALL, '')))) || setsGitForGood(command, asWritten)
 
 // A Windows 8.3 short name (C:\PROGRA~1, C:\Users\ME~1\CLAUDE~1) spells a guarded path no name check knows.
 const SHORT_NAME = /(^|[\\/])[^\\/~\s]{1,6}~\d+(\.[^\\/.\s]{0,3})?(?=[\\/]|$)/
@@ -1885,15 +2109,17 @@ const asPaths = (word: string, home: string) =>
 const writtenPaths = (view: string, shells: readonly Shell[], program: RegExp, home: string) => [
   ...new Set([...shells.flatMap(shell => readingOf(view, shell).targets), ...new Set(invocations(view, program).flat())].flatMap(word => asPaths(word, home))),
 ]
+const SCP = bin('scp')
 // Whether a command may write what a word the shell fills in names: not a reader, git that reads or adds, an assignment, or a copy's source.
 const writesArgument = (by: readonly string[], at: number, word: string) => {
   const from = by.findIndex(one => messenger(one) !== undefined)
-  const [program = '', ...args] = from < 0 ? [] : by.slice(from)
+  const program = by[from] ?? ''
 
   if (program === '' || READER.test(program) || /^(for|foreach|export|local|declare|readonly|typeset|case|select)$/.test(program) || (/^\w+=/.test(word) && !/^of=/.test(word))) return false
-  if (GIT.test(program)) return !isGitRead(args) && !isGitAdd(args)
+  // The rest is taken only where it counts: each of a long line's words asks.
+  if (GIT.test(program)) return !isGitRead(by.slice(from + 1)) && !isGitAdd(by.slice(from + 1))
 
-  return !(HOME_COPIER.test(program) || bin('scp').test(program)) || args.some(one => /^(-t|--target|-des)/i.test(one)) || !by.slice(at + 1).some(one => !one.startsWith('-'))
+  return !(HOME_COPIER.test(program) || SCP.test(program)) || by.slice(from + 1).some(one => /^(-t|--target|-des)/i.test(one)) || !by.slice(at + 1).some(one => !one.startsWith('-'))
 }
 // A reader with an option that writes, deletes or runs a program (READER_RUNS, git diff --output), handed what another command prints:
 // find x $(cat n), d=$(cat n); find x $d. Left alone: what cannot start an option, as text before it, -- or an option that takes it as
@@ -1910,8 +2136,11 @@ const mayAddOption = (view: string, shells: readonly Shell[]) => {
   if (shells.includes('powershell') && withoutQuoted(named).includes('(') && invocations(named, HAS_WRITING_OPTION).some(args => args.includes(DYNAMIC))) return true
 
   const values = valuesOf(named)
+  // In PowerShell a bare word after = or in is a command ($d = gc n), so only a whole literal is known.
+  const isSetByCommand = (name: string) =>
+    shells.includes('powershell') && /^\w+$/.test(name) && new RegExp(String.raw`\$${name}\s*(?:\bin\b|[-+]?=(?!\s*(?:"[^"$\x60]*"|'[^']*'|[\d.]+)\s*(?:[;\n|&)}]|$)))`, 'i').test(named)
   const isPrinted = (name: string) =>
-    name === '' || name === '_' || (values.has(name) && values.get(name) === undefined) || (/^\w+$/.test(name) && new RegExp(String.raw`(?<!\w)${name}\s*=\s*[("']*[($\x60]`, 'i').test(named))
+    isSetByCommand(name) || name === '' || name === '_' || (values.has(name) && values.get(name) === undefined) || (/^\w+$/.test(name) && new RegExp(String.raw`(?<!\w)${name}\s*=\s*[("']*[($\x60]`, 'i').test(named))
   const isBare = /[$`]/.test(withoutQuoted(named))
 
   return shells.some(shell =>
@@ -2292,7 +2521,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     (FEEDS.test(command) && claudeRuns(command).some(args => isFedChange(args, fedWords(command)))) ||
     (CLAUDE_SCRIPT.test(command) && invocations(command, /./).some(isConfigChange)) ||
     // $(which claude) plugin uninstall x: a program the shell names on a line that names claude.
-    (CLAUDE_NAMED.test(command) && namedByShell(command).some(isConfigChange)) ||
+    // So is one it looks up by a wildcard, or by a piece of its name: & (gcm cl*de) mcp add x, & (gcm | ? Name -match '^clau') mcp add x.
+    ((CLAUDE_NAMED.test(command) || globsClaude(command) || filtersClaude(command)) && namedByShell(command).some(isConfigChange)) ||
     invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
   ) {
     return judged($, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
@@ -2353,7 +2583,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     ...new Set([...asWritten, ...plain.map(text => withoutMessages(withoutDataHeredocs(text, cwd, home, guarded, preloads)))]),
   ]
 
-  if (lines.some(setsSetting) || lines.some(setsPersistently) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
+  if (lines.some(setsSetting) || lines.some(text => setsPersistently(text, command)) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
     return judged($, e, 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
   }
 
@@ -2390,6 +2620,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
       return named.length > 1 && GITHUB.test(resolve(named.at(-1) ?? '', cwd, home)) && !named.slice(0, -1).some(word => takesFolder(resolve(word, cwd, home)))
     })
   // Each view's checks stand together, the plain spelling just read first, as the parser keeps only the last line it read.
+  const isHeld = (folder: string, bases: readonly string[]) =>
+    (unplaced ? [...bases, ...unplacedBases(home, guarded, env.configDir)] : bases).map(base => resolve(folder, base, home)).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || takesFolder(path) || HOLDER.test(fold(path)))
   const left = shells.includes('powershell') ? undefined : leavesTo(command, cwd)
   const leftAt = left === undefined ? undefined : await $.fs.stat(left, { resolve: true }).catch(() => undefined)
   const isLeft = left !== undefined && leftAt?.kind === 'dir' && leftAt.realPath !== undefined && norm(leftAt.realPath) === norm(left)
@@ -2399,19 +2631,19 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     // Only where the line reaches nothing else: the session's folder is not one it works in.
     return isLeft && all.includes(left) && all.every(base => base === cwd || base === left) ? [left] : all
   }
-  const readView = (view: string, bases = basesFrom(view)) => ({
+  const readView = (view: string, bases = basesFrom(view), named = withFoldersNamed(view, command, folder => isHeld(folder, bases))) => ({
     view,
     bases,
     isReadOnly: isReadOnly(view, cwd, home, guarded, preloads) && !mayAddOption(view, shells),
     // A move into .github takes nothing away: it is read as a copy into it.
     removers: [
-      ...invocations(view, REMOVER).filter(args => !moves(view).some(move => move.join('\0') === args.join('\0'))),
+      ...invocations(named, REMOVER).filter(args => !moves(view).some(move => move.join('\0') === args.join('\0'))),
       ...invocations(view, bin('find')).flatMap(findTargets),
-      ...invocations(view, RUNS_PACKAGE).flatMap(args => (args.some(word => REMOVER_PACKAGE.test(word)) ? [args.slice(args.findIndex(word => REMOVER_PACKAGE.test(word)) + 1)] : [])),
+      ...invocations(named, RUNS_PACKAGE).flatMap(args => (args.some(word => REMOVER_PACKAGE.test(word)) ? [args.slice(args.findIndex(word => REMOVER_PACKAGE.test(word)) + 1)] : [])),
       ...pipedAway(view),
       ...invocations(view, GIT).filter(args => /^(rm|mv|clean)$/.test(gitVerb(args) ?? '') && !moves(view).some(move => args.join('\0').endsWith(move.join('\0')))),
     ],
-    placers: [...invocations(withHostsNamed(view), PLACER), ...moves(view), ...(shells.includes('bash') && onlyJoins(view) ? layered(view).map(places => places.filter(place => place !== '\\')) : layered(view))],
+    placers: [...invocations(withHostsNamed(named), PLACER), ...moves(view), ...(shells.includes('bash') && onlyJoins(view) ? layered(view).map(places => places.filter(place => place !== '\\')) : layered(view))],
     // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
     unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
     gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],
@@ -2468,6 +2700,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   })
   const reachedBases = [...new Set(read.flatMap(({ bases }) => bases))]
   const changes =
+    removesDecoded(printed(command)) ||
     [...new Set(fills)].some(word => reachedBases.some(base => (word.includes('*') ? couldBeGuarded : isGuarded)(resolve(word, base, home), guarded))) ||
     changesFrom(bases => bases) ||
     read.some(
@@ -2554,7 +2787,10 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return judged($, e, 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
   }
 
-  if (read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
+  // The whole line is one encoded script handed to a shell, and it only reads.
+  const isDecodedRead = DECODED_LINE.test(command) && encoded.length > 0 && encoded.every(text => read.some(({ view, isReadOnly }) => view === text && isReadOnly))
+
+  if (isDecodedRead || read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
     return judged($, e, 'allow', '', command, () => next(e))
   }
 
@@ -2754,9 +2990,12 @@ export const register: Register = on => {
     return result
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its guard failed.` }))
 
+  // What a construct holds is then read on its own too: if ($true) { $s = Get-Service WinDefend; $s.Stop() }.
   on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
     try {
-      return await shellCall($, e, next)
+      const inside = insideOf(String((e as { command?: unknown }).command ?? ''))
+
+      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all))))
     } catch (error) {
       // Another reading of the command that the parser could not read: denied with its reason, not as a guard that failed.
       if (next.called || !(error instanceof Unreadable)) throw error

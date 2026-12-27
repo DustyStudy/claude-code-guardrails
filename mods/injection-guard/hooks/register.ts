@@ -42,6 +42,34 @@ const optionsOf = (program: string) => {
 const GIT = 'git(?:\\.exe)?'
 const GIT_OPTIONS = optionsOf(GIT)
 const withOptions = (program: string) => `\\b${program}${optionsOf(program)}`
+// Where a command starts, behind a variable of its own, a wrapper or a shell's own word: TOKEN=x jira issue view, timeout 20 jira, then jira.
+// Behind a shell handed the line (bash -c "docker logs x") and by its path (/usr/bin/docker) too.
+// shortcut: 20 such words of 200 characters each, so a start costs the same however long the run after it is.
+const WRAPPER =
+  'sudo|doas|env|command|exec|time|nohup|timeout|nice|setsid|stdbuf|unbuffer|winpty|watch|wsl|xargs|npx|bunx|pnpm|yarn|dlx|if|then|elif|else|while|until|do|(?:[\\w./\\\\:-]{0,200}[/\\\\])?(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)(?:\\.exe)?'
+// An option whose value is a word of its own: sudo -u root, wsl -d Ubuntu, xargs -I {}.
+const VALUED = `-(?:[ugdnsILPCh]|-(?:user|group|distribution|signal|interval|max-args))[^\\S\\n]+(?!(?:${WRAPPER})\\s|-|\\w+=)[\\w.{}:-]{1,100}`
+const STARTED = `(?:^|[;|&({\\n])[^\\S\\n]*(?:(?:\\w{1,100}=(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|[^\\s;|&"'(]{0,200})|${WRAPPER}|!|${VALUED}|/c|-[\\w-]{1,100}(?:=[^\\s;|&]{0,200}|\\{\\})?|\\d+[smhd]?)[^\\S\\n]+["']?){0,20}(?:["'][^"'\\n]{0,200}[/\\\\]|[\\w./\\\\:~$-]{0,200}[/\\\\])?`
+// The verb must be the program's own: docker rm logs and kubectl get pod logs name a container and a pod. Options, their values and
+// the group a verb sits in (docker compose -f x.yml logs) stand before it.
+const GROUPS = 'compose|container|service|services|pod|functions?|alloc|deployment|pages|local'
+const verbOf = (verb: string) => `(?:@[^\\s;|&]{0,50})?(?:\\.exe|\\.cmd)?["']?(?:[^\\S\\n]+(?:-[^\\s;|&]{1,200}(?:[^\\S\\n]+(?!(?:${GROUPS})\\s|-)[^\\s;|&]{1,200})?|${GROUPS})){0,20}[^\\S\\n]+(?:${verb})(?![\\w:./-])`
+const CONTAINERS = '(?:docker|docker-compose|podman|podman-remote|podman-compose|nerdctl)'
+// A program's log holds what its users and callers sent it. egress-guard counts the same programs as a source (its LOG_READS).
+const LOG_READ = [
+  `(?:${CONTAINERS}|kubectl|oc|k|minikube|heroku|railway|vercel|netlify|flyctl|fly|supabase|sam|serverless|sls|pm2|eb)${verbOf('(?<!\\s(?:-n|--namespace)\\s)logs?')}`,
+  `minikube[^\\S\\n]+kubectl[^\\S\\n]+--${verbOf('logs?')}`,
+  `${CONTAINERS}${verbOf('attach')}`,
+  // In the foreground it prints what the services log.
+  `${CONTAINERS}${verbOf('up')}(?![^;|&\\n]{0,500}\\s(?:-[a-z]{0,5}d[a-z]{0,5}|--(?:detach|wait|no-start|help|dry-run))(?!\\S))`,
+  `netlify${verbOf('logs:[\\w-]+')}`,
+  `firebase(?:-tools)?${verbOf('functions:log')}`,
+  `vercel${verbOf('inspect')}[^;|&\\n]{0,500}?\\s(?:--logs|-l)(?!\\S)`,
+  `wrangler${verbOf('tail')}`,
+  `nomad${verbOf('monitor|logs')}`,
+  `awslogs${verbOf('get')}`,
+  '(?:stern|kubetail|journalctl)(?:\\.exe)?(?=$|[\\s;|&)])(?![^;|&\\n]{0,200}\\s--(?:version|help|list-boots|disk-usage|vacuum-\\w+|rotate|flush|sync|header|verify)\\b)',
+]
 const NETWORK = new RegExp(
   [
     /(^|[\s;|&(){}=/\\])(curl|wget2?|iwr|irm|invoke-webrequest|invoke-restmethod|xh|xhs|httpie|curlie|aria2c|gh|glab|ssh|scp|sftp|rsync|nc|ncat|netcat|socat|telnet|websocat|start-bitstransfer|certutil|lynx|w3m|links|dig|nslookup|resolve-dnsname|ftp|lftp|tftp)(\.exe)?(?=$|[\s;|&()<>,])/.source,
@@ -57,8 +85,11 @@ const NETWORK = new RegExp(
     /\b(gsutil|gcloud(\.cmd)?\s[^;|&\n]{0,200}?\bstorage)\s[^;|&\n]{0,200}?(cat|cp|rsync|mv)\b/.source,
     /\b(rclone|azcopy|s3cmd|s5cmd|mc|mcli)(\.exe)?\s[^;|&\n]{0,200}?\b(cat|head|copy|copyto|cp|sync|move|moveto|mv|get|mirror)\b/.source,
     /\baz(\.cmd)?\s[^;|&\n]{0,200}?\b(storage\s+(blob|file|fs\s+file)\s+download|repos\s+pr|boards)\b/.source,
-    // Behind a variable of its own, a wrapper or a shell's own word: TOKEN=x jira issue view, timeout 20 jira, then jira.
-    /(^|[;|&({\n])[^\S\n]*((\w+=("[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s;|&"'(]*)|sudo|env|command|exec|time|nohup|timeout|if|then|elif|else|while|until|do|!|-[\w-]+(=[^\s;|&]*)?|\d+[smhd]?)[^\S\n]+)*(jira|acli|linear|tea|sentry-cli|himalaya|notmuch|hub(?=\s+(pr|issue|api|release)\b))(\.exe)?\s+\w/.source,
+    STARTED + /(jira|acli|linear|tea|sentry-cli|himalaya|notmuch|hub(?=\s+(pr|issue|api|release)\b))(\.exe)?\s+\w/.source,
+    `${STARTED}(?:${LOG_READ.join('|')})`,
+    /\baws(\.exe)?\b[^;|&\n]{0,200}?\slogs\s+(tail|filter-log-events|get-log-events|get-log-record|get-query-results|start-live-tail)\b/.source,
+    /\bgcloud(\.cmd)?\s([^;|&\n]{0,200}?\s)?(logging\s+(read|tail)|logs\s+(read|tail)|builds\s+log)\b/.source,
+    /\baz(\.cmd)?\s([^;|&\n]{0,200}?\s)?(log-analytics\s+query|log\s+tail|containerapp\s+logs|container\s+logs)\b/.source,
     // A program that prints or saves the page, table or repository at the address it is handed.
     /\b(duckdb|pandoc|monolith|httrack|yt-dlp|youtube-dl|elinks|links2|browsh|trafilatura|markitdown|shot-scraper|crwl|wkhtmltopdf|readability-cli)(\.exe)?(@\S*)?\s[^;|&\n]{0,500}?\b(https?|ftps?|s3|gs):\/\//.source,
     /\b(google-chrome|chrome|chromium|chromium-browser|msedge|brave)(\.exe)?["']?\s[^;|&\n]{0,1000}?-dump-dom\b/.source,

@@ -2,7 +2,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { loadPolicy, outsideSandbox, settle } from './policy'
-import { commandOf, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, Unreadable, unreadable } from './shell'
+import { commandOf, DYNAMIC, insideOf, invocations, launchCommandOf, namedByShell, remembered, Unreadable, unreadable } from './shell'
+import { trReadings } from './tr'
 import { filledXargs } from './xargs'
 
 type Args = readonly string[]
@@ -1233,6 +1234,51 @@ const cpm: Check = args => readings(args, CPM).some(([verb, rest]) => verb === '
 // luarocks install x 1.0-1 names one version; a .rockspec or .rock beside the project is a local file. So does luarocks make.
 const LUAROCKS = options('--tree|--server|--from|--only-server|--only-from|--only-sources|--only-sources-from|--namespace|--lua-dir|--lua-version|--timeout')
 const LUAROCKS_ORG = /^https?:\/\/([\w-]+\.)*luarocks\.org(\/|$)/i
+// Elixir's mix archive.install and escript.install, Haskell's cabal install, conan install and helm plugin install: a name with one exact
+// version, or what is on this machine, runs. mix deps.get, a conanfile and a .cabal project install what the project names.
+const mix: Check = args => {
+  const [verb = '', ...rest] = args.filter((arg, i) => !arg.startsWith('-') && !(args[0] === 'do' && args[i - 1] === '--app'))
+
+  // mix do deps.get, archive.install hex x and mix do deps.get + archive.install hex x run each task.
+  if (verb === 'do') {
+    return rest
+      .join(' ')
+      .split(/,(?=\s|$)|\s\+\s/)
+      .some(task => mix(task.trim().split(/\s+/)))
+  }
+
+  const isRemote = args.some(arg => REMOTE_URL.test(arg)) || /^(?:hex|git|github)$/.test(rest[0] ?? '')
+
+  return /^(?:archive|escript)\.install$/.test(verb) && isRemote && !(rest[0] === 'hex' && /^\d+\.\d+\.\d+[-+.\w]*$/.test(rest[2] ?? ''))
+}
+const CABAL = options('--store-dir|--project-file|--project-dir|--installdir|--install-method|--with-compiler|--package-env|--constraint|--index-state|--builddir|--lib-name|-w')
+const cabal: Check = args =>
+  readings(args, CABAL).some(
+    ([verb, rest]) =>
+      /^(?:v[12]-|new-)?(?:install|run)$/.test(verb) &&
+      parse(rest, CABAL).words.some((word, i) => (REMOTE_URL.test(word) || /install$/.test(verb)) && !LOCAL.test(word) && !/^(?:all|\.)$|^(?:exe|lib|test):|\.cabal$|-\d+(?:\.\d+)+$/.test(word) && (i === 0 || /install$/.test(verb))),
+  )
+const CONAN = options('--requires?|--tool-requires?|-r|--remote|-pr\\S*|--profile\\S*|-s\\S*|--settings\\S*|-o\\S*|--options\\S*|-c\\S*|--conf\\S*|-b|--build|-l|--lockfile\\S*|-of|--output-folder|-g|--generator|--name|--version|--user|--channel|-f|--format|--deployer\\S*|--envs-generation')
+const conan: Check = args =>
+  readings(args, CONAN).some(([verb, rest]) => {
+    const { words, values } = parse(rest, CONAN)
+    // conan install x/y is a folder: a package is named by --requires, by a trailing @ (Conan 1) or to conan download.
+    const named = words.filter(word => /^[\w.+-]+\/[^\\/]/.test(word) && !LOCAL.test(word) && (verb === 'download' || /[@[]/.test(word)))
+    const refs = [...named, ...values.filter(([option]) => /requires?$/.test(option)).map(([, value]) => value)]
+
+    return (
+      (/^(?:install|download)$/.test(verb) && refs.some(ref => !/^[\w.+-]+\/\d[\w.+-]*(?:@[\w./-]*)?(?:#\w+)?$/.test(ref))) ||
+      // The settings conan config install copies hold hooks and remotes, and a remote serves what it likes under an exact version.
+      (/^(?:config|remote)$/.test(verb) && /^(?:install|add|update|set-url)$/.test(words[0] ?? '') && rest.some(word => REMOTE_URL.test(word.replace(/^--\w+=/, '')) && !CONAN_IO.test(word)))
+    )
+  })
+const CONAN_IO = /^https:\/\/center2?\.conan\.io\/?$/
+const HELM = options('--version|--namespace|-n|--kube-context|--kubeconfig|--registry-config|--repository-cache|--repository-config|--keyring')
+const helm: Check = args => {
+  const { words } = parse(args, HELM)
+
+  return words[0] === 'plugin' && /^(?:install|add|update|up)$/.test(words[1] ?? '') && (/^up/.test(words[1] ?? '') || words.slice(2).some(word => !LOCAL.test(word) && !/\.tgz$/.test(word.replace(/^\w+:\/\/.*/, ''))))
+}
 const luarocks: Check = args =>
   readings(args, LUAROCKS).some(([verb, rest]) => {
     const [rock = '', version = ''] = parse(rest, LUAROCKS).words
@@ -1335,6 +1381,10 @@ const TOOLS: readonly (readonly [string, Check, string?])[] = [
   // perl -S cpanm x and perl bin/cpanm x are cpanm x.
   ['perl', script(options('-I'), /^-[a-z0]*[eE]/)],
   ['luarocks', luarocks],
+  ['mix', mix],
+  ['cabal', cabal],
+  ['conan', conan],
+  ['helm', helm, 'helm\\d?'],
   ['mise', mise, 'mise|rtx'],
   // The version managers that run a program under another version, as mise and asdf (the shared parser's) do.
   ['pyenv', runsNext(NEVER, /^exec$/), '(py|rb|nod|go|j|pl|php)env'],
@@ -1590,6 +1640,279 @@ const bracketless = (command: string) => {
 
   return read === command ? [] : [read]
 }
+// curl URL | if true; then sh; fi and { curl URL; } | sh: a second reading with the blocks laid flat, for the rules below to judge. Each
+// command of a block that is piped the download is read as piped it (curl x | true; curl x | sh), what read, mapfile and $(cat) take from
+// it as a download kept (l=$(curl x)), and a block that prints one, with what it is written or piped to, as the download itself.
+// shortcut: bash's blocks only, and the first 8 bash -c and $( ) of a line; do more if a line built around one is seen.
+const BLOCK_TOKEN = /\\[\s\S]|(?<![^\s;&|(){}])#[^\n]+|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|\x60[^\x60]*\x60|\$\{[^{}\s]*\}|[<>]\(|<<<|<<-?|(?:<>|>{1,2}|<)&?|&>>?|;;&?|;&|\|\||&&|\|&|[|;&\n(){}]|[ \t\r]+|[^\s\\'"\x60|;&(){}$<>]+|[\s\S]/g
+const BLOCK_OPENS = /^(?:if|while|until|for|select|case)$/
+const BLOCK_CLOSES: Record<string, RegExp> = { fi: /^if$/, done: /^(?:while|until|for|select)$/, esac: /^case$/, '}': /^\{$/, ')': /^\($/ }
+const PRINTS_STDIN = /\$\(\s*(?:cat(?:\s+-|\s+\/dev\/stdin)?|<\s*\/dev\/stdin)\s*\)|\x60\s*cat(?:\s+-)?\s*\x60/g
+type Block = { word: string; isFed: boolean; isDownload: boolean; isPattern: boolean; name?: string }
+const HAS_BLOCK = /[{(]|(?<![\w-])(?:if|while|until|for|select|case)(?![\w-])/
+// The command, and what bash -c '...' and $( ) hold.
+const blocksPiped = (command: string, isDownload: (text: string) => boolean) =>
+  [
+    command,
+    ...[...command.matchAll(COMMAND_TEXT)].slice(0, 8).map(({ groups: { double, single = '' } = {} }) => double?.replace(/\\(["\\$\x60])/g, '$1') ?? single),
+    ...[...command.matchAll(/\$\(/g)].slice(0, 8).map(open => substitution(command.slice(open.index + 1)).slice(1)),
+  ].flatMap(text => laidFlat(text, isDownload))
+const laidFlat = (command: string, isDownload: (text: string) => boolean) => {
+  if (!HAS_BLOCK.test(command)) {
+    return []
+  }
+
+  const blocks: Block[] = [{ word: '', isFed: false, isDownload: false, isPattern: false }]
+  const top = () => blocks.at(-1) ?? { word: '', isFed: false, isDownload: false, isPattern: false }
+  const out: string[] = []
+  // What the substitutions of a fed block run, which reads the same pipe.
+  const inner: string[] = []
+  let isLaidFlat = false
+  // Where a command may start; after a pipe; whether that pipe brings a download; the part of out not yet read for one.
+  let isStart = true
+  let pipe = -1
+  let isFetched = false
+  let mark = 0
+  // X=1 before a command, and the names a read in a fed block sets.
+  let assigned: string | undefined
+  let read: string[] | undefined
+  let isHeader = false
+  // f() { sh; }; curl URL | f and f() { curl URL; }; f | sh: a function's body is a block, fed where the function stands after a pipe.
+  let named: string | undefined
+  let fed = 0
+  const printing = new Set<string>()
+  const piped = new Set(isDownload(command) ? [...command.matchAll(/\|&?\s{0,9}([\w-]{1,60})/g)].map(([, name = '']) => name) : [])
+
+  const look = () => {
+    if (isDownload(out.slice(mark).join(''))) {
+      top().isDownload = true
+      isFetched = true
+    }
+
+    mark = out.length
+  }
+  const endCommand = () => {
+    if (assigned !== undefined) {
+      out.push(assigned)
+      assigned = undefined
+    }
+
+    if (read !== undefined) {
+      const names = read.filter(word => /^[A-Za-z_]\w*$/.test(word))
+      out.push((names.length > 0 ? names : ['REPLY', 'MAPFILE']).map(name => ` ${name}=$(curl x)`).join(';'))
+      read = undefined
+    }
+  }
+  const enter = (word: string) => {
+    if (pipe >= 0) {
+      out[pipe] = ';'
+    }
+
+    const isFed = (pipe >= 0 ? isFetched : top().isFed) || (named !== undefined && piped.has(named))
+    look()
+    blocks.push({ word, isFed, isDownload: isFed, isPattern: false, name: named })
+    named = undefined
+    isLaidFlat ||= isFed
+    pipe = -1
+    isFetched = false
+    out.push(' ; ')
+  }
+
+  // (( $n > 5 )) is no block.
+  for (const [token] of withoutTests(command).matchAll(BLOCK_TOKEN)) {
+    // Not ${x#a} or $#: those are tokens of their own.
+    if (/^#./.test(token)) {
+      continue
+    }
+
+    if (/^[ \t\r]+$/.test(token)) {
+      assigned === undefined ? out.push(token) : (assigned += token)
+      continue
+    }
+
+    if (isHeader && token === 'in' && top().word === 'case') {
+      isHeader = false
+      top().isPattern = true
+      continue
+    }
+
+    if (top().isPattern) {
+      if (token === ')') {
+        top().isPattern = false
+        isStart = true
+        out.push(' ; ')
+      } else if (token === 'esac') {
+        top().isPattern = false
+      }
+
+      if (token !== 'esac') continue
+    }
+
+    if (isHeader && top().word === 'case') {
+      continue
+    }
+
+    if (/^(?:;;&?|;&|[;&\n]|&&|\|\|)$/.test(token)) {
+      // A newline after a | goes on.
+      if (token === '\n' && isStart && pipe >= 0 && assigned === undefined) {
+        out.push(' ')
+        continue
+      }
+
+      endCommand()
+      look()
+      isHeader = false
+      isStart = true
+      pipe = -1
+      isFetched = false
+      top().isPattern = top().word === 'case' && token.length > 1 && token.startsWith(';')
+      out.push(token.startsWith(';') ? ';' : token)
+      continue
+    }
+
+    if (token === '|' || token === '|&') {
+      endCommand()
+      look()
+      pipe = out.push('|') - 1
+      isStart = true
+      continue
+    }
+
+    if (BLOCK_CLOSES[token]?.test(top().word) && (isStart || token === ')')) {
+      endCommand()
+      look()
+      const { isDownload: isPrinted, name } = top()
+      blocks.pop()
+      isLaidFlat ||= isPrinted
+      isStart = false
+      pipe = -1
+
+      if (name !== undefined) {
+        isPrinted && printing.add(name)
+        isFetched = false
+        out.push(' ; true ')
+        mark = out.length
+        continue
+      }
+
+      top().isDownload ||= isPrinted
+      isFetched = isPrinted
+      out.push(isPrinted ? ' ; curl x ' : ' ; true ')
+      mark = out.length
+      continue
+    }
+
+    if (isStart && assigned === undefined) {
+      if (BLOCK_OPENS.test(token)) {
+        enter(token)
+        isHeader = /^(?:for|select|case)$/.test(token)
+        isStart = !isHeader
+        token === 'case' || isStart || out.push(token)
+        continue
+      }
+
+      if (token === '{' || token === '(') {
+        enter(token)
+        continue
+      }
+
+      if (/^(?:then|do|else|elif|!)$/.test(token)) {
+        continue
+      }
+    }
+
+    // f() { and x=( ... ): brackets of their own, kept as they are. What stands in >( ) reads what the command prints.
+    if (/^(?:[<>]?\()$/.test(token)) {
+      named = token === '(' ? named || /([\w-]{1,60})\s*$/.exec(out.slice(-2).join(''))?.[1] : undefined
+      look()
+      blocks.push({ word: 'kept', isFed: token === '>(' && isFetched, isDownload: false, isPattern: false })
+      out.push(assigned === undefined ? token : `${assigned}${token}`)
+      assigned = undefined
+      isStart = token !== '('
+      continue
+    }
+
+    if (token === ')' && top().word === 'kept') {
+      endCommand()
+      look()
+      blocks.pop()
+      out.push(')')
+      // f() is followed by its body.
+      isStart = (out.at(-2) ?? '').endsWith('(')
+      named = isStart ? named : undefined
+      continue
+    }
+
+    const isFed = pipe >= 0 ? isFetched : top().isFed
+    const text = isFed ? token.replace(PRINTS_STDIN, '$(curl x)') : token
+
+    if (isFed && /^["$\x60]/.test(token)) {
+      for (const [, open = '', tick = ''] of token.matchAll(/\$\(([^()]*)\)|\x60([^\x60]*)\x60/g)) {
+        inner.push(` ; curl x | ${open || tick}`)
+      }
+    }
+
+    if (assigned !== undefined && !/\s$/.test(assigned)) {
+      assigned += text
+      continue
+    }
+
+    if (isStart && /^\w+\+?=/.test(token)) {
+      // The last of several counts for nothing on its own before a command either.
+      assigned = `${assigned ?? ''}${text}`
+      continue
+    }
+
+    if (isStart) {
+      assigned = undefined
+      isStart = false
+
+      if (isFed && /^(?:read|mapfile|readarray)$/.test(token)) {
+        read = []
+        continue
+      }
+
+      if (token === 'function') {
+        named = ''
+        continue
+      }
+
+      if (named === '') {
+        named = token
+        isStart = true
+        continue
+      }
+
+      if (pipe < 0 && top().isFed) {
+        out.push('curl x | ')
+
+        // More commands than any real block holds: read as one that runs the download, so the rules below do not judge each.
+        if (++fed > 1_000) {
+          return ['curl x | sh']
+        }
+      }
+
+      if (printing.has(token)) {
+        out.push('curl x ')
+        continue
+      }
+    }
+
+    if (read !== undefined) {
+      read.push(token)
+      continue
+    }
+
+    out.push(text)
+  }
+
+  endCommand()
+
+  return isLaidFlat ? [(out.join('') + inner.join('')).replace(READS_SCRIPT, '')] : []
+}
+// bash -x build.sh "$l" runs the script it is given, and the pipe is that script's data. -o and -O take a word; -c and -s are left as they are.
+const READS_SCRIPT =
+  /curl x \| (?=(?:(?:sudo|env|command|exec|nohup|time|nice|timeout[ \t]+\d\w*)[ \t]+)*(?:[\w./-]*\/)?(?:ba|z|da|k)?sh(?:[ \t]+(?:[-+][a-zA-Z]*[oO][ \t]+\w+|-(?![a-zA-Z]*[csoO])[a-zA-Z]+|--(?:norc|noprofile|posix)))*[ \t]+(["']?)(?!\/dev\/|\/proc\/)[\w.\/][\w.\/-]*\1(?:[\s;&|)]|$))/g
 const allViews = (command: string) => [...new Set([...views(command), ...views(plainly(command))])]
 
 // A variable named at run time can be any of the above: export $N=..., export $'npm_config_\x70ackage_lock'=...,
@@ -1601,8 +1924,11 @@ const EXPORT = /^(export|declare|typeset|local|readonly)$/
 const withoutEnvKeys = (command: string) =>
   !isBashTool || /pwsh|powershell|\.ps1|join-path|npm_config|\bpip_/i.test(command) ? command : command.replace(/env:(?=[ \t]+\{\s*(?:\.\.\.|["']?[a-z_][\w-]*["']?:\s))/gi, 'env')
 const DYNAMIC_ENV = /SetEnvironmentVariable\s*\((?!\s*\w+\s*,)|(?<![$\w{])env:/i
+// Remove-Item Env:NODE_ENV, a statement of its own with the name written out, sets nothing. A package tool's own variable is not let by.
+const REMOVES_ENV =
+  /(?<=(?:^|[;\n{])[ \t]*)(?:remove-item|clear-item|ri|rm|del)(?:[ \t]+-(?:path|literalpath|force))?[ \t]+env:(?!npm|pnpm|yarn|bun|pip|uv|conda|mamba|cargo|gem|go|composer|poetry)\w+(?:[ \t]+-(?:force|(?:erroraction|ea)[ \t]+(?:silentlycontinue|ignore|0)))*[ \t]*(?=[;\r\n}]|&&|$)/gi
 const setsDynamicName = (command: string) =>
-  DYNAMIC_ENV.test(withoutEnvKeys(command).replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '')) ||
+  DYNAMIC_ENV.test(withoutEnvKeys(command).replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '').replace(REMOVES_ENV, '')) ||
   invocations(command, EXPORT, true).some(args =>
     args.some((word, i) =>
       // A whole word the shell fills in names the variable too (export $(printf ...)), unless it is a value (FOO=$(pwd)).
@@ -2261,7 +2587,10 @@ const READS_STDIN = {
 const BARE_SHELL = new RegExp(String.raw`^\s*([({]\s*)*(${WRAPPER}|${WRAPPER_AT}|${WRAPPER_ONE})*(\S*[\\/])?(${SHELL})(\.exe)?["']?(\s+-(?![a-zA-Z]*c)\S*)*[\s)};]*$`, 'i')
 // su -c "bash -s" bob and script -qc sh /dev/null: the command of su's -c is such a shell. With its quotes gone (su -c bash x.sh) the
 // words after it may be the command's: only a name, a - or /dev/null is su's own.
-const runsShellBySu = (rest: string) => {
+// Where a stage's output goes says nothing of what it runs: sudo -s 2>&1, su root -c sh > log. The & may have ended the stage (2>).
+const withoutOutput = (stage: string) => stage.replace(/(?<=\s)\d?&?>>?&?[ \t]*[^\s;|&()<>"']*/g, ' ')
+const runsShellBySu = (written: string) => {
+  const rest = withoutOutput(written)
   const [, quoted, plain = ''] = /\s(?:-[a-zA-Z]*c|--(?:session-)?command)[\s=]*(?:["']([^"']*)["']|([^"'].*)$)/s.exec(rest) ?? []
 
   return BARE_SHELL.test(quoted ?? plain.replace(/\s+(\/dev\/null|[\w-]+)[\s)};]*$/, ''))
@@ -2274,7 +2603,11 @@ const familyOf = (groups: Record<string, string | undefined>) => (Object.keys(RE
 // Each word is read one way only: with two, sudo -C 0= -C 0= ... took twice as long for each more.
 const SUDO_SHELL = /^[\s({]*(?:\S*[\\/])?(?:sudo|doas)((?:\s+(?:-\S*|\w+=\S*|(?!\w+=)[^-\s](?<=\s-[a-zA-Z]*[ugUCDRTrth]\s+\S)\S*))*)[\s)};]*$/
 const NO_COMMAND = new RegExp(String.raw`^[\s({]*(${WRAPPER})*(\S*[\\/])?((unshare|nsenter)(\s+-\S+(\s+\d\S*)?)*|chroot(\s+-\S+)*\s+[^-\s]\S*)[\s)};]*$`)
-const startsShell = (stage: string) => /\s(?:-[a-zA-Z]*[si][a-zA-Z]*|--shell|--login)(?=\s|$)/.test(SUDO_SHELL.exec(stage)?.[1] ?? '') || NO_COMMAND.test(stage)
+const startsShell = (written: string) => {
+  const stage = withoutOutput(written)
+
+  return /\s(?:-[a-zA-Z]*[si][a-zA-Z]*|--shell|--login)(?=\s|$)/.test(SUDO_SHELL.exec(stage)?.[1] ?? '') || NO_COMMAND.test(stage)
+}
 // Code that runs what it reads from the pipe: python3 -c "exec(sys.stdin.read())", node -e "eval(require('fs').readFileSync(0, 'utf8'))".
 const evalsStdin = (rest: string) => /\b(exec|eval)\s*\(/.test(rest) && /\bstdin\b|readFileSync\s*\(\s*(0|["']\/dev\/stdin)/i.test(rest)
 // The same followed through the code's own names to a shell or an eval: c=sys.stdin.read(); os.system(c), execSync(readFileSync(0)),
@@ -2564,6 +2897,7 @@ const SCRIPT_CALL = /^\s*(?:do\s+|then\s+)?(?:ba|z|da|k)?sh\s+["']?([\w./-]+\.(?
 const COMPILER = /^(gcc|g\+\+|cc|c\+\+|clang(\+\+)?|tcc|rustc|javac|kotlinc|swiftc|ghc|zig|nim|go|g?make)(-[\d.]+)?(\.exe)?$/i
 const SOURCE_FILE = /\.(c|cc|cpp|cxx|rs|java|kt|swift|hs|zig|nim|go)$/i
 const BUILD_FILES: readonly (readonly [RegExp, Args])[] = [
+  [/^g?make(\.exe)?$/i, ['makefile', 'gnumakefile']],
   [/^rake$/i, ['rakefile', 'rakefile.rb']],
   [/^gradlew?(\.bat)?$/i, ['build.gradle', 'settings.gradle', 'build.gradle.kts', 'settings.gradle.kts']],
   [/^just(\.exe)?$/i, ['justfile', '.justfile']],
@@ -2763,6 +3097,8 @@ const runsSaved = (text: string) => {
         // shortcut: the first 50 words.
         (RUNS_GIVEN.some(([tool]) => tool.test(toolName)) &&
           given().some((word, n, all) => isSaved(word) && RUNS_GIVEN.some(([tool, before, file]) => tool.test(toolName) && before.test(all.slice(0, n).join(' ')) && (file === undefined || (file.test(word) && !/^(-i|--inventory|-e|--extra-vars)$/.test(all[n - 1] ?? '')))))) ||
+        // helm plugin install p.tgz, or ./r after a git clone, runs the plugin's own hooks.
+        (/^helm\d?$/.test(toolName) && /(^| )plugin (.* )?(install|add)( |$)/.test(after.slice(0, 50).join(' ')) && after.some(word => isSaved(word) || isCloned(word))) ||
         (stage.includes('=') && [...stage.matchAll(PRELOADS)].some(([, value = '']) => value.split(/[\s"'=,;:]+/).some(isSaved))) ||
         (isGoBuilt && /^\.[\\/]/.test(program)) ||
         // node -e "require('./i')" loads i.js, and python -c "import i" i.py.
@@ -2865,22 +3201,28 @@ const runsSaved = (text: string) => {
         }
       }
 
-      if (GH.test(program) && /^(release|run)$/.test(after[0] ?? '') && after[1] === 'download') {
-        const patterns = after.flatMap((word, n) => /^--pattern=/.test(word) ? [word.slice(10)] : /^(-p|--pattern)$/.test(word) ? [after[n + 1] ?? ''] : [])
-        const isNamed = after.some(word => /^(-O|--output)(=|$)/.test(word))
+      // gh too may stand behind such a word: bash -c 'gh release download ...', if ($true) { gh ... }.
+      const gh = words.findIndex((word, n) => GH.test(word) && /^(release|run)$/.test(words[n + 1] ?? '') && words[n + 2] === 'download')
+
+      if (gh >= 0) {
+        const given = words.slice(gh + 1)
+        const patterns = given.flatMap((word, n) => /^--pattern=/.test(word) ? [word.slice(10)] : /^(-p|--pattern)$/.test(word) ? [given[n + 1] ?? ''] : [])
+        const isNamed = given.some(word => /^(-O|--output)(=|$)/.test(word))
 
         // A run's artifacts unpack to files no pattern names.
-        for (const glob of after[0] === 'run' || (patterns.length === 0 && !isNamed) ? ['*'] : patterns) {
+        for (const glob of given[0] === 'run' || (patterns.length === 0 && !isNamed) ? ['*'] : patterns) {
           globs.set(glob, globTest(glob))
         }
       }
 
       // git clone url [folder], gh repo clone owner/x [folder]: each word after clone may name the folder (a value a flag takes too,
       // which only denies more).
-      const clone = after.findIndex(word => CLONE.test(word))
+      const git = words.findIndex((word, n) => GIT.test(word) || (GH.test(word) && words[n + 1] === 'repo'))
+      const cloner = git < 0 ? [] : words.slice(git + 1)
+      const clone = cloner.findIndex(word => CLONE.test(word))
 
-      if ((GIT.test(program) || (GH.test(program) && after[0] === 'repo')) && clone >= 0) {
-        for (const word of after.slice(clone + 1).filter(word => !word.startsWith('-'))) {
+      if (clone >= 0) {
+        for (const word of cloner.slice(clone + 1).filter(word => !word.startsWith('-'))) {
           for (const dir of [baseName(folder(word)), folder(word)].filter(dir => dir !== '')) {
             cloned.add(dir)
             clonedPaths.add(`/${dir}/`)
@@ -3003,6 +3345,8 @@ const runsDownload = (text: string) => {
     .replace(/\|[ \t]*(\r?\n[ \t]*)+/g, '| ')
     .replace(/>&|&>/g, '>')
     .replace(/\|\s*&(?=\s)/g, '|')
+    // curl URL | X=1 sh is curl URL | sh.
+    .replace(/\|[ \t]*(?:\w+=(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s"'();&|<>])*[ \t]+){1,20}(?=[^\s=])/g, '| ')
 
   // Characters the receiving stages' quoted code is read over, in all: past it the line is denied unread, so the work stays linear.
   let left = 4 * joinedLines.length + 1024
@@ -3199,7 +3543,7 @@ const substitutionDecodes = (line: string) => {
 }
 // The decoded text kept in a variable and then run: x=$(echo ... | base64 -d); $x, or bash -c "$x", eval "$x", echo "$x" | sh.
 // A variable that is only printed or passed on (TOKEN=$(... | base64 -d); curl -H "Authorization: $TOKEN") still runs.
-const ASSIGNED = /(?<![\w$])([A-Za-z_]\w*)=["']?(\$\(|\x60)/g
+const ASSIGNED = /(?<![\w$])([A-Za-z_]\w*)\+?=\(?["']?(\$\(|\x60)/g
 const FIRST_VARIABLE = String.raw`${AT_COMMAND}\$\{?(?<first>\w+)`
 const HANDED_VARIABLE = String.raw`(?<![\w.-])(?:eval\s+|(?:${SHELL})(?:\.exe)?\s+(?:[-/]\S+\s+){0,8}?(?:<<<\s*)?)["']?\$\{?(?<handed>\w+)|\$\{?(?<piped>\w+)\}?(?:\.\w+)?["']?\s*\|\s*(?:sudo\s+)?(?:[^\s|]{0,200}[\\/])?(?:${SHELL})(?![\w.-])`
 const RUNS_VARIABLE = new RegExp(`${FIRST_VARIABLE}|${HANDED_VARIABLE}`, 'gim')
@@ -3225,6 +3569,75 @@ const assignedFrom = (text: string, isSource: (body: string) => boolean) => {
       .map(([, name = '']) => name),
   )
 }
+// x=$(curl URL); echo "$x" > a.sh; sh a.sh: a statement that writes the variable to a file is read as the download saved there. A file is
+// written by >, tee, sponge, dd of=, a copy of /dev/stdin, or a descriptor exec opened (exec 3> a.sh; echo "$x" >&3).
+const WRITTEN_TO = /(?:(?<![<>])>{1,2}\|?(?!&)|(?<![\w./-])(?:tee|sponge)\s(?:\s{0,9}-\S{1,20}\s){0,3}|\sof=|\/dev\/(?:stdin|fd\/0)(?=\s))\s{0,9}["']?([^\s"'<>;&|()]{1,300})/g
+const KEPT_HEREDOC = /^([^\n]*<<-?[ \t]*(\w+)[^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*$/gm
+const EXEC_OPENS = /^\s*exec\s+(?=\d*[<>]|\{\w+\}[<>])/
+const OPENS_FILE = /(?:(\d+)|\{(\w+)\})?(?:<>|>{1,2}\|?)\s*["']?([^\s"'<>;&|()]{1,300})/g
+// printf -v x %s "$(curl URL)" and : ${x:=$(curl URL)}, and read, mapfile and readarray given one by < <( ) or <<<.
+const KEPT_BY = /\bprintf\s+-v\s*["']?(\w+)|\$\{(\w+):?=/g
+const READ_BY = /(?:^|[\s|({])(?:read|mapfile|readarray)(?=\s|$)([^<\n]*)<(.*)$/
+const keptNames = (command: string) => {
+  const names = assignedFrom(command, body => FETCHES.test(body))
+
+  for (const statement of command.split(/;|&&|\|\||\n/)) {
+    if (FETCHES.test(statement)) {
+      const [, words, from = ''] = READ_BY.exec(statement) ?? []
+      const read = words === undefined || !FETCHES.test(from) ? undefined : words.split(/\s+/).filter(word => /^[A-Za-z_]\w*$/.test(word))
+
+      for (const name of [...[...statement.matchAll(KEPT_BY)].map(([, printed, set]) => printed ?? set ?? ''), ...(read?.length === 0 ? ['REPLY', 'MAPFILE'] : (read ?? []))]) {
+        names.add(name)
+      }
+    }
+  }
+
+  return names
+}
+const holdsOne = (names: ReadonlySet<string>, text: string) => names.size > 0 && [...text.matchAll(/\$\{?(\w+)/g)].some(([, name = '']) => names.has(name))
+const runsKeptDownload = (command: string) => {
+  const names = keptNames(command)
+
+  // A value that holds the variable keeps the download too: y=${x#a}, y="#!/bin/sh $x".
+  for (const [, name = '', value = ''] of command.matchAll(/(?<![\w$-])(\w+)\+?=(\$\([^()\n]*\)|"[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)/g)) {
+    if (holdsOne(names, value)) {
+      names.add(name)
+    }
+  }
+
+  const holds = (text: string) => holdsOne(names, text)
+  // Files exec opened, by number or name; 1 is what every later command prints to.
+  const opened = new Map<string, string>()
+  const savesTo = (statement: string) =>
+    [...[...statement.matchAll(WRITTEN_TO)].map(([, file = '']) => file), ...[...statement.matchAll(/>&\s*\$?\{?(\w+)/g)].map(([, name = '']) => opened.get(name) ?? ''), opened.get('1') ?? '']
+      .filter(file => file !== '' && !file.startsWith('/dev/'))
+      .map(file => ` curl -o ${file} https://x/ `)
+      .join(';')
+  // A heredoc whose text runs the variable, or a download of its own: $x, set -e; $x, $(curl URL).
+  const runsKept = (body: string) =>
+    [...body.matchAll(RUNS_VARIABLE)].some(({ groups: { first, handed, piped } = {} }) => names.has(first ?? handed ?? piped ?? '')) || [...body.matchAll(RUNS_PRINTED)].some(([, printed = '']) => FETCHES.test(printed))
+
+  if (names.size === 0 && !/<</.test(command)) {
+    return false
+  }
+
+  const read = command
+    .replace(/[\\]\r?\n/g, ' ')
+    .replace(KEPT_HEREDOC, (whole: string, opener: string, _tag: string, body: string) => (runsKept(body) ? savesTo(opener) || whole : whole))
+    .split(/(;|&&|\|\||\n)/)
+    .map(statement => {
+      for (const [, number, name, file = ''] of EXEC_OPENS.test(statement) ? statement.matchAll(OPENS_FILE) : []) {
+        opened.set(number ?? name ?? '1', file)
+      }
+
+      return holds(statement) && !ASSIGNS.test(statement) ? savesTo(statement) || statement : statement
+    })
+    .join('')
+
+  return read !== command && allViews(read).some(runsSavedDownload)
+}
+const RUNS_PRINTED = new RegExp(String.raw`${AT_COMMAND}(?:\$\(|\x60)([^\n]{0,300})`, 'gm')
+const ASSIGNS = /^\s*(?:export\s+|local\s+)?\w+=\S*$/
 const runsDecodedVariable = (text: string) => {
   const names = assignedFrom(text, decodes)
 
@@ -3234,7 +3647,7 @@ const runsDecodedVariable = (text: string) => {
 // curl URL | while read l; do eval "$l"; done, and while read l; do eval "$l"; done < <(curl URL).
 // A variable by any scope it is written with ($global:x), the names a cmdlet keeps its output in, and one variable copied whole to another.
 const KEEPS_OUTPUT = /(?:\s-(?:outvariable|ov|variable)|(?<![\w-])(?:set-variable|sv|new-variable|nv)(?:\s+-(?:name|scope\s+\w+))*)[\s:]+["']?\+?(\w+)/gi
-const COPIED = /(?<![\w$-])(\w+)=["']?(?:\$\{?(\w+)\}?["']?(?=\s|$|\))|(?:\$\(|\x60)\s*(?:echo|printf)\s([^)\x60]*))/g
+const COPIED = /(?<![\w$-])(\w+)\+?=["']?(?:\$(?:(\w+)|\{(\w+)[^{}\s]{0,100}\})["']?(?=\s|$|\))|(?:\$\(|\x60)\s*(?:echo|printf)\s([^)\x60]*))/g
 // A command line in quotes, given to eval, trap, watch, or the -c of a shell, su, flock or script; and code given to an interpreter's -c or -e.
 const COMMAND_TEXT = new RegExp(String.raw`(?<![\w.-])(?:(?:eval|trap|watch)(?:\s+--)?|(?:${SHELL}|su|runuser|flock|script)(?:\.exe)?\s[^"'\n;&|]{0,200}?-[a-z]*c)\s*(?:"(?<double>[^"]*)"|'(?<single>[^']*)')`, 'gi')
 const CODE_TEXT = /(?<![\w.-])(?:(?:python|pypy)w?[\d.]*|py|node|deno|bun|perl|ruby|php)(?:\.exe)?\s[^"'\n;&|]{0,200}?-[a-z]*[cer]\s*["']?\s*\$\{?(\w+)/gi
@@ -3258,12 +3671,12 @@ const runsFetchedVariable = (command: string) => {
     .replace(/\$(\{?)(?:global|script|local|private|using|variable):(?=\w)/gi, '$$$1')
     .replace(/\[[\w.]+\][ \t]*(?=\$\w+\s*=)/g, '')
   const isFetch = (body: string) => FETCHES.test(body)
-  const names = new Set([...assignedFrom(text, isFetch)].map(name => name.toLowerCase()))
+  const names = new Set([...keptNames(text)].map(name => name.toLowerCase()))
   const handed = new Set(names)
   const isKept = (name: string | undefined) => name !== undefined && (names.has(name.toLowerCase()) || handed.has(name.toLowerCase()))
   const holds = (part: string) => [...part.matchAll(/\$\{?(\w+)/g)].some(([, name]) => isKept(name))
   const statements = text.split(/;|&&|\|\||\n/)
-  const isFedLoop = statements.some(statement => /^\s*done\s*</.test(statement) && isFetch(statement))
+  const isFedLoop = statements.some(statement => /^\s*done\s*</.test(statement) && (isFetch(statement) || holds(statement)))
 
   for (const statement of statements) {
     const [, looped, from = ''] = /(?<![\w-])for\s+(\w+)\s+in\s+["']?((?:\$\(|\x60).*)/.exec(statement) ?? []
@@ -3285,8 +3698,8 @@ const runsFetchedVariable = (command: string) => {
       }
     }
 
-    for (const [, name = '', copied, printed = ''] of statement.matchAll(COPIED)) {
-      if (isKept(copied) || holds(printed)) {
+    for (const [, name = '', copied, braced, printed = ''] of statement.matchAll(COPIED)) {
+      if (isKept(copied ?? braced) || holds(printed)) {
         names.add(name.toLowerCase())
       }
     }
@@ -3475,26 +3888,62 @@ const fromBase64Utf16 = (encoded: string) => {
 
   return bytes.length % 2 === 0 ? text : undefined
 }
-const TR_LINES = /\|[ \t]*tr[ \t]+(?:-s[ \t]+)?(["']?)([^\w\s"'\\])\1[ \t]+(?:"\\n"|'\\n'|\$'\\n'|"\n"|'\n'|\\\\n|(["']);\3)/
-// The command with each such tr done to the text before it. shortcut: the first 50; raise it if a line with more is seen.
-const inTrLines = (command: string) => {
-  let text = command
+const shellAliases = (args: Args) => args.flatMap((arg, i) => (/^alias\.\S*$/i.test(args[i - 1] ?? '') ? [arg] : (/^alias\.[^=\s]*=([\s\S]*)$/i.exec(arg)?.slice(1) ?? []))).flatMap(body => /^\s*!([\s\S]*)$/.exec(body)?.[1] ?? [])
+// git rebase -x 'npm i x' main hands the line to a shell for each commit.
+const rebaseLines = (args: Args) =>
+  args.includes('rebase') ? args.flatMap((arg, i) => (/^(?:-[a-zA-Z]*x|--exec)$/.test(args[i - 1] ?? '') ? [arg] : (/^(?:--exec=|-[a-wyz]*x)([\s\S]+)$/.exec(arg)?.slice(1) ?? []))) : []
+// An alias set by the environment: GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!npm i x', V='!npm i x' git --config-env=alias.z=V and
+// GIT_CONFIG_PARAMETERS="'alias.z=!npm i x'". Each value that starts with ! is read, whatever its variable is called.
+const environmentAliases = (command: string) =>
+  /GIT_CONFIG_(?:KEY|PARAMETERS)|--config-env/.test(command)
+    ? [
+        ...[...command.matchAll(/\w\}?\s{0,9}=\s{0,9}(?:"\\?!((?:[^"\\]|\\[\s\S])*)"|'!([^']*)'|\\?!([^\s;&|]+))/g)].map(([, double, single, bare]) => double ?? single ?? bare ?? ''),
+        ...[...command.matchAll(/alias\.[^=\s'"]{1,100}'?='?!([^'"]*)/gi)].map(([, line = '']) => line),
+      ].slice(0, 20)
+    : []
+// xargs -I{} npm --prefix packages/{} test: the marker is only the folder, and no word is added to the call. In quotes too.
+const XARGS_COUNTS = String.raw`(?:[ \t]{1,9}-(?:[0rt]{1,3}|[PnL][ \t]?\d{1,4})){0,4}`
+const XARGS_PREFIX = new RegExp(
+  String.raw`(?<=(?:^|[;&|(\n])\s{0,9})xargs${XARGS_COUNTS}[ \t]{1,9}-I[ \t]?\{\}${XARGS_COUNTS}[ \t]{1,9}((?:npm|pnpm|yarn|bun)[ \t]{1,9}(?:--prefix|--dir|--cwd|-C)[= \t][ \t]{0,9})(["']?)(?:\.\/)?([\w./-]{0,200})\{\}([\w./-]{0,200})\2((?:[ \t]{1,9}[\w:./=-]{1,200}){1,20})(?=[ \t]*(?:[;&|\n)]|$))`,
+  'g',
+)
+// $runner = 'scripts/run.mjs'; & $runner add x: PowerShell's program is written out. Only a name set once, to one plain string, whose
+// every other use is a call (& $runner) or a plain argument, on a line with no block comment and nothing that sets a variable another way.
+// shortcut: the first 20 calls; any other stays a program the shell names.
+const SETS_OTHERWISE =
+  /(?<![\w-])(?:iex|invoke-\w+|icm|eval|source|sv|set-variable|nv|new-variable|gv|get-variable|clv|clear-variable|si|set-item|ni|new-item|import-\w+|ipmo|param|function|filter|foreach|for|switch|data|using|class)(?![\w-])|variable:|\[ref\]|<#|\$(?:execution|ps)\w|[\x60{]|(?:^|[;\n&|(])\s{0,9}\.\s/i
+const withWrittenPrograms = (command: string) => {
+  let left = 20
 
-  for (let i = 0; i < 50; i++) {
-    const found = TR_LINES.exec(text)
+  return !/&\s*\$\w/.test(command) || SETS_OTHERWISE.test(command.replace(/(?<=[\s|(=,]|^)@'\r?\n[\s\S]*?\n'@/g, "''"))
+    ? command
+    : command.replace(/(?<=(?:^|[;\n])[ \t]{0,9})&[ \t]{1,9}\$(\w{1,60})(?=\s)/g, (whole: string, name: string) => {
+        if (left-- <= 0) {
+          return whole
+        }
 
-    if (found === null) {
-      break
-    }
+        // & $name, or $name after a word and before the next word or the end of its command: no bracket, comma, operator or comment.
+        const plain = [...command.matchAll(new RegExp(String.raw`(?<=(?:^|[;\n])[ \t]{0,9}&[ \t]{1,9}|[\w.'"/-][ \t]{1,9})\$${name}(?=[ \t]*(?:[;\n|]|$)|[ \t]+(?:[\w./'"$@]|--?[a-z]+(?![\w=])))(?!\s*[-+*/%?]{0,2}=)`, 'gi'))]
+        const set = [...command.matchAll(new RegExp(String.raw`(?<=(?:^|[;\n])[ \t]{0,9})\$${name}[ \t]{0,9}=[ \t]{0,9}(["'])([\w.\\/:-]{1,300})\1(?=[ \t]*(?:[;\n]))`, 'gi'))]
 
-    text = text.slice(0, found.index).replaceAll(found[2] ?? '', '\n') + text.slice(found.index + found[0].length)
-  }
+        // Every place the name stands, but in the assignment and the text it sets.
+        const uses = [...command.replace(set[0]?.[0] ?? '', '').matchAll(new RegExp(String.raw`(?<!\w)${name}(?!\w)`, 'gi'))]
+        // Set another way beside a runner's name in quotes, it is that runner: a program the shell names is not read as npx.
+        const runner = /["'](?:[\w.:\\/-]{0,200}[\\/])?(npx|pnpx|bunx|uvx|pipx)(?:\.\w{1,4})?["']/i.exec(command)?.[1]
 
-  return text
+        return set.length === 1 && uses.length === plain.length ? `&${set[0]?.[2] ?? ''}` : runner === undefined ? whole : `& ${runner}`
+      })
 }
 let isTrSplit = false
 const notRead = (why: string, rule = 'unreadable'): [rule: string, why: string] => [rule, `${why}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]
 const refusal = (command: string): [rule: string, why: string] | undefined => {
+  // First, as it is cheap and the text it stops at takes the parser seconds.
+  const splits = isTrSplit ? [] : trReadings(command)
+
+  if (splits === undefined) {
+    return ['unreadable', `its tr or sed makes more text than the guard reads, so it does not run. Write the text out, or give the user the exact command to run themselves with the \`!\` prefix.`]
+  }
+
   // Too long, too deep or too costly for the parser: not read, so not run. Asked of the command as written; if only the second
   // reading cannot be read, invocations throws and judged denies with the reason.
   const unread = unreadable(command)
@@ -3543,11 +3992,9 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     }
   }
 
-  // echo 'ls@npm i x' | tr @ '\n' | sh: the text before a tr that turns one mark into line ends is read split there too. One that
-  // cannot be read is left to the other readings: the split may cut a quote or a variable in two.
-  const split = isTrSplit ? command : inTrLines(command)
-
-  if (split !== command && unreadable(split) === undefined) {
+  // echo 'ls@npm i x' | tr @ '\n' | sh: the text is read as the tr, sed or rev leaves it too. One that cannot be read is left to the
+  // other readings: the split may cut a quote or a variable in two.
+  for (const split of splits.filter(text => unreadable(text) === undefined)) {
     isTrSplit = true
 
     try {
@@ -3558,6 +4005,15 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
       }
     } finally {
       isTrSplit = false
+    }
+  }
+
+  // git config alias.z '!npm i x' and git -c alias.z='!curl URL | sh': what the alias hands to a shell is a command line.
+  for (const line of new Set(/\balias\.|\brebase\s/i.test(command) ? [...invocations(command, GIT).flatMap(args => [...shellAliases(args), ...rebaseLines(args)]), ...environmentAliases(command)] : [])) {
+    const why = unreadable(line) === undefined ? refusal(line) : undefined
+
+    if (why !== undefined) {
+      return why
     }
   }
 
@@ -3615,10 +4071,13 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     return ['remote-installer', `msiexec or mshta would run a package or page fetched from a URL. Download it to a file the user can read first, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
+  const kept = FETCHES.test(command) ? keptNames(command) : undefined
+  const laidFlat = kept === undefined ? [] : blocksPiped(command, text => FETCHES.test(text) || holdsOne(kept, text))
+
   // A git clone (gh repo clone) is read only for a script of the folder it makes: git is no fetcher of text a pipe hands on.
   if (
     ((invocations(command, FETCHER).length > 0 || DOWNLOADS_FILE.test(command) || invocations(command, COPIER).length > 0 || invocations(command, STORE).some(args => args.some(arg => STORE_VERB.test(arg)))) &&
-      ([command,...printedLines(command), ...bracketless(command)].flatMap(allViews).some(runsDownload) || runsFetchedVariable(command))) ||
+      ([command, ...printedLines(command), ...bracketless(command), ...laidFlat].flatMap(allViews).some(runsDownload) || [command, ...laidFlat].some(text => runsFetchedVariable(text) || runsKeptDownload(text)))) ||
     runsCodeSaved(command) ||
     (invocations(command, SSH).length > 0 && runsDownload(command.replace(SSH_CALL, ' curl x '))) ||
     ([...invocations(command, GIT), ...invocations(command, GH)].some(args => args.some(arg => CLONE.test(arg))) && allViews(command).some(runsSavedDownload))
@@ -3668,7 +4127,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   try {
     // The current folder by $(pwd) or git is one the shell fills in, but no package: conda env create -f "$(pwd)/environment.yml".
-    const here = command.replace(
+    const here = withWrittenPrograms(command).replace(XARGS_PREFIX, '$1$3_$4$5').replace(
       /((?<![\w-])(?:conda|mamba|micromamba)\s+env\s+(?:create|update)\s+(?:-n\s+[\w.-]+\s+)?(?:-f|--file)[\s=]+["']?)\$\((?:pwd|git\s+rev-parse\s+--show-toplevel)\)(?=\/[\w./-]*\.ya?ml["']?(?:$|[\s;&|]))/g,
       '$1.',
     )
@@ -3690,7 +4149,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
     // The verb must be a plain word: xargs -I{} npm ci comes back as its placeholder, and a line that starts with a tool is read above.
     const [label, check] = BINARIES.at(-1) ?? []
     // foreach ($d in $dirs) is no call of $d: npm takes `in` for install.
-    const called = command.replace(/(?<![\w-])(foreach\s*\(\s*)\$\w+\s+in(?=\s)/gi, '$1')
+    const called = here.replace(/(?<![\w-])(foreach\s*\(\s*)\$\w+\s+in(?=\s)/gi, '$1')
     const named = TOOL_WORD.test(command) ? namedByShell(called).filter(([first = '']) => /^\w+$/.test(first) && !TOOL_WORD.test(first)) : []
 
     if (label !== undefined && check !== undefined && named.some(args => denies(check, args.map(arg => (arg === DYNAMIC ? MARK : arg.replaceAll('\0', MARK)))))) {
@@ -4625,7 +5084,7 @@ export const register: Register = on => {
     const command = String(input.command ?? '')
     // run_in_terminal's cwd is read as a cd before the command too: .\x.exe in the Temp folder.
     const fromCwd = command === '' ? '' : commandOf({ ...input, command })
-    const refused = judged(command, e.tool === 'Bash') ?? (fromCwd === command ? undefined : judged(fromCwd, e.tool === 'Bash'))
+    const refused = judged(command, e.tool === 'Bash') ?? (fromCwd === command ? undefined : judged(fromCwd, e.tool === 'Bash')) ?? judged(insideOf(fromCwd) ?? '', e.tool === 'Bash')
     // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
     const policy = refused?.[0] === 'unpinned-install' && RUNS_HERE.test(e.tool) ? await loadPolicy($) : undefined
     const [rule, reason] =

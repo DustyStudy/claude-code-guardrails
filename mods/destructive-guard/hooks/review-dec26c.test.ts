@@ -50,7 +50,9 @@ const CASES: readonly (readonly [command: string, isAllowed: boolean, tools?: re
   ].map(command => [command, false, BASH] as const),
   // A \ that ends a line joins it to the next; it is the root folder only where nothing follows, or where it stands on its own.
   ...['rclone sync dist \\\n  r:b/dist', 'rclone sync . \\\n  r:b/dist', 'rclone move dist \\\n  r:b/dist \\\n  --progress', 'rclone delete \\\n  r:b/tmp'].map(command => [command, true] as const),
-  ...['rclone sync r:b \\\n  ~', 'rclone sync r:b \\\n  /', 'rclone sync r:b \\', 'rclone sync r:b \\\n', 'rclone sync r:b \\\n; ls', "rclone sync r:b '\\' \\\n  --fast-list", 'rclone sync r:b \\ \\\n  --fast-list', 'rclone purge \\\n  r:b'].map(command => [command, false] as const),
+  ...['rclone sync r:b \\\n  ~', 'rclone sync r:b \\\n  /', 'rclone sync r:b \\', "rclone sync r:b '\\' \\\n  --fast-list", 'rclone sync r:b \\ \\\n  --fast-list', 'rclone purge \\\n  r:'].map(command => [command, false] as const),
+  // In Bash these are rclone sync r:b and rclone purge r:b, with no second folder; in PowerShell the \ is one, the root.
+  ...['rclone sync r:b \\\n', 'rclone sync r:b \\\n; ls', 'rclone purge \\\n  r:b'].flatMap(command => [[command, true, BASH], [command, false, ['PowerShell']]] as const),
 ]
 
 for (const [command, isAllowed, tools = ['Bash', 'PowerShell']] of CASES) {

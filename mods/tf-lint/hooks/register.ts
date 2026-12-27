@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { finalize, settle } from './policy'
+import { mayHoldToken, secretsAt } from './secrets'
 import { agentFindings } from './workflowagent'
 
 // Windows writes main.tf for main.tf., main.tf (a trailing space) and main.tf::$DATA.
@@ -98,10 +99,13 @@ const TOKENS = new RegExp(
 )
 const hasToken = (text: string) =>
   (text.match(TOKENS) ?? []).some(found => found.replace(/EXAMPLE/g, 'X').match(TOKENS) !== null)
+// Every other vendor's format, from the list the other secret guards share (shared/secrets.ts): add a new one there. AWS keys keep the
+// rules above.
+const vendorTokens = (text: string) => (mayHoldToken(text) ? secretsAt(text).filter(({ name }) => !/^an AWS (?:access key id|secret access key)$/.test(name)) : [])
 const AWS_KEY = 'an AWS access key'
 const API_TOKEN = 'a private key or API token'
 const secretIn = (text: string) =>
-  KEY_ID.test(text) || SECRET.test(text) ? AWS_KEY : hasToken(text) ? API_TOKEN : undefined
+  KEY_ID.test(text) || SECRET.test(text) ? AWS_KEY : hasToken(text) || vendorTokens(text).length > 0 ? API_TOKEN : undefined
 // The escapes a shell ($'..', printf, echo -e), PowerShell, JSON, HCL, YAML or a URL turns into one character: \xHH, \uHHHH,
 // \NNN and \0NNN (octal), `u{H..} and %HH. A code point out of range stays as written. The two-character escapes for a
 // control character (\n \t \r \f \v \a \b \e, PowerShell's `n `t `r `f `v `a `b `e `0) become a space: printf 'id\nAKIA...'
@@ -150,6 +154,10 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
         return kind
       }
     }
+  }
+
+  if (vendorTokens(text).some(({ index, length }) => spans.some((at, i) => i % 2 === 0 && at <= index + length && (spans[i + 1] ?? 0) >= index))) {
+    return API_TOKEN
   }
 
   const isNamed = SECRET_NAMED.test(text)

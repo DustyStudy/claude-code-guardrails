@@ -54,5 +54,16 @@ function keys, Ctrl-P, Ctrl-R, Ctrl-O), and so is an Escape on its own, since th
 denied, as are `bind`, `bindkey` and `set -o vi`, which make a letter do it: put any other `!` in single quotes or before a blank. So is a pipe
 split over two calls: a line that ends in one or starts with one (`curl … |`, then `sh`), or one into or out of a loop or bracket that the same call does
 not hold whole, and so is a quote, `<#`, `$(` or `<(` left open: type an answer without its apostrophe (`it is fine`). `write_stdin` could also type the yes a command waits for, so `terraform destroy`,
-`pulumi up` and `pulumi destroy` are denied here with or without their approve flag: the user runs them. A plain letter an earlier `.inputrc` bound, and an alias made by an earlier call, are not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
-makes that easier: exempt it only for a shell you trust.
+`pulumi up`, `pulumi destroy`, `cdk deploy`, `cdk destroy`, `azd down` and `git checkout -p` are denied here with or without their approve
+flag: the user runs them. More than 64 KB in one call is denied.
+
+What a call types is read together with what earlier calls typed into the same shell (`session_id`): a variable, function, alias, folder, or
+open bracket or heredoc they left, or the command that started a shell. Where it cannot tell whether a `cd` ran, it is judged in both folders.
+One that is denied only for that says so: type the whole command in one call, `cd` to a full path first when it is the folder that cannot be
+told, or start a new shell. A shell given more than 64 different `export`s, 128 KB or 1,000 texts that set something takes no more. Not seen:
+what a sourced file or `.inputrc` set, a name the shell got from a program, all but the last 14 or so `cd`s behind a folder that cannot be
+told, and all but the last 100 commands that started a shell with a variable or a folder set.
+
+`write_stdin` with nothing to type, or only Ctrl-C, reads what the program printed and is checked as `mcp__codex__read_output`, so it runs in
+a session that read untrusted text (and marks one that had not). Exempting `mcp__codex__write_stdin` lets such a session go on typing: exempt
+it only for a shell you trust.

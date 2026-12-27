@@ -28,6 +28,8 @@ export type ToolEvent = {
   also?: string[]
   /** What came before this call is not known, so a session with no record starts as one that read untrusted content. */
   isResumed?: boolean
+  /** Only judged, from what the session holds: nothing it would mark is kept. */
+  isTrial?: boolean
 }
 // warnings: text a mod adds to an allowed call for the agent to read (tf-lint's findings); never a deny.
 export type Verdict = { decision: 'deny' | 'allow'; reason?: string; mod?: string; warnings?: string[] }
@@ -329,7 +331,7 @@ export async function evaluate(event: ToolEvent, opts?: { mods?: string[]; modsD
   // A call with a sessionId continues that session, in this process or a later one; a call without one is a session of its own.
   if (!event.sessionId) return judge(newSession())
   try {
-    return await withSession(stateDir(env), event.sessionId, judge)
+    return await withSession(stateDir(env), event.sessionId, session => judge(event.isTrial ? { state: new Map(session.state), started: new Set(session.started) } : session))
   } catch (error) {
     return { decision: 'deny', reason: `engine: the session record failed (${error instanceof Error ? error.message : String(error)}).` }
   }
