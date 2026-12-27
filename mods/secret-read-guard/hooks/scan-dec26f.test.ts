@@ -342,7 +342,7 @@ const GROUPS: readonly Group[] = [
     { '.git/config': KEYED },
   ],
 ]
-const relative = (path: string) => path.replaceAll('\\', '/').replace(/\/\.(?=\/)/g, '').replace(/^c:\/repos\/app\/?/i, '')
+const relative = (path: string) => path.replaceAll('\\', '/').replace(/\/\.(?=\/)/g, '').replace(/^.*?c:\/repos\/app\/?/i, '') // on Linux the engine puts its own folder before C:
 
 for (const [name, tools, isDenied, commands, files = {}] of GROUPS) {
   for (const tool of tools) {

@@ -32,7 +32,8 @@ for (const [cwd, path, link, isLookedUp, isAllowed] of CASES) {
       on('env.get', () => ({ value: undefined }))
       on('fs.stat', (_, e) => {
         // The policy file is looked up too: only the written path and the folders above it count.
-        if (plain(path).startsWith(plain(e.path))) lookups += 1
+        // On Linux the engine puts its own folder before a Windows path.
+        if (plain(path).startsWith(plain(e.path).replace(/^.+?(?=\/\?\/|c:\/|\/wsl\.localhost\/)/, ''))) lookups += 1
 
         if (!new RegExp(`[\\\\/]${link}[\\\\/]?$`).test(e.path)) throw new Error('ENOENT')
 

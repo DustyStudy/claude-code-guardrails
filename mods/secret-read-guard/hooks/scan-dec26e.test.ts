@@ -230,7 +230,7 @@ const GROUPS: readonly Group[] = [
   ['a worktree whose repository keeps a header', BOTH, true, LISTS.slice(0, 5), { '.git': 'gitdir: C:/repos/app/main/.git/worktrees/w\n', 'main/.git/worktrees/w/../../config': KEYED, 'main/.git/config': KEYED }],
   ['plain keys and names of a config with a secret', BOTH, false, ['git config --list --name-only', 'git config user.name', 'git status', 'git log -3', 'git push'], { '.git/config': KEYED }],
 ]
-const relative = (path: string) => path.replaceAll('\\', '/').replace(/\/\.(?=\/)/g, '').replace(/^c:\/repos\/app\/?/i, '')
+const relative = (path: string) => path.replaceAll('\\', '/').replace(/\/\.(?=\/)/g, '').replace(/^.*?c:\/repos\/app\/?/i, '') // on Linux the engine puts its own folder before C:
 
 for (const [name, tools, isDenied, commands, files = {}] of GROUPS) {
   for (const tool of tools) {
