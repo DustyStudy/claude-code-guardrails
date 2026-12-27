@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
+- secret-read-guard: reads commands `xargs` builds, strings piped to a PowerShell block and dumps of copied credentials, and bounds its work so a long line cannot outrun the hook.
+- commit-secret-guard: scans the text `gh` and `glab` publish, sees more tools that commit, and bounds how much it reads.
+- commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: recognise more vendor token formats.
+- config-guard: reads more inline code that edits settings or runs the `claude` CLI, and runs backslash-continued cloud copies again.
+- egress-guard: in a tainted session more uploads count as sends; a multi-line header table or one `Invoke-Command` block counts once.
+- injection-guard: more sources are scanned, and two patterns no longer take seconds on long input.
+- destructive-guard, supply-chain-guard, terraform-guard, aws-guard, cloud-guard, done-check: close bypasses found by attacking the second round's fixes.
+- adapters: judge more ways a typed command can be left open or recalled.
 - egress-guard, supply-chain-guard and every mod with the shared parser: long lines are judged faster, with the same verdicts. A 64 KB line that calls a `curl` function 3,000 times takes about a third less time, and a chain of 4,500 `xargs sh` stages about half.
 - docs: README.md is rewritten as a product page, with install and a real deny near the top and the mods grouped by what they protect.
 - tests only (no mod changes): the egress-guard and supply-chain-guard speed cases that were given 8 seconds are back to 5, now that both guards judge them faster.

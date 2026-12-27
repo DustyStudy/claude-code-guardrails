@@ -218,7 +218,8 @@ const SHELL_EVENTS = [
   String.raw`\\\$\{?\$\{?(?<evalled>\w+)`,
   String.raw`(?<![\w-])printf[ \t]+-v[ \t]*["']?(?<printed>\w+)`,
   String.raw`(?<![\w-])unset(?:[ \t]+-v)?(?<unset>(?:[ \t]+\w+){1,20})`,
-  String.raw`(?<![\w-])printenv(?<shown>(?:[ \t]+[\w-]+){1,8})`,
+  // printenv x, and declare -p x.
+  String.raw`(?<![\w-])(?:printenv|(?:declare|typeset|local|export|readonly)[ \t]+-(?=\w{0,8}p)\w{1,9})(?<shown>(?:[ \t]+[\w-]+){1,8})`,
   String.raw`(?<codeEnv>(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?\\?["']?)(?<inCode>\w+)`,
   String.raw`\$\{!(?<named>\w+)`,
   String.raw`\$(?<brace>\{?)${scoped('from')}(?<used>\w+)`,

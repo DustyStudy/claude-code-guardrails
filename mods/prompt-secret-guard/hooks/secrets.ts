@@ -71,7 +71,7 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Hugging Face token', /\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])/g, true],
   ['a SendGrid key', /\bSG\.[\w-]{22}\.[\w-]{43}(?![\w-])/g, true],
   ['a PyPI token', /pypi-AgEIcHlwaS5vcmc[\w-]{50,}/g, true],
-  ['a Docker Hub token', /dckr_pat_[\w-]{27,}/g, true],
+  ['a Docker Hub token', /dckr_[po]at_[\w-]{27,}/g, true],
   ['a DigitalOcean token', /\bdo[por]_v1_[a-f0-9]{64}\b/g, true],
   // Cloudflare's prefixed keys and tokens (2026): 40 characters and a checksum. Letters of both cases and a digit tell one from a name.
   ['a Cloudflare token', /\bcf(?:k|ut|at|ast)_(?=[\w-]{0,60}\d)(?=[\w-]{0,60}[A-Z])(?=[\w-]{0,60}[a-z])[\w-]{40,}/g, true],
@@ -97,6 +97,27 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Telegram bot token', /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, true],
   ['a New Relic key', /\bNRAK-[A-Z0-9]{27}\b/g, true],
   ['a Sentry token', /sntry[su]_[A-Za-z0-9+/=_-]{60,}/g, true],
+  // Dec 26 review: more vendors' fixed prefixes. A prefix that starts ordinary names (fw_, napi_ of Node-API) needs a random body.
+  ['a Google OAuth access token', /\bya29\.(?:[a-z]\.)?(?=[\w-]{0,99}\d)(?=[\w-]{0,99}[A-Z])[\w-]{30,}/g, true],
+  ['a 1Password service account token', /\bops_eyJ[\w+/=-]{100,}/g, true],
+  ['an NVIDIA key', /\bnvapi-[\w-]{60,}/g, true],
+  ['a Notion token', /\bntn_\d{8,}[A-Za-z0-9]{30,}/g, true],
+  ['a Figma token', /\bfigd_(?=[\w-]{0,37}\d)[\w-]{38,}/g, true],
+  ['a Tailscale key', /\btskey-(?:[a-z]+-)?[A-Za-z0-9]{8,}-[A-Za-z0-9]{20,}/g, true],
+  ['a PlanetScale token', /\bpscale_(?:tkn|pw|oauth)_(?=[\w.-]{0,31}\d)[\w.-]{32,}/g, true],
+  ['a Dynatrace token', /\bdt0[a-z]\d\d\.[A-Z0-9]{24}\.[A-Z0-9]{64}/gi, true],
+  ['a Neon key', /\bnapi_(?=[a-z]*\d)[a-z0-9]{50,}/g, true],
+  ['a Buildkite token', /\bbkua_[a-f0-9]{40}\b/g, true],
+  ['a PostHog key', /\bphx_[A-Za-z0-9]{32,}/g, true],
+  ['a Vercel token', /\bvc[pickar]_[A-Za-z0-9]{40,}/g, true],
+  ['a Heroku key', /\bHRKU-[\w-]{36,}/g, true],
+  // Digits in three places: a firmware function has one or two (fw_GetVersionInfo2Extended), a placeholder one run (1234567890).
+  // shortcut: about three real Fireworks keys in ten have fewer and are missed.
+  ['a Fireworks key', /\bfw_(?=(?:[A-Za-z]{0,24}\d{1,9}[A-Za-z]){2}[A-Za-z]{0,24}\d)(?=[a-z0-9]{0,26}[A-Z])(?=[A-Z0-9]{0,26}[a-z])[A-Za-z0-9]{22,26}(?![\w-])/g, true],
+  ['a Tavily key', /\btvly-(?=(?:[A-Za-z_-]{0,40}\d{1,9}[A-Za-z_-]){2}[A-Za-z_-]{0,40}\d)[\w-]{30,}/g, true],
+  ['a Langfuse secret key', /\bsk-lf-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/g, true],
+  ['a Discord webhook', /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d{17,20}\/[\w-]{60,}/g, true],
+  ['an Azure shared access key', /SharedAccessKey=[A-Za-z0-9+/]{43}=/g, true],
   // Its parameters come in any order: sv= before or after sig=. Both are in the match, as a token is checked again on its own.
   ['an Azure SAS token', /[?&]sv=\d{4}-\d\d-\d\d&[^\s"'<>]{0,300}?\bsig=[A-Za-z0-9%+/]{30,}|[?&]sig=[A-Za-z0-9%+/]{30,}[^\s"'<>]{0,300}?&sv=\d{4}-\d\d-\d\d/g, true],
   // A PEM private key in base64 (a kubeconfig's client-key-data).

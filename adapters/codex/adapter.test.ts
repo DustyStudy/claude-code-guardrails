@@ -175,6 +175,21 @@ test('text typed into a running shell is a command', async () => {
   for (const chars of ['', undefined, 'y\n', 'npm test\n', 'git status\r', '\x03', '\x04', '\x1b[B\r', 'q', '2', 'exit\n\x04', '\x03\x04', '\x03ls\n', '\x15ls\n', 'for x in y:\n\tprint(1)\n\n', '\tprint(1)\n', '\x1b:wq\n', ':q!\r', 'hello world\n\x04', 'if (!$?) { exit 1 }\n', "cat > index.html <<'EOF'\n<!DOCTYPE html>\n<html></html>\nEOF\n", "SELECT 1 WHERE 'a' !~ 'x';\n"]) assert.equal(await type(chars), 'allow', JSON.stringify(chars))
 })
 
+test('a destroy that waits for a yes is denied where write_stdin can type it', async () => {
+  let n = 0
+  const run = async (tool_name: string, tool_input: unknown) => decision((await handle(JSON.stringify({ ...base, session_id: `yes-${n++}`, tool_name, tool_input }))).stdout)
+  for (const command of ['terraform destroy', 'bash -lc "terraform destroy"', 'cd infra && terraform destroy', 'terragrunt destroy', 'cdktf destroy', 'pulumi destroy', 'pulumi up',
+    // The --help of another command, or one that a flag takes as its value.
+    'pulumi destroy; x --help', 'pulumi destroy\nx --help', 'pulumi destroy & --help', 'pulumi destroy $(x) --help', 'pulumi destroy -m --help', 'pulumi destroy --stack --preview-only', 'pulumi destroy --preview-only=false', 'pulumi destroy --preview-only -y', 'pulumi destroy # --help', 'pulumi destroy "--message" -h', 'cdktf destroy --help; cdktf destroy']) {
+    assert.equal(await run('Bash', { command }), 'deny', command)
+    assert.equal(await run('write_stdin', { session_id: 1, chars: `${command}\n` }), 'deny', command)
+  }
+  for (const command of ['terraform plan -destroy -out=tfplan', 'terraform apply tfplan', 'terraform init', 'terraform state list', 'terraform console', 'pulumi preview', 'pulumi stack ls', 'pulumi up --help', 'pulumi destroy -h', 'pulumi destroy --preview-only', 'pulumi up --stack dev --preview-only', 'cdktf deploy --help', 'cdktf destroy --help', 'terraform destroy -help', 'npm init', 'grep -rn destroy .', "echo 'yes'"]) {
+    assert.equal(await run('Bash', { command }), 'allow', command)
+    assert.equal(await run('write_stdin', { session_id: 1, chars: `${command}\n` }), 'allow', command)
+  }
+})
+
 test('a shell call without its command as text is denied',async () => {
   for (const tool_name of ['Bash', 'PowerShell']) {
     for (const tool_input of [{ command: ['bash', '-lc', DENY_COMMAND] }, { command: { a: DENY_COMMAND } }, { cmd: DENY_COMMAND }, null, [DENY_COMMAND], undefined]) {

@@ -694,7 +694,11 @@ const OTHERS: readonly (readonly [RegExp, (args: string[]) => string[][]])[] = [
   [program('oco|opencommit'), args => (/^(config|hook|models)$/.test(args[0] ?? '') ? [] : STAGED)],
   [program('aicommits|aic'), args => (/^(config|hook)$/.test(args[0] ?? '') ? [] : args.some(word => /^(-a|--all)$/.test(word)) ? TRACKED : STAGED)],
   [program('stg'), args => (/^(refresh|new|squash)$/.test(args[0] ?? '') ? TRACKED : [])],
-  [program('sl|hg'), args => (/^(commit|ci|amend|am)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? TRACKED : [])],
+  [program('cog'), args => (/^(commit|bump)$/.test(args.find(word => !word.startsWith('-')) ?? '') && !isDry(args) ? STAGED : [])],
+  [program('bump2version|bumpversion|bump-my-version|tbump'), args => (isDry(args) || isGiven(args, /^(-n|--no-commit|--only-patch)$/) || /^(show|show-bump|replace|sample-config|init|current-version)$/.test(args[0] ?? '') ? [] : STAGED)],
+  [program('cargo'), args => (args[0] === 'release' && isGiven(args, /^(-x|--execute|-[a-z]*x)$/, /^--no-commit$/) ? STAGED : [])],
+  [program('bun'), args => (/^pm version \S/.test(namedIn(args).join(' ')) && !isGiven(args, /^--no-git-tag-version$/) ? STAGED : [])],
+  [program('sl|sapling|hg'), args => (/^(commit|ci|amend|am)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? TRACKED : [])],
   [program('but'), args => (/^(commit|amend|absorb)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? [['add', '-A'], ['commit']] : [])],
   [program('aider'), args => (args.includes('--commit') ? TRACKED : [])],
 ]
@@ -1177,7 +1181,9 @@ export const register: Register = on => {
     }
 
     const [rule, why] =
-      (await apiCommit($, command).then(denial => denial ?? check($, e.tool, command)).catch(refused)) ?? ['allow', '']
+      (await apiCommit($, command)
+        .then(async denial => denial ?? (await hostText($, command)) ?? check($, e.tool, command))
+        .catch(refused)) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why && `${why}${outsideSandbox(e)}`, input: loggable(command) })
 
@@ -1614,6 +1620,92 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
   return names.length === 0
     ? undefined
     : [names.every(isPii) ? 'pii-in-api-commit' : 'secret-in-api-commit', `this API call to a git host would commit ${what} (${names.join(', ')}). ${fix}`]
+}
+
+// gh pr create --body, gh gist create f, gh release upload v1 f, glab mr note -m: text anybody who can read the repo reads, as the MCP
+// tools' (MCP_TEXT). The command is read, and the files it names that are there.
+// So is what gh api and glab api send (issues/1/comments -f body=...).
+// shortcut: text another program or a variable makes, a wildcard, and files past the first MOST_HOST_BYTES of one call (a release's
+// archive) are not read, and the call runs.
+const HOST_TEXT = /^(?:pr|mr|issue|incident|release|gist|snippet|discussion|label|milestone|repo) (?:create|new|edit|update|comment|note|review|merge|close|reopen|upload)$/
+// What one call's files may add up to: a hook that runs out of time lets the call through, and the commit on its line with it.
+const MOST_HOST_BYTES = 1024 * 1024
+// The files a reader prints into the call: --body "$(tail -n 50 f)", cat f g | gh gist create -, -F <(head f), -b (gc -Raw f).
+const PRINTED = /(?<![\w-])(?:cat|tac|nl|bat|batcat|head|tail|type|gc|get-content|sed[ \t]+-n)(?:\.exe)?((?:[ \t]+(?:"[^"\n]{0,400}"|'[^'\n]{0,400}'|\d?>{1,2}(?:&\d|[^\s()|;&<>]{1,400})|[^\s()"'|;&<>]{1,400})){1,24})[ \t]*(?=[)|])/gi
+// A token read for the CLI itself is not published: GH_TOKEN=$(cat f) gh pr create, cat f | gh auth login --with-token.
+const FOR_LOGIN = /(?:token|key|pat|pass\w*|secret)["']?[ \t]*=[ \t]*["']?\$?\([ \t]*$/i
+const printedIn = (command: string) =>
+  [...command.matchAll(PRINTED)].flatMap(({ 0: stage, 1: words = '', index }) => {
+    const rest = command.slice(index + stage.length, index + stage.length + 2000)
+    const isLogin = rest.startsWith(')') ? FOR_LOGIN.test(command.slice(Math.max(0, index - 100), index)) : /^\|\s*\S{0,200}(?:gh|glab)(?:\.exe)?["']?\s+auth\s/i.test(rest)
+
+    return isLogin
+      ? []
+      : (words.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) ?? []).flatMap(word => {
+          const bare = word.replace(/^-\w+:(?=.)/, '').replace(/["']/g, '')
+
+          return bare.startsWith('-') ? [] : [bare, ...(bare.includes(',') ? bare.split(',') : [])]
+        })
+  })
+async function hostText($: Engine, command: string): Promise<Denial | undefined> {
+  // What an API call sends, and the files it names. Its headers are not published.
+  const sent = invocations(command, HOST_API).flatMap(args => (args.includes('api') ? [bodyOf('host', args.slice(args.indexOf('api') + 1))] : [])).filter(body => body.isWrite)
+  const calls = invocations(command, HOST_API).flatMap(args => {
+    const words = args.filter((word, i) => !word.startsWith('-') && !/^(-R|--repo|--hostname)$/.test(args[i - 1] ?? ''))
+
+    return HOST_TEXT.test(words.slice(0, 2).join(' ')) && !onlyShows(args) ? [{ args, group: words[0] ?? '' }] : []
+  })
+
+  if (calls.length === 0 && sent.length === 0) {
+    return undefined
+  }
+
+  const files = [
+    ...sent.flatMap(body => body.files),
+    ...calls.flatMap(({ args, group }) =>
+      args.flatMap((word, i) => {
+        const [, glued] = /^(?:-F|--(?:body|notes|description)-file=?)([\s\S]+)$/.exec(word) ?? []
+
+        return /^(-F|--(?:body|notes|description)-file)$/.test(args[i - 1] ?? '') || (/^(?:gist|snippet|release)$/.test(group) && !word.startsWith('-')) ? [word.replace(/#[^#]*$/, '')] : glued === undefined ? [] : [glued]
+      }),
+    ),
+    ...printedIn(command),
+    // gh gist create - < f
+    ...redirectedIn(command),
+  ]
+  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
+  const cwd = await $.session.cwd()
+  const isAbsolute = (path: string) => /^([A-Za-z]:)?[\\/]|^~(?=$|[\\/])/.test(path)
+  const placed = (dir: string, path: string) => (isAbsolute(path) ? path.replace(/^~/, home) : `${dir}/${path}`)
+  const dirs = [cwd, ...invocations(command, CD, true).flatMap(args => args.filter(word => !word.startsWith('-') && !filled(word)).map(dir => placed(cwd, dir)))].slice(0, 8)
+  const isShare = await sharesOf($)
+  const names = new Set([
+    ...sensitiveIn(calls.length > 0 ? command : command.replace(/(?<=\s)(?:-H|--header)[ \t=]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, ' ')),
+    ...sent.flatMap(body => body.values.flatMap(sensitiveIn)),
+  ])
+  let left = MOST_HOST_BYTES
+
+  for (const file of [...new Set(files)].filter(one => one !== '' && !filled(one) && !STDIN.test(one) && !DEVICE.test(one)).slice(0, 64)) {
+    if (isShare(file)) {
+      return ['check-failed', `could not check what this call publishes for secrets: ${ON_SHARE}.`]
+    }
+
+    for (const path of new Set(dirs.map(dir => placed(dir, file)))) {
+      const stat = await $.fs.stat(path).catch(() => undefined)
+
+      if (stat?.kind === 'file' && stat.size <= left) {
+        left -= stat.size
+        const text = await $.fs.read(path).then(String, () => '')
+
+        sensitiveIn(asText(text)).forEach(name => names.add(name))
+      }
+    }
+  }
+
+  const found = [...names]
+  const [what, fix] = whatIn(found)
+
+  return found.length === 0 ? undefined : [found.every(isPii) ? 'pii-in-host-text' : 'secret-in-host-text', `this call would publish ${what} (${found.join(', ')}). ${fix}`]
 }
 
 // A commit in a container, on another machine, or in WSL's own folders is made from files this guard's git does not see: the

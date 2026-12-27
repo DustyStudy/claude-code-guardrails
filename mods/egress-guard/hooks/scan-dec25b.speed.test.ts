@@ -9,6 +9,10 @@ for (const [program, text] of [
   ['cp', 'scheduled-tasks/x '],
   ['kubectl apply', '--kubeconfig x '],
   ['ipfs add -n', '-n x '],
+  ['docker build', 'DOCKER_HOST=$a a=b '],
+  ['docker run', '-e SONAR_HOST_URL -D '],
+  ['ffmpeg', '-i tcp://x '],
+  ['python -c boto3', '.file(new x.'],
 ] as const) {
   test(`a long command is judged quickly: ${program} ${JSON.stringify(text)}`, async ($, on) => {
     on('session.cwd', () => ({ value: 'C:\\repos\\app' }))

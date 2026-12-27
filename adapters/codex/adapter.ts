@@ -30,13 +30,14 @@ export function toEvents(payload: Record<string, unknown>): ToolEvent[] {
   const input = args(payload.tool_input)
   const base = { cwd: str(payload.cwd) ?? process.cwd(), sessionId: str(payload.session_id) }
   if (tool === 'apply_patch') return patchEvents(str(input.command) ?? '', base)
-  if (tool === 'Bash') return [shellEvent(base, input), ...shellPatchEvents(str(input.command) ?? '', base)]
+  // What a command started here asks, write_stdin can answer.
+  if (tool === 'Bash') return [{ ...shellEvent(base, input), canAnswer: true },...shellPatchEvents(str(input.command) ?? '', base)]
   // Claude's own names (behind adapters/ci) start with a capital, and mcp__<server>__<tool> is one the mods use. A tool not known here
   // may bring in or send anything, so it is judged as an MCP server's: its paths are read and its answer is untrusted.
   const name = Object.hasOwn(NAMES, tool) ? NAMES[tool] : /^(?:[A-Z]|mcp__)/.test(tool) || HARMLESS.test(tool) ? tool : `mcp__codex__${tool}`
   const typed = tool === 'write_stdin' ? typedOf(input.chars) : undefined
   // shortcut: read as run in the project's folder, whatever folder that shell is in, as the Copilot adapter does.
-  return [{ ...base, tool: name, input }, ...(typed === undefined ? [] : [shellEvent(base, { command: typed })])]
+  return [{ ...base, tool: name, input }, ...(typed === undefined ? [] : [{ ...shellEvent(base, { command: typed }), canAnswer: true }])]
 }
 
 export async function handle(stdin: string): Promise<HookResult> {

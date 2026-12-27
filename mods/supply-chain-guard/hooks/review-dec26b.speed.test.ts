@@ -31,6 +31,17 @@ const LINES: string[] = [
   `${GET}${"cat <<'EOF' | python3\nopen('a')\nEOF\n".repeat(1_600)}`,
   `${GET}wget ${'-P a '.repeat(15_000)}`,
   `${GET}echo a ${'| xargs sh b '.repeat(4_500)}`,
+  'ls {a,b}/*; '.repeat(5_000),
+  `${'x{a'.repeat(15_000)}${'}/*'.repeat(5_000)}`,
+  `x() {\n${'ls | xargs -I{} echo {}\n'.repeat(2_400)}}\nx "$@"`,
+  `${'foreach ($d in '.repeat(4_000)}npm`,
+  "awk 'system(' ".repeat(4_500),
+  "awk '{print \"npm \" $1}' l | sh; ".repeat(1_900),
+  `awk '${'print |"'.repeat(7_000)}'`,
+  'awk | '.repeat(10_000),
+  '(a)[0]'.repeat(10_000),
+  `${GET}${'$x=('.repeat(15_000)}`,
+  "echo a@b | tr @ '\\n'; ".repeat(2_800),
 ]
 
 for (const line of LINES) {

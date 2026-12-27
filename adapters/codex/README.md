@@ -53,5 +53,6 @@ function keys, Ctrl-P, Ctrl-R, Ctrl-O), and so is an Escape on its own, since th
 (Escape, `:wq` and Enter). A line the shell would fill in from its history (`!!`, `!-2`, `!name`, `^a^b`, any `fc` but `fc -l`, zsh's `r a=b`) is
 denied, as are `bind`, `bindkey` and `set -o vi`, which make a letter do it: put any other `!` in single quotes or before a blank. So is a pipe
 split over two calls: a line that ends in one or starts with one (`curl … |`, then `sh`), or one into or out of a loop or bracket that the same call does
-not hold whole. A plain letter an earlier `.inputrc` bound, and an alias made by an earlier call, are not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
+not hold whole, and so is a quote, `<#`, `$(` or `<(` left open: type an answer without its apostrophe (`it is fine`). `write_stdin` could also type the yes a command waits for, so `terraform destroy`,
+`pulumi up` and `pulumi destroy` are denied here with or without their approve flag: the user runs them. A plain letter an earlier `.inputrc` bound, and an alias made by an earlier call, are not seen. Exempting `mcp__codex__write_stdin` lets a session that read untrusted text go on typing, which
 makes that easier: exempt it only for a shell you trust.

@@ -35,11 +35,25 @@ const NETWORKS: readonly (readonly [number, number, readonly number[]])[] = [
   [36, 36, [14, 15, 16, 17, 18, 19]], [38, 39, [14, 15, 16, 17, 18, 19]], [62, 62, [16, 17, 18, 19]],
 ]
 
-const luhn = (digits: string) =>
-  [...digits].reverse().reduce((sum, c, i) => sum + (i % 2 === 0 ? +c : +c * 2 > 9 ? +c * 2 - 9 : +c * 2), 0) % 10 === 0
+// A plain loop: it runs for every number in a file, and a hook that runs out of time lets the call through.
+const luhn = (digits: string) => {
+  let sum = 0
+
+  for (let i = 0; i < digits.length; i++) {
+    const twice = (digits.charCodeAt(digits.length - 1 - i) - 48) * (i % 2 === 0 ? 1 : 2)
+    sum += twice > 9 ? twice - 9 : twice
+  }
+
+  return sum % 10 === 0
+}
 
 const isCard = (run: string, around: () => [string, string]) => {
   const digits = run.replace(/\D/g, '')
+
+  if (!luhn(digits)) {
+    return false
+  }
+
   const groups = run.split(/\D+/).map(group => group.length)
   const last = groups.at(-1) ?? 0
   const isFours = groups.slice(0, -1).every(n => n === 4) && last >= 1 && last <= 4
@@ -71,7 +85,6 @@ const isCard = (run: string, around: () => [string, string]) => {
   return (
     grouped &&
     !SAMPLES.has(digits) &&
-    luhn(digits) &&
     NETWORKS.some(([low, high, lengths]) => {
       const head = +digits.slice(0, String(low).length)
 
@@ -85,8 +98,9 @@ const isSsn = (area: string, group: string, serial: string) =>
 
 // Lazy, so a number written after a card ("<card> 2 items") does not make one too-long run; a rejected run is tried again one
 // character on, so a digit glued before a card ("1 <card>") does not hide it. Not after a decimal point (0.4539..., .4539...:
-// a float), but after a dot glued to a word (No.<card>).
-const CARD_RUN = /(?<![A-Za-z0-9]|(?<![A-Za-z])\.)\d(?:[ \t.-]{0,3}\d){12,18}?(?![A-Za-z0-9]|\.\d)/g
+// a float), but after a dot glued to a word (No.<card>). It starts as isCard's networks and groups do (a network's first digits, then
+// 4 digits and a separator, or 15 digits in one run), so a file of other numbers is passed over fast.
+const CARD_RUN = /(?<![A-Za-z0-9]|(?<![A-Za-z])\.)(?=[2-6]\d{3}(?:[ \t.-]|\d{11}))\d(?:[ \t.-]{0,3}\d){12,18}?(?![A-Za-z0-9]|\.\d)/g
 // Dashed, with nothing number-like glued on (a part number 123-45-6789-01 is not one).
 const SSN_DASHED = /(?<![A-Za-z0-9]|\d[.-])(\d{3})-(\d{2})-(\d{4})(?![A-Za-z0-9]|[.-]\d)/dg
 // Not TIN or tax id: a bare 9-digit one is as often an employer's EIN.
@@ -128,6 +142,11 @@ const bareSsn = (cell: string) => {
 // (Doe,SSN,234567891): a label cell with a bare value right after it.
 const inColumn = (text: string) => {
   const found: number[] = []
+
+  if (!IN_HEADER.test(text)) {
+    return found
+  }
+
   let columns: number[] = []
   let sep = ''
   let at = 0

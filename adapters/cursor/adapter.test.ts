@@ -67,6 +67,8 @@ test('preToolUse checks file writes and deletes', async () => {
   // What a shell's rm may not take, the tool may not either.
   for (const path of ['.git/HEAD', '.git/refs/heads/main', join(PROJECT, '.git', 'packed-refs')]) assert.equal((await handle(JSON.stringify(pre('Delete', { path })))).exitCode, 2, path)
   for (const path of ['src/a.ts', "it's here.md", '.git/index.lock', '.env', '.npmrc', 'main.tf', '.claude/skills/x/SKILL.md', '.github/workflows/x.yml', 'terraform.tfstate.backup', 'C:\\work\\x\\a b.txt', 'node_modules/x/package.json']) assert.equal((await handle(JSON.stringify(pre('Delete', { path })))).exitCode, 0, path)
+  assert.equal((await handle(JSON.stringify(pre('Write', { file_path: '.git/packed-refs', content: 'x' })))).exitCode, 2)
+  assert.equal((await handle(JSON.stringify(pre('Write', { file_path: '.git/info/exclude', content: 'x' })))).exitCode, 0)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', content: 'x' })))).exitCode, 0)
   assert.equal((await handle(JSON.stringify(pre('Write', { content: 'x' })))).exitCode, 2)
   assert.equal((await handle(JSON.stringify(pre('Write', { file_path: 'notes.txt', path: '.cursor/hooks.json' })))).exitCode, 2)

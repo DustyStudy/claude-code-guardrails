@@ -286,6 +286,14 @@ test('text typed into a running shell is a command', async () => {
   for (const input of ['y{enter}', '{down}{enter}', '\x03', 'q', '\tprint(1)\n', 'git status{enter}', 'npm test\n', 'print(1)\n', '', undefined]) assert.equal(await decision(pre('write_bash', { shellId: '1', input })), 'allow', String(input))
 })
 
+test('a destroy that waits for a yes is denied where write_bash can type it; a ref is not overwritten', async () => {
+  for (const [tool, args] of [['bash', { command: 'terraform destroy' }], ['powershell', { command: 'terraform destroy' }], ['write_bash', { shellId: '1', input: 'terraform destroy{enter}' }], ['write_powershell', { shellId: '1', input: 'terraform destroy{enter}' }],
+    ['write_powershell', { shellId: '1', input: "ls @'{enter}" }], ['write_powershell', { shellId: '1', input: 'git push origin main <#{enter}' }], ['write_powershell', { shellId: '1', input: 'git push origin main -o \u201c{enter}' }], ['write_powershell', { shellId: '1', input: 'iex -Command ({enter}' }],
+    ['write_bash', { shellId: '1', input: "rm a'b{enter}" }], ['write_bash', { shellId: '1', input: "it's fine{enter}" }], ['powershell', { command: 'pulumi destroy; x --help' }], ['powershell', { command: 'pulumi destroy -m --help' }], ['create', { path: '.git/refs/heads/main', file_text: 'x' }]] as const) assert.equal(await decision(pre(tool, args)), 'deny', JSON.stringify(args))
+  for (const [tool, args] of [['bash', { command: 'terraform plan -out=tfplan' }], ['powershell', { command: 'terraform apply tfplan' }], ['powershell', { command: 'pulumi up --help' }], ['powershell', { command: 'pulumi destroy --preview-only' }],
+    ['write_powershell', { shellId: '1', input: "<# don't #> ls{enter}" }], ['write_bash', { shellId: '1', input: "cat <<-EOF\n\tdon't\n\tEOF\n" }], ['create', { path: '.git/info/exclude', file_text: 'x' }]] as const) assert.equal(await decision(pre(tool, args)), 'allow', JSON.stringify(args))
+})
+
 test('a tool not known here is judged as an MCP tool; the known harmless ones are not', async () => {
   assert.equal(await inSession('u-1', 'some_new_tool', { path: SECRET_FILE }), 'deny')
   for (const name of ['some_new_tool', 'web_search', 'github-mcp-server-get_file_contents']) {
