@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
-import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
 const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -2113,7 +2113,15 @@ const withoutTargets = (command: string) =>
 const refusal = (command: string, cwd: string): [rule: string, reason: string] | undefined => {
   const assigned = withoutTargets(command)
 
-  return refusalOf(command, cwd) ?? (assigned === command ? undefined : refusalOf(assigned, cwd))
+  try {
+    return refusalOf(command, cwd) ?? (assigned === command ? undefined : refusalOf(assigned, cwd))
+  } catch (error) {
+    // Another reading of the command that the parser could not read: denied with its reason, under the rule of a guard
+    // that failed, which observe mode does not let run.
+    if (!(error instanceof Unreadable)) throw error
+
+    return notRead(error.message, 'guard-failed')
+  }
 }
 
 // ${P:+--profile "$P"} is that option or nothing: it is read as the option, whose quoted value stays one word.
@@ -2122,13 +2130,14 @@ const GIVEN_OPTION = /\$\{(\w+):?\+(--(?:profile|region))[ =]"\$\{?\1\}?"\}/g
 // PowerShell sets no $R by it. Only among the words after `aws s3 rm`: there ${global:+--dryrun} is a variable, which may hold the operation.
 const GIVEN_DRY_RUN =
   /(?=\$\{)(?<=(?:^|[\n;&|]|[\s;](?:do|then|else)[ \t])[ \t]*aws[ \t]+(?:--(?:profile|region)[ \t=]+[\w-]+[ \t]+){0,2}s3[ \t]+(?:--(?:profile|region)[ \t=]+[\w-]+[ \t]+){0,2}rm[ \t]+(?:[^\s;&|<>()#]+[ \t]+){0,4})\$\{\w+:?\+--dryrun\}(?=[\s;&|]|$)/g
+const notRead = (why: string, rule = 'unreadable'): [rule: string, reason: string] => [rule, `${why}, so it is not run unread. Write it more simply, or give the user the exact command to run themselves with the \`!\` prefix.`]
 const refusalOf = (written: string, cwd: string): [rule: string, reason: string] | undefined => {
   const command = written.replace(GIVEN_OPTION, '$2 "$$$1"').replace(GIVEN_DRY_RUN, '')
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
 
   if (why !== undefined) {
-    return ['unreadable', `${why}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`]
+    return notRead(why)
   }
 
   // Each check in turn, named by its rule id; the first that finds a call denies it.
