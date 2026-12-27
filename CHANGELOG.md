@@ -11,6 +11,9 @@
 - injection-guard: more sources are scanned, and two patterns no longer take seconds on long input.
 - destructive-guard, supply-chain-guard, terraform-guard, aws-guard, cloud-guard, done-check: close bypasses found by attacking the second round's fixes.
 - adapters: judge more ways a typed command can be left open or recalled.
+- egress-guard, supply-chain-guard and every mod with the shared parser: long lines are judged faster, with the same verdicts. A 64 KB line that calls a `curl` function 3,000 times takes about a third less time, and a chain of 4,500 `xargs sh` stages about half.
+- docs: README.md is rewritten as a product page, with install and a real deny near the top and the mods grouped by what they protect.
+- tests only (no mod changes): one egress-guard and one supply-chain-guard speed case get 8 seconds instead of 5, because they took 5.0 to 5.3 on slow CI runners. Every other limit is unchanged.
 - all mods: the shared parser places comments, the end of `$( )`, `case` blocks, heredocs and array items more like bash, and reads more commands spelled as character codes.
 - secret-read-guard: follows a secret variable through copies, and denies more dumps, secret files and credential-printing commands.
 - commit-secret-guard: reads more programs and MCP tools that commit or publish, `git fast-import` streams, and tag and note text.
