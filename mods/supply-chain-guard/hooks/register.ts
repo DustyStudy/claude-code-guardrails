@@ -230,6 +230,8 @@ const runsUnpinned = (args: Args, valued: RegExp, from: RegExp, also = NEVER, no
 const PIP = options(
   '-r|--requirement|-c|--constraint|-e|--editable|-d|--dest|-w|--wheel-dir|-t|--target|-i|--index-url|--extra-index-url|-f|--find-links|--retries|--timeout|--proxy|--cache-dir|--trusted-host|--log|--python|--platform|--python-version|--implementation|--abi|--root|--prefix|--src|--upgrade-strategy|-C|--config-settings|--no-binary|--only-binary|--progress-bar|--root-user-action|--report|--use-feature|--use-deprecated|--exists-action|--cert|--client-cert|--keyring-provider|--global-option|--index|--default-index',
 )
+// After the verb, uv pip's -p and --python-platform take a value too. pip has no such options.
+const PIP_AFTER_VERB = new RegExp(`${PIP.source}|^(-p|--python-platform)$`)
 // pip options known to take no value: only after one of these (or a value) is the next option read as an option.
 const PIP_FLAG =
   /^(-q|-v|-U|-I|-h|--help|--require-hashes|--quiet|--verbose|--upgrade|--user|--pre|--no-deps|--no-cache-dir|--no-input|--no-index|--force-reinstall|--ignore-installed|--disable-pip-version-check|--dry-run|--prefer-binary|--no-build-isolation|--no-compile|--break-system-packages|--isolated|--no-color|--system|--strict)$/
@@ -244,7 +246,7 @@ const hasFlag = (rest: Args, flag: RegExp) =>
 
 const pip: Check = args =>
   readings(args, PIP).some(([verb, rest]) => {
-    const parsed = parse(rest, PIP)
+    const parsed = parse(rest, PIP_AFTER_VERB)
     const { words, flags, values } = parsed
     // uv takes the last of --require-hashes and --no-require-hashes, and --no-verify-hashes skips the check.
     const isHashed =
@@ -1449,14 +1451,21 @@ const runsProgram = (args: Args, valued: RegExp, depth: number, flag = RUN_FLAG)
 // stays within the parser's limit.
 // The } of {} ends the command: left there it reads as text, and what xargs appends would then be a {}'s own arguments.
 // In a function, one that ends a command gets a : after it, which takes the words a call appends (run() { ... {}; }; run "$@").
+// Whether the call being judged is the Bash tool's: a terminal tab may be cmd.exe or PowerShell, which read quotes and braces another way.
+let isBashTool = false
 const marked = (command: string) => {
   const isInFunction = /\(\s*\)|\bfunction\s/.test(command)
   const text = (isInFunction ? command.replace(/(?<!\$)\{\}(?=[ \t]*(?:$|[\n;|&)}]))/g, `${MARK}; :`) : command).replace(/(?<!\$)\{\}/g, `${MARK};`)
   const read = text.replace(/(?<!\$)\{(?=\S)/g, MARK)
 
   // A path that goes on after a list (src/{a,b}/*.ts) is cut at the }, and the glob after it then stands as a program no one can
-  // read: there, and only there, that } is marked too.
-  return unreadable(read) === undefined ? read : text.replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
+  // read: there, and only there, that } is marked too. So is the } of a list that ends its word (ls a/{b,c} x/*/y), in the Bash tool
+  // and with no quote, \ or heredoc that could hold PowerShell, whose 1/{1,2} is a block that a new statement may follow.
+  const atEnd = isBashTool && !/["'\\]|<<|pwsh|powershell|\.ps1/i.test(command) ? /(?<=\/)\{([^\s{},]*,[^\s{}]*)\}(?=[ \t]|$)/gm : NEVER
+
+  return unreadable(read) === undefined
+    ? read
+    : text.replace(atEnd, `${MARK}$1${MARK}`).replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
 }
 
 // A third reading that leaves the mark where each $( ), ( ) and backtick stood, and where a variable is the program: the parser says
@@ -1910,12 +1919,16 @@ const allViews = (command: string) => [...new Set([...views(command), ...views(p
 // SetEnvironmentVariable($n, ...) or ('a'+'b', ...), and any use of PowerShell's Env: drive, read with quotes and escapes gone.
 // The idea of terraform-guard's setsDynamicName, copied: mods do not share code beyond shell.ts.
 const EXPORT = /^(export|declare|typeset|local|readonly)$/
+// In the Bash tool env: before { A: or { ...a is a key of JSON, JavaScript or YAML: PowerShell writes Env:NAME, Env:$n or "Env:{0}" -f.
+// Not where the command names PowerShell, or a setting of npm's or pip's.
+const withoutEnvKeys = (command: string) =>
+  !isBashTool || /pwsh|powershell|\.ps1|join-path|npm_config|\bpip_/i.test(command) ? command : command.replace(/env:(?=[ \t]+\{\s*(?:\.\.\.|["']?[a-z_][\w-]*["']?:\s))/gi, 'env')
 const DYNAMIC_ENV = /SetEnvironmentVariable\s*\((?!\s*\w+\s*,)|(?<![$\w{])env:/i
 // Remove-Item Env:NODE_ENV, a statement of its own with the name written out, sets nothing. A package tool's own variable is not let by.
 const REMOVES_ENV =
   /(?<=(?:^|[;\n{])[ \t]*)(?:remove-item|clear-item|ri|rm|del)(?:[ \t]+-(?:path|literalpath|force))?[ \t]+env:(?!npm|pnpm|yarn|bun|pip|uv|conda|mamba|cargo|gem|go|composer|poetry)\w+(?:[ \t]+-(?:force|(?:erroraction|ea)[ \t]+(?:silentlycontinue|ignore|0)))*[ \t]*(?=[;\r\n}]|&&|$)/gi
 const setsDynamicName = (command: string) =>
-  DYNAMIC_ENV.test(command.replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '').replace(REMOVES_ENV, '')) ||
+  DYNAMIC_ENV.test(withoutEnvKeys(command).replace(/[\\`^]\r?\n/g, '').replace(/["'\\`^]/g, '').replace(REMOVES_ENV, '')) ||
   invocations(command, EXPORT, true).some(args =>
     args.some((word, i) =>
       // A whole word the shell fills in names the variable too (export $(printf ...)), unless it is a value (FOO=$(pwd)).
@@ -4151,7 +4164,8 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   return undefined
 }
 
-const judged = (command: string) => {
+const judged = (command: string, isBash = false) => {
+  isBashTool = isBash
   explored.clear()
   exploredLength = 0
   wordsRead = 0
@@ -5070,7 +5084,7 @@ export const register: Register = on => {
     const command = String(input.command ?? '')
     // run_in_terminal's cwd is read as a cd before the command too: .\x.exe in the Temp folder.
     const fromCwd = command === '' ? '' : commandOf({ ...input, command })
-    const refused = judged(command) ?? (fromCwd === command ? undefined : judged(fromCwd)) ?? judged(insideOf(fromCwd) ?? '')
+    const refused = judged(command, e.tool === 'Bash') ?? (fromCwd === command ? undefined : judged(fromCwd, e.tool === 'Bash')) ?? judged(insideOf(fromCwd) ?? '', e.tool === 'Bash')
     // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
     const policy = refused?.[0] === 'unpinned-install' && RUNS_HERE.test(e.tool) ? await loadPolicy($) : undefined
     const [rule, reason] =

@@ -119,8 +119,8 @@ const sedScript = (args: readonly string[], stdin: () => readonly string[]) => {
 
 // Whether a sed script runs a command line: GNU sed's e command (e, 1e prog, /x/Ie, 0~1e, 1{e}) or an s command with the e
 // flag (s/a/b/e, s|a|b|ge). The script is read command by command as GNU sed reads it; one it cannot read counts as one that
-// runs, as sed refuses it anyway.
-const isSedExec = (script: string) => {
+// runs, as sed refuses it anyway, unless isLenient: the same command is judged whole beside this reading of it.
+const isSedExec = (script: string, isLenient = false) => {
   let at = 0
   const peek = () => script[at] ?? ''
   const skip = (pattern: RegExp) => {
@@ -252,7 +252,7 @@ const isSedExec = (script: string) => {
       }
     }
   } catch {
-    return true
+    return !isLenient
   }
 }
 
@@ -1621,6 +1621,8 @@ type State = {
   isExact: boolean
   // isCmd: this line is what a cmd /c is handed, so it is read as cmd reads it too.
   isCmd: boolean
+  // isPiece: this line is the start of a sed command cut at a comma, whose whole was judged already.
+  isPiece: boolean
   // hasExtglob: the line, or one around it, names bash's extglob, so @( ) and its like may be patterns.
   hasExtglob: boolean
   isReader: boolean
@@ -4422,9 +4424,11 @@ const read = (given: string, depth: number, state: State): string[][] => {
   const source = EDITS.test(given) ? given : given.replace(/\n{100,}/g, run => run.slice(0, 2 + given.split('<<').length))
   // A line of cmd's own only: what it hands on to another program is not.
   const isCmd = state.isCmd
-  const key = `${state.isNamed ? '\u0001' : ''}${state.isEvaluated ? '\u0002' : ''}${isCmd ? '\u0004' : ''}${source}`
+  const isPiece = state.isPiece
+  const key = `${isPiece ? '\u0005' : ''}${state.isNamed ? '\u0001' : ''}${state.isEvaluated ? '\u0002' : ''}${isCmd ? '\u0004' : ''}${source}`
 
   state.isCmd = false
+  state.isPiece = false
 
   const known = state.seen.get(key)
 
@@ -5074,7 +5078,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
 
       for (let at = kept.length - 1, end = kept.length; at >= 0; at--) {
         if (SED.test(kept[at] ?? '')) {
-          if (isSedExec(sedScript(kept.slice(at + 1, end), stdin))) {
+          if (isSedExec(sedScript(kept.slice(at + 1, end), stdin), isPiece)) {
             throw new Unreadable("sed's e command runs a command line that cannot be read")
           }
 
@@ -5313,8 +5317,11 @@ const read = (given: string, depth: number, state: State): string[][] => {
 
         // PowerShell's arguments in a call, each on its own ([IO.File]::WriteAllTextAsync('x.ps1','prog ...')).
         if (kept.some(word => word.includes(','))) {
-          for (const part of kept.join(' ').split(',')) {
+          for (const [at, part] of kept.join(' ').split(',').entries()) {
+            // sed -n 1,5p f: the whole was judged above. Not a piece that may hold a second command.
+            state.isPiece = at === 0 && SED.test(kept[0] ?? '') && !/[;&|()<>`$\n]/.test(part)
             nested(part)
+            state.isPiece = false
           }
         }
 
@@ -5694,7 +5701,7 @@ const commandsOf = (source: string): string[][] => {
       const readings = isTyped ? [source, source.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [source]
 
       last = {
-        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0 })),
+        commands: readings.flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader: defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name))), pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0 })),
       }
     } catch (error) {
       last = { why: error instanceof Unreadable ? error.message : 'the command could not be read' }

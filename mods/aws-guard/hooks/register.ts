@@ -922,6 +922,44 @@ const markUnquoted = (text: string): string => {
   return out
 }
 
+// A $ in sed's single-quoted script ('30,$p') is the last line's address: written as a 9 before the marking, which would break the
+// script for the parser's sed check. The command as written is read too, so an e command is still refused there.
+// Only where the quoting is certain, read from the command's start in tokens bash and PowerShell read alike, up to the first other
+// (a heredoc, $'...', an escaped quote, a comment with a quote), and only for a sed that starts its statement in a command that
+// reads no text again as code: ssh host sed '$X' and eval sed '$X' fill it in, a { may be ssh's argument, and what $( )
+// prints may be run. Only a script that prints, deletes or quits: s and a can write a file of commands, which is then run.
+const CERTAIN = /'[^'\u2018-\u201E]*'|"(?:[^"\\`$]|\$\w|\$\{\w+\})*"|\\[^'"]|\$\{\w+\}|\$[?!@*]|\$(?=[\w(])|<(?![<#]|\\\r?\n)|#[^\n'"]*(?=\n|$)|[^'"\\`$<#\u2018-\u201E]+/y
+const SED_SCRIPT_NEXT = /^\s*(?:(?:do|then|else)\s+)?sed(?:\s+(?:-[\w.-]+|''))*\s+$/
+const READS_AGAIN =
+  /(?<![\w-])(eval|iex|Invoke-Expression|alias|(?:New|Set|Import)-Alias|[sn]al|ipal|Import-Module|ipmo|function|filter)(?![\w-])|BASH_COMMAND|(?<![\w-])sed["']?\s*\(|=\s*\(|(?:^|[;|&\n{(])[^\S\n]*(?:source|\.)\s|--%|\|&?\s*(?:[^\s|;&\/]*\/|(?:sudo|env)\s+)*(?:(?:ba|da|z|k)?sh|pwsh|powershell|cmd|wsl|ssh|xargs|parallel|at|batch|crontab|python\d*|node|perl)(?![\w-])/i
+const SED_PRINTS = /^'\s*(?:(?:\d+|\$|\/(?:\\.|[^\/\\'])*\/)(?:,(?:\d+|\$|\/(?:\\.|[^\/\\'])*\/))?!?[pdq=][\s;]*)+'$/
+const plainSed = (text: string): string => {
+  let out = ''
+  let statement = ''
+
+  if (!/(?<![\w-])sed\s/.test(text) || READS_AGAIN.test(text)) {
+    return text
+  }
+
+  CERTAIN.lastIndex = 0
+
+  // A statement longer than any real sed's is not read on, so the work stays linear.
+  for (let found = CERTAIN.exec(text); found !== null && statement.length < 2000; found = CERTAIN.exec(text)) {
+    const [token] = found
+    const isQuoted = /^['"]/.test(token)
+
+    // PowerShell's here-string: the quotes in its body pair with nothing.
+    if (isQuoted && statement.endsWith('@')) {
+      break
+    }
+
+    out += SED_PRINTS.test(token) && SED_SCRIPT_NEXT.test(statement) ? token.replaceAll('$', '9') : token
+    statement = (statement + (isQuoted ? "''" : token.startsWith('\\') ? '\\' : token)).replace(/^[^]*[;|&\n]/, '')
+  }
+
+  return out + text.slice(out.length)
+}
+
 // A filled-in word where the service or the operation may stand: any word up to the second one that no option can take as its
 // value, but an option-led word and a known global option's value that is one word. After those two, a filled-in word is an argument.
 // An option a substitution is joined to (--x=$(echo 1 rb)) can end in any words too.
@@ -1296,7 +1334,7 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
   const mark = (text: string) =>
     depth > 0
       ? text
-      : markUnquoted(text)
+      : markUnquoted(plainSed(text))
           .replace(/`([^`\n]*)`/g, `${MARK}\`$1\``)
           .replace(/\$?\(/g, `${MARK}$&`)
           .replace(ASSIGNED_GROUP, '$1$2')
@@ -1971,6 +2009,12 @@ const sdkTaskIn = (text: string): string | undefined => {
 
 // An argument list whose program the code looks up: subprocess.run([c[0], 'iam', 'delete-role']).
 const LISTED_CALL = /(?:run|popen|call|output|exec\w*|spawn\w*)\([\s[(]{0,9}[\w.]{1,60}(?:\[[^\]\n]{0,40}\])?\s{0,9},[\s[]{0,9}(["'])([\w-]{1,40})\1\s{0,9},\s{0,9}(["'])([\w-]{1,60})\3/gi
+// One quoted word with a wildcard ('*node*' in a filter) can carry no aws call: it has no room for the service and the operation.
+// Not one that can stand for aws, whose service and operation may be the list's next words ("aw*","iam","delete-role"), and only as
+// a whole word where a search or a comparison takes it: elsewhere the shell may join it to a path (/usr/bin/'*ws'\ iam).
+const ONE_GLOB = /^(?=.*[*?[])(?!\*\*|\*?(?:$|[a?[]|ws?(?:[*?[.]|$)|s(?:[*?[.]|$))|\*\.(?:ex|e?[*?[]))[\w.:@+*?[\]-]+$/i
+const GREP_PATTERN_NEXT = /[;|&\n(]\s*(?:git\s+)?(?:[ef]?grep|rg)(?:\s+[\w./-]+)*\s+$/i
+const PATTERN_NEXT = /\s(?:-(?:[ci]?(?:not)?(?:like|match)|i?name|filter|include|exclude)\s+|--(?:include|exclude|glob)=)$/i
 
 const cliInCode = (command: string): string | undefined => {
   const call = callInCode(codeOf(command))
@@ -2012,10 +2056,22 @@ const cliInCode = (command: string): string | undefined => {
       return `aws ${sdkTask}`
     }
 
+    // A search's pattern may join such words by | (create-document\|MOST\b.*slice).
+    const isOneWord = ({ 0: quoted, 1: text = '', index }: RegExpMatchArray): boolean => {
+      const before = `\n${command}`.slice(Math.max(0, index! - 300), index! + 1)
+      const isGrep = GREP_PATTERN_NEXT.test(before)
+
+      return (
+        (isGrep || PATTERN_NEXT.test(before)) &&
+        /^(?:[\s;|)}]|$)/.test(command.slice(index! + quoted.length, index! + quoted.length + 1)) &&
+        ONE_GLOB.test(isGrep ? text.replace(/\\[|b.]|\|/g, '.') : text)
+      )
+    }
+
     // Each kind of quote on its own, so a list inside the other kind is read: 'commands=["a","b"]'.
     const strings = [
-      ...[...command.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(([, text = '']) => text.replace(/\\(.)/g, '$1')),
-      ...[...command.matchAll(/'([^']*)'/g)].map(([, text = '']) => text),
+      ...[...command.matchAll(/"((?:[^"\\]|\\.)*)"/g)].filter(found => !isOneWord(found)).map(([, text = '']) => text.replace(/\\(.)/g, '$1')),
+      ...[...command.matchAll(/'([^']*)'/g)].filter(found => !isOneWord(found)).map(([, text = '']) => text),
     ]
     // A comma list (command=aws,iam,delete-role, Args=[bash,-c,a""ws iam ...]), whole: what follows its last [ or first = as one
     // command line, its quotes kept for the shell to read. A buildspec's YAML list item (- aws iam ...) is one line too.
