@@ -2,14 +2,22 @@
 
 ## Unreleased
 
-- config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.
-- secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
+- aws-guard: denies opening SSH or RDP to the internet, `cloudformation delete-stack`, `eksctl delete` and `sam delete`.
+- cloud-guard: denies `kubectl drain` (also as `k`) and deletes of whole gcloud, az and Az PowerShell resources.
+- destructive-guard: denies writes into `.git` history, deleting a hosted repository, deletes inside `.git` reached by a folder held in a variable or a glob, and more SQL clients.
+- terraform-guard: denies an answered `cdk destroy` or `pulumi destroy` (piped or here-string input).
+- supply-chain-guard: denies more ways a download reaches a shell, git aliases that run a shell command, and installs through mix, cabal, conan and helm plugins.
+- secret-read-guard: reads commands that interpreter heredocs run, secrets put in error messages, and credentials passed through functions, parameters and tables.
+- commit-secret-guard: reads more commit and release tools, inline code, package.json scripts and text taken from files.
+- egress-guard: restores clean-session denials of requests that the branch had counted as one.
+- tf-lint, commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: Fireworks, Tavily and Dynatrace token formats.
+- config-guard, injection-guard, done-check and every mod with the shared parser: reads more spellings of programs and commands, including sed, tr and string edits, and bounds what that costs.
+- adapters and engine: judge commands typed over several calls with the folder and variables the shell kept.- config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.- secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
 - secret-read-guard: runs more everyday commands it denied for text that is no command and no file: a quoted `grep`, `rg` or `sed` pattern on a line that only searches and lists, Python code with `set(...)`, and a `find -type f` that leaves credential files out by name.
 - config-guard: from the folder above the live mods, git that only shows something runs, and so does a line that starts with `cd <another folder> &&` and goes on with `&&` or `|` only. An archive unpacked into a named folder below Temp or outside home runs, as do work in `.claude/worktrees` and a value cut with `${x%:*}`. `git config --show-scope --edit` counts as a write.
 - aws-guard: `sed -n '10,$p'` and one quoted wildcard word after `grep`, `-like` or `--include` no longer deny.
 - supply-chain-guard: `uv pip`'s `-p` and `--python-platform` values are not read as packages, and `env: { A: 1 }` in JavaScript or JSON is not read as PowerShell's `Env:` drive.
-- all mods with the shared parser: a comma in a sed address (`sed -n 1,5p`) no longer makes the script unreadable.
-- secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
+- all mods with the shared parser: a comma in a sed address (`sed -n 1,5p`) no longer makes the script unreadable.- secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
 - supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
 - secret-read-guard: reads commands `xargs` builds, strings piped to a PowerShell block and dumps of copied credentials, and bounds its work so a long line cannot outrun the hook.

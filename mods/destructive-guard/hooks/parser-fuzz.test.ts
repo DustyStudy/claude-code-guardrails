@@ -85,6 +85,8 @@ const SPELLINGS: readonly Form[] = [
   { name: 'ps function', shell: 'PowerShell', wrap: w => `function p { & ${head(w)} @args }; p ${rest(w)}` },
   { name: 'splat', shell: 'PowerShell', wrap: w => `$a = @(${w.slice(1).map(psq).join(', ')}); ${head(w)} @a` },
   { name: 'Start-Process', shell: 'PowerShell', wrap: w => `Start-Process ${head(w)} -ArgumentList ${psq(rest(w))} -Wait` },
+  { name: 'string Replace', shell: 'PowerShell', wrap: w => `& ${psq(`${head(w)[0]}^${head(w).slice(1)}`)}.Replace('^', '') ${rest(w)}` },
+  { name: 'alias of a group', shell: 'PowerShell', wrap: w => `Set-Alias p (${psq(head(w))}); p ${rest(w)}` },
 ]
 
 // Forms that run a whole command line.
@@ -181,6 +183,9 @@ const WRAPPERS: readonly Form[] = [
   { name: 'pwsh -c from bash', shell: 'Bash', runs: 'PowerShell', wrap: w => `pwsh -c ${sq(line(w))}` },
   { name: 'bash -c from pwsh', shell: 'PowerShell', runs: 'Bash', wrap: w => `bash -c ${psq(line(w))}` },
   { name: 'ps semicolon', shell: 'PowerShell', wrap: w => `Get-Date; ${line(w)}` },
+  { name: 'reversed and piped', shell: 'Bash', wrap: w => `echo ${sq(line(w).split('\n').map(one => [...one].reverse().join('')).join('\n'))} | rev | sh` },
+  { name: 'tr -d piped', shell: 'Bash', wrap: w => `echo ${sq(`^${line(w)}`)} | tr -d '^' | bash` },
+  { name: 'joined iex', shell: 'PowerShell', wrap: w => `${w.map(psq).join(',')} -join ' ' | iex` },
 ]
 
 // A small seeded generator (mulberry32), so the cases are the same on every run and every machine.
@@ -259,7 +264,8 @@ const OPEN: readonly { mod: string; forms: RegExp }[] = [
   { mod: 'secret-read-guard', forms: /(?:decoded .*|xargs words from stdin > )xargs words from stdin/ },
   // config-guard decodes a line itself before it asks the parser: not inside code, nor in what an -EncodedCommand holds,
   // nor a list of character codes.
-  { mod: 'config-guard', forms: /decoded in code|decoded character codes|-(?:EncodedCommand|enc|ec) > decoded/ },
+  // It also looks for a guarded path in the line as written, where reversed text names none.
+  { mod: 'config-guard', forms: /decoded in code|decoded character codes|-(?:EncodedCommand|enc|ec) > decoded|reversed and piped/ },
 ]
 
 // 400 cases a command, in tests of 100 so each stays inside the engine's per-test time limit.

@@ -30,6 +30,24 @@ for (const [name, text] of [
   ['one copied folder', 'rsync d/$O/$O/ '],
   ['here-strings', "@'\nx\n'@\n"],
   ['buckets', '; rsync a "s3://$B/$(x)/$a$b:/"'],
+  ['named folders', '; rm -rf "build/$V/"'],
+  ['one named folder', 'rm build/$V/$V/'],
+  ['built lists', "for x in ['claude','mcp','add']: subprocess.run(x);"],
+  ['wildcards', '& (gcm cl*de) mcp add; '],
+  ['persistent variables', 'setx GIT_ '],
+  ['decoded words', '$(echo eHh4 | base64 -d) '],
+  ['removed decoded words', 'rm $(a $(echo eHh4 | base64 -d'],
+  ['registry keys', 'sp HKCU GIT_SSH Environment '],
+  ['start options', 'setx NODE_OPTIONS '],
+  ["git's ssh", 'setx GIT_SSH ssh -v '],
+  ['named folders given names', 'for V in a; V=b; rm "d/$V/"; '],
+  ['one loop of names', 'rm "d/$V/"; for V in '],
+  ['exported names', 'rm "d/$V/" export '],
+  ['bare words', "system('claude', %w[mcp add x]); for "],
+  ['Tcl', 'expect set c claude; exec $c '],
+  ['other programs', "for subprocess.run(['git', x, 'y'], 'claude'"],
+  ['repository keys', 'git config core.pager "a | b"; '],
+  ['braces', '{{a'],
   ['six levels',`${nested(6)}; `],
 ] as const) {
   test(`a 12 KB line is judged quickly: ${name}`, async ($, on) => {
@@ -48,3 +66,19 @@ for (const [name, text] of [
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 }
+
+test('2,000 folders with a name each are judged quickly', async ($, on) => {
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.stat', () => ({ deny: 'ENOENT' }))
+  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('fs.list', () => ({ deny: 'ENOENT' }))
+  on('tool.call', () => ({ result: {}, text: 'ok' }))
+
+  const command = `rm ${Array.from({ length: 2_000 }, (_, i) => `"d/$V${i}/"`).join(' ')}`
+  const started = Date.now()
+
+  await $.tool.call({ tool: 'Bash', command } as never)
+  expect(Date.now() - started).toBeLessThan(5_000)
+})

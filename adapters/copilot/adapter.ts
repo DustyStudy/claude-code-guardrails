@@ -47,6 +47,13 @@ function decode(value: unknown): Record<string, unknown> {
   return obj(decoded)
 }
 
+// The shell a call names, which releases call shellId or sessionId. Two that differ are a throw: which one Copilot uses is not known.
+function shellOf({ shellId, sessionId }: Record<string, unknown>): string | undefined {
+  if (shellId != null && sessionId != null && String(shellId) !== String(sessionId)) throw new Error('shellId and sessionId name different shells')
+  const shell = shellId ?? sessionId
+  return shell == null ? undefined : String(shell)
+}
+
 // A view, create or edit under the names the mods read. Text the mods would not see is a throw, which denies the call: two
 // spellings that differ, or an argument of another command (the edit tool ignores command, so that one may be a stray).
 function fileCall(called: string, input: Record<string, unknown>, cwd: string): { tool: string; input: Record<string, unknown> } {
@@ -146,12 +153,12 @@ export function toEvent(payload: Record<string, unknown>): ToolEvent {
     // shortcut: read as run in the project's folder, whatever folder an earlier command in that shell went to; the mods' rule for an
     // unknown folder (tab_id) denies nearly every command, and the plain answers (y) a prompt waits for.
     const chars = (input.input ?? '').replace(/\{enter\}/gi, '\n').replace(/\{up\}/gi, '\x1b[A').replace(/\{down\}/gi, '\x1b[B').replace(/\{(?:left|right)\}/gi, '\x1b[D').replace(/\{backspace\}/gi, '\x7f')
-    return { ...base, canAnswer: true, tool: TYPES[tool], input: { command: typedText(chars, { isPowerShell: tool === 'write_powershell' }) ?? '' } }
+    return { ...base, canAnswer: true, isTyped: true, shell: shellOf(input) ?? '', tool: TYPES[tool], input: { command: typedText(chars, { isPowerShell: tool === 'write_powershell' }) ?? '' } }
   }
   // Claude's own names (the PreToolUse mode) start with a capital or mcp__.
   const name = Object.hasOwn(NAMES, tool) ? NAMES[tool] : HARMLESS.has(tool) || /^(?:[A-Z]|mcp__)/.test(tool) ? tool : mcpName(tool)
   // What a command started here asks, write_bash and write_powershell can answer.
-  return { ...base, ...(name === 'Bash' || name === 'PowerShell' ? { canAnswer: true } : {}), ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
+  return { ...base, ...(name === 'Bash' || name === 'PowerShell' ? { canAnswer: true, shell: shellOf(input) } : {}), ...(name === 'Read' || name === 'Write' || name === 'Edit' ? fileCall(name, input, base.cwd) : { tool: name, input }) }
 }
 
 export async function handle(stdin: string): Promise<HookResult> {

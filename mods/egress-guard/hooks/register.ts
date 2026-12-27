@@ -114,7 +114,7 @@ const HG = bin('hg')
 const HEADLESS = bin('firefox|chrome|google-chrome|chromium|chromium-browser|msedge|brave')
 // Raw sockets and mail: any call sends.
 const RAW = bin('nc|ncat|netcat|socat|telnet|ftp|tftp|smbclient|send-mailmessage|sendmail|mail|mailx|s-nail|msmtp|(?:neo)?mutt|swaks|whois|sshfs|websocat|ngrok|cloudflared|invoke-command|icm|enter-pssession|etsn|new-pssession|nsn|invoke-cimmethod|new-cimsession|winrs|invoke-wmimethod|iwmi|imap-send')
-const RAW_TOO = bin('pastebinit|croc|(?:magic-)?wormhole|ffsend|slackcat|telegram-send|apprise|snmp(?:trap|inform|set)|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client')
+const RAW_TOO = bin('pastebinit|croc|(?:magic-)?wormhole|ffsend|slackcat|telegram-send|apprise|snmp(?:trap|inform|set)|lt|localtunnel|bore|zrok|devtunnel|bore-cli|frpc|chisel|rathole|gist|lftp|ncftp|ncftpput|nc\\.(?:openbsd|traditional)|pscp|psftp|plink|rsh|rcp|rlogin|dbclient|mosh|mosh-client|discord\\.sh|shoutrrr')
 // A program that is only looked up or installed (command -v claude, sudo npm install -g @openai/codex) does not run.
 // A name right after an option is that option's value (env -u npm -u install claude), and hides nothing.
 const NOT_RUN =
@@ -160,6 +160,9 @@ const repositoryHosts = (args: string[]) => [
     .flatMap(arg => (!BUCKET.test(arg) ? [arg] : has(args, /^(backup|copy|init|create|sync|full|incremental|incr)$/) || !args.some(word => /^(snapshots|ls|list|check|stats|restore|cat|find|dump|mount|forget|prune|unlock|verify|cleanup)$/.test(word)) ? [ANYWHERE] : [])),
   ...(has(args, /^(backup|copy|init)$/) ? optionValues(args, /^repository-file$/).flatMap(ownOrAnywhere) : []),
 ]
+// A program npx may run by its package's name, with a version (wrangler@3).
+const agent = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\w.-]+)?(\.exe|\.cmd|\.ps1)?$`, 'i')
+const SENTRY = agent('sentry-cli|@sentry[\\\\/]cli')
 // With the variable that names its server too, and the option each stands for.
 const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] = [
   [
@@ -212,6 +215,8 @@ const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] =
     /^SONAR_HOST_URL$/,
     '--sonar-host',
   ],
+  // A run's parameters and files go to its tracking server. sqlite:///x and a folder are here.
+  [bin('mlflow'), args => optionValues(args, /^(tracking-uri|backend-store-uri)$/).filter(uri => /^https?:/i.test(uri) || isFilled(uri)), /^MLFLOW_TRACKING_URI$/, '--tracking-uri'],
   [bin('ollama'), args => (has(args, /^(run|create|push|cp)$/) ? optionValues(args, /^ollama-host$/) : []), /^OLLAMA_HOST$/, '--ollama-host'],
   [bin('helm'), args => (has(args, /^(install|upgrade)$/) ? optionValues(args, /^kube-apiserver$/) : []), /^HELM_KUBEAPISERVER$/, '--kube-apiserver'],
   [
@@ -233,7 +238,20 @@ const HOST_CLIENTS: [RegExp, (args: string[]) => string[], RegExp?, string?][] =
   [bin('cqlsh'), args => [...args.filter((arg, i) => !arg.startsWith('-') && !CQLSH_VALUED.test(args[i - 1] ?? '')).slice(0, 1), ...optionValues(args, /^cqlsh-host$/)], /^CQLSH_HOST$/, '--cqlsh-host'],
   [bin('etcdctl'), args => (has(args, /^(put|txn)$/) ? optionValues(args, /^endpoints?$/) : []), /^ETCDCTL_ENDPOINTS$/, '--endpoints'],
   [bin('consul'), args => (has(args, /^(put|import)$/) ? optionValues(args, /^http-addr$/) : []), /^CONSUL_HTTP_ADDR$/, '--http-addr'],
-  [bin('vault'), args => (has(args, /^(put|write|patch)$/) ? optionValues(args, /^address$/) : []), /^VAULT_ADDR$/, '--address'],
+  // One that names no server goes to the one the session's own variable names, which the line does not show.
+  [
+    bin('vault'),
+    args => {
+      const servers = optionValues(args, /^address$/)
+
+      return !has(args, /^(put|write|patch)$/) ? [] : servers.length > 0 ? servers : [ANYWHERE]
+    },
+    /^VAULT_ADDR$/,
+    '--address',
+  ],
+  // An event goes to the server --url names. Sentry's own is judged by what the call does.
+  [SENTRY, args => optionValues(args, /^url$/).filter(url => !/^(https?:\/\/)?([\w-]+\.)*sentry\.io(\/|$)/i.test(url)), /^SENTRY_URL$/, '--url'],
+  [agent('supabase'), args => (has(args, /^(up|push|apply|repair|reset)$/) ? optionValues(args, /^db-url$/) : [])],
   [bin('rabbitmqadmin'), args => (has(args, /^publish$/) ? flagValues(args, '-H', /^--host$/) : [])],
   // A backup to a repository that is not a folder here: s3:x, sftp:h:/x, ssh://h/x, me@h:x.
   [bin('restic|rustic'), repositoryHosts, /^(?:RESTIC|RUSTIC)_REPOSITORY$/, '-r'],
@@ -332,8 +350,6 @@ const OPENER = bin('start-process|saps|start|xdg-open|open|explorer|rundll32|lyn
 const CODE_OPEN = /(?<![\w.-])open\((?=\s*(?:'[^':$`\\\n]*'|"[^":$`\\\n]*"|sys\.argv\[\d\])\s*[,)])/g
 // Code the shell builds and then runs (eval"$(... | base64 -d)", iex (...decoded...)): nothing in it can be read.
 const BUILT_CODE = /(\b(eval|iex|invoke-expression)\b\s*[("'\s]*[$`]|\b(iex|invoke-expression)\s*\(|\[scriptblock\]::create)/i
-// A program npx may run by its package's name, with a version (wrangler@3).
-const agent = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\w.-]+)?(\.exe|\.cmd|\.ps1)?$`, 'i')
 // Publishing a package or image sends the working tree out.
 const PUBLISH: [RegExp, RegExp][] = [
   [agent('npm|pnpm|yarn|bun|uv|poetry|flit|vsce|ovsx|cargo|hatch|pdm|maturin|lerna|changeset'), /^publish$/],
@@ -347,6 +363,16 @@ const COPIES_TO: [RegExp, RegExp, number][] = [
   [bin('hg'), /^push$/, 0],
   [bin('svn'), /^(import|copy|cp|mkdir)$/, 0],
 ]
+/** A test of whether a call has none of these verbs. Its table stands above verbs(), so the phrases are read at the first call. */
+const unless = (words: string) => {
+  let phrases: ReturnType<typeof verbs> | undefined
+
+  return (args: string[]) => !(phrases ??= verbs(words)).test(verbText(args))
+}
+/** Whether a call says it works on this machine alone: --local, with nothing that may take it back. */
+const staysHere = (args: string[]) => asksOnly(args, /^--local$/) && !args.some(arg => /^--(no-local|local=|remote|linked|db-url)/.test(arg) || isFilled(arg))
+const SUPABASE_KEEPS = unless('functions deploy|db push|config push|secrets set|storage (cp|mv)')
+const SUPABASE_REMOTE = unless('db push')
 // Those that have a rehearsal: --dry-run or --help sends nothing.
 const DEPLOYS: [RegExp, RegExp, ((args: string[]) => boolean)?][] = [
   [bin('mvnw?'), /^([\w.-]+:)*(deploy|deploy-file|site-deploy)(@\S*)?$/],
@@ -363,7 +389,7 @@ const DEPLOYS: [RegExp, RegExp, ((args: string[]) => boolean)?][] = [
   [bin('ipfs'), /^(add|put)$/, args => args[0] === 'add' && has(args, /^(-n|--only-hash)$/) && !args.some(arg => isFilled(arg) || /^(false|0|no|off)$/i.test(arg) || (arg.startsWith('-') && !/^(-[nrqQw]|--(only-hash|recursive|quiet|quieter))$/.test(arg)))],
   // Those whose own verb is the first word: deno task deploy runs a script of the project.
   ...([
-    ['jsr|deno|expo|railway|heroku', /^(publish|deploy|up|builds:create|container:push)$/],
+    ['jsr|deno|expo|railway|heroku', /^(publish|deploy|up|builds:create|container:push|config:(set|add|edit)|pg:push|(access|members|drains|keys):add|(apps|pipelines):transfer|webhooks:(add|update)|authorizations:create)$/],
     // Built on this machine, unless the result is then submitted.
     ['eas|eas-cli', /^(build|submit|update|deploy)$/, args => has(args, /^--local$/) && !has(args, /^--auto-submit/) && firstWords(args).every(word => !/^(submit|update|deploy)$/.test(word))],
     ['ollama', /^push$/],
@@ -373,8 +399,33 @@ const DEPLOYS: [RegExp, RegExp, ((args: string[]) => boolean)?][] = [
   [bin('himalaya'), /^send$/],
   // Anyone who knows the topic's name reads what is sent to it.
   [bin('ntfy'), /^(publish|pub|send|trigger)$/],
-  // Its other put, of a secret, sends no file.
-  [agent('wrangler'), /^put$/, args => !firstWords(args).some(word => /^(r2|kv(:\w+)?)$/.test(word))],
+  // --local writes to the emulator's store on this machine.
+  [agent('wrangler'), /^(put|bulk)$/, args => !firstWords(args).some(word => /^(r2|kv(:\w+)?|secret|pages|versions)$/.test(word)) || (staysHere(args) && !firstWords(args).some(word => /^(secret|pages|versions)$/.test(word)))],
+  [agent('wrangler'), /^--remote(=|$)/, unless('d1 execute|d1 migrations apply')],
+  // Text or files sent to a service: an event, a ticket, a scan's result, a push message, a function.
+  [SENTRY, /^(send-\w+|upload(-[\w-]+)?)$/],
+  [SENTRY, /./, unless('releases (new|finalize|set-commits|deploys)|deploys new')],
+  [bin('jira'), /./, unless('(issue|epic|sprint) (create|edit|comment|move|assign|link|clone|worklog|add|attach)|create|edit|comment|worklog|attach')],
+  [bin('acli'), /./, unless('(jira|confluence) \\w+ (create\\S*|edit|update|comment\\S*|transition|assign|clone)|(jira|confluence) \\w+ (attachment|link|watcher) (add|create|upload)')],
+  [bin('linear'), /./, unless('(issue|project|document|comment|[ipdc])s? (create|new|update|edit|comment|add|attach)|create')],
+  [bin('mlflow'), /^log-artifacts?$/],
+  [bin('mlflow'), /./, unless('experiments (create|rename)')],
+  [agent('snyk'), /^(monitor|--report)$/],
+  [bin('gotify'), /^(push|p)$/],
+  [agent('supabase'), /./, args => SUPABASE_KEEPS(args) || (staysHere(args) && !SUPABASE_REMOTE(args))],
+  [agent('datadog-ci|@datadog[\\\\/]datadog-ci'), /^(upload|tag|measure)$/],
+  // A setting or a secret of an account, which whoever the text sent there for can read.
+  ...([
+    ['flyctl|fly', 'secrets (set|import)'],
+    ['netlify|netlify-cli|ntl', 'env:(set|import|clone)|blobs:set'],
+    ['doppler', 'secrets (set|upload)'],
+    ['infisical', 'secrets set'],
+    ['eas|eas-cli', '(secret|env):(create|push|update)'],
+    ['firebase|firebase-tools', 'functions:(config|secrets):set|database:(set|push|update|import)|auth:import'],
+    ['aws', 'ssm put-parameter|secretsmanager (create-secret|put-secret-value|update-secret)'],
+    ['railway', '(variables?|vars) set'],
+  ] as const).map(([program, words]): [RegExp, RegExp, (args: string[]) => boolean] => [agent(program), /./, unless(words)]),
+  [agent('railway'), /^--set(=|$)/, args => !firstWords(args).some(word => /^(variables?|vars)$/.test(word))],
   // It opens this machine to an outside editor.
   [bin('code|code-insiders|cursor'), /^tunnel$/],
 ]
@@ -547,6 +598,153 @@ const DEPLOY_THEN_CHECK = new RegExp(
 )
 /** Whether a line is deploys and then one plain request. Only Bash joins a line that ends in a blank and a backslash. */
 const isDeployThenCheck = (command: string, tool: string) => DEPLOY_THEN_CHECK.test((tool === 'Bash' ? command.replace(/(?<= )\\\n[ \t]*/g, '') : command).trim())
+// Variables set to plain values, then one request that uses them ($b = @{ a = 1 } | ConvertTo-Json; irm https://x -Method Post -Body $b).
+// The parser reads such a call twice, as written and filled in, but only one runs: nothing it brings in reaches a send on the line.
+// Only plain words: no substitution, block, second program (but a filter of the reply) or curl option that starts another transfer.
+const PLAIN_CHAR = String.raw`[^\s;|&<>()'"$\x60\\{}#]`
+const FILTER = String.raw`(?:jq|head|tail|grep|wc|ConvertTo-Json|ConvertFrom-Json|Select-Object|select|Format-Table|ft|Format-List|fl|Out-Null|Out-String)`
+const oneRequest = (value: string, set: string, request: string, end: string) => {
+  const words = `(?:[ \\t]|${value})*`
+  const filters = String.raw`(?:\|[ \t]*${FILTER}(?![\w-])${words})*`
+
+  return new RegExp(String.raw`^((?:${set}[ \t]*(?:;|\n|&&)\s*)+)${request}(?![\w-])${words}${filters}${end}\s*$`, 'i')
+}
+const BASH_VALUE = String.raw`(?:${PLAIN_CHAR}|'[^']*'|"(?:[^"\\$\x60]|\\[^\n]|\$\w|\$\{\w+\})*"|\$\w|\$\{\w+\})`
+// A bare word behind a = in a table is a program to run too (@{ a = irm https://x }), and a quote in a comment (# ') opens no string.
+const PS_TABLE = String.raw`@\{(?:[^(){}&|<>\x60'"$=#]|=\s*(?=["'$\d])|'[^']*'|"(?:[^"$\x60]|\$(?!\())*"|\$(?=\w))*\}`
+const PS_VALUE = String.raw`(?:${PLAIN_CHAR}|\\|'[^']*'|"(?:[^"$\x60]|\$(?!\())*"|\$(?=\w)|${PS_TABLE})`
+const BASH_SET = String.raw`(?:export[ \t]+)?\w+=${BASH_VALUE}*`
+// A bare word would be a program to run: of those only Get-Content, of a file in the folder.
+const PS_SET = String.raw`\$(?:env:)?\w+[ \t]*=[ \t]*(?:(?:Get-Content|gc)(?:[ \t]+(?:-\w+|(?!\S*\.\.)[\w.][\w./-]*))+|(?=["'$@\d])${PS_VALUE}+)(?:[ \t]*\|[ \t]*ConvertTo-Json(?:[ \t]+-(?:Depth[ \t]+\d+|Compress))*)?`
+const ONE_REQUEST = {
+  Bash: oneRequest(BASH_VALUE, BASH_SET, 'curl', '(?:;)?'),
+  PowerShell: oneRequest(
+    PS_VALUE,
+    PS_SET,
+    String.raw`(?:\$\w+[ \t]*=[ \t]*)?(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)`,
+    String.raw`(?:(?:;|\n)[ \t]*(?:\$\w+(?:\.\w+)*[ \t]*(?:\|[ \t]*${FILTER}(?![\w-])(?:[ \t]|${PLAIN_CHAR})*)?)?)*`,
+  ),
+}
+const SET_END = String.raw`(?=[ \t]*(?:;|\n|&&))`
+const SETS = { Bash: new RegExp(BASH_SET + SET_END, 'g'), PowerShell: new RegExp(PS_SET + SET_END, 'gi') }
+const READ_NAME = { Bash: /\$\{?(\w+)/g, PowerShell: /\$\{?((?:\w+:)?\w+)/g }
+// Set, they change which program runs, what it loads or where a name leads.
+const STEERS = /^(?:env:)?(?:PATH|PATHEXT|ENV|BASH\w*|SHELLOPTS|(?:LD|DYLD|SSL|OPENSSL|XDG|CURL|PS)_?\w*|HOME|USERPROFILE|(?:LOCAL)?APPDATA|NETRC|\w+_PROXY|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS)$/i
+/** A bash word as curl gets it, its quotes off and its variables filled in. */
+const wordOf = (word: string, values: ReadonlyMap<string, string>) => {
+  const fill = (text: string) => text.replace(/\\(["$\x60\\])|\$\{?(\w+)\}?/g, (_, escaped?: string, name = '') => escaped ?? values.get(name) ?? '')
+
+  return word.replace(/'([^']*)'|"((?:[^"\\]|\\[^])*)"|\$\{?\w+\}?/g, (whole, single?: string, double?: string) => single ?? fill(double ?? whole))
+}
+/**
+ * The variables a line sets before its request, where each it reads is one it set before that, to its own text: not a token of the
+ * environment's, nor the session's variable. Undefined where one is not.
+ */
+const ownValues = (line: string, sets: string, shell: 'Bash' | 'PowerShell') => {
+  const spelling = (name: string) => (shell === 'Bash' ? name : name.toLowerCase())
+  const values = new Map<string, string>(shell === 'Bash' ? [] : ['null', 'true', 'false'].map(name => [name, '']))
+  const isOwn = (text: string) => [...text.matchAll(READ_NAME[shell])].every(([, name = '']) => values.has(spelling(name)))
+
+  if (/[^\s;&]/.test(sets.replace(SETS[shell], ''))) return undefined
+
+  for (const [set] of sets.matchAll(SETS[shell])) {
+    const [, name = '', value = ''] = /^(?:export[ \t]+)?\$?([\w:]+)[ \t]*=([^]*)$/i.exec(set) ?? []
+
+    if (!isOwn(value) || STEERS.test(name)) return undefined
+
+    const text = wordOf(value, values)
+
+    // a=$a$a, again and again, doubles each time.
+    if (text.length > MOST_REQUEST) return undefined
+
+    values.set(spelling(name), text)
+  }
+
+  // $r = irm ...; $r.id
+  const rest = line.slice(sets.length)
+  const [reply = '', kept] = (shell === 'PowerShell' && /^\$(\w+)[ \t]*=/.exec(rest)) || []
+
+  if (kept === undefined) return isOwn(rest) ? values : undefined
+
+  const [request = '', ...after] = rest.slice(reply.length).split(new RegExp(String.raw`(?=[;\n][ \t]*\$${kept}\b)`, 'i'))
+
+  if (!isOwn(request)) return undefined
+
+  values.set(spelling(kept), '')
+
+  return isOwn(after.join('')) ? values : undefined
+}
+const MOST_REQUEST = 8000
+const QUOTED_TEXT = /"(?:[^"\\]|\\[^])*"|'[^']*'/g
+// curl's --next starts a second request and -K reads one from a file. Either can be put together from quotes and variables, so any
+// option a variable may be part of is out: a dash behind a variable, a value that starts with one (or with the @ of a file), a variable
+// in an option's word.
+const MAY_HIDE_OPTION = /--ne|--conf|--var|--expand|\bIFS\b|(?:^|\s)-[\w#]*[K:]|(?:^|\s)-\S*[$*?[]|=\s*[-@]|\$\{?\w+\}?-/
+// The options a table PowerShell hands over (@p) may name, by their whole names: any other may be a file, a proxy or a session.
+const SPLAT_KEY = /^(["']?)(?:uri|method|body|headers|contenttype|useragent|timeoutsec|outfile|usebasicparsing|maximumredirection|maximumretrycount|retryintervalsec|skiphttperrorcheck|statuscodevariable|responseheadersvariable|erroraction|verbose)\1$/i
+const TABLE_WORD = /("[^"]*"|'[^']*'|[^\s;="'@{}]+)\s*(=)?/g
+const PS_QUOTED = /"[^"]*"|'[^']*'/g
+/**
+ * Whether what a line's options are can be read from it: no proxy, no --% (a quote behind it is plain text), none behind a dash of
+ * another kind, and each table it hands over set on the line, to a table of plain options.
+ */
+const hasPlainOptions = (line: string, sets: string) => {
+  const bare = line.replace(PS_QUOTED, ' ')
+  const splats = new Set([...bare.matchAll(/@(?!\{)([^\s;|@]*)/g)].map(([, name = '']) => name.toLowerCase()))
+
+  if (/\s-pro|--%|[\u2013-\u2015]/i.test(bare)) return false
+
+  const plain = new Set<string>()
+
+  for (const [set] of sets.matchAll(SETS.PowerShell)) {
+    const [, name = '', value = ''] = /^\$([\w:]+)[ \t]*=[ \t]*([^]*)$/.exec(set) ?? []
+
+    if (!splats.has(name.toLowerCase())) continue
+    if (!value.startsWith('@{') || ![...value.matchAll(TABLE_WORD)].every(([, key = '', sign]) => sign === undefined || SPLAT_KEY.test(key))) return false
+
+    plain.add(name.toLowerCase())
+  }
+
+  return plain.size === splats.size
+}
+const CURL_WORD = new RegExp(`(?:${BASH_VALUE})+|[|;]`, 'g')
+/** Whether curl gets one URL: a second, or a word it or the shell reads as several (--url @file is a list), is a second request. */
+const isOneTarget = (request: string, values: ReadonlyMap<string, string>) => {
+  const [, ...words] = request.match(CURL_WORD) ?? []
+  const end = words.findIndex(word => /^[|;]$/.test(word))
+  const args = words
+    .slice(0, end < 0 ? undefined : end)
+    .map(word => wordOf(word, values))
+    .flatMap(arg => (/^--url?(=|$)/.test(arg) ? ['--url', ...(arg.includes('=') ? [arg.slice(arg.indexOf('=') + 1)] : [])] : [arg]))
+  const targets = targetsOf(args, CURL_SHORT, CURL_VALUED)
+
+  return targets.length === 1 && !targets.some(target => /[{*]|\[[^\]:]*-|^[?@]|^\[(?![\da-f:]+\])/i.test(target))
+}
+const isOneRequest = (command: string, tool: string, sinks: Sink[]) => {
+  // Any other send on the line (a proxy, a default parameter, a write to a config) is judged as before.
+  if (command.length > MOST_REQUEST || !sinks.every(({ what }) => /^(?:curl|irm|iwr|invoke-\w+) sending data$|^a URL the shell fills in$/.test(what))) return false
+
+  const line = (tool === 'PowerShell' ? command.replace(/(?<=[ \t])\x60\r?\n/g, ' ') : command.replace(/(?<=[ \t])\\\n/g, ' ')).replace(/\r\n/g, '\n').trim()
+
+  if (tool === 'PowerShell') {
+    const [, sets] = ONE_REQUEST.PowerShell.exec(line) ?? []
+
+    // PowerShell takes curly quotes for quotes, and a here-string holds others as text.
+    return sets !== undefined && !/@["']|[\u2018-\u201f]/.test(line) && hasPlainOptions(line, sets) && ownValues(line, sets, 'PowerShell') !== undefined
+  }
+  if (MAY_HIDE_OPTION.test(line) || MAY_HIDE_OPTION.test(line.replace(/["'\\]/g, ''))) return false
+
+  const [, sets] = ONE_REQUEST.Bash.exec(line) ?? []
+  const values = sets === undefined ? undefined : ownValues(line, sets, 'Bash')
+
+  return (
+    sets !== undefined &&
+    values !== undefined &&
+    // An unquoted variable is split at its blanks, so a value may then hold none.
+    (!line.replace(QUOTED_TEXT, '').includes('$') || !(sets.match(QUOTED_TEXT) ?? []).some(text => /\s/.test(text))) &&
+    isOneTarget(line.slice(sets.length), values)
+  )
+}
 /** Whether these cloud calls are more than one, as the parser reads them, and any may be something other than an upload. */
 const mayBringAndSend = (command: string, calls: string[][], tool: string) => calls.length > 1 && !onlyUploads(command, calls, tool)
 // Downloads under a verb of their own.
@@ -562,7 +760,7 @@ const SERVICE_READS: [RegExp, { test: (words: string[]) => boolean }][] = [
   [bin('gcloud'), verbs('pubsub subscriptions pull')],
   [bin('jira'), verbs('issue (view|list)|view|list|(epic|sprint) list')],
   [bin('acli'), verbs('(jira|confluence) \\w+ (view|search|list)')],
-  [bin('linear|tea|sentry-cli|himalaya|notmuch'), verbs('issues?|pulls?|pr|notifications?|(events|logs|comments?) list|(message|envelope)s? (read|list|thread|search|export)|show|search|reply')],
+  [agent('linear|tea|sentry-cli|@sentry[\\\\/]cli|himalaya|notmuch'), verbs('issues?|pulls?|pr|notifications?|(events|logs|comments?) list|(message|envelope)s? (read|list|thread|search|export)|show|search|reply')],
   // A repository's files without its history: npx degit user/repo.
   [agent('degit|tiged|giget'), { test: (words: string[]) => words.some(word => /[/:]/.test(word)) }],
   [bin('s3cmd'), verbs('get')],
@@ -574,6 +772,29 @@ const SERVICE_READS: [RegExp, { test: (words: string[]) => boolean }][] = [
   [bin('kaggle'), verbs('\\w+ (download|pull|output)')],
   [bin('nats'), verbs('sub|subscribe')],
   [bin('kafka-console-consumer(?:\\.sh|\\.bat)?|mosquitto_sub|amqp-(?:consume|get)'), { test: () => true }],
+]
+// A program's log holds what its users and callers sent it. injection-guard scans what the same programs print (its LOG_READ).
+const LOGS = "a program's log"
+const CONTAINERS = 'docker|docker-compose|podman|podman-remote|podman-compose|nerdctl'
+const COMPOSE_UP = verbs('up|compose up')
+const VERCEL_INSPECT = verbs('inspect')
+const LOG_READS: [RegExp, { test: (words: string[], args: string[]) => boolean }][] = [
+  [bin(CONTAINERS), verbs('logs|attach|(compose|container|service|pod) (logs|attach)')],
+  // In the foreground it prints what the services log.
+  [bin(CONTAINERS), { test: (words, args) => COMPOSE_UP.test(words) && !args.some(arg => /^(-[a-zA-Z]*d[a-zA-Z]*|--(detach|wait|no-start|help|dry-run))$/.test(arg)) }],
+  [bin('kubectl|oc|k'), verbs('logs')],
+  [bin('minikube'), verbs('logs|kubectl logs')],
+  [bin('stern|kubetail'), { test: (_, args) => !args.length || !args.every(arg => /^(--?version|-v|--?help|-h)$/.test(arg)) }],
+  [bin('journalctl'), { test: (_, args) => !args.some(arg => /^--(version|help|list-boots|disk-usage|vacuum-\w+|rotate|flush|sync|header|verify)(=|$)/.test(arg)) }],
+  [bin('aws'), verbs('logs (tail|filter-log-events|get-log-events|get-log-record|get-query-results|start-live-tail)')],
+  [bin('gcloud'), verbs('logging (read|tail)|(alpha|beta) logging (read|tail)|(app|functions) logs (read|tail)|run (services|jobs) logs (read|tail)|(alpha|beta) run (services|jobs) logs (read|tail)|builds log')],
+  [bin('az'), verbs('monitor log-analytics query|(webapp|functionapp) log tail|(container|containerapp) logs')],
+  [agent('heroku|railway|vercel|netlify|flyctl|fly|sam|serverless|sls|supabase|pm2|eb'), verbs('logs?|functions logs')],
+  [agent('vercel'), { test: (words, args) => VERCEL_INSPECT.test(words) && args.some(arg => /^(--logs|-l)$/.test(arg)) }],
+  [agent('firebase|firebase-tools'), verbs('functions:log')],
+  [agent('wrangler'), verbs('tail|pages deployment tail')],
+  [bin('nomad'), verbs('alloc logs|monitor')],
+  [bin('awslogs'), verbs('get')],
 ]
 // kcat reads a topic unless told to produce, list or query.
 const readsTopic = (args: string[]) => args.length > 1 && !args.some(arg => /^-(?!-)[^btpGXocKDFfsrmHzd]*[PLQVh]/.test(arg))
@@ -621,11 +842,14 @@ const STARTS: [RegExp, (args: string[]) => boolean, string][] = [
   [agent('copilot|cursor-agent'), quietOn('mcp|login|logout|status|whoami|models|update|ls|help|version|plugin', '--model'), 'a new agent session'],
   [
     agent('vercel'),
-    quietOn('help|dev|build|ls|list|logs?|inspect|whoami|login|logout|link|pull|env|switch|teams?|projects?|domains|init|(?:alias|dns|certs) (?:ls|list)', '-t|--token|-S|--scope|-T|--team|--cwd|-A|--local-config|-Q|--global-config'),
+    quietOn('help|dev|build|ls|list|logs?|inspect|whoami|login|logout|link|pull|env (?:ls|list|pull|rm|remove|run)|env$|switch|teams?(?! invite)|projects?|domains|init|(?:alias|dns|certs) (?:ls|list)', '-t|--token|-S|--scope|-T|--team|--cwd|-A|--local-config|-Q|--global-config'),
     'a deploy of this folder',
   ],
   [agent('gh-pages|gist-cli'), quietOn('-V', '-d|--dist'), 'a publish of files'],
   [agent('surge'), quietOn('-V|help|list|login|logout|whoami|token|teardown', '--domain'), 'a deploy of this folder'],
+  // Called with no word at all, it uploads the reports it finds.
+  [agent('codecov|codecovcli|coveralls'), args => asksOnly(args, /^--(help|version|dry-run)$/), 'an upload of a coverage report'],
+  [bin('syncthing'), quietOn('cli show|generate|decrypt|paths|device-id|--paths|--device-id', '--home|-home|--config'), 'a folder shared with other machines'],
 ]
 // The same CLIs run through their own package's script: node .../@anthropic-ai/claude-code/cli.js.
 const AGENT_SCRIPTS: [RegExp, (args: string[]) => boolean][] = [
@@ -1171,7 +1395,8 @@ const isAllowed = (allow: string[], dest: string) => allow.some(entry => !entry.
 // What a command sends, and where: dests undefined means nowhere an allowlist can name. resolve is a git push or gh write whose
 // destination is read from the repository when the call is made.
 // reads: the call also brings back what the other end sends, which is untrusted.
-type Sink = { what: string; dests?: string[]; resolve?: { dirs?: string[]; remote?: string }; reads?: boolean }
+// isNear: a request to this machine alone.
+type Sink = { what: string; dests?: string[]; resolve?: { dirs?: string[]; remote?: string }; reads?: boolean; isNear?: boolean }
 // sources: what the command fetches (it taints the session); feeds: those that are not also a send, which taint the sends beside them.
 // typed: downloads that can carry data the caller typed (a header, a long URL), which count as sends once the session is tainted; any
 // download at all counts in a session injection-guard marked (isPlain).
@@ -1315,7 +1540,14 @@ const httpSink = (program: string, written: string[]): { sink: Sink; isSend: boo
 
   const what = sends ? `${name} sending data` : `a request by ${name}, whose URL or headers can carry data`
 
-  return { sink: { what, dests: dests.length === 0 || dests.includes('?') ? undefined : dests, reads: true }, isSend: sends, isPlain: !carries, isHere, isOdd }
+  // PowerShell's -Uri, or its first word. A splat, a proxy or a session may hold another address.
+  const named = args.flatMap((arg, i) => (/^-u(r|ri)?$/i.test(arg) ? [args[i + 1] ?? ''] : /^-u(r|ri)?:/i.test(arg) ? [arg.slice(arg.indexOf(':') + 1)] : []))
+  const isNear =
+    isCurl || isWget
+      ? isHere && !args.some(arg => (isCurl ? /^-[a-zA-Z]*K/.test(arg) || curlLong(arg, ['config']) : /[ei]/.test(shortOf(arg, WGET_SHORT)[0]) || curlLong(arg, ['execute', 'input-file', 'config'])))
+      : !isHttpie && (named.length > 0 ? named : args.slice(0, 1)).every(target => LOOPBACK.test(target)) && !args.some(arg => /^@\w|^-(pr|we|se)/i.test(arg))
+
+  return { sink: { what, dests: dests.length === 0 || dests.includes('?') ? undefined : dests, reads: true, isNear }, isSend: sends, isPlain: !carries, isHere, isOdd }
 }
 
 // git config keys that send elsewhere or run a program: a remote's URL, a URL rewrite, an alias (! runs a shell), ssh, hooks,
@@ -1605,6 +1837,14 @@ const ghCall = (args: string[], words: string[], group: string, verb: string, re
     scan.feeds.push(`gh ${group} ${verb}`.trim())
   }
 
+  // gh repo sync brings a repository's commits here, or to the one it names.
+  if (group === 'repo' && verb === 'sync') {
+    const to = args.slice(args.indexOf('sync') + 1).find((arg, i, all) => !arg.startsWith('-') && !/^(-[bs]|--(branch|source))$/.test(all[i - 1] ?? ''))
+
+    scan.sources.push('gh repo sync')
+    to === undefined || scan.sinks.push(ghRepoSink(to))
+  }
+
   if (host !== undefined) {
     scan.sinks.push({ what: `gh on the host ${host}` })
   } else if ((group === 'alias' && /^(set|import)$/.test(verb)) || (/^(extension|extensions|ext)$/.test(group) && /^(install|upgrade|create|exec)$/.test(verb))) {
@@ -1791,6 +2031,15 @@ const LOOKED_UP = /\b(?:which|where(?:\.exe)?|command\s+-v|type\s+-\w+|get-comma
 // Where spelled's reading may not be the shell's: words an echo prints, and a line that defines a function or an alias (echo() { ...; }).
 const RESPELT = /\b(echo|printf|get-command|gcm)\b|\(\s*\)|\b(function|alias)\b|\b(set|new)-(alias|item)\b|\b(sal|nal)\b/i
 
+// A path in double quotes with a variable in it: the shared parser reads it whole, for the folder a delete names.
+// Each character has one way to match: with $\w+ beside \w, eight variables took a second and the engine gave the line up.
+const QUOTED_PATH = /"(?:\.[\\/])?\w[\w.-]*[\\/](?:[\w.\\/ -]|\$(?=\w)|\$\{\w+\})*(?=")/g
+/**
+ * The line with such paths read split at their variables, as any other word is: here one may be an address with a token in it
+ * ("a.example/$TOKEN"). An empty ${_:-} at the end does it, before a backslash that escapes the quote.
+ */
+const withSplitPaths = (command: string) => command.replace(QUOTED_PATH, path => (path.includes('$') ? path.replace(/(?<!\\)\\*$/, end => `\${_:-}${end}`) : path))
+
 /** What a command line sends and fetches. Throws Unreadable for a line it cannot read. */
 // seen: the command lines read so far that others run, over every level, so one inside another is read once and all are counted.
 export const scan = (written: string, tool: string, seen = new Set<string>()): Scan => {
@@ -1897,7 +2146,9 @@ const rawCalls = (command: string) => {
 
   return command.match(RAW_NAMED)?.length === 1 ? calls.filter(cut => !calls.some(whole => whole[cut.length] === '{' && cut.every((arg, i) => arg === whole[i]))) : calls
 }
-const hasOddTarget = (calls: HttpCall[]) => unsplit(calls).some(call => call.isOdd)
+// $(echo word), or the same in backticks, with plain words alone.
+const ECHOED = /\$\(\s*(?:echo|printf)(?:[ \t]+[\w./%'":@,-]+)+\s*\)|\x60\s*(?:echo|printf)(?:[ \t]+[\w./%'":@,-]+)+\s*\x60/g
+const hasOddTarget =(calls: HttpCall[]) => unsplit(calls).some(call => call.isOdd)
 
 const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const result: Scan = { sinks: [], sources: [], feeds: [], typed: [] }
@@ -1923,7 +2174,12 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   result.sinks.push(...sends.map(call => call.sink))
   result.feeds.push(...once.filter(call => !call.isSend).map(call => `a download by ${call.program}`))
-  const repeats = sends.length - once.filter(call => call.isSend).length
+  // ssh h $(echo word) is read as written and with the word echo prints: one call, and to one host. Only where the line writes ssh
+  // once, and nothing but plain words is printed: two calls may differ by just what the first one read.
+  const unprinted = command.replace(ECHOED, '')
+  const shells = unprinted !== command && !/\$\(|\x60|<\(/.test(unprinted) && command.match(/ssh/gi)?.length === 1 ? invocations(command, bin('ssh'), true) : []
+  const rereads = shells.filter(args => args.some(isFilled) && !isFilled(sshOf('ssh', args).host ?? DYNAMIC) && shells.some(other => !other.some(isFilled) && other.length === args.length && args.every((arg, i) => /^-?\0$/.test(arg) || arg === other[i])))
+  const repeats = sends.length - once.filter(call => call.isSend).length + rereads.length
 
   const run = lookupsDropped(command).replace(NOT_RUN, ':')
 
@@ -1996,7 +2252,10 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
 
   for (const [program, verb, isQuiet] of [...PUBLISH.map(([program, verb]) => [program, verb] as (typeof DEPLOYS)[number]), ...DEPLOYS]) {
     for (const args of invocations(command, program, true)) {
-      nonFlags(args).some(word => verb.test(word)) && !isQuiet?.(args) && !(DEPLOYS.some(([deploys]) => deploys === program) && asksOnly(args, /^--(help|dry-run)$/)) && result.sinks.push({ what: `publishing (${nonFlags(args).find(word => verb.test(word))})` })
+      // Only a verb that is itself an option (--report) is looked for among them.
+      const words = verb.source.startsWith('^') && /--/.test(verb.source) ? args : nonFlags(args)
+
+      words.some(word => verb.test(word)) && !isQuiet?.(args) && !(DEPLOYS.some(([deploys]) => deploys === program) && asksOnly(args, /^--(help|dry-run)$/)) && result.sinks.push({ what: `publishing (${words.find(word => verb.test(word))})` })
     }
   }
 
@@ -2291,6 +2550,10 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
     result.sources.push("a service's text")
   }
 
+  if (LOG_READS.some(([program, reads]) => invocations(command, program, true).some(args => reads.test(verbText(args), args)))) {
+    result.sources.push(LOGS)
+  }
+
   // gcloud prints a command's help wherever --help stands.
   if (CLOUD_GETS.some(([program, verb]) => invocations(command, program, true).some(args => verb.test(verbText(args))))) {
     result.sources.push('a cloud download')
@@ -2460,7 +2723,8 @@ const taint = async ($: Engine, why: string) => {
   for (let tries = 0; tries < 5; tries += 1) {
     const { value, version } = await $.state.get(HELD)
 
-    if (value?.tainted) {
+    // A log's text leaves requests to this machine open; anything else read after it closes them.
+    if (value?.tainted && (value.tainted !== LOGS || why === LOGS)) {
       return
     }
 
@@ -3361,7 +3625,7 @@ export const register: Register = on => {
       let found: Scan
 
       try {
-        found = scan(launch, 'Bash')
+        found = scan(withSplitPaths(launch), 'Bash')
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error
 
@@ -3383,7 +3647,7 @@ export const register: Register = on => {
       }
 
       if (found.sources.length > 0) {
-        await taint($, found.sources[0] ?? 'a download')
+        await taint($, found.sources.find(one => one !== LOGS) ?? LOGS)
       }
     }
 
@@ -3402,7 +3666,11 @@ export const register: Register = on => {
 
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
+      // Joined at Bash's line breaks, so a path split over two lines is one (CLAU\<newline>DE.md).
       const command = commandOf({ ...input, command: input.command ?? '' })
+      // What it sends is read as written: joined, a request over several lines with a token in its URL would count as less.
+      const asWritten = { ...input, tool: tool === 'Bash' ? undefined : tool }
+      const written = commandOf({ ...asWritten, command: input.command ?? '' })
       // Judged with its printed words filled in; logged, and matched against the policy, as written.
       const line = spelled(command)
       const unplaced = inUnknownFolder(input) || (tool === 'mcp__terminal__run_in_terminal' && !(typeof input.cwd === 'string' && input.cwd.trim() !== ''))
@@ -3429,7 +3697,8 @@ export const register: Register = on => {
       let found: Scan
 
       try {
-        found = scan(command, tool)
+        // Through commandOf too, which tells the parser that a typed line's # may start no comment.
+        found = scan(commandOf({ ...asWritten, command: withSplitPaths(String(input.command ?? '')) }), tool)
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error
         if (why) return deny('unreadable', `a command the guard cannot read (${error.message})`, command)
@@ -3443,10 +3712,13 @@ export const register: Register = on => {
       }
 
       // A source in the same command (curl x | curl -d @- y, git clone then push) taints the sinks beside it.
-      const reason = why ?? (!isDeployThenCheck(command, tool) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
+      const reason = why ?? (!isDeployThenCheck(written, tool) && !isOneRequest(written, tool, found.sinks) && found.feeds.length > 0 && found.sinks.length > 0 ? found.feeds[0] : null)
 
       if (reason) {
-        for (const sink of sinksOf(found)) {
+        // A log, then a request to the service that wrote it (docker compose logs api, curl -X POST http://localhost:3000/login).
+        const isLogOnly = why === LOGS && found.feeds.length === 0
+
+        for (const sink of sinksOf(found).filter(one => !(isLogOnly && one.isNear))) {
           const what = unplaced && sink.resolve !== undefined ? `${sink.what} in a terminal tab whose folder is not known` : await blocked($, sink, allow, line, tool)
 
           if (what !== undefined) {
@@ -3459,9 +3731,11 @@ export const register: Register = on => {
         }
       }
 
-      if (found.sources.length > 0) {
-        await taint($, found.sources[0] ?? 'a download')
-      } else if (!why) {
+      const source = found.sources.find(one => one !== LOGS) ?? found.sources[0]
+
+      if (source !== undefined) await taint($, source)
+
+      if ((source === undefined || source === LOGS) && (!why || why === LOGS)) {
         const { cwd, home, temps, roots } = await placesOf($)
         const root = norm(await $.session.root().catch(() => ''), cwd)
         const names = { HOME: home, USERPROFILE: home, PWD: cwd, TEMP: temps[0] ?? '', TMP: temps[1] ?? '', TMPDIR: temps[2] ?? '' }

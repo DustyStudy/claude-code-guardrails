@@ -258,7 +258,7 @@ const isSedExec = (script: string, isLenient = false) => {
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
-  /^(builtin|npx|pnpx|bunx|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|g?time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uvx?|pipx|snap|volta|fnm|nvm|flatpak-spawn|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0|grc|pee|multipass|limactl|lima|mosh|buildah|crictl|lxc-attach|flox|corepack)(\.exe)?$/i
+  /^(builtin|npx|pnpx|bunx|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|g?time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uvx?|pipx|snap|volta|fnm|nvm|flatpak-spawn|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0|grc|pee|multipass|limactl|lima|mosh|buildah|crictl|lxc-attach|flox|corepack|vault-env|vaultenv|envwarden|berglas|bws|phase|secrethub|vlt|hcp|gopass|pass-env|godotenv|kubie|aws-export-credentials|with-secrets)(\.exe)?$/i
 // A tool with many verbs of its own, one of which runs the words after it as a command (bundle exec prog, npm exec -- prog, ip netns
 // exec NAME prog, cmake -E env A=1 prog, git bisect run prog, git submodule foreach 'prog ...'): that verb, a word that must stand
 // before it, and how many words stand between it and the program. Only what follows the verb is a command, so npm install x is none.
@@ -333,7 +333,7 @@ const launched = (command: Command): Command | undefined => {
     let to = at + 1
 
     // Up to the verb only the tool's options, their values and its groups may stand.
-    while (to < Math.min(words.length, at + 24) && !(verb.test(words[to] ?? '') && (after === undefined || words.slice(at + 1, to).some(word => after.test(word)))) && (/^-/.test(words[to] ?? '') || LAUNCH_GROUP.test(words[to] ?? '') || /^(-.*|workspace)$/.test(words[to - 1] ?? ''))) {
+    while (to < Math.min(words.length, at + 24) && !(verb.test(words[to] ?? '') && (after === undefined || words.slice(at + 1, to).some(word => after.test(word)))) && (/^-/.test(words[to] ?? '') || LAUNCH_GROUP.test(words[to] ?? '') || /^(-.*|workspace)$/.test(words[to - 1] ?? '') || words[to - 2] === '--set')) {
       to++
     }
 
@@ -420,6 +420,8 @@ const OPENER_EXACT = /<(?:\\\n)*<(?!(?:\\\n)*<)(?:\\\n)*(-?)(?:[ \t]|\\\n)*((?:\
 // written and with its quotes and backslashes gone, as the shell drops them from a name (sou""rce, b\ash).
 const SHELL = /(^|[\s;|&(\\/"'])(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|pwsh|powershell|cmd|nu)(\.exe)?(?=[\s;|&)"']|$)/i
 const MAKE_STDIN = /(^|[\s;|&(\\/"'])[bgp]?make(\.exe)?\s[^;|&\n]{0,200}?(-[a-z]*f\s*|--(make)?file(=|\s+))["']?(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)["']?(?=[\s;|&)]|$)/i
+// make -f <(printf 'x:\n\tprog verb'), its words up to the bare <.
+const MAKE_FILE = /(^|[\s\\/])(?:[bgp]?make|just)(\.exe)?\s(?:[^\n]*\s)?(-[a-z]*f|--(make|just)?file=?)\s*<?$/i
 // A redirection is one word (2>/dev/null, <<<x) or a bare one and its target (2> /dev/null); the target is never a redirection
 // itself (2> 2>). Each word is taken once, by the first way that reads it ((?=(...))\2 does not backtrack): a target that also
 // reads as a word of its own (2> -x, 2> time) would otherwise double the work for each one.
@@ -698,8 +700,9 @@ const WRITTEN_WORD = /(?:[^\s;|&()<>'"\\`$]|\$(?!\()|\\[^\r\n]|'[^']*'|"(?:[^"\\
 const WRITTEN_BLANK = /(?:[ \t]|[\\`]\r?\n)*/y
 const WRITTEN_REDIRECT = /\d*[<>]+&?[ \t]*/y
 // The words from `at` to their command's end, redirections left out, and where they end.
-const writtenWords = (text: string, at: number): { words: string[]; end: number } => {
+const writtenWords = (text: string, at: number): { words: string[]; targets: string[]; end: number } => {
   const words: string[] = []
+  const targets: string[] = []
   const take = (pattern: RegExp) => {
     pattern.lastIndex = at
     const found = pattern.exec(text)?.[0] ?? ''
@@ -710,15 +713,17 @@ const writtenWords = (text: string, at: number): { words: string[]; end: number 
 
   for (;;) {
     take(WRITTEN_BLANK)
-    const isTarget = take(WRITTEN_REDIRECT) !== ''
+    const redirect = take(WRITTEN_REDIRECT)
     const word = take(WRITTEN_WORD)
 
     if (word === '') {
-      return { words, end: at }
+      return { words, targets, end: at }
     }
 
-    if (!isTarget) {
+    if (redirect === '') {
       words.push(word)
+    } else {
+      targets.push(redirect + word)
     }
   }
 }
@@ -759,8 +764,24 @@ const isEchoOnly = (body: string) => {
 
   return end === body.length && !words.some(word => word.includes('$(')) && printed(words.map(cookedWord)) !== undefined
 }
+// Inline code with a variable's plain text put where it is joined to more text: c='terra'; os.system(c+'form ...'), awk's c "form ...".
+// shortcut: one plain assignment each, joined by + (or a blank in awk); a value from a list, a loop or a call is not worked out.
+const CODE_PROGRAM = /(?<![\w.-])(?:python[\d.]*|py|node(?:js)?|deno|bun|ruby|[gmn]?awk)(?:\.exe)?[ \t]/i
+const CODE_VALUE = /(?<![\w$.-])([A-Za-z_]\w{0,30})[ \t]*=[ \t]*(["'])([^"'\\$`\n]{1,200})\2[ \t]*(?=[;\n])/g
+const withCodeValues = (text: string) => {
+  const values = CODE_PROGRAM.test(text) ? new Map([...text.matchAll(CODE_VALUE)].map(([, name = '', quote = '', value = '']) => [name, `${quote}${value}${quote}`])) : new Map<string, string>()
+
+  return values.size === 0
+    ? text
+    : text
+        .replace(/(?<![\w$."'])([A-Za-z_]\w{0,30})(?=[ \t]*\+(?!=)|[ \t]+["'])/g, name => values.get(name) ?? name)
+        .replace(/(\+[ \t]*)([A-Za-z_]\w{0,30})(?![\w("'[.])/g, (whole, plus: string, name: string) => (values.has(name) ? `${plus}${values.get(name)}` : whole))
+        .replace(/(["'])(?:[ \t]*\+[ \t]*|[ \t]+)\1/g, '')
+}
+// A program that is itself filled in: what the echo prints may be its verb ($TF $(echo destroy), $(which aws) $(echo iam)).
+const FILLED_PROGRAM = /(?:^|[\n;&|])[ \t]*"?(?:\$\(|`)/
 const withEchoed = (text: string) => {
-  const runsText = runsPrinted(text)
+  const runsText = runsPrinted(text) || RUNS_VARIABLE.test(text) || FILLED_PROGRAM.test(text)
   let out = ''
   let last = 0
 
@@ -788,6 +809,296 @@ const withEchoed = (text: string) => {
       out += text.slice(last, match.index) + (before === '=' ? `"${rewritten(shown, true)}"` : rewritten(shown, before === '"'))
       last = stop + 1
     }
+  }
+
+  return out + text.slice(last)
+}
+// A quantifier in what plainPattern gives.
+const REPEATS = /(?<!\\)[*+?]/
+// A pattern as sed or -replace takes it, or undefined for one not worked out: groups, a backreference, or more than one quantifier
+// (none in a long text), so matching stays fast.
+const plainPattern = (pattern: string, isExtended: boolean, length: number): string | undefined => {
+  let out = ''
+  let repeats = 0
+
+  for (const [, escaped, list, char = ''] of pattern.matchAll(/\\([\s\S])|(\[\^?[^\]\\[]+\])|([\s\S])/g)) {
+    if (escaped !== undefined) {
+      if (/[^\Wntswd]|[(){}|+?<>]/.test(escaped) && !(isExtended && /[(){}|+?]/.test(escaped))) {
+        return undefined
+      }
+
+      out += `\\${escaped}`
+    } else if (list !== undefined) {
+      out += list
+    } else if (char === '*' || (isExtended && /[+?]/.test(char))) {
+      repeats++
+      out += char
+    } else if (/[[\]]/.test(char) || (isExtended && /[(){}|]/.test(char))) {
+      return undefined
+    } else {
+      out += /[(){}|+?/]/.test(char) ? `\\${char}` : char
+    }
+  }
+
+  return repeats > 1 || (repeats === 1 && length > 4096) || /^\^?[*+?]/.test(out) ? undefined : out
+}
+// The characters a tr set stands for: ranges, escapes and classes written out. printed() hands a NUL on as a line break.
+const TR_CLASS: Record<string, string> = { upper: 'A-Z', lower: 'a-z', digit: '0-9', alpha: 'A-Za-z', alnum: '0-9A-Za-z', blank: ' \\t', space: ' \\t\\n\\r\\f\\v' }
+const trSet = (set: string): string[] =>
+  [...set.replace(/\[:(\w+):\]/g, (whole, name: string) => TR_CLASS[name] ?? whole).matchAll(/(\\(?:[0-7]{1,3}|[\s\S])|[\s\S])(?:-(\\(?:[0-7]{1,3}|[\s\S])|[\s\S]))?/g)].flatMap(([, from = '', to = from]) => {
+    const [first = 10, last = 10] = [from, to].map(one => (/^\\0+$/.test(one) ? 10 : decode(one).charCodeAt(0)))
+
+    return Array.from({ length: Math.min(256, Math.max(1, last - first + 1)) }, (_, i) => String.fromCharCode(first + i))
+  })
+const trText = (args: readonly string[], text: string): string => {
+  const flags = args.filter(word => /^-./.test(word)).map(word => (word.startsWith('--') ? (word[2] ?? '') : word)).join('')
+  const [set = '', instead] = args.filter(word => !/^-./.test(word)).map(trSet)
+  const by = new Map([...set].map((char, i) => [char, /d/.test(flags) ? '' : (instead?.[i] ?? instead?.at(-1) ?? char)] as const))
+  const isOthers = /c/i.test(flags)
+  const out = [...text].map(char => (isOthers === by.has(char) ? char : /d/.test(flags) ? '' : isOthers ? (instead?.at(-1) ?? char) : (by.get(char) ?? char)))
+
+  if (!/s/.test(flags)) {
+    return out.join('')
+  }
+
+  // -s leaves one of a run of the last set's characters.
+  const squeezed = new Set(instead ?? set)
+
+  return out.filter(Boolean).filter((char, i, all) => char !== all[i - 1] || (instead === undefined && isOthers) === squeezed.has(char)).join('')
+}
+// cut's characters or fields: 2-, -5, 1,3-4.
+const cutText = (args: readonly string[], text: string): string | undefined => {
+  const value = (letter: string, long: string) => {
+    const at = args.findIndex(word => word.startsWith(`-${letter}`) || word.startsWith(`--${long}`))
+    const word = args[at] ?? ''
+
+    return at < 0 ? undefined : word.startsWith('--') ? (word.split('=')[1] ?? args[at + 1]) : word.length > 2 ? word.slice(2) : args[at + 1]
+  }
+  const places = value('c', 'characters') ?? value('b', 'bytes')
+  const fields = value('f', 'fields')
+  const list = places ?? fields
+
+  if (list === undefined || !/^[\d,-]+$/.test(list) || args.includes('--complement')) {
+    return undefined
+  }
+
+  const by = places === undefined ? (value('d', 'delimiter') ?? '\t') : ''
+  const ranges = list.split(',').map(one => /^(\d*)(-?)(\d*)$/.exec(one) ?? []).slice(0, 16)
+  const isKept = (at: number) => ranges.some(([, from, dash, to]) => at + 1 >= Number(from || 1) && at + 1 <= (dash ? Number(to || Infinity) : Number(from)))
+
+  return text
+    .split('\n')
+    .map(line => (by !== '' && !line.includes(by) ? line : line.split(by).filter((_, i) => isKept(i)).join(by)))
+    .join('\n')
+}
+// What finding `pattern` in `text` may cost: it is tried from each character, and one with a quantifier may run to the end from each.
+const spendMatch = (state: State, text: string, pattern: string, repeats: boolean) => spend(state, (text.length * (repeats ? text.length : pattern.length)) / 16)
+// Hands on each piece an edit puts in, counted: a few short edits in a row can grow a line past what the process holds.
+const counted = () => {
+  let size = 0
+
+  return (piece: string) => {
+    size += piece.length
+
+    if (size > MOST) {
+      throw new Unreadable('text that the line edits grows past 64 KB')
+    }
+
+    return piece
+  }
+}
+// sed's s and y commands, one after another, on every line or the lines numbered (1s, 2,$s) or matched (/x/s) before them; undefined
+// where any other stands or a pattern is not worked out.
+const SED_COMMAND =
+  /[ \t]*(?:(?<first>\d+|\$)(?:,(?<last>\d+|\$))?|\/(?<only>(?:\\[\s\S]|[^\\/\n])+)\/)?[ \t]*(?<verb>[sy])(?<by>[^\w\s\\;])(?<from>(?:\\[\s\S]|(?!\k<by>)[^\\\n])*)\k<by>(?<to>(?:\\[\s\S]|(?!\k<by>)[^\\\n])*)\k<by>(?<flags>[gIip\d]*)[ \t]*(?:[;\n]\s*|$)/y
+const sedText = (args: readonly string[], text: string, state: State): string | undefined => {
+  const isExtended = args.some(word => /^(-\w*[Er]\w*|--regexp-extended)$/.test(word))
+  const written = args.flatMap((word, i) => (/^(-\w*e|--expression)$/.test(args[i - 1] ?? '') ? [word] : /^--expression=/.test(word) ? [word.slice(13)] : []))
+  const script = written.length > 0 ? written.join('\n') : (args.find(word => !word.startsWith('-')) ?? '')
+  const command = new RegExp(SED_COMMAND)
+  let out = text
+
+  for (let turns = 0; command.lastIndex < script.length; turns++) {
+    const found = command.exec(script)?.groups
+
+    if (found === undefined || turns >= 16) {
+      return undefined
+    }
+
+    const { first, last = first, only, verb, by = '', from = '', to = '', flags = '' } = found
+    const lines = out.split('\n')
+    // The break that ends the text starts no line.
+    const count = lines.length - (lines.length > 1 && lines.at(-1) === '' ? 1 : 0)
+    const [start = 1, end = Infinity] = [first, last].map(one => (one === undefined ? undefined : one === '$' ? count : Number(one)))
+    const where = only === undefined ? '' : plainPattern(only, isExtended, out.length)
+    const pattern = verb === 'y' ? '' : plainPattern(from.replaceAll(`\\${by}`, () => by), isExtended, out.length)
+
+    if (where === undefined || pattern === undefined || (verb === 's' && /\\\d/.test(to)) || (verb === 'y' && (first ?? only) !== undefined)) {
+      return undefined
+    }
+
+    if (verb === 'y') {
+      // A - is a letter to sed, a range to tr; an escape pair stays whole, so a\\- does not end in a range.
+      const asSet = (set: string) => set.replace(/\\[\s\S]|-/g, part => (part === '-' ? '\\-' : part))
+
+      out = trText([asSet(from), asSet(to)], out)
+      continue
+    }
+
+    const onLines = new RegExp(where)
+    const re = new RegExp(pattern, `g${/i/i.test(flags) ? 'i' : ''}`)
+    // s/x/y/2 edits the second match, 2g that one and all after it, and none the first.
+    const nth = Number(/\d+/.exec(flags)?.[0] ?? 1)
+    const put = counted()
+
+    out = lines
+      .map((line, i) => {
+        spendMatch(state, line, `${where}${pattern}`, REPEATS.test(where) || REPEATS.test(pattern))
+
+        // A range that ends before it starts is its first line.
+        if (i + 1 < start || i + 1 > Math.max(start, end) || !onLines.test(line)) {
+          return line
+        }
+
+        let seen = 0
+
+        return line.replace(re, match =>
+          ++seen === nth || (seen > nth && flags.includes('g')) ? put(to.replace(/\\([\s\S])|&/g, (_, escaped?: string) => (escaped === undefined ? put(match) : escaped === 'n' ? '\n' : escaped))) : match,
+        )
+      })
+      .join('\n')
+
+    counted()(out)
+    spend(state, out.length)
+  }
+
+  return out
+}
+// What a filter makes of the text piped into it, or undefined for one not worked out. One that picks or orders lines (head, sort,
+// grep) hands them all on: more is read, not less.
+const LINE_FILTER = /^(cat|tac|tee|head|tail|sort|uniq|shuf|[ef]?grep|sponge|pv)$/
+const filteredText = (words: readonly string[], text: string, state: State): string | undefined => {
+  const at = words.findIndex(word => !/^\w+=/.test(word) && !/^(command|env|sudo|exec|builtin|busybox)$/.test(word))
+  const name = /([\w-]+)(?:\.exe)?$/.exec(words[at] ?? '')?.[1]?.toLowerCase() ?? ''
+  const args = words.slice(at + 1)
+
+  if (/^(head|tail)$/.test(name)) {
+    const count = /^(?:-c|--bytes=)\s*([+-]?)(\d+)$/.exec(args.join(' '))
+
+    if (count !== null) {
+      const size = Number(count[2])
+
+      return name === 'head' ? text.slice(0, count[1] === '-' ? Math.max(0, text.length - size) : size) : text.slice(count[1] === '+' ? Math.max(0, size - 1) : Math.max(0, text.length - size))
+    }
+  }
+
+  return LINE_FILTER.test(name)
+    ? text
+    : name === 'rev'
+      ? text.split('\n').map(line => [...line].reverse().join('')).join('\n')
+      : name === 'tr' || name === 'gtr'
+        ? trText(args, text)
+        : name === 'cut' || name === 'gcut'
+          ? cutText(args, text)
+          : name === 'sed' || name === 'gsed'
+            ? sedText(args, text, state)
+            : name === 'xargs' && args.length === 0
+              ? text.replace(/\s+/g, ' ')
+              : undefined
+}
+// The line with text the line writes and pipes through filters (echo x | rev | sh, eval "$(rev <<< x)") as a printf of what comes out.
+// shortcut: awk, a pattern with groups, and a heredoc's body fed to a filter are not worked out; add them if that bites.
+const FILTERS = String.raw`(?:rev|g?tr|g?cut|g?sed|cat|tac|tee|head|tail|sort|uniq|shuf|[ef]?grep|sponge|pv|xargs)`
+const FILTERED = new RegExp(String.raw`(?<![\w-])${FILTERS}(?![\w-])`)
+const FILTER_START = new RegExp(String.raw`(?<![\w.-])(?:echo|printf|${FILTERS}(?=[^;&|\n]{0,300}<<<))(?=[ \t]|<<<)`, 'g')
+const PIPED_ON = /[ \t]*\|(?!\|)&?(?:\s|\\\n)*([({]\s*)?/y
+// One such command in ( ) or { } of its own: (echo x) | (rev) | sh.
+const GROUP_OPEN = /(?<![$\w<>@=)({][ \t]*)(?:\([ \t]*|\{[ \t]+)$/
+const GROUP_CLOSE = /[ \t]*;?\s*[)}]/y
+// A word as a command gets it, $'...' decoded and a NUL as a line break, as xargs -0 splits there.
+const filterWord = (word: string) => cookedWord(word.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_, inner: string) => `'${inner.includes("\\'") ? '' : decode(inner)}'`))
+const withFiltered = (text: string, state: State): string => {
+  if (!(text.includes('<<<') || (text.includes('|') && /\b(?:echo|printf)\b/.test(text))) || !FILTERED.test(text)) {
+    return text
+  }
+
+  let out = ''
+  let last = 0
+
+  // How far a command has been read, and how far as plain words: an echo among those is its argument, not a command.
+  let readTo = 0
+  let plainTo = 0
+
+  for (const match of text.matchAll(FILTER_START)) {
+    if (match.index < Math.max(last, plainTo)) {
+      continue
+    }
+
+    let { words, targets, end } = writtenWords(text, match.index)
+    let from = match.index
+    // Where the ( ) or { } that holds only what ends at `at` ends, or undefined.
+    const closed = (at: number) => {
+      GROUP_CLOSE.lastIndex = at
+
+      return GROUP_CLOSE.test(text) ? GROUP_CLOSE.lastIndex : undefined
+    }
+
+    // A second read of the same words (an echo in another's quotes) costs what it takes: a line of thousands took 6 s.
+    spend(state, (end - match.index) * (match.index < readTo ? 16 : 1))
+    readTo = Math.max(readTo, end)
+    plainTo = /["'`$(){}\\]/.test(text.slice(match.index, end)) ? plainTo : end
+
+    const opener = GROUP_OPEN.exec(text.slice(Math.max(last, from - 16), from))?.[0]
+    const past = opener === undefined ? undefined : closed(end)
+
+    if (opener !== undefined && past !== undefined) {
+      from -= opener.length
+      end = past
+    }
+
+    const given = targets.find(one => one.startsWith('<<<'))?.replace(/^<<<\s*/, '')
+    const plain = words.map(filterWord)
+
+    // What a variable or a substitution gives is not known here: the readings that fill one in are read for filters too.
+    if ([...words, given ?? ''].some(word => /[$`]/.test(word.replace(/\$?'[^']*'|\\[\s\S]/g, '')))) {
+      continue
+    }
+
+    // bash's echo prints a backslash as it is without -e.
+    const isRaw = plain[0] === 'echo' && !/^-n?[eE]/.test(plain[1] ?? '')
+    let shown = given === undefined && isRaw ? plain.slice(plain[1] === '-n' ? 2 : 1).join(' ') : given === undefined ? printed(plain.map(word => word.replace(/\\(?:0{1,3}|x00?)(?![0-7])/g, '\n'))) : /^(echo|printf)$/.test(match[0]) ? undefined : filteredText(plain, filterWord(given), state)
+    let isFiltered = given !== undefined
+
+    for (let turns = 0; shown !== undefined && turns < 8; turns++) {
+      PIPED_ON.lastIndex = end
+
+      const [pipe, group] = PIPED_ON.exec(text) ?? []
+      const next = pipe === undefined ? undefined : writtenWords(text, end + pipe.length)
+      const to = next === undefined || group === undefined ? next?.end : closed(next.end)
+
+      spend(state, shown.length + (next === undefined ? 0 : next.end - end))
+
+      const filtered = next === undefined || next.words.length === 0 ? undefined : filteredText(next.words.map(filterWord), shown, state)
+
+      if (next === undefined || to === undefined || filtered === undefined) {
+        break
+      }
+
+      isFiltered = true
+      shown = filtered
+      targets = next.targets
+      end = to
+    }
+
+    if (shown === undefined || !isFiltered) {
+      continue
+    }
+
+    // Escaped, not quoted, so it reads the same inside the quotes of a script handed to a shell.
+    const escaped = shown.replace(/[\0\uFDD0-\uFDD5]/g, ' ').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[^\w%+=:,./@-]/gu, '\\$&')
+
+    out += `${text.slice(last, from)}printf %b ${escaped} ${targets.filter(one => !one.startsWith('<')).join(' ')}`
+    last = end
   }
 
   return out + text.slice(last)
@@ -1243,7 +1554,7 @@ const CALL = '\uFDD3\uFDD3'
 // Programs that run code they read on stdin: what reaches it is handed to guards as their last words.
 const CODE_READER = wordTest(/^(.*[\\/])?(i?python[\d.]*|py|node(js)?|deno|bun|perl|ruby|php|expect|tclsh|wish|lua|osascript)(\.exe)?$/i)
 // More that do, and awk where its program is stdin (-f -).
-const CODE_FED = wordTest(new RegExp(`${CODE_READER.source}|${String.raw`^(.*[\\/])?(python[\d.]*[tw]|pypy[\d.]*|pyw|tsx|ts-node|luajit|R|Rscript|julia|bb|elixir|guile|racket)(\.exe)?$`}`, 'i'))
+const CODE_FED = wordTest(new RegExp(`${CODE_READER.source}|${String.raw`^(.*[\\/])?(python[\d.]*[tw]|pypy[\d.]*|pyw|tsx|ts-node|luajit|R|Rscript|julia|bb|elixir|guile|racket|jshell|groovy(?:sh)?|scala|cljs?|clojure)(\.exe)?$`}`, 'i'))
 const AWK = wordTest(/^(.*[\\/])?[gmn]?awk(\.exe)?$/i)
 const AWK_FILE = /^(?:-[fE]|--(?:file|exec)=?)/
 const readsAwkCode = (args: readonly string[]) =>
@@ -2959,6 +3270,9 @@ const EVALUATES = wordTest(/(\]::create|\.newscriptblock|\.invokescript|\.addscr
 const BRACED = String.raw`\$\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`
 const GLUED = wordTest(new RegExp(String.raw`\S(?:${BRACED}|\$[A-Za-z_]\w*(?!\w))\S`))
 const EXPANSION = new RegExp(String.raw`${BRACED}|\$[A-Za-z_]\w*`)
+// A relative path wholly in double quotes, a folder's name first and no .. in it.
+const QUOTED_PATH = /^"(?![^"]*\.\.)(?:\.[\\/])?\w[\w.-]*[\\/](?:[\w.\\/ -]|\$(?=\w)|\$\{\w+\})*"$/
+const READS_AGAIN = /^(?:eval|source|\.)$/
 // A path that opens with a variable or, where it is not set, a folder in another: ${CACHE:-$HOME/.cache}/app.
 const DEFAULT_PATH = /^\$\{\w+:?-(?:\$\w+|\$\{\w+\})[\\/][\w.][^\s{}$]*\}[\\/][^\s$]*$/
 // An unquoted *, ? or [...] in a word, beside other text: a glob. A PowerShell type ([int], [void][IO.File]::Open, [ordered]@{) and test's [ and [[
@@ -2990,6 +3304,38 @@ const SETS = new RegExp(
   String.raw`(?<![\w$@%.-])(?:\$${SCOPE}(\w+)[ \t]*\+?|(\w+)\+?)=[ \t]*((?:\[ordered\])?@\{[^{}]*\}|@?\([^()]*\)|${SET_VALUE}(?:[ \t]*,[ \t]*${SET_VALUE})*)`,
   'gi',
 )
+// The quoted arguments of a line's sed calls, each from its opening quote to its closing one. Read up to the first thing that hides which
+// quotes open (a comment, a heredoc, $'...', a backtick, a quote inside "$( )" or "${ }"), and none where the line gives sed another meaning
+// or takes its words up again (sed "s/ V=x"; export $_).
+const SED_TOKEN =
+  /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|[;&|)\n]|(?<=(?:^|[;&|\n]|(?<!=)\(|(?<![\w-])(?:do|then|else|sudo|\{)[ \t])[ \t]{0,40})(?:[\w./]{0,40}\/)?g?sed(?=\s)|(?<![^\s;&|(])#|<<|\$'|\$\{(?!\w+\})|["'`]/g
+const sedArguments = (text: string): [open: number, close: number][] => {
+  const found: [number, number][] = []
+  let isSed = false
+
+  if (/(?<![\w-])(?:alias|function)(?![\w-])|sed['"\\\]]*\s*[=(]|\$\{?[!#]?(?:_|BASH_COMMAND)(?!\w)/.test(text)) {
+    return found
+  }
+
+  for (const { 0: token, index } of text.matchAll(SED_TOKEN)) {
+    if (token.length > 1 && /^["']/.test(token)) {
+      isSed && found.push([index, index + token.length - 1])
+
+      if (token.startsWith('"') && /`|\$\(|\$\{(?!\w+\})/.test(token)) {
+        break
+      }
+    } else if (/sed$/.test(token) || /^[;&|)\n]$/.test(token)) {
+      isSed = token.endsWith('sed')
+    } else if (!token.startsWith('\\')) {
+      break
+    }
+  }
+
+  return found
+}
+// Where a name stands in the pattern of sed's s command or in its address, which no shell sets, runs or prints: first in the argument, a word or
+// two before it ("s/^export V=.*/", "/^V=/s/=.*/"), or glued to a later s/ (not to an s, which braces can open: {s,V=x}).
+const IN_PATTERN = /^[\d,$]{0,20}(?:\/|s[/#,@])\^?(?:\w{1,20}[ \t]){0,2}$|s[/#@]\^?$/
 const CHOSEN = new RegExp(
   String.raw`\$${SCOPE}(\w+)[ \t]*\+?=[ \t]*(?:[$@]?\([ \t]*)?(?:if[ \t]*\([^\n{}]{0,400}\)(\s{0,20}\{[^{}]{0,400}\}(?:\s{0,20}else(?:if[^\n{}]{0,400})?\s{0,20}\{[^{}]{0,400}\}){0,20})|[^\n;{}|?]{1,200}\?([^\n;{}]{0,400}))`,
   'gi',
@@ -3027,7 +3373,8 @@ const LIST_ITEM = new RegExp(String.raw`\[([^\]\s]*)\]=${VALUE_WORD}`, 'g')
 const BASH_HASH = /(?<![\w-])hash['"]?\s+(?:-[a-oq-z]+\s+)*-[a-z]*p\s*('[^']*'|"[^"]*"|[^\s;&|]+)([^;&|\n]*)/gi
 // Set-Alias, Set-Variable and an item on the Alias: drive (New-Item -Path Alias:n -Value npm).
 // PowerShell's function: and alias: drives: $function:n = 'npm ...', ${function:n} = { npm ... }, $alias:n = 'npm'.
-const PS_FUNCTION = new RegExp(String.raw`\$\{?(?:function|alias):([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE})`, 'gi')
+// A ( ) finds the program ($alias:n = (gcm prog).Source): one the shell names.
+const PS_FUNCTION = new RegExp(String.raw`\$\{?(?:function|alias):([\w.-]+)\}?[ \t]*=[ \t]*(\{[^{}]*\}|${SET_VALUE}|(?=[($]))`, 'gi')
 // The setters' switches, by any prefix (-Force, -PassThru, -WhatIf, -Confirm, -Verbose, -Debug): no value follows them.
 const PS_SWITCH = /^-(f\w*|pas\w*|wh\w*|conf\w*|verb\w*|deb\w*)$/i
 const PS_SETTER = /\b(set-alias|new-alias|sal|nal|set-variable|new-variable|sv|nv|new-item|ni|set-item|si)\s+([^;\n|&]*)/gi
@@ -3162,7 +3509,8 @@ const placedCalls = (source: string, state: State): string[] => {
         }
 
         for (const placed of placings) {
-          spend(state, placed.length + 1024)
+          // Each copy is read whole later on: paid for as such, so a long body called many times stops early.
+          spend(state, placed.length * 4 + 1024)
           found.push(placed)
           place(placed, new Map([...most, [name.toLowerCase(), words.length]]))
         }
@@ -3311,21 +3659,156 @@ const withGivenOptions = (text: string): string => text.replace(GIVEN_OPTION, (_
 // The line with PowerShell's joined lists as the string they make: 'a','b' -join ' ', ('a','b') -join ' ', [string]::Join(' ', 'a', 'b').
 const PS_STRING = String.raw`(?:'[^']*'|"[^"$${'`'}]*")`
 const PS_LIST = String.raw`(?<!,[ \t]{0,20})(${PS_STRING}(?:[ \t]*,\s*${PS_STRING})+)`
+const LIST_STRING = new RegExp(PS_STRING, 'g')
+const WRITTEN_LIST = new RegExp(String.raw`@?\(\s*${PS_STRING}(?:\s*,\s*${PS_STRING})*\s*\)`, 'g')
 const JOINED_LISTS = [
   new RegExp(String.raw`@?\(\s*${PS_LIST}\s*\)[ \t]*-join[ \t]*(${PS_STRING})`, 'gi'),
   new RegExp(String.raw`${PS_LIST}[ \t]*-join[ \t]*(${PS_STRING})`, 'gi'),
 ]
 const JOIN_CALL = new RegExp(String.raw`\[(?:system\.)?string\]::join\(\s*(${PS_STRING})\s*,\s*(?:@?\(\s*)?(${PS_STRING}(?:[ \t]*,\s*${PS_STRING})*)\s*\)?\s*\)`, 'gi')
+// [string]::Concat('prog', ' verb') does too.
+const CONCAT_CALL = new RegExp(String.raw`\[(?:system\.)?string\]::concat\(\s*(?:@?\(\s*)?(${PS_STRING}(?:\s*,\s*${PS_STRING})*)\s*\)?\s*\)`, 'gi')
 // -join ('prog', ' verb') puts them together with nothing between.
 const UNARY_JOIN = new RegExp(String.raw`-join[ \t]*@?\(\s*${PS_LIST}\s*\)`, 'gi')
 const withJoinedLists = (text: string): string => {
-  if (!/-join|::join/i.test(text)) {
+  if (!/-join|::(?:join|concat)/i.test(text)) {
     return text
   }
 
   const joined = (list: string, by: string) => `'${[...list.matchAll(/'([^']*)'|"([^"]*)"/g)].map(([, a, b]) => a ?? b ?? '').join(unquoted(by)).replaceAll("'", "''")}'`
 
-  return JOINED_LISTS.reduce((all, one) => all.replace(one, (_, list: string, by: string) => joined(list, by)), text.replace(JOIN_CALL, (_, by: string, list: string) => joined(list, by)).replace(UNARY_JOIN, (_, list: string) => joined(list, "''")))
+  return JOINED_LISTS.reduce((all, one) => all.replace(one, (_, list: string, by: string) => joined(list, by)), text.replace(JOIN_CALL, (_, by: string, list: string) => joined(list, by)).replace(CONCAT_CALL, (_, list: string) => joined(list, "''")).replace(UNARY_JOIN, (_, list: string) => joined(list, "''")))
+}
+// The line with a PowerShell string's own edits made: 'terraXform'.Replace('X', ''), 'a b' -replace 'a', 'c', 'X'.ToLower(), 'a {0}' -f
+// 'b', and a [char]116 as the string it is.
+const PS_EDITED = new RegExp(
+  String.raw`(${PS_STRING})\s*(?:\.(replace|tolower|toupper|tolowerinvariant|toupperinvariant|trim|trimstart|trimend|tostring|substring|remove|insert)\(([^()]{0,1000})\)|-([ci]?replace|f)(?![\w-])[ \t]*(${PS_STRING})(?:[ \t]*,[ \t]*(${PS_STRING}))?(?:[ \t]*,[ \t]*(${PS_STRING}))?)`,
+  'gi',
+)
+const putting = (piece: string) => {
+  const put = counted()
+
+  return () => put(piece)
+}
+const psEdit = (value: string, method: string, given: readonly string[]): string | undefined => {
+  const [first = '', second = ''] = given
+  const at = Number(first)
+
+  switch (method.toLowerCase().replace('invariant', '')) {
+    case 'replace':
+      return first === '' ? undefined : value.replaceAll(first, putting(second))
+    case 'tolower':
+      return value.toLowerCase()
+    case 'toupper':
+      return value.toUpperCase()
+    case 'substring':
+      return value.substring(at, second === '' ? undefined : at + Number(second))
+    case 'remove':
+      return value.slice(0, at) + (second === '' ? '' : value.slice(at + Number(second)))
+    case 'insert':
+      return value.slice(0, at) + second + value.slice(at)
+    default: {
+      const isTrimmed = (char: string) => (first === '' ? /\s/.test(char) : given.join('').includes(char))
+      let from = 0
+      let to = value.length
+
+      while (!/^(trimend|tostring)$/i.test(method) && from < to && isTrimmed(value[from] ?? '')) {
+        from++
+      }
+
+      while (!/^(trimstart|tostring)$/i.test(method) && to > from && isTrimmed(value[to - 1] ?? '')) {
+        to--
+      }
+
+      return value.slice(from, to)
+    }
+  }
+}
+const withStringEdits = (source: string, state: State): string => {
+  let text = source.replace(/\[char\][ \t]*\(?[ \t]*(0x[\da-f]{1,4}|\d{1,5})\b[ \t]*\)?/gi, (whole, code: string) => {
+    const char = String.fromCharCode(Number(code) & 0xffff)
+
+    return /['\0-\x08\uFDD0-\uFDD5]/.test(char) ? whole : `'${char}'`
+  })
+
+  // Each pass makes the edits whose string stands written, so a chain of them ('a'.Trim().Replace('b', 'c')) takes one each.
+  for (let turns = 0; turns < 16; turns++) {
+    const next = text.replace(PS_EDITED, (whole, quoted: string, method: string | undefined, args = '', operator?: string, ...given: (string | undefined)[]) => {
+      const value = unquoted(quoted)
+      const [first = '', second, third] = given.slice(0, 3).map(one => (one === undefined ? undefined : unquoted(one)))
+
+      spend(state, value.length + 16)
+
+      let out: string | undefined
+
+      if (method !== undefined) {
+        const words = [...args.matchAll(/'([^']*)'|"([^"$`]*)"|(\d+)/g)].map(([, a, b, c]) => a ?? b ?? c ?? '')
+
+        spendMatch(state, value, words[0] ?? '', false)
+        out = psEdit(value, method, words)
+      } else if (operator?.toLowerCase() === 'f') {
+        const put = counted()
+
+        out = value.replace(/\{([0-2])[^{}]*\}/g, (_, at: string) => put([first, second, third][Number(at)] ?? ''))
+      } else {
+        const pattern = plainPattern(first, true, value.length)
+
+        spendMatch(state, value, pattern ?? '', REPEATS.test(pattern ?? ''))
+        out = pattern === undefined ? undefined : value.replace(new RegExp(pattern, operator?.toLowerCase().startsWith('c') ? 'g' : 'gi'), putting(second ?? ''))
+      }
+
+      spend(state, out?.length ?? 0)
+
+      return out === undefined || out.length > MOST ? whole : `'${out.replaceAll("'", "''")}'`
+    })
+
+    if (next === text) {
+      break
+    }
+
+    text = next
+  }
+
+  return text
+}
+// The scripts of a package.json the line writes (echo '{"scripts":{"x":"prog verb"}}' > package.json; npm run x, npm pkg set
+// scripts.x='prog verb') that the line also runs, by name or as the step an install, a test or a publish runs.
+const writtenScripts = (source: string): string[] => {
+  if (!/\bscripts\b/.test(source)) {
+    return []
+  }
+
+  const run = new Set([...source.matchAll(/(?<![\w-])(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)?|node(?:\.exe)?[ \t]+--run)[ \t=]+([^\n;&|"'`)]{0,1000})/g)].flatMap(([, words = '']) => words.trim().split(/\s+/)))
+  const steps = [
+    ...(['install', 'i', 'ci', 'add', 'update', 'link'].some(word => run.has(word)) ? ['install', 'prepare', 'prepublish'] : []),
+    ...(['pack', 'publish'].some(word => run.has(word)) ? ['pack', 'publish', 'prepare', 'publishOnly'] : []),
+    ...(run.has('t') ? ['test'] : []),
+  ]
+  const isRun = (name: string) => [name, name.replace(/^(pre|post)/, '')].some(one => run.has(one) || steps.includes(one))
+  const found: string[] = []
+
+  for (const text of new Set([source, source.replace(/\\"/g, '"')])) {
+    for (const [, body = ''] of text.matchAll(/"scripts"\s*:\s*\{([^{}]*)/g)) {
+      found.push(...[...body.matchAll(/"([^"\\\n]+)"\s*:\s*"((?:[^"\\]|\\[\s\S])*)"/g)].filter(([, name = '']) => isRun(name)).map(([, , line = '']) => line.replace(/\\([\s\S])/g, (_, one: string) => (one === 'n' ? '\n' : one === 't' ? '\t' : one))))
+    }
+  }
+
+  for (const [, name = '', single, double, bare] of source.matchAll(/\bscripts(?:\.|\[["']?)([\w:-]+)(?:["']?\])?["']?\s*=\s*(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|([^\s'";&|]+))/g)) {
+    if (isRun(name)) {
+      found.push(single ?? double?.replace(/\\(["\\])/g, '$1') ?? bare ?? '')
+    }
+  }
+
+  // The whole pair in quotes, the usual way to write one with blanks: npm pkg set "scripts.x=prog verb".
+  for (const [, single, double] of source.matchAll(/'(scripts[.[][^']*)'|"(scripts[.[](?:[^"\\]|\\[\s\S])*)"/g)) {
+    const [, name = '', line = ''] = /^scripts(?:\.|\[["']?)([\w:-]+)(?:["']?\])?=([\s\S]*)$/.exec(single ?? double?.replace(/\\(["\\])/g, '$1') ?? '') ?? []
+
+    if (isRun(name)) {
+      found.push(line)
+    }
+  }
+
+  return found
 }
 // A table of steps run in a loop ($s = @(@{Exe='prog';Args=@('verb')}); foreach ($x in $s) { & $x.Exe $x.Args }): the line once for each
 // hashtable, its values where a variable's key of that name is used, and the hashtables themselves gone.
@@ -3409,6 +3892,11 @@ const bodyEnd = (text: string, at: number, state: State, readsQuotes: boolean): 
   const [open = '', shut = ''] = text[at] === '{' ? '{}' : '()'
   let depth = 0
   let end = at
+
+  // None closes it: a long run of openers is not scanned to its end from each one.
+  if (text.indexOf(shut, at) < 0) {
+    return undefined
+  }
 
   for (; end < text.length; end++) {
     const char = text[end] ?? ''
@@ -3597,7 +4085,21 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   // A list stays one, its quotes kept: -ArgumentList 'a','b'.
   const parameter = (key: string, one: string) => (LIST_VALUE.test(one) ? `-${key} ${one.replace(/^@?\(\s*|\s*\)$/g, '').replace(/\s*,\s*/g, ',')}` : /^(\$\w+|\d+)$/.test(one) ? `-${key}:${one}` : `-${key} ${unquoted(one)}`)
 
-  for (const [, psName, name, value = ''] of looked.matchAll(SETS)) {
+  // V=.*/V= in sed "s/^V=.*/V=$v/" is a pattern, no value of V.
+  const inSed = looked.includes('sed') ? sedArguments(looked) : []
+  let sedAt = 0
+
+  for (const { 1: psName, 2: name, 3: value = '', index } of looked.matchAll(SETS)) {
+    while ((inSed[sedAt]?.[1] ?? Infinity) < index) {
+      sedAt++
+    }
+
+    const open = inSed[sedAt]?.[0] ?? Infinity
+
+    if (name !== undefined && open < index && index - open < 200 && IN_PATTERN.test(looked.slice(open + 1, index))) {
+      continue
+    }
+
     // A list whose words all have their place written is read below.
     if (value.includes(']=') && value.startsWith('(') && value.slice(1, -1).replace(LIST_ITEM, '').trim() === '') {
       continue
@@ -3684,7 +4186,7 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
   }
 
   for (const [, name = '', value = ''] of looked.matchAll(PS_FUNCTION)) {
-    put(commands, name, unquoted(value).replace(/^\{([\s\S]*)\}$/, '$1').trim())
+    put(commands, name, value === '' ? '$called' : unquoted(value).replace(/^\{([\s\S]*)\}$/, '$1').trim())
   }
 
   // Where each alias's name stands, so the two patterns give one alias one value: two spellings of it (\git, git) would read as two words.
@@ -3742,21 +4244,24 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
     const plain = words.filter((word, i) => !word.startsWith('-') && !(/^-/.test(words[i - 1] ?? '') && !PS_SWITCH.test(words[i - 1] ?? '')))
     const isItem = /^(new|set)-item$|^(ni|si)$/i.test(cmdlet)
     const name = (isItem ? flag(/^-p(a(th?)?)?$/i) : flag(/^-n(a(me?)?)?$/i)) ?? plain[0] ?? ''
-    const value = flag(/^-v(a(l(ue?)?)?)?$/i) ?? plain[1] ?? ''
+    const isVariable = /variable$|^(sv|nv)$/i.test(cmdlet)
+    const isDrive = /^(alias|function):/i.test(name)
+    const set = isDrive ? name.slice(name.indexOf(':') + 1) : name
+    const given = flag(/^-v(a(l(ue?)?)?)?$/i) ?? plain[1] ?? ''
+    // What a ( ) finds, but for one plain name (Set-Alias t (where.exe prog); t verb): a program the shell names.
+    const value = !isVariable && /^\((?![\w.\\/:-]+\)$)/.test(given) ? '$called' : given
 
-    if (!isItem) {
-      // The name may be a variable the line sets ($x = 't'; Set-Alias $x prog; t verb).
-      for (const one of values.get(name.replace(/^\$/, '').toLowerCase()) ?? []) {
-        if (name.startsWith('$')) {
-          spend(state, 256)
-          put(/variable$|^(sv|nv)$/i.test(cmdlet) ? values : commands, one, value)
-        }
-      }
-
-      put(/variable$|^(sv|nv)$/i.test(cmdlet) ? values : commands, name, value)
-    } else if (/^(alias|function):/i.test(name)) {
-      put(commands, name.slice(name.indexOf(':') + 1), value)
+    if (isItem && !isDrive) {
+      continue
     }
+
+    // The name may be a variable the line sets ($x = 't'; Set-Alias $x prog; t verb).
+    for (const one of set.startsWith('$') ? (values.get(set.replace(/^\$\{?|\}$/g, '').toLowerCase()) ?? []) : []) {
+      spend(state, 256)
+      put(isVariable ? values : commands, one, value)
+    }
+
+    put(isVariable ? values : commands, set, value)
   }
 
   // A function's call stands for its body, its arguments where "$@" or @args was: n install x is npm install x.
@@ -3805,7 +4310,7 @@ const withNamesSet = (source: string, state: State, target?: string, isEdited = 
 
   // A function or alias may call another (a() { prog "$@"; }; b() { a "$@"; }): names are put in again until none is left. A
   // chain is no longer than the names set, so a name still left after that many passes is a cycle (a calls b, b calls a): refused.
-  let out = withValues.replace(FUNCTION, ' ')
+  let out = withValues.replace(FUNCTION, ' ').replace(/\$\{?(?:function|alias):[\w.-]+\}?[ \t]*=[ \t]*(?=[($])/gi, ' ')
   const isPosted = JSON_HELPER.test(source)
 
   for (let turn = 0; ; turn++) {
@@ -4041,7 +4546,15 @@ const read = (given: string, depth: number, state: State): string[][] => {
     }
 
     if (last > 0) {
-      nested(called + source.slice(last))
+      const line = called + source.slice(last)
+      // A list of written strings after it is its arguments, a word each: & ('prog','x')[0] ('verb','-flag').
+      const spread = line.replace(WRITTEN_LIST, list => ` ${(list.match(LIST_STRING) ?? []).join(' ')} `)
+
+      nested(line)
+
+      if (spread !== line) {
+        nested(spread)
+      }
     }
   }
 
@@ -4064,10 +4577,17 @@ const read = (given: string, depth: number, state: State): string[][] => {
     withBareCalls(source),
     ...(has('${') ? [withGivenOptions(source)] : []),
     withJoinedLists(source),
+    withStringEdits(source, state),
+    withFiltered(source, state),
+    withCodeValues(source),
   ]) {
     if (other !== source) {
       nested(other)
     }
+  }
+
+  for (const line of writtenScripts(source)) {
+    nested(line)
   }
 
   // Read with the names it sets only: before that a step's arguments ($a = $x.Args; & $x.Exe @a) are the shell's.
@@ -4471,7 +4991,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
     for (let i = 0; i + 1 < commands.length; i++) {
       const { raw = [], words = [] } = commands[i] ?? {}
 
-      if (!BARE_IN.test(raw.at(-1) ?? '') || !(sources(words) || opensShell(words) || groupReads(i))) {
+      if (!BARE_IN.test(raw.at(-1) ?? '') || !(sources(words) || opensShell(words) || groupReads(i) || MAKE_FILE.test(words.join(' ')))) {
         continue
       }
 
@@ -4995,13 +5515,17 @@ const read = (given: string, depth: number, state: State): string[][] => {
       // bash splits an unquoted expansion's value on blanks, and any value may hold one (${IFS[0]}, ${PS4:1}): a word with one
       // glued between other text (terraform${X}destroy) is read split there too.
       if (shell === 'bash' && placed.some(word => GLUED.test(word))) {
+        const takesCode = kept.some(word => WRAPPER_NAME.test(word) || READS_AGAIN.test(word))
+
         add(
-          placed.flatMap(word => {
-            // A written file's text, handed over as a word above, is no word the shell splits.
+          placed.flatMap((word, k) => {
+            // A written file's text, handed over as a word above, is no word the shell splits. Nor is a path in double quotes
+            // ("build/$V/"), but where the program may read its words again: it is read as it is where the variable is not set.
+            const isWhole = k > 0 && !takesCode && QUOTED_PATH.test(raw[placedAt[k] ?? -1] ?? '')
             const pieces = GLUED.test(word) && !DEFAULT_PATH.test(word) && !state.bodies.includes(word) ? word.split(EXPANSION).filter(Boolean) : []
 
             // A word that is all expansion (${PLAN:-${DEFAULT}}) stays one.
-            return pieces.length > 0 ? pieces : [word]
+            return pieces.length === 0 ? [word] : isWhole ? [pieces.join('').replace(/([\\/])[\\/]+/g, '$1')] : pieces
           }),
         )
       }
@@ -5209,6 +5733,10 @@ const commandsOf = (source: string): string[][] => {
 // before (`tab_id`), whose folder any earlier command there may have moved. The other shell tools take a command only.
 type ShellInput = { command?: unknown; cwd?: unknown; tab_id?: unknown; tool?: unknown }
 
+// The Bash tool's command with its line continuations gone: read for PowerShell too, the backslash is a folder (rm -rf dist \).
+// Left as written where a break may stay (a heredoc, a comment, a backtick).
+const joinedLines = (command: string): string => (/<<|#|`/.test(command) ? command : withoutContinuations(command, { left: WORK } as State))
+
 /**
  * The command line a guard reads for a shell tool's input: a run_in_terminal `cwd` stands before it as a cd (cd 'C:\x' && ...),
  * so a relative path is judged where it runs. A cwd holding a ' goes in double quotes, or as a folder the shell fills in
@@ -5218,7 +5746,7 @@ type ShellInput = { command?: unknown; cwd?: unknown; tab_id?: unknown; tool?: u
 export const commandOf = (input: ShellInput): string => {
   noteTyped(input)
 
-  const command = String(input.command)
+  const command = input.tool === 'Bash' ? joinedLines(String(input.command)) : String(input.command)
   const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
 
   if (cwd === '') {
@@ -5540,4 +6068,112 @@ export const namedByShell = (source: string): string[][] => {
     // A wrapper's arguments may be a command line in one word (bash -c "$X install"): split, as invocations does.
     return at < 0 ? [] : at > 0 ? afterWrapper(placed.slice(at + 1), isStart(placed), joinPlace(placed) < at) : [placed.slice(1)]
   })
+}
+
+// Statements before a construct that hold no bracket and open no substitution: cd src && , d=build; . They stay, so its body reads the same.
+// Not past a trap, whose text is code that runs a variable: the body's strings would be read as commands too.
+const PLAIN_BEFORE = /^(?:(?![ \t]*(?:if|for|foreach|while|until|try|function|case|trap|eval|iex|invoke-expression|(?:[/\w.]{0,40}\/)?(?:(?:ba|z|da|k)?sh|pwsh|powershell)(?:\.exe)?)\b)(?:[^'"`(){}<;|&\n]|"[^"$`\\\n]*"|'[^'\n]*')*(?:;|&&|\n))*[ \t]*/
+const RUNS_QUOTED =
+  /^(?:(?:(?:\/usr)?\/bin\/)?(?:ba|z|da|k)?sh(?:[ \t]+-[a-z]+)*[ \t]+-[a-z]*c|eval|(?:pwsh|powershell)(?:\.exe)?(?:[ \t]+-(?!c)\w+(?:[ \t]+[\w.]+)?)*[ \t]+-c(?:ommand)?|iex|invoke-expression)[ \t]+/i
+const OPENS_BODY = /^(?:(?:if|foreach|while)[ \t]*(?=\()|(?:&|\.|try|\w[\w-]*[ \t]*\(\)|function[ \t]+[\w-]+(?:[ \t]*\(\))?)[ \t\n]*(?=\{)|(?=[({])|\$?\w+[ \t]*=[ \t]*"?\$(?=\())/i
+const LONGEST_BODY = 8000
+
+// Where the bracket at `from` closes, past quoted text; -1 where it does not.
+const closes = (text: string, from: number): number => {
+  let depth = 0
+
+  for (let i = from; i < text.length; i++) {
+    const c = text[i] ?? ''
+
+    if (c === '\\' || c === '`') {
+      i++
+    } else if (c === "'" || c === '"') {
+      for (i++; i < text.length && text[i] !== c; i++) {
+        i += c === '"' && (text[i] === '\\' || text[i] === '`') ? 1 : 0
+      }
+    } else if (c === '(' || c === '{') {
+      depth++
+    } else if ((c === ')' || c === '}') && --depth === 0) {
+      return i
+    }
+  }
+
+  return -1
+}
+
+const bodyIn = (rest: string): string | undefined => {
+  const uses = (body: string, names: readonly string[]) => names.some(name => new RegExp(String.raw`\$\{?${name}\b`, 'i').test(body))
+  const handed = RUNS_QUOTED.exec(rest)?.[0]
+
+  if (handed !== undefined) {
+    const [, single, double, after = ''] = /^(?:'((?:[^']|'\\''|'')*)'|"((?:[^"\\`]|[\\`][\s\S]|"")*)")([ \t]*[^ \t]?)/.exec(rest.slice(handed.length)) ?? []
+
+    // Words after the quoted script are its $1, $2.
+    return !/^[ \t]*(?:$|[;&|<>)}\n\d])/.test(after) ? undefined : single !== undefined ? single.replace(/'\\''|''/g, "'") : double?.replace(/[\\`](["$\\`])|""/g, (_, c?: string) => c ?? '"')
+  }
+
+  const [, when = '', then] = /^((?:if|while|until)\b[^\n;]*)[;\n]\s*(?:then|do)\b([\s\S]*)[;\n][ \t]*(?:fi|done)\b/.exec(rest) ?? []
+
+  if (then !== undefined) {
+    const read = /\bread\b(.*)/.exec(when)?.[1]?.match(/\b[a-z_]\w*/gi) ?? []
+
+    return uses(then, read) ? undefined : then.replace(/([;\n][ \t]*)else\b/g, '$1')
+  }
+
+  const [, name = '', list = '', loop] = /^for[ \t]+(\w+)[ \t]+in\b([^\n;]*)[;\n]\s*do\b([\s\S]*)[;\n][ \t]*done\b/.exec(rest) ?? []
+
+  if (loop !== undefined) {
+    const first = /^[ \t]+([\w./-]+)/.exec(list)?.[1]
+
+    // Read with the loop's first word; a loop over what the shell fills in is left to the guard's own reading.
+    return !uses(loop, [name]) ? loop : first === undefined ? undefined : `${name}=${first}; ${loop.trim()}`
+  }
+
+  const opener = OPENS_BODY.exec(rest)?.[0]
+
+  if (opener === undefined) {
+    return undefined
+  }
+
+  let from = opener.length
+  let to = closes(rest, from)
+  let given: readonly string[] = /^(?:function\b|\w[\w-]*[ \t]*\(\))/i.test(opener) && !/\bset[ \t]+--/.test(rest) ? [String.raw`[1-9]`, String.raw`(?=[@*])\W`, 'args'] : []
+
+  // if (cond) { body }
+  if (/^(?:if|foreach|while)/i.test(opener) && to >= 0) {
+    given = /^foreach/i.test(opener) ? (/\$(\w+)/.exec(rest.slice(from, to))?.slice(1) ?? []) : given
+    from = to + 1 + (/^\s*/.exec(rest.slice(to + 1))?.[0].length ?? 0)
+    to = rest[from] === '{' ? closes(rest, from) : -1
+  }
+
+  const body = to < 0 ? undefined : rest.slice(from + 1, to)
+
+  // A function's body that reads its arguments, or a loop's its item, says nothing without them.
+  return body === undefined || given.some(word => new RegExp(String.raw`\$\{?${word}`, 'i').test(body)) ? undefined : body
+}
+
+/**
+ * The command with the shell construct it stands in taken off, or undefined where there is none: bash -c '...', eval, iex, ( ), { },
+ * & { }, if, for, while, try, a function's body and X=$( ). A guard reads this besides the command itself, so a rule that reads the
+ * start of a statement holds inside one too. The statements before it stay, where plain. `isCaptured`: also what X=$( ) runs.
+ * shortcut: the first construct of the line, up to 8,000 characters; upgrade if a second one is seen to hide a command.
+ */
+export const insideOf = (source: string, isCaptured = true): string | undefined => {
+  let text = source
+  let found: string | undefined
+
+  for (let depth = 0; depth < 3 && text.length <= LONGEST_BODY; depth++) {
+    const before = PLAIN_BEFORE.exec(text)?.[0] ?? ''
+    const rest = text.slice(before.length)
+    const body = !isCaptured && /^\$?\w+[ \t]*=/.test(rest) ? undefined : bodyIn(rest)
+
+    if (body === undefined) {
+      break
+    }
+
+    found = text = `${before}${body.trim()}`
+  }
+
+  // One the parser cannot read on its own adds nothing: the command itself was read.
+  return found === undefined || found === source || unreadable(found) !== undefined ? undefined : found
 }

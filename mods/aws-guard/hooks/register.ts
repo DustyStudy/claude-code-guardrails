@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
-import { DYNAMIC, commandOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
+import { DYNAMIC, commandOf, insideOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
 const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -28,7 +28,7 @@ const NO_VALUE = /^--(debug|no-verify-ssl|no-paginate|no-sign-request|no-cli-pag
 // command has: denied, not read on, so the work stays linear in the command's length.
 const MOST = 64
 const TOO_LONG = 'with more options than the guard reads'
-const UNREAD = 'with an operation the shell fills in'
+const UNREAD = 'with an operation the shell fills in (write a variable that is one value in double quotes: --region "$R")'
 // Put in a second reading of the command before each $( ), ` ` and ( ), so the word a substitution stands in or is joined to is
 // known: the parser says only that a call has one. A Unicode noncharacter, so no command is written with it.
 const MARK = '\uFDD3'
@@ -197,6 +197,8 @@ const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   wafv2: ['delete-web-acl', 'disassociate-web-acl', 'delete-logging-configuration'],
   'network-firewall': ['delete-firewall', 'disassociate-firewall-policy'],
   shield: ['delete-(protection|subscription)'],
+  // A stack takes every resource it manages with it.
+  cloudformation: ['delete-(stack|stack-set|stack-instances)'],
 }
 const DENIED = new Map(
   Object.entries(OPERATIONS).map(([service, operations]) => [service, new RegExp(`^(${operations.join('|')})$`)]),
@@ -358,12 +360,134 @@ const storedBoot = (option: RegExp) => (args: readonly string[], valued: Readonl
 const CONFIG_KEY = /(^|\.)(aws_(access_key_id|secret_access_key|session_token)|credential_process|role_arn|source_profile)$/i
 const LOGGED_TO = /LogDestinationConfigs["']?\s*[:=]\s*\[\s*\{/i
 const LOGGING_ON = /LoggingEnabled["']?\s*[:=]|^fileb?:\/\//i
+// A security group rule that lets the internet reach SSH or RDP: --port 22 --cidr 0.0.0.0/0, a range over either, every port, or the
+// same in --ip-permissions, --security-group-rules or an SDK call's arguments. A block of 2^25 addresses or more (0.0.0.0/2, 2000::/3)
+// counts as the internet; 10.0.0.0/8 and fc00::/7 do not.
+// shortcut: a --cidr the shell fills in and rules in a file:// are not read.
+const isWorld = (range: string) => /^(?:\d{1,3}\.){3}\d{1,3}\/0*[0-7]$|^(?=.*(?:::|(?:[\da-f]+:){7}))[\da-f:.]+\/0*[0-6]$/i.test(range.trim())
+type PortRule = { protocol?: string; from?: string; to?: string; ranges: string[]; isGrouped: boolean }
+const isOpenRule = ({ protocol = '', from, to = from, ranges }: PortRule) => {
+  const [first, last] = [Number(from), Number(to)]
+
+  return (
+    ranges.some(isWorld) &&
+    // A port of an ICMP rule is a message type.
+    !/^(icmp(v?6)?|1|58)$/i.test(protocol) &&
+    (from === undefined || Number.isNaN(first) || first < 0 || [22, 3389].some(port => first <= port && !(port > last)))
+  )
+}
+const PORT_FIELD: Readonly<Record<string, 'protocol' | 'from' | 'to'>> = { ipprotocol: 'protocol', fromport: 'from', toport: 'to' }
+const RULE_PART = /"((?:[^"\\]|\\[\s\S]){0,300})"|'([^']{0,300})'|([\da-f:.]{2,60}\/\d{1,3})(?!\w)|([\w$.+-]+(?:\/\d{1,3}(?!\w))?)|([{(])|([)}])|(=>|[=:])|([,;])/gi
+// The rules in JSON, the CLI's shorthand, code or a hashtable. Each { } or ( ) with a port or protocol of its own is one, with the
+// ranges of those inside it (IpRanges); a field set again starts another. One that names no range (a variable) and no group may use
+// any range of the text.
+const opensInText = (text: string): boolean => {
+  const fresh = () => ({ rules: [{ ranges: [], isGrouped: false }] as PortRule[], isRule: false, hasGroup: false })
+  const stack = [fresh()]
+  const rules: PortRule[] = []
+  const world: string[] = []
+  let last = ''
+  let key = ''
+
+  const close = () => {
+    const done = stack.pop() ?? fresh()
+    const around = stack.at(-1)?.rules.at(-1)
+
+    if (done.isRule) {
+      rules.push(...done.rules)
+    } else if (around !== undefined) {
+      around.ranges.push(...done.rules.flatMap(rule => rule.ranges))
+      around.isGrouped ||= done.hasGroup
+    }
+  }
+
+  for (const [, double, single, range, word, open, closer, sign] of text.matchAll(RULE_PART)) {
+    const value = double ?? single ?? range?.replace(/^:(?=\d+\.)/, '') ?? word
+    const frame = stack.at(-1) ?? fresh()
+
+    if (value !== undefined) {
+      const field = PORT_FIELD[key]
+
+      if (field !== undefined) {
+        if (frame.rules.at(-1)?.[field] !== undefined) {
+          frame.rules.push({ ranges: [], isGrouped: false })
+        }
+
+        Object.assign(frame.rules.at(-1) ?? {}, { [field]: value })
+        frame.isRule = true
+      } else if (/^[\da-f:.]+\/\d{1,3}$/i.test(value) || (/^(cidr|ip(v6)?ranges?$)/.test(key) && /\/\d{1,3}$/.test(value))) {
+        frame.rules.at(-1)?.ranges.push(value)
+        world.push(...(isWorld(value) ? [value] : []))
+      }
+
+      frame.hasGroup ||= /^(groupid|groupname|prefixlistid)$/.test(key)
+      last = value
+      key = ''
+    } else if (sign !== undefined) {
+      key = last.replace(/^.*\./, '').replace(/[_-]/g, '').toLowerCase()
+    } else if (open !== undefined) {
+      stack.push(fresh())
+      key = ''
+    } else if (closer === undefined) {
+      key = ''
+    } else if (stack.length > 1) {
+      close()
+    }
+  }
+
+  while (stack.length > 0) {
+    close()
+  }
+
+  return world.length > 0 && (rules.length === 0 || rules.some(rule => isOpenRule(rule.ranges.length > 0 || rule.isGrouped ? rule : { ...rule, ranges: world })))
+}
+// Read as written, and with its quotes gone, as they may be the shell's around the code; a description is no field in either.
+const opensToWorld = (written: string): boolean => {
+  const text = written
+    .replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/description\\?["']?\s{0,20}(?:=>|[=:])\s{0,20}(\\?["'])[^"'\\]{0,300}\1/gi, ' ')
+    // A value code fills in is no { } of its own: f'{ip}/32', "${IP}/32".
+    .replace(/\$?\{[\w.$]{1,60}\}/g, 'x')
+
+  return opensInText(text) || opensInText(text.replace(/\\?["']/g, ''))
+}
 // `isShell` says the words are a shell's, not code's.
+const opensManagement = (args: readonly string[], _valued?: ReadonlySet<string>, isShell = false): boolean => {
+  // An option takes every word up to the next, by any prefix of its name.
+  let option = ''
+  const values = args.flatMap((word): (readonly [option: string, value: string])[] => {
+    if (!/^--[a-z]/.test(word)) {
+      return [[option, word]]
+    }
+
+    option = word.split('=')[0] ?? ''
+
+    return word.includes('=') ? [[option, word.slice(word.indexOf('=') + 1)]] : []
+  })
+  const given = (name: string) => values.filter(([one]) => prefixOf(name).test(one)).map(([, value]) => value)
+  const [cidrs, ports, protocols] = [given('--cidr'), given('--port'), given('--protocol')]
+  const written = ['--ip-permissions', '--security-group-rules', '--cli-input-json', '--cli-input-yaml'].flatMap(given)
+
+  if (!isShell && cidrs.length === 0 && written.length === 0) {
+    return opensToWorld(args.join(' '))
+  }
+
+  return (
+    opensToWorld(written.join(' ')) ||
+    (ports.length === 0 ? [''] : ports).some(port => {
+      const [, from, to] = /^(\d+)(?:-(\d+))?$/.exec(port) ?? []
+
+      return isOpenRule({ protocol: protocols.at(-1), from, to, ranges: cidrs, isGrouped: false })
+    })
+  )
+}
 const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySet<string>, isShell?: boolean) => boolean>([
   // A buildspec read from a file or the shell runs commands the guard has not read, with the project's role.
   // shortcut: any buildspec override (inline YAML the guard does not parse, a file, an S3 object) or JSON input is denied; read the
   // YAML if a plain override is often needed.
   ...['codebuild start-build', 'codebuild start-build-batch'].map(call => [call, orDynamic(has(new RegExp(`${BUILDSPEC.source}|^--cli-i`)))] as const),
+  ['ec2 authorize-security-group-ingress', opensManagement],
+  ['ec2 modify-security-group-rules', opensManagement],
   // A job's overrides or steps from a file or the shell are not read.
   ['batch submit-job', (args: readonly string[], valued: ReadonlySet<string>) => has(/^--cli-i/)(args) || unreadValue(JOB_OVERRIDES)(args, valued)],
   // A boot script from a file or the shell runs unread with the instance's role.
@@ -582,6 +706,7 @@ const CMDLET_NAME = [
   r`Remove-EKSCluster|Remove-ECR(Repository|ImageBatch)|Remove-GLC(Vault|Archive)|Remove-S3T(TableBucket|Table|Namespace)`,
   r`Remove-S3V(VectorBucket|Index)|Remove-CGIPUserPool|Remove-SSMParameter(Collection)?`,
   r`Remove-WAF2WebACL(Association)?|Remove-NWFWFirewall|Unregister-NWFWFirewallPolicy|Remove-SHLD(Protection|Subscription)`,
+  r`Remove-CFNStack(Set|Instance|InstanceSet)?`,
 ].join('|')
 const named = (name: string) => new RegExp(r`^([\w.]+\\)?(${name})$`, 'i')
 const CMDLET = named(CMDLET_NAME)
@@ -668,6 +793,8 @@ const WINDOW_CMDLET = 'Register-SSMTaskWithMaintenanceWindow|Update-SSMMaintenan
 const CMDLET_WITH: readonly (readonly [string, string, (args: readonly string[], command: string) => boolean])[] = [
   ['Stop-EC2Instance', 'Stop-EC2Instance -Terminate', has(/^-T/i)],
   ['Unregister-EC2Image', 'Unregister-EC2Image -DeleteAssociatedSnapshot', isOn(/^-Del/i)],
+  // The permission is often a hashtable or an object set before the call, so the whole command's text counts.
+  ['Grant-EC2SecurityGroupIngress|Edit-EC2SecurityGroupRule', 'a security group opened to the internet on SSH or RDP', (_, command) => opensToWorld(command)],
   ['Stop-EC2SpotFleetRequest|Remove-EC2Fleet', 'a fleet cancelled with its instances terminated', isOn(/^-T/i)],
   ['Remove-ASAutoScalingGroup', 'Remove-ASAutoScalingGroup -ForceDelete', isOn(/^-ForceD/i)],
   ['Remove-SECSecret', 'Remove-SECSecret -ForceDeleteWithoutRecovery', has(/^-(ForceD|Del)/i)],
@@ -1001,7 +1128,7 @@ const mutation = (written: readonly string[], valued: ReadonlySet<string>, readi
 // The aws calls a runner's arguments start: after the binary or its image, or after -m awscli (python, uv run), also through runpy
 // (python -m runpy awscli). A quoted argument is a command line of its own (ssh host "aws ...", docker run image sh -c "aws ...").
 const AWSCLI = /^awscli(\.__main__)?$/
-const inRunner = (args: readonly string[], depth: number, valued: ReadonlySet<string>): string | undefined => {
+const inRunner = (args: readonly string[], depth: number, valued: ReadonlySet<string>, isPrintOnly: boolean): string | undefined => {
   let starts = 0
 
   for (const [i, written] of args.entries()) {
@@ -1037,7 +1164,7 @@ const inRunner = (args: readonly string[], depth: number, valued: ReadonlySet<st
           ? TOO_LONG
           : Array.from({ length: isEntrypoint ? rest : 1 }, (_, n) => mutation(args.slice(from + n), valued)).find(Boolean)
     // A command line an option carries joined to it too: rsync --rsh='aws ...', man --pager='aws ...'; a pattern (--exclude='* x') is none.
-    const call = cli === undefined ? (/\s/.test(word) ? denied(word.replace(/^--?[\w-]+=(?=[\w.\/~$])/, ''), depth + 1) : undefined) : `aws ${cli}`
+    const call = cli === undefined ? (/\s/.test(word) ? denied(word.replace(/^--?[\w-]+=(?=[\w.\/~$])/, ''), depth + 1, isPrintOnly) : undefined) : `aws ${cli}`
 
     if (call !== undefined) {
       return call
@@ -1168,8 +1295,20 @@ const SCRIPT_FILLED = /(?<![\w.-])(i?python[\d.]*w?|pypy[\d.]*|pyw?)(\.exe)?(\s+
 // operation of theirs written out.
 const COMMON_WORD = new Set(['ecs', 'bedrock'])
 
+// Whether a whole line hands code to one interpreter that can only read and print: no way to start a program or load another module
+// is named, and nothing on the line runs what it prints or writes. A narrow list: any other line is read marked too.
+const INTERPRETS = /(?<![\w./-])(?:python[\d.]*|py|node(?:js)?)(?:\.exe)?(?=[ \t]+-)/gi
+const PLAIN_MODULES =
+  /\b(?:import[ \t]+(?:(?:json|sys|re|csv|math|datetime|collections|itertools|statistics)(?:[ \t]*,[ \t]*)?)+(?=[;\n"']|$)|from[ \t]+(?:collections|datetime|itertools)[ \t]+import[ \t]+[\w, ]+|require\(["'](?:node:)?(?:fs|path)["']\))/g
+const MAY_RUN =
+  /system|popen|exec|spawn|process(?!\.(?:argv|stdout|stdin)\b)|eval|compile|attr|builtins|globals|locals|vars|modules|ctypes|__|\b(?:import|require|from|run|call|source|xargs|parallel|chmod|tee|function|constructor|fork|pty|iex|sudo|find|command|start|make|awk|sed|vim?|env|write\w*|(?:ba|z|da|k|fi|c|tc)?sh|nu|cmd|pwsh|powershell|wsl|busybox)\b|\|(?![ \t]*(?:(?:python[\d.]*|py|node(?:js)?)(?:\.exe)?[ \t]+-[ce]|jq|head|tail|sort|uniq|wc|cat|grep)\b)|[,=][ \t]*["'][rbt]{0,2}[wax+][bt+]{0,2}["']|(?:^|[;&|\n])[ \t]*\.[ \t]|[$`\\]|\.\/|[<>]\(|(?:^|[^-=<>])>/i
+const onlyReads = (source: string) =>
+  (source.match(INTERPRETS)?.length ?? 0) === 1 && !MAY_RUN.test(source.replace(/2>(?:&1|[ \t]?\/dev\/null)/g, ' ').replace(PLAIN_MODULES, ' '))
+
+const ASSIGNED_GROUP = new RegExp(String.raw`((?:^|[\n;{])[ \t]*)${UNQUOTED}(\$\w+[ \t]+=[ \t]+)${MARK}(?=\()`, 'g')
+
 // The call to name in the deny: the CLI's service and operation, or the cmdlet as written.
-const denied = (written: string, depth = 0): string | undefined => {
+const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): string | undefined => {
   const command = written.replace(SCRIPT_LOOKUP, 'aws')
   // Any other script the shell fills in (A=$(which aws); python3 "$A" iam delete-role, python3 "$(realpath "$(which aws)")" ...)
   // is read once more as the program itself, which the shell-named reading below takes for aws when a guarded service follows.
@@ -1191,18 +1330,32 @@ const denied = (written: string, depth = 0): string | undefined => {
 
   // Read as written, and again with each substitution marked (a nested command line comes from a marked one): the second reading
   // only adds denies, since a mark can part a word (PowerShell's delete`-role).
-  const mark = (text: string) => (depth > 0 ? text : markUnquoted(plainSed(text)).replace(/`([^`\n]*)`/g, `${MARK}\`$1\``).replace(/\$?\(/g, `${MARK}$&`))
+  // PowerShell's $i = (aws ...) sets a variable: neither the target nor the ( ) is a word of a call. bash has a syntax error there.
+  const mark = (text: string) =>
+    depth > 0
+      ? text
+      : markUnquoted(plainSed(text))
+          .replace(/`([^`\n]*)`/g, `${MARK}\`$1\``)
+          .replace(/\$?\(/g, `${MARK}$&`)
+          .replace(ASSIGNED_GROUP, '$1$2')
   const marked = mark(command)
 
   const unread = unreadable(marked)
+  // The mark before the ( makes print(d['a']['b']) an indexed program; the line as written has been read whole (refusalOf).
+  const isIndex = unread?.includes('give the value a name') === true && isPrintOnly
 
-  if (unread !== undefined) {
+  // The code itself, which only reads and prints, is no command line.
+  if (isIndex && depth > 0) {
+    return undefined
+  }
+
+  if (unread !== undefined && !isIndex) {
     return unread.includes('give the value a name')
       ? 'a command with an index the guard cannot read (in code, give the value a name first: x = rows[0], then print(x))'
       : 'a command with more substitutions than the guard reads'
   }
 
-  for (const text of new Set([command, marked, scripted, mark(scripted)])) {
+  for (const text of new Set(isIndex ? [command, scripted] : [command, marked, scripted, mark(scripted)])) {
     // A program the shell names ($AWS, $(which aws)) is read as aws once a word names a guarded service, or a filled-in word stands
     // before a denied operation ($AWS $SVC delete-role); other programs ($EDITOR "$FILE") pass. PowerShell's array is one word: & $a @('iam','delete-role').
     const named = namedByShell(text)
@@ -1234,7 +1387,7 @@ const denied = (written: string, depth = 0): string | undefined => {
     const cli = [
       ...invocations(text, BINARY).map(args => mutation(args, valued)),
       // The word xargs or parallel puts in place of its {} may be the operation (echo rb | xargs -I{} aws s3 {} s3://b).
-      ...(FEEDS.test(text) ? invocations(text, BINARY, true) : []).map(args =>
+      ...(FEEDS.test(text.replace(/["'\\^`]/g, '')) ? invocations(text, BINARY, true) : []).map(args =>
         isFilled(args.slice(0, args.at(-1) === DYNAMIC ? -1 : undefined).map(word => (word === DYNAMIC ? MARK : word.replaceAll('\0', MARK)))) ? UNREAD : undefined,
       ),
       ...(copied === undefined ? [] : invocations(text, copied)).map(args => mutation(args, valued)),
@@ -1244,7 +1397,7 @@ const denied = (written: string, depth = 0): string | undefined => {
       return `aws ${cli}`
     }
 
-    const viaRunner = invocations(text, RUNNER).map(args => inRunner(args, depth, valued)).find(Boolean)
+    const viaRunner = invocations(text, RUNNER).map(args => inRunner(args, depth, valued, isPrintOnly)).find(Boolean)
     if (viaRunner !== undefined) {
       return viaRunner
     }
@@ -1430,7 +1583,7 @@ const CODE_RUNNER = new RegExp(
 const OPTION_VALUE = /(\s-[WXrM]|\s--(require|import|(experimental-)?loader|input-type))[ \t]+(?=[^\s<>|;&-])/g
 // A program piped into with flags only, which reads its code on stdin. The parser hands over the piped command's arguments, so a
 // string piped on its own ("code" | python in PowerShell, a here-string) is read here: all the text before the pipe.
-const PIPED_RUNNER = /\|\s*(i?python[\d.]*w?|pypy[\d.]*|pyw?|node(js)?|deno|bun|tsx|ts-node|ruby|perl|php|Rscript|lua|expect|tclsh[\d.]*|wish|osascript|julia)(\.exe)?((\s+-[^\s;|&)]*)*)\s*(?=[;|&)\n]|$)/gi
+const PIPED_RUNNER = /\|\s*(i?python[\d.]*w?|pypy[\d.]*|pyw?|node(js)?|deno|bun|tsx|ts-node|ruby|perl|php|Rscript|lua|expect|tclsh[\d.]*|wish|osascript|julia)(\.exe)?((\s+-[^\s;|&)]*)*)(?:\s+\d?>>?[ \t]*(?:&\d|[^\s;|&()<>]+))*\s*(?=[;|&)\n]|$)/gi
 // The aws CLI started from code: subprocess.run(['aws','iam','delete-role']), execSync('aws ...'), Process.Start('aws', '...') or
 // StartInfo.Arguments, and awscli's own entry points: clidriver's main(args=[...]), or sys.argv set for runpy or main().
 // A bare main() (from awscli.clidriver import main) reads the program's own arguments after the code.
@@ -1707,7 +1860,7 @@ const deniedByArguments = (code: string): string | undefined => {
     return action
   }
 
-  const named = new Map([...code.matchAll(/[A-Za-z]\w*/g)].map(([identifier]) => [asOperation(identifier).replace(/^upload-file(obj)?$/, 'put-object'), identifier]))
+  const named = new Map([...code.matchAll(/[A-Za-z]\w*/g)].map(([identifier]) => [asOperation(identifier).replace(/^upload-file(obj)?$/, 'put-object').replace(/^authorize-ingress$/, 'authorize-security-group-ingress'), identifier]))
   const calls = [...DENIED_WITH].filter(([call]) => call.includes('-') && named.has(call.split(' ')[1] ?? ''))
 
   if (calls.length === 0) {
@@ -1715,7 +1868,8 @@ const deniedByArguments = (code: string): string | undefined => {
   }
 
   const args = codeArguments(code)
-  const [call] = calls.find(([, isDenied]) => isDenied(args, new Set())) ?? []
+  // A security group's rules are told apart by the code's own brackets.
+  const [call] = calls.find(([, isDenied]) => (isDenied === opensManagement ? opensToWorld(code) : isDenied(args, new Set()))) ?? []
 
   return call === undefined ? undefined : named.get(call.split(' ')[1] ?? '')
 }
@@ -1853,6 +2007,8 @@ const sdkTaskIn = (text: string): string | undefined => {
   return tasks.map(([service, operation]) => callWith(service, operation, input) ?? (isNameFilled && /^startAutomationExecution/i.test(operation) ? 'ssm start-automation-execution' : undefined)).find(Boolean)
 }
 
+// An argument list whose program the code looks up: subprocess.run([c[0], 'iam', 'delete-role']).
+const LISTED_CALL = /(?:run|popen|call|output|exec\w*|spawn\w*)\([\s[(]{0,9}[\w.]{1,60}(?:\[[^\]\n]{0,40}\])?\s{0,9},[\s[]{0,9}(["'])([\w-]{1,40})\1\s{0,9},\s{0,9}(["'])([\w-]{1,60})\3/gi
 // One quoted word with a wildcard ('*node*' in a filter) can carry no aws call: it has no room for the service and the operation.
 // Not one that can stand for aws, whose service and operation may be the list's next words ("aw*","iam","delete-role"), and only as
 // a whole word where a search or a comparison takes it: elsewhere the shell may join it to a path (/usr/bin/'*ws'\ iam).
@@ -1865,6 +2021,12 @@ const cliInCode = (command: string): string | undefined => {
 
   if (call !== undefined) {
     return call
+  }
+
+  const listed = [...command.matchAll(LISTED_CALL)].find(([, , service = '', , operation = '']) => DENIED.get(service)?.test(operation))
+
+  if (listed !== undefined) {
+    return `aws ${listed[2]} ${listed[4]}`
   }
 
   // A remote shell runs AWS Tools cmdlets too (AWS-RunPowerShellScript), as a scheduled task or a carried command line can: each
@@ -2166,11 +2328,104 @@ const TESTED = /\[[ \t]+(?:(?:!|-[a-zA-Z])[ \t]+)*$/
 const withoutTargets = (command: string) =>
   command.replace(TARGET, (all, before: string, target: string, at: number) => (PLAIN_TARGET.test(target) || (/["']/.test(before) && TESTED.test(command.slice(Math.max(0, at - 16), at))) ? all : `${before} `))
 
+// eksctl's and AWS SAM's own deletes: a cluster, a node group, a stack. The verb is the first of the tool's own on the line, past
+// its options and their values (eksctl -v 4 delete cluster, eksctl --kubeconfig local delete cluster).
+const DEPLOY_TOOL = /^(.*[\\/])?(eksctl(?:-anywhere)?|sam|samdev)(\.exe|\.cmd)?$/i
+const DEPLOY_VERB =
+  /^(create|get|update|upgrade|set|unset|scale|drain|enable|utils|completion|info|version|(?:de)?register|associate|disassociate|help|init|validate|build|local|remote|package|deploy|logs|publish|traces|sync|list|pipeline|docs|generate|apply|import|exp|install|check-images|copy|download)$/
+// The tools' options that take no value.
+const DEPLOY_FLAG = /^(-d|--(dumpLogs|debug|beta-features|no-beta-features|wait|approve|force|no-prompts|save-params)|--.*=.*)$/
+const PYTHON = /^(.*[\\/])?(python[\d.]*w?|pypy[\d.]*|pyw?)(\.exe)?$/i
+const SAM_MODULE = /^samcli(\.__main__|\.cli\.main)?$/
+// In code: a list or arguments that start with the tool ('eksctl', ['delete', ...]), or one string of the whole call.
+const TOOL_IN_CODE = /(["'`])(?:[^"'`\s]{0,200}[\\/])?(?:eksctl(?:-anywhere)?|sam|samdev)(?:\.exe|\.cmd)?(?:\1[\s,[\]()]{1,40}|[ \t]+)((?:["'`]?[\w./:=@-]+["'`]?[\s,]{0,20}){1,24})/gi
+const toolDelete = (command: string): string | undefined => {
+  const isDelete = (args: readonly string[]) => {
+    const isValue = (i: number) => (args[i - 1] ?? '').startsWith('-') && !DEPLOY_FLAG.test(args[i - 1] ?? '')
+    const verb = args.findIndex((word, i) => word === 'delete' || (!isValue(i) && (DEPLOY_VERB.test(word) || FILLED.test(word))))
+    const end = args.indexOf('--')
+
+    return verb >= 0 && !DEPLOY_VERB.test(args[verb] ?? '') && !args.slice(0, end < 0 ? undefined : end).some(word => /^(-h|--help)$/.test(word))
+  }
+  const calls = [
+    ...invocations(command, DEPLOY_TOOL),
+    ...invocations(command, PYTHON).flatMap(args => {
+      const at = args.findIndex((word, i) => SAM_MODULE.test(word.replace(/^-\w*?m/, '')) && /^-\w*?m/.test(word.startsWith('-') ? word : (args[i - 1] ?? '')))
+
+      return at < 0 ? [] : [args.slice(at + 1)]
+    }),
+    ...(runsInlineCode(command) === false ? [] : [...command.matchAll(TOOL_IN_CODE)].map(([, , words = '']) => words.match(/[\w./:=@-]+/g) ?? [])),
+  ]
+
+  return calls.some(isDelete) ? 'an eksctl or sam delete' : undefined
+}
+
+// A variable the line sets to one plain word and only uses after that (P=dev; aws --profile $P ..., for R in us-east-1 us-west-2; do ...).
+const SET_ONCE =
+  /(?:^|[;&\n])[ \t]*(?:for[ \t]+(\w+)[ \t]+in[ \t]+(\w[\w./:@-]*)(?:[ \t]+\w[\w./:@-]*)*|(?:export[ \t]+)?\$?(?:env:)?(\w+)[ \t]*=[ \t]*(["']?)(\w[\w./:@-]*)\4)(?=[ \t]*(?:[;\n]|&&|$))/g
+// What else may set one, or change where bash splits it.
+const SETS_OTHERWISE = /(?<![\w-])(?:IFS|eval|source|read|iex|invoke-expression|set|declare|typeset|local|readarray|mapfile|printf|sv|nv|getopts|coproc)(?![\w-])|(?:^|[\s;&|({])\.[ \t]|variable\b|\[ref\]/i
+// The shell sets these itself: a parameter, a pipeline's item, what a function is given.
+const SHELL_SET = /^(?:\d.*|_|args|input|psitem|matches|foreach|switch|this|error|pwd|oldpwd|reply|opt(?:arg|ind)|mapfile|dirstack|funcname|pipestatus|bash\w*)$/
+// bash sets both of P=dev R=us-east-1; where no command follows them.
+const SET_TOGETHER =
+  /(?=\w)(?<=(?:^|[;&\n])[ \t]*)\w+=(?:\w[\w./:@-]*|"\w[\w./:@-]*"|'\w[\w./:@-]*')(?:[ \t]+\w+=(?:\w[\w./:@-]*|"\w[\w./:@-]*"|'\w[\w./:@-]*'))+(?=[ \t]*(?:[;\n]|&&|$))/g
+// An echo of its own, of plain words and strings with no substitution and no option: it names no variable but to show it.
+const SHOWN =
+  /(?=echo|write-)(?<=(?:^|[;\n]|&&|(?<!\w)do(?=[ \t]))[ \t]*)(?:echo|write-host|write-output)[ \t]+(?:-[neE]+[ \t]+)?(?:[\w.,:=/ \t]|(?<=\w)-|\$\w|\$\{\w+\}|'[^'\n]*'|"(?:[^"`\\$\n]|\$(?![({])|\$\{\w+\})*"){0,400}(?=[;\n]|&&|$)/gi
+// A use that reads the variable: not one that sets it ($P =, $P +=, $P, $b =, foreach ($P in), a parameter ($P)) or takes a reference.
+const READ_ONLY = /(?=\$)(?<!\][ \t]*)(?:\$(?:env:)?\w+|\$\{(?:env:)?\w+\})(?=\s*(?:[;|&"':]|$)|\/(?!=)|-(?![=-])|\s+(?!in\b)[\w$"'-](?!=))/gi
+const VALUE_USE = /(--(?:region|profile|output)[ \t=]+)\$(?:(?:env:)?(\w+)|\{(?:env:)?(\w+)\})(?=[\s;|&)]|$)/g
+// xargs puts its input in place of {} as one word, so as a region, profile or output it is no operation. Not through a shell.
+const FED_VALUE = new RegExp(
+  String.raw`(?<=(?<![\w-])g?xargs(?:[ \t]+(?:-[0rt]+|-[nPL][ \t]?\d+|-I[ \t]?(?:\{\}|'\{\}'|"\{\}")|-d[ \t]?'[^'\n]{0,8}')){1,8}[ \t]+aws(?:[ \t]+[\w:/.={}-]+){0,40}?[ \t]+--(?:region|profile|output)[ \t=])\{\}(?=[ \t;|&\n]|$)`,
+  'g',
+)
+// The line with each such value as written, then with it gone, as the other shell leaves a variable this one sets.
+const withGivenValues = (command: string): string[] => {
+  // The lookbehind is slow on a long line in the engine: only where there is a {} to fill in, and nothing more without a use.
+  const given = command.includes('{}') ? command.replace(FED_VALUE, 'x') : command
+
+  if (given.search(VALUE_USE) < 0) {
+    return [given]
+  }
+
+  const fed = given.replace(SET_TOGETHER, all => all.replace(/[ \t]+/g, '; '))
+  // PowerShell's names have no case: P and p are one.
+  const values = new Map(SETS_OTHERWISE.test(fed) ? [] : [...fed.matchAll(SET_ONCE)].slice(0, 16).map(([, looped, first = '', name, , value = '']) => [(looped ?? name ?? '').toLowerCase(), first || value] as const))
+  // Named anywhere else, it may be set some other way.
+  const rest = values.size === 0 ? '' : fed.replace(SET_ONCE, ';').replace(SHOWN, ' ').replace(VALUE_USE, ' ').replace(READ_ONLY, ' ')
+
+  for (const name of values.keys()) {
+    if (SHELL_SET.test(name) || new RegExp(String.raw`(?<!\w)${name}(?!\w)`, 'i').test(rest)) {
+      values.delete(name)
+    }
+  }
+
+  const filled = (isGone: boolean) =>
+    fed.replace(VALUE_USE, (whole, option: string, plain?: string, braced?: string) => {
+      const value = values.get((plain ?? braced ?? '').toLowerCase())
+
+      return value === undefined ? whole : isGone ? option : `${option}${value}`
+    })
+
+  return values.size === 0 ? [fed] : [...new Set([filled(false), filled(true)])]
+}
+
 // Why a command line is denied: its rule id and the reason, or undefined when it runs.
-const refusal = (command: string, cwd: string): [rule: string, reason: string] | undefined => {
+const refusal = (written: string, cwd: string): [rule: string, reason: string] | undefined => {
+  const [command = written, emptied] = withGivenValues(written)
   const assigned = withoutTargets(command)
 
   try {
+    if (emptied !== undefined) {
+      const found = refusalOf(emptied, cwd)
+
+      if (found !== undefined) {
+        return found
+      }
+    }
+
     return refusalOf(command, cwd) ?? (assigned === command ? undefined : refusalOf(assigned, cwd))
   } catch (error) {
     // Another reading of the command that the parser could not read: denied with its reason, under the rule of a guard
@@ -2200,7 +2455,7 @@ const refusalOf = (written: string, cwd: string): [rule: string, reason: string]
   // Each check in turn, named by its rule id; the first that finds a call denies it.
   const checks: [string, () => string | undefined][] = [
     ['alias-file', () => aliasFile(command, cwd)],
-    ['denied-call', () => denied(command)],
+    ['denied-call', () => denied(command) ?? toolDelete(command)],
     ['through-variable', () => throughVariables(command)],
     ['wildcard-lookup', () => wildcardLookup(command)],
     ['sdk-call', () => sdkCall(command)],
@@ -2685,7 +2940,7 @@ export const register: Register = on => {
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
     // A reused terminal tab (tab_id) is in a folder the guard has not seen: it counts as one that may be ~/.aws.
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
-    const [rule, reason] = refusal(command, cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))) ?? ['allow', '']
+    const [rule, reason] = refusal(command, cwd) ?? refusal(insideOf(command) ?? '', cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
