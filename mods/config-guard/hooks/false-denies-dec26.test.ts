@@ -9,12 +9,14 @@ const FOLDERS = ['c:/repos', 'c:/repos/app', 'c:/repos/app/sub', 'c:/repos/guard
 // Links: the folder each really is.
 const LINKS: Record<string, string> = { 'c:/repos/link': 'C:/repos/guards-live', [`${TEMP}/link`.toLowerCase()]: 'C:/Users/me' }
 
+// On Linux the engine puts the test's own folder before a C:/ path.
+const key = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[a-z]:\/)/i, '')
 const world = (on: On, cwd: string, there: readonly string[]) => {
   mock.env(on, { USERPROFILE: 'C:\\Users\\me', HOME: '/c/Users/me', CLAUDE_CODE_PLUGIN_DIRS: 'C:/repos/guards-live/mods/config-guard' })
   on('session.cwd', () => ({ value: cwd }))
-  on('fs.exists', (_, e) => ({ value: there.includes(String(e.path).replace(/\\/g, '/').toLowerCase()) }))
+  on('fs.exists', (_, e) => ({ value: there.includes(key(String(e.path)).toLowerCase()) }))
   on('fs.stat', (_, e) => {
-    const path = String(e.path).replace(/\\/g, '/')
+    const path = key(String(e.path))
     const real = LINKS[path.toLowerCase()] ?? (FOLDERS.includes(path.toLowerCase()) ? path : undefined)
 
     if (real === undefined) throw new Error(`ENOENT ${e.path}`)
