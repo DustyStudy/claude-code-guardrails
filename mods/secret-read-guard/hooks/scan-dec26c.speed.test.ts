@@ -12,6 +12,14 @@ const HOSTILE: readonly (readonly [string, string, string, string?])[] = [
   ['PowerShell', '', "'a' | % { "],
   ['PowerShell', '', "'a' | % { gc $_ }; "],
   ['PowerShell', "'a'", ", 'a'", ' | % { gc $_ }'],
+  ['PowerShell', '', "'a' | % { if (1) { $_ } }; "],
+  ['PowerShell', '', "'a' | % { if (1) { $_ "],
+  ['PowerShell', '', "'a' | ? { $_ } | "],
+  // An item used at the very end: each string of the chain is followed towards it.
+  ['PowerShell', '', "'a' | ", '% { gc $_ }'],
+  ['PowerShell', "'a','b','c','d','e','f','g','h' | % { if (1) { gc $_ } ", 'gc $_ ', '}'],
+  ['PowerShell', '', "'a' |\n"],
+  ['PowerShell', '', "'a',\n"],
   ['PowerShell', '', "'a','a','a','a','a','a','a','a','a','a','a','a','a' | % { $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ $_ }\n"],
 ]
 

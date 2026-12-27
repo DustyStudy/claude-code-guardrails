@@ -2462,7 +2462,7 @@ const WAVE_FOUR: [string[], string[]] = [
     'New-Item -ItemType Directory -Path docs2; git -C docs push',
     'New-Item -ItemType Directory -Path docs; git -C docs push',
     'Copy-Item file:///C:/x/y z',
-    'aws ssm put-parameter --cli-input-json file://dir/x.json',
+    'aws ssm get-parameters --cli-input-json file://dir/x.json',
     'rsync -a C:/a/ D:/b/',
     'rsync -a a/ b/ --exclude "x:y"',
     'ls .git/modules/x/hooks',
@@ -2537,7 +2537,7 @@ const WAVE_FOUR: [string[], string[]] = [
     'echo $HOME//x.y/z',
     'cat "$PWD//a.b/c"',
     'aws cloudformation deploy --template-file x',
-    'aws ssm put-parameter --cli-input-json file://dir/x.json',
+    'aws ssm get-parameters --cli-input-json file://dir/x.json',
   ],
 ]
 // What a session whose core.hooksPath is .githooks may not run.

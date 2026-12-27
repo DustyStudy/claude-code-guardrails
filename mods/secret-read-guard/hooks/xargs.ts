@@ -1,7 +1,7 @@
 // xargs and GNU parallel handed words the line itself prints, read as the command they make: echo ~ | timeout 60 xargs rm -rf is
 // echo ~ ; timeout 60 rm -rf ~. The words are followed through groups ({ echo a; } | xargs), stages that keep them (sort, tee) and
 // xargs echo. Words the line does not hold stay an xargs, its -I marker written {}, which is how the guards read a word nobody can see.
-// destructive-guard and supply-chain-guard carry the same file: change both.
+// Edit shared/xargs.ts, then run node scripts/sync-shared.mjs: each mod that needs it carries a copy.
 // shortcut: words that sed, awk, tr or a variable make are not followed; follow them if that is seen.
 
 type Token = { text: string; start: number; end: number; isBreak: boolean }

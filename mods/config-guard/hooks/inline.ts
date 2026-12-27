@@ -6,6 +6,7 @@ import { DYNAMIC, invocations, unreadable } from './shell'
 const program = (names: string) => new RegExp(String.raw`^(.*[\\/])?(${names})(@[\w.^~-]+)?(\.exe|\.cmd)?$`, 'i')
 const PHP = program('php')
 const TICKS_RUN = program('ruby|perl|php')
+const TCL = program('tclsh[\\d.]*|wish[\\d.]*|expect')
 const OTHERS = program('perl|ruby|i?python[\\d.]*[tw]?|pypy[\\d.]*|pyw?|node(?:js)?|deno|bun|tsx|ts-node|lua(?:jit|[\\d.]*)|[gmn]?awk|r|rscript|osascript|expect|tclsh[\\d.]*|julia|elixir|groovy')
 
 // A decoder is not looked behind where every interpreter plainly gets its code elsewhere: a module, code written out, or a script file.
@@ -81,7 +82,10 @@ export const joinedText = (text: string, isCode: boolean) => {
 // A list of arguments put together in inline code, read as one written out: a variable, +=, .append(), *[...], .concat() and .split().
 const ITEMS = String.raw`[rRbBuU]?${LITERAL}(?:\s*,\s*[rRbBuU]?${LITERAL})*\s*(?:,\s*)?`
 const WHOLE_LIST = String.raw`(?:\[\s*(?:${ITEMS})?\]|\(\s*${ITEMS}\))`
-const SPLIT = new RegExp(String.raw`(${LITERAL})\s*\.\s*split\(\s*(?:["'] ["'])?\s*\)`, 'g')
+const SPLIT = new RegExp(String.raw`(${LITERAL})\s*\.\s*split\(\s*(${LITERAL})?\s*\)`, 'g')
+// Ruby's and Perl's lists of bare words: *%w[mcp add x], qw(mcp add x).
+const BARE_WORDS = /\*?(?:%[wW]|\bqw)\s*(?:\(([^()]*)\)|\[([^\][]*)\]|\{([^{}]*)\}|<([^<>]*)>|\/([^/\n]*)\/|!([^!\n]*)!|\|([^|\n]*)\|)/g
+const listOf = (words: readonly string[]) => `[${words.filter(Boolean).map(quote).join(',')}]`
 const SPREAD = new RegExp(String.raw`(?:\*|\.{3})\s*(${WHOLE_LIST})`, 'g')
 const ADDED = new RegExp(String.raw`${WHOLE_LIST}(?:\s*\+\s*${WHOLE_LIST}|\s*\.\s*concat\(\s*(?:${WHOLE_LIST}|${ITEMS})\s*\))+`, 'g')
 const NAMED_VALUE = new RegExp(
@@ -93,12 +97,13 @@ const MOST_LISTED = 65_536
 const listedText = (code: string) => {
   let text = code
 
-  // shortcut: four variables deep, and up to 64 KB put in; a list a loop or a function builds is not read.
+  // shortcut: four variables deep, and up to 64 KB put in; what a loop or a function builds is builtLines'.
   for (let round = 0; round < 4; round++) {
     const values = new Map<string, string>()
     let size = text.length
     const next = text
-      .replace(SPLIT, (_, words: string) => `[${words.slice(1, -1).split(/\s+/).filter(Boolean).map(quote).join(',')}]`)
+      .replace(BARE_WORDS, (_, ...groups: (string | undefined)[]) => listOf((groups.slice(0, 7).find(one => one !== undefined) ?? '').split(/\s+/)))
+      .replace(SPLIT, (_, words: string, by?: string) => listOf(words.slice(1, -1).split((by ?? '').slice(1, -1).trim() === '' ? /\s+/ : (by ?? '').slice(1, -1))))
       .replace(SPREAD, (_, list: string) => itemsOf(list))
       .replace(ADDED, all => `[${itemsOf(all)}]`)
       // Left to right, as the program sets and uses them.
@@ -148,12 +153,24 @@ const hereStringsOf = (command: string) => {
     return !isAnyCode && (IS_MESSAGE.test(before) || TO_MESSAGE.test(after) || IS_PROSE.test(before) || TO_PROSE.test(after)) ? [] : [body]
   })
 }
+// Tcl's exec takes its words as they stand, in quotes or braces or by a variable, and open runs what follows a |:
+// exec {claude} mcp add x, open "|claude mcp add x", set c claude; exec $c mcp add x.
+const tclLines = (code: string) => {
+  const values = new Map([...code.matchAll(/\bset\s+(\w+)\s+["'{]?([^\s;"'{}\]]+)/g)].map(([, name = '', value = '']) => [name, value] as const))
+
+  return [...code.matchAll(/\b(?:exec|spawn)\s+(?:-[\w-]+\s+)*([^\n;\]]+)|\bopen\s+["'{\\]{0,2}\|\s*([^\n;\]]+)/g)].map(match =>
+    (match[1] ?? match[2] ?? '').replace(/\$\{?(\w+)\}?/g, (all, name: string) => values.get(name) ?? all).replace(/["'{}\\]/g, ''),
+  )
+}
 /** The code each interpreter of a line is handed. Ruby's, Perl's and PHP's backticks run a command: read as system(...). */
 export const codesOf = (written: string): string[] => {
   const command = withInterpreters(written)
   const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args, args.join(' ')]).filter(word => /["'\x60({<[!|]/.test(word))
 
-  return [...new Set([...(UV_STDIN.test(command) ? [command] : []), ...hereStringsOf(command), ...words(OTHERS), ...words(PHP), ...words(TICKS_RUN).map(word => word.replace(/\x60([^\x60]*)\x60/g, (_, line: string) => `system(${quote(line)})`))])]
+  // Tcl's code may stand anywhere in the line, as the parser does not know every name it is started by (tclsh8.6 <<< ...).
+  const tcl = /tclsh|wish|expect/i.test(command) ? [command, ...invocations(command, TCL).map(args => args.join(' '))].flatMap(tclLines).map(line => `system(${quote(line)})`) : []
+
+  return [...new Set([...(UV_STDIN.test(command) ? [command] : []), ...tcl, ...hereStringsOf(command), ...words(OTHERS), ...words(PHP), ...words(TICKS_RUN).map(word => word.replace(/\x60([^\x60]*)\x60/g, (_, line: string) => `system(${quote(line)})`))])]
 }
 
 // Code that starts a program or a shell's line.
@@ -187,11 +204,49 @@ const startsOf = (code: string) => {
   return STARTS.test(rest) || /\b(?:input|executable|stdin|argv0?)\b/.test(rest) ? code : (named.match(PLAIN_CALL) ?? []).join('\n')
 }
 const asWord = (word: string) => (/^[\w./:@%+=~*,-]+$/.test(word) ? word : `'${word.replaceAll("'", String.raw`'\''`)}'`)
+// Code that may put its arguments in order as it runs: a loop, a comprehension, a function, a sort, an item set or taken by its place or
+// its name, and a string filled in.
+const BUILDS =
+  /\b(?:for|while|def|lambda|function|map|filter|reduce|forEach|reversed?|sort(?:ed)?|zip|insert|unshift|splice|each|times|format)\b|=>|::-1|\]\s*=(?!=)|[\w\])]\[\s*-?(?:\d|["'])|\b[fF][rR]?["']|\$\{|["']\s*%/
+const AREA = /^(?:plugins?|mcp|config)$/
+const CHANGES = /^(?:install|i|uninstall|remove|rm|add|add-json|add-from-claude-desktop|enable|disable|update|upgrade|set|unset|reset|import|reset-project-choices)$/
+const IS_CLAUDE = /^(?:.*[\\/])?claude(?:-code)?(?:@[\w.^~-]+)?(?:\.exe|\.cmd)?$/i
+// What a string leaves to be filled in: {x} and {}, %s, and ${x}, which readString leaves as $_.
+const BLANK = /\{[^{}]*\}|%s|\$_/g
+// Another program's list, handed to the call as it stands: subprocess.run(['git', 'config', 'set', x]).
+const OTHER_CALL = new RegExp(
+  String.raw`(?:\bsubprocess\.(?:run|call|check_call|check_output|Popen)|\bexecFile(?:Sync)?|\bspawn(?:Sync)?|\bsystem)\(\s*(?:\[\s*)?(["'])(?:git|gh|aws|gcloud|helm|docker|kubectl|pip3?)\1(?:\s*,\s*\[?\s*(?:${LITERAL}|\w+))*\s*\]?`,
+  'g',
+)
+/**
+ * claude's calls whose arguments such code builds: each of its areas with a verb that changes it, where both stand near each other among
+ * the code's words, in either order. A word is a string of its own, or one of a string that names claude, or nothing yet, and is then filled in:
+ * a text the code prints, or another program's message, is none.
+ * shortcut: words spelled a letter at a time or read from elsewhere are not known; no reading of the text can tell them.
+ */
+const NEAR = 10
+const builtLines = (code: string): string[] => {
+  if (!BUILDS.test(code) || !STARTS.test(code) || !/claude/i.test(code)) return []
+
+  const texts = literals(code.replace(OTHER_CALL, '')).map(readString)
+  // 'claude mcp ' + x: what stands first in another string may be the rest of its line.
+  const isOpen = texts.some(text => /^\S*claude\S*(?:\s+\S+)?\s+$/i.test(text) && IS_CLAUDE.test(text.trim().split(/\s/)[0] ?? ''))
+  const words = texts
+    .flatMap(text => {
+      const all = text.split(/\s+/).filter(Boolean)
+
+      return (isOpen && (AREA.test(all[0] ?? '') || CHANGES.test(all[0] ?? ''))) || all.length < 2 || (text.search(BLANK) >= 0 && (all[0] ?? '').replace(BLANK, '') === '') || (IS_CLAUDE.test(all[0] ?? '') && (/\s$/.test(text) || text.search(BLANK) >= 0)) ? all : []
+    })
+
+  if (!words.some(word => IS_CLAUDE.test(word))) return []
+
+  return words.flatMap((area, at) => (AREA.test(area) ? words.slice(Math.max(0, at - NEAR), at + NEAR + 1).filter(word => CHANGES.test(word)).map(verb => `claude ${area} ${verb} x`) : []))
+}
 const linesIn = (code: string): string[] => {
   // A regular expression's own exec starts nothing.
   if (!STARTS.test(code.replace(/\/[dgimsuvy]*\.exec\b/g, '/'))) return []
 
-  const lines: string[] = []
+  const lines = builtLines(code)
   const read = startsOf(code.replace(LOOKED_UP, '$1'))
 
   for (const { 0: run, index } of read.matchAll(RUN)) {

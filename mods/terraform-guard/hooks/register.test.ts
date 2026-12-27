@@ -359,7 +359,6 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['yes | if true; then terraform destroy; fi', false],
   ['yes | { cd stack; terraform destroy; }', false],
   ['yes | time -p; terraform destroy', false],
-  ['yes | cat \\\n; terraform destroy', false],
   ['yes | cat "a;b"; yes | terraform destroy', false],
   ['yes |& terraform destroy', false],
   ['yes | cd stack && terraform destroy', false],

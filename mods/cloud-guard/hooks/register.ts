@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
-import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, insideOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
 const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -443,6 +443,22 @@ const AZ: Tool = {
     { id: 'az-delete', path: words('group', 'delete'), what: 'az group delete' },
     // Any resource by its id: a key vault, a log workspace, a policy assignment.
     { id: 'az-delete', path: words('resource', 'delete'), what: 'az resource delete' },
+    // One resource by its type: what holds data, runs a workload, or gives access to one. The rest (a tag, a blob, an NSG rule) runs.
+    // shortcut: a list of known types, so another type's delete runs; add the row when one bites.
+    ...[
+      words('vm|vmss|disk|snapshot|image|aks|acr|webapp|functionapp|logicapp|containerapp|staticwebapp|cosmosdb|redis|redisenterprise|container|identity', 'delete'),
+      words('storage', 'account|container|share|table|queue|share-rm|container-rm', 'delete'),
+      words('storage', 'blob', 'delete-batch'),
+      words('sql', 'server|db|mi|midb|elastic-pool', 'delete'),
+      words('postgres|mysql|mariadb', '(flexible-)?server|db', 'delete'),
+      words('postgres|mysql', 'flexible-server', 'db', 'delete'),
+      words('cosmosdb', 'sql|mongodb|cassandra|gremlin|table', 'database|keyspace|container|collection|table|graph', 'delete'),
+      words('network', 'vnet|nsg|lb|application-gateway|vpn-gateway|firewall|bastion', 'delete'),
+      words('network', '(private-)?dns', 'zone', 'delete'),
+      words('servicebus|eventhubs', 'namespace', 'delete'),
+      words('backup', 'vault', 'delete'),
+      words('ad', 'app|sp|user|group', 'delete'),
+    ].map(path => ({ id: 'az-delete', path, what: 'an Azure resource deleted', when: (args: readonly string[]) => !asksHelp(args, AZ) })),
     ...[words('deployment', 'group', 'create'), words('group', 'deployment', 'create')].map(path => ({
       id: 'az-delete',
       path,
@@ -571,6 +587,10 @@ const firewallOpen = (isCreate: boolean) => (args: readonly string[]) => {
 const PUBLIC_GCS =
   /(^|[=:,])(allusers|allauthenticatedusers)(?![\w./-])|(^|[=,])(public-?read(-?write)?|authenticated-?read)$|^--no-public-access-prevention$|^--public-access-prevention=(inherited|unspecified)$/i
 
+// rm -r of a whole bucket, or rm of all in it by a wildcard: gs://b, gs://b/, gs://b/**.
+const removesBucket = (args: readonly string[], rest: readonly string[]) =>
+  rest.some(one => /^gs:\/\/[^/]+\/\*+$/i.test(one)) || (args.some(one => /^(-\w*[rR]\w*|--recursive)$/.test(one)) && rest.some(one => /^gs:\/\/[^/]+\/?$/i.test(one)))
+
 const GCLOUD_VALUED =
   /^(--project|--account|--configuration|--format|--flatten|--verbosity|--impersonate-service-account|--billing-project|--trace-token|--access-token-file|--filter|--limit|--page-size|--sort-by|--region|--zone|--location)$/
 const GCLOUD: Tool = {
@@ -615,6 +635,29 @@ const GCLOUD: Tool = {
     { id: 'gcp-storage', path: words('storage'), what: 'a Cloud Storage bucket or object opened to the public', when: args => args.some(one => PUBLIC_GCS.test(one)), loose: true },
     { id: 'gcp-delete', path: words('projects', 'delete'), what: 'gcloud projects delete' },
     { id: 'gcp-delete', path: words('resource-manager', 'folders', 'delete'), what: 'gcloud resource-manager folders delete' },
+    // One resource by its type, as for az.
+    // shortcut: a list of known types, so another type's delete runs; add the row when one bites.
+    ...[
+      words('compute', 'instances|disks|snapshots|images|machine-images|instance-groups|instance-templates|networks|routers', 'delete'),
+      words('compute', 'networks', 'subnets', 'delete'),
+      words('compute', 'instance-groups', 'managed|unmanaged', 'delete'),
+      words('sql|spanner', 'instances|databases|backups', 'delete'),
+      words('bigtable', 'instances|clusters|backups', 'delete'),
+      words('firestore|alloydb|redis|memcache|filestore', 'databases|instances|clusters|backups', 'delete'),
+      words('container|dataproc', 'clusters|node-pools', 'delete'),
+      words('storage', 'buckets', 'delete'),
+      words('iam', 'service-accounts', 'delete|disable'),
+      words('run', 'services|jobs', 'delete'),
+      words('functions', 'delete'),
+      words('app', 'services|versions', 'delete'),
+      words('secrets', 'delete'),
+      words('secrets', 'versions', 'destroy'),
+      words('pubsub', 'topics|subscriptions', 'delete'),
+      words('dns', 'managed-zones', 'delete'),
+      words('artifacts', 'repositories', 'delete'),
+      words('composer', 'environments', 'delete'),
+    ].map(path => ({ id: 'gcp-delete', path, what: 'a Google Cloud resource deleted', when: (args: readonly string[]) => !asksHelp(args, GCLOUD) })),
+    { id: 'gcp-delete', path: words('storage', 'rm'), what: 'every object of a bucket deleted', when: (args, _, { rest }) => removesBucket(args, rest) },
     {
       id: 'gcp-firewall',
       path: words('compute', 'firewall-rules', 'create'),
@@ -666,6 +709,8 @@ const GSUTIL: Tool = {
   switches: /^(-m|-q|-D|-DD)$/,
   rules: [
     { id: 'gcp-iam', path: words('iam', 'ch|set'), what: 'a bucket IAM policy change' },
+    { id: 'gcp-delete', path: words('rb'), what: 'gsutil rb' },
+    { id: 'gcp-delete', path: words('rm'), what: 'every object of a bucket deleted', when: (args, _, { rest }) => removesBucket(args, rest) },
     {
       id: 'gcp-storage',
       path: words('acl|defacl|cp|mv|rsync|rewrite|compose'),
@@ -680,10 +725,12 @@ const GSUTIL: Tool = {
 
 // --- Kubernetes --------------------------------------------------------------------------------------------------------------
 
-const KUBECTLS = 'kubectl|oc|k3s|microk8s|microk8s\\.kubectl'
+// kubecolor hands its words on, and k is the alias most shells give it.
+const KUBECTLS = 'kubectl|kubecolor|oc|k3s|microk8s|microk8s\\.kubectl'
+const KUBECTL_ALIAS = bin('k')
 // Cluster tools that carry a kubectl beside verbs of their own (minikube delete --all), so only what follows that word is read as one.
 const CARRIERS = ['minikube', 'k0s'].map(name => [name, bin(name)] as const)
-const KUBECTL_LIKE = bin(`${KUBECTLS}|minikube|k0s`)
+const KUBECTL_LIKE = bin(`${KUBECTLS}|k|minikube|k0s`)
 const KUBE_VALUED =
   /^(-n|--namespace|--context|--cluster|--kubeconfig|--user|-s|--server|--token|--as|--as-group|--as-uid|--request-timeout|--cache-dir|--certificate-authority|--client-certificate|--client-key|--tls-server-name|-v|--v|--log-file|--log-dir|--vmodule|--password|--username|--profile|--profile-output|-l|--selector|-o|--output|-f|--filename|-k|--kustomize|-c|--container|--field-selector|--template|-L|--label-columns|--clusterrole|--group|--serviceaccount|--grace-period|--timeout)$/
 const KUBE_SWITCHES =
@@ -773,6 +820,8 @@ const KUBECTL: Tool = {
   rules: [
     // shortcut: delete -f and -k read files the guard does not, and a filled-in name (delete pod $POD) runs; read them if that bites.
     { id: 'k8s-delete', path: words('delete'), what: 'kubectl delete of a namespace, CRD or persistent volume, or with --all', when: kubeDeleteDenied },
+    // Evicts every pod of a node. cordon and scale are undone by one more call, so they run.
+    ...[words('drain'), words('adm', 'drain')].map(path => ({ id: 'k8s-delete', path, what: 'kubectl drain, which evicts every pod of a node', when: (args: readonly string[]) => !asksHelp(args, KUBECTL) })),
     // shortcut: with -l and no allowlist kubectl's default list also holds namespaces, and that form runs; deny it if that bites.
     {
       id: 'k8s-delete',
@@ -1241,6 +1290,11 @@ const CMDLETS: readonly (readonly [string, string, (args: readonly string[], com
   ['New-AzRmStorageContainer|Update-AzRmStorageContainer', 'a storage container opened to the public', args => psIs(args, /^-Pu/i, /^(blob|container)$/i)],
   ['Remove-AzResourceGroup|Remove-AzManagementGroup', 'a resource group or management group deleted', always],
   ['Remove-AzResource', 'an Azure resource deleted by its id', always],
+  [
+    'Remove-Az(VM|Vmss|Disk|Snapshot|Image|AksCluster|ContainerRegistry|WebApp|FunctionApp|ContainerApp|ContainerGroup|CosmosDBAccount|RedisCache|StorageAccount|StorageContainer|RmStorageContainer|StorageShare|SqlServer|SqlDatabase|SqlInstance|SqlElasticPool|PostgreSqlFlexibleServer|MySqlFlexibleServer|VirtualNetwork|NetworkSecurityGroup|LoadBalancer|ApplicationGateway|Firewall|DnsZone|PrivateDnsZone|ServiceBusNamespace|EventHubNamespace|RecoveryServicesVault|ADApplication|ADServicePrincipal|ADUser|ADGroup|UserAssignedIdentity)',
+    'an Azure resource deleted',
+    always,
+  ],
   ['New-AzResourceGroupDeployment', 'a Complete-mode deployment that deletes what its template leaves out', args => psIs(args, /^-Mo/i, /^complete$/i)],
   [
     '(New|Set|Remove)-Az(ResourceGroup|Subscription|ManagementGroup)DeploymentStack',
@@ -1426,6 +1480,15 @@ const refusal = (command: string, env: Env, budget: Budget = { lines: 0, text: 0
       if (found !== undefined) {
         return found
       }
+    }
+  }
+
+  // Behind a wrapper k may be a key or a file too (sudo cp a /tmp/k "$X"), so a filled-in word is not taken for its operation.
+  for (const args of invocations(command, KUBECTL_ALIAS, true)) {
+    const found = toolRefusal(KUBECTL, args, command, false, env)
+
+    if (found !== undefined) {
+      return found
     }
   }
 
@@ -1701,7 +1764,9 @@ export const register: Register = on => {
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
     // NS=web sets nothing in PowerShell, which a terminal tab may be too: behind a ; it is no first assignment (SET_FIRST).
     const isBash = e.tool !== 'PowerShell' && e.tool !== 'mcp__terminal__run_in_terminal'
-    const [rule, reason] = refusal(isBash ? command : command.replace(/^\s*(?=(?:export[ \t]+)?[a-z]\w*=)/i, ';'), await environment($)) ?? ['allow', '']
+    const text = isBash ? command : command.replace(/^\s*(?=(?:export[ \t]+)?[a-z]\w*=)/i, ';')
+    const env = await environment($)
+    const [rule, reason] = refusal(text, env) ?? refusal(insideOf(text) ?? '', env) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 

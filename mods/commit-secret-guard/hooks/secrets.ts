@@ -1,5 +1,5 @@
-// Secret formats, copied from tf-lint's register.ts (its KEY_ID, SECRET and TOKENS), named one by one. The same file sits in
-// commit-secret-guard and prompt-secret-guard: keep the copies identical (npm test checks). A format added to tf-lint belongs here too.
+// Secret formats, named one by one. Edit shared/secrets.ts, then run node scripts/sync-shared.mjs: each secret guard and tf-lint carries
+// a copy (npm test checks). A new format goes here; tf-lint's own older list (its KEY_ID, SECRET and TOKENS) needs no copy of it.
 // What a guard gets: secretsIn(text), the name of each format the text holds, never the value.
 // Passes, so docs and test fixtures can show a key's shape:
 // - AWS's documented sample keys: an access key id ending EXAMPLE, and the two sample secret keys exactly (tf-lint's rule).
@@ -105,16 +105,18 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   ['a Figma token', /\bfigd_(?=[\w-]{0,37}\d)[\w-]{38,}/g, true],
   ['a Tailscale key', /\btskey-(?:[a-z]+-)?[A-Za-z0-9]{8,}-[A-Za-z0-9]{20,}/g, true],
   ['a PlanetScale token', /\bpscale_(?:tkn|pw|oauth)_(?=[\w.-]{0,31}\d)[\w.-]{32,}/g, true],
-  ['a Dynatrace token', /\bdt0[a-z]\d\d\.[A-Z0-9]{24}\.[A-Z0-9]{64}/gi, true],
+  ['a Dynatrace token', /\b[dD][tT]0[A-Za-z]\d\d\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}/g, true],
   ['a Neon key', /\bnapi_(?=[a-z]*\d)[a-z0-9]{50,}/g, true],
   ['a Buildkite token', /\bbkua_[a-f0-9]{40}\b/g, true],
   ['a PostHog key', /\bphx_[A-Za-z0-9]{32,}/g, true],
   ['a Vercel token', /\bvc[pickar]_[A-Za-z0-9]{40,}/g, true],
   ['a Heroku key', /\bHRKU-[\w-]{36,}/g, true],
   // Digits in three places: a firmware function has one or two (fw_GetVersionInfo2Extended), a placeholder one run (1234567890).
-  // shortcut: about three real Fireworks keys in ten have fewer and are missed.
+  // One with fewer (three real Fireworks keys in ten) is read where a name of the vendor's or an Authorization header sets it.
   ['a Fireworks key', /\bfw_(?=(?:[A-Za-z]{0,24}\d{1,9}[A-Za-z]){2}[A-Za-z]{0,24}\d)(?=[a-z0-9]{0,26}[A-Z])(?=[A-Z0-9]{0,26}[a-z])[A-Za-z0-9]{22,26}(?![\w-])/g, true],
+  ['a Fireworks key', /(?:(?:[Ff]ireworks|FIREWORKS)[\w.-]{0,30}["'\]]{0,2}\s{0,3}[:=]\s{0,3}["'\x60]?|\bBearer\s{1,3})fw_(?=[A-Za-z]{0,26}\d)(?=[a-z0-9]{0,26}[A-Z])(?=[A-Z0-9]{0,26}[a-z])[A-Za-z0-9]{22,26}(?![\w-])/g, true],
   ['a Tavily key', /\btvly-(?=(?:[A-Za-z_-]{0,40}\d{1,9}[A-Za-z_-]){2}[A-Za-z_-]{0,40}\d)[\w-]{30,}/g, true],
+  ['a Tavily key', /\btvly-(?:dev-|prod-)?(?=[A-Za-z]{0,40}\d)(?=[a-z0-9]{0,40}[A-Z])(?=[A-Z0-9]{0,40}[a-z])[A-Za-z0-9]{32}(?![\w-])/g, true],
   ['a Langfuse secret key', /\bsk-lf-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/g, true],
   ['a Discord webhook', /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d{17,20}\/[\w-]{60,}/g, true],
   ['an Azure shared access key', /SharedAccessKey=[A-Za-z0-9+/]{43}=/g, true],
@@ -123,6 +125,10 @@ const FORMATS: readonly (readonly [string, RegExp, boolean])[] = [
   // A PEM private key in base64 (a kubeconfig's client-key-data).
   ['a base64 private key', /\bLS0tLS1CRUdJTi[A-Za-z0-9+/]{0,40}?(?:UFJJVkFURSBLR|BSSVZBVEUgS0V|QUklWQVRFIEtF)[A-Za-z0-9+/]{60,}/g, true],
 ]
+
+// Whether a text may hold a token of any format but AWS's, in one pass: for a caller with many short texts, before secretsAt.
+const ANY_TOKEN = new RegExp(FORMATS.filter(([, , cutsExample]) => cutsExample).map(([, { source }]) => source).join('|'))
+export const mayHoldToken = (text: string) => ANY_TOKEN.test(text)
 
 const isFake = (found: string) => {
   const body = [...found.slice(4)]
@@ -141,11 +147,11 @@ const isPadded = (found: string, pattern: RegExp) =>
     return cut !== found && !isFake(cut) && /[A-Z]/.test(body) && /\d/.test(body) && once(pattern).test(cut)
   })
 
-// Each secret the text holds: its format's name and where it starts, in order of place. Never the value.
+// Each secret the text holds: its format's name, where it starts and how long it is, in order of place. Never the value.
 // The text is read a second time with each percent escape (%3D, %253D) and JSON or shell escape (\u003d, \x3D, \n, \t)
 // blanked to spaces of its length, so a token after one ("t%3Dghp_...", "a\nnpm_...") has a boundary before it and its place
 // is unchanged; a token both readings find counts once.
-export const secretsAt = (text: string): { name: string; index: number }[] => {
+export const secretsAt = (text: string): { name: string; index: number; length: number }[] => {
   const blanked = text.replace(/%(?:25)*[0-9A-Fa-f]{2}|\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[nrt])/g, escape => ' '.repeat(escape.length))
 
   // Two patterns may name one format: a secret both find in one place counts once.
@@ -158,9 +164,9 @@ export const secretsAt = (text: string): { name: string; index: number }[] => {
           ([found]) =>
             (!isFake(found) || isPadded(found, pattern)) && (!cutsExample || once(pattern).test(found.replace(/EXAMPLE/g, 'X'))),
         )
-        .map(match => match.index ?? 0)
+        .map(match => [match.index ?? 0, match[0].length] as const)
 
-    return [...new Set([...placesIn(text), ...(blanked === text ? [] : placesIn(blanked))])].map(index => ({ name, index }))
+    return [...new Map([...(blanked === text ? [] : placesIn(blanked)), ...placesIn(text)])].map(([index, length]) => ({ name, index, length }))
   })
     .filter(({ name, index }) => !seen.has(`${index} ${name}`) && seen.add(`${index} ${name}`))
     .sort((a, b) => a.index - b.index)

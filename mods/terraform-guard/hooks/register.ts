@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
-import { DYNAMIC, commandOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { DYNAMIC, commandOf, insideOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
 // The browser pane's preview_start, here and from a cloud session linked to this machine.
 const PREVIEW = ['mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -664,7 +664,7 @@ const launchedOnce = (command: string): string[] => {
 const calls = (command: string): string[][] => {
   // A program the shell names ($TF destroy) gets every check a written one does, once it has an apply or destroy. Read before
   // aliased, which parses another line: the parser keeps one line's reading, and a 64 KB line read twice is the bulk of the time.
-  const byShell = namedByShell(command).map(withNewNames).filter(args => args.some(word => VERB.test(word)) || stateSurgery(args.filter(word => !isFilledIn(word))) !== undefined)
+  const byShell = namedByShell(command).map(withNewNames).filter(args => args.some(word => VERB.test(word) || /^--?auto-approve(=|$)/.test(word)) || stateSurgery(args.filter(word => !isFilledIn(word))) !== undefined)
   const launched = [...invocations(command, LAUNCHER, true), ...invocations(command, CMAKE, true).filter(args => args[0] === '-E'), ...atmosCalls(command)]
 
   return [
@@ -805,7 +805,7 @@ const withoutValues = (args: string[]): string[][] => {
 // read, it is denied. Two searches, not one pattern, so the work stays linear.
 // shortcut: a script file, and stdin from a file or a program (python < f, cat f | python), are not read; read them if that bites.
 const INTERPRETER =
-  /^(.*[\\/])?(i?python[\d.]*[tw]?|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|expect|tclsh|wish|lua|luajit|osascript|R|Rscript|julia|bb|elixir|guile|racket)(\.exe)?$/i
+  /^(.*[\\/])?(i?python[\d.]*[tw]?|pypy[\d.]*|py|node(js)?|deno|bun|tsx|ts-node|perl|ruby|php|expect|tclsh|wish|lua|luajit|osascript|R|Rscript|julia|bb|elixir|guile|racket|jshell|groovy(?:sh)?|scala|cljs?|clojure)(\.exe)?$/i
 // Strings joined where they stand ('terra' + 'form', "terra" "form", 'terra' . 'form') are read joined, and escapes decoded (\x74,
 // \u plus 4 hex digits, \u{74}, \164).
 // shortcut: a name built from variables (c = 'terra'; system(c + 'form destroy')) is not read, in any interpreter.
@@ -1736,7 +1736,9 @@ export const register: Register = on => {
     // A Monitor that opens a WebSocket has no command. run_in_terminal's cwd is read as a cd before it.
     const input = e as { command?: unknown }
     const command = String(input.command ?? '')
-    const [rule, why] = refusal(command === '' ? '' : commandOf({ ...input, command }), await envOf($)) ?? ['allow', '']
+    const text = command === '' ? '' : commandOf({ ...input, command })
+    const env = await envOf($)
+    const [rule, why] = refusal(text, env) ?? refusal(insideOf(text) ?? '', env) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why && `${why}${outsideSandbox(e)}`, input: command })
 

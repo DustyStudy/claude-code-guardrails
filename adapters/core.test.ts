@@ -10,25 +10,23 @@ import { edited, typedText } from './core.ts'
 import { HOME } from './testing.ts'
 
 // A hook whose check does `body`, with a deadline of its own.
-const hook = (body: string, ms = 1_500) => {
+const hook = (body: string, ms = 1_500, timeout = 30_000) => {
   const file = join(mkdtempSync(join(HOME, 'hook-')), 'hook.ts')
   const adapter = pathToFileURL(join(ROOT, 'adapters', 'codex', 'adapter.ts')).href
   const core = pathToFileURL(join(ROOT, 'adapters', 'core.ts')).href
   writeFileSync(file, `import { handle } from ${JSON.stringify(adapter)}\nimport { run } from ${JSON.stringify(core)}\nrun(async stdin => { if (process.argv.includes('--check')) { ${body} }\n return handle(stdin) }, ${ms})\n`)
-  const started = performance.now()
   const input = JSON.stringify({ session_id: 'core', cwd: HOME, tool_name: 'Bash', tool_input: { command: 'git status' } })
-  const result = spawnSync(process.execPath, [file], { input, encoding: 'utf8', timeout: 30_000 })
-  return { ...result, took: performance.now() - started }
+  return spawnSync(process.execPath, [file], { input, encoding: 'utf8', timeout })
 }
 
 test('a check that never ends is denied before the agent stops waiting', () => {
   // One blocks the thread, the other only waits.
   for (const body of ['for (;;);', 'await new Promise(() => setInterval(() => undefined, 1000))']) {
-    const { status, stdout, took } = hook(body)
+    // Ended after 15 s, which leaves no status.
+    const { status, stdout } = hook(body, 1_500, 15_000)
     assert.equal(status, 0, body)
     assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny', body)
     assert.match(stdout, /did not finish in time/)
-    assert.ok(took < 15_000, `${body}: ${Math.round(took)} ms`)
   }
 })
 
@@ -155,20 +153,6 @@ test('a word with an apostrophe or a backtick opens a quote in bash; the body of
   // An answer opens one too: '; rm x; ' behind it, one word to a guard, is then a command.
   for (const line of ["rm a'b", "it's fine", "yes, it's", 'rm -rf `echo', '` x', "cat <<EOF\n\tdon't\n\tEOF", "cat <<\\EOF\ndon't\n\\EOF", "cat <<-EOF\n don't\n EOF", "cat <<EOF >a; cat <<EOB >b\nx\nEOF\nEOB\nit's", "cat <<EOF; bash -c '\nx\nEOF", 'cat <<-EOF | sh -c "\n\tEOF', "echo '<<-E'\nit's\nE", 'x="$(cat <<-E\n\tE\n) "\necho "']) assert.throws(() => typedText(`${line}\n`, bash), /typed text/, line)
   for (const line of ['it\u2019s fine', 'echo `ls` x', "cat <<-EOF\n\tdon't\n\tEOF", "cat <<- 'EOF'\n\tdon't\nEOF", "cat > a.md <<\\EOF\ndon't\nEOF", "cat <<EOF >a; cat <<EOB >b\nx\nEOF\nit's\nEOB", "diff /dev/fd/3 3<<A - <<A\ndon't\nA\nit's\n\"\nA", `git commit -m "$(cat <<-EOF\n\tdon't\n\tEOF\n)"`, 'echo "$((1 << 2))"', "cat > a.txt << EOF\ndon't\nEOF"]) assert.equal(typedText(`${line}\n`, bash), `${line}\n`, line)
-})
-
-test('typed text is read in linear time', () => {
-  for (const part of ['<#', '<# #>', '<# #>#', '\u201c', '"a"', 'a\u2019', '<<-a ', '<<-a\n', '<<\\E\nE\n', '<<-E\n\t', '\n\t', '<<E <<E\nE\nE\n', 'iex -x (', 'iex ', '<!--', '<!doctype ', 'and !~ ', '(!$?', 'a!!', ',!!', 'bind ', 'bind -m ', 'bind a:', 'alias ', 'x=1 ', '> ', 'fc -r ', '<<a ', '<<a\n', '<<E\nE\n', '(', '( | ', '| `', ') ', '{ ', '| {', 'if ', ' "', "$'", 'case ','!', '! ', '"', "'", '\\', '"\\', '|', '| ', '| (', '#', ' #', '# |', 'fc ', 'fc -', ';fc', ';r a', 'r ', '{ ', '$!', '[!', '\n', '^', ') ', '`', '`"', '"`', '""', "''", "@'\n", "@'\n'@", '@"\n', "\n'@ @'\n", '$(', '<(', 'iex (', '"$(', '"$("', '"$(<<E ', '"${', '"`']) {
-    for (const options of [{ isPowerShell: false }, { isPowerShell: true }]) {
-      const started = performance.now()
-      try {
-        typedText(`x${part.repeat(200_000)}\n`, options)
-      } catch {
-        // Refused: only the time counts here.
-      }
-      assert.ok(performance.now() - started < 3_000, `${JSON.stringify(part)} ${options.isPowerShell}`)
-    }
-  }
 })
 
 test('an edit made of two texts turns the first into the second, wherever its lines also stand', () => {

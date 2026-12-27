@@ -283,7 +283,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['aws route53 change-resource-record-sets --hosted-zone-id Z1 --change-batch file://c.json', true],
   ['aws route53 list-hosted-zones', true],
   ['aws route53domains disable-domain-transfer-lock --domain-name example.com', false],
-  ['aws cloudformation delete-stack --stack-name app', true],
+  ['aws cloudformation delete-stack --stack-name app', false],
   ['aws lambda update-function-code --function-name f --zip-file fileb://f.zip', true],
   ['aws cloudtrail stop-logging help', true],
   ['aws s3api put-bucket-policy --generate-cli-skeleton', true],
@@ -499,7 +499,8 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ['ssh host "echo aws iam delete-role"', true],
   ['python3 -u -m awscli iam list-roles', true],
   ['python -m pip install awscli', true],
-  ['uv run aws cloudformation delete-stack --stack-name app', true],
+  ['uv run aws cloudformation delete-stack --stack-name app', false],
+  ['uv run aws cloudformation describe-stacks --stack-name app', true],
   // An escape inside the operation or the cmdlet's name: bash drops the backslash, PowerShell the backtick, cmd the caret.
   ['aws iam delete\\-role --role-name x', false],
   ['aws iam delete`-role --role-name x', false],

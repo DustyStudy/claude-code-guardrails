@@ -1,7 +1,7 @@
 // x=$GITHUB_TOKEN; echo $x, read x <<< $GITHUB_TOKEN, $x = $env:GITHUB_TOKEN; $x: a variable given a credential is read as that credential
 // from there on, until a plain statement gives it another value.
 // shortcut: the text is read in order, not run: a value that comes back through a file, a loop's input or a program that is no text
-// filter, one in a hashtable, and a function's or script's argument are not followed; add the form if one is seen.
+// filter, and one a script file is handed are not followed; add the form if one is seen.
 
 // Past this depth of quotes and brackets the rest of the text is read as one piece, and a value counts as a copy.
 const MAX_DEPTH = 20
@@ -208,6 +208,10 @@ const POWERSHELL_EVENTS = [
   String.raw`(?<![\w-])foreach[ \t]*\([ \t]*\$(?<psEach>\w+)[ \t]+in[ \t]+`,
   String.raw`(?<![\w-])(?<setter>(?:set|new)-(?:variable|item|content)|[sn]v|si|ni|sc)[ \t]+(?=[^\n;|]{0,200}\$)`,
   String.raw`setenvironmentvariable["']?\([ \t]*["']?(?<envSet>\w+)["']?[ \t]*,`,
+  // $h.t = value, $h['t'] = value, $h.a.t = value and $h.Add('t', value).
+  String.raw`\$(?<owner>\w+)(?:\.(?<member>\w+)|\[["']?(?<entry>[\w-]+)["']?\])(?:\.\w+|\[["']?[\w-]+["']?\]){0,4}[ \t]*=(?!=)`,
+  String.raw`\$(?<piped>\w+)[ \t]*\|[ \t]*add-member(?![\w-])`,
+  String.raw`\$(?<adder>\w+)\.add\([ \t]*["']?(?<added>[\w-]+)["']?[ \t]*,`,
   String.raw`(?<![\w-])(?:(?:get-variable|gv)[ \t]+(?:-name[ \t]+)?|(?:gc|get-content|gi|get-item|cat|type)[ \t]+["']?variable:[\\/]?)["']?(?<got>\w+)["']?(?:[ \t]+-\w+){0,4}`,
 ]
 const SHELL_EVENTS = [
@@ -218,8 +222,8 @@ const SHELL_EVENTS = [
   String.raw`\\\$\{?\$\{?(?<evalled>\w+)`,
   String.raw`(?<![\w-])printf[ \t]+-v[ \t]*["']?(?<printed>\w+)`,
   String.raw`(?<![\w-])unset(?:[ \t]+-v)?(?<unset>(?:[ \t]+\w+){1,20})`,
-  // printenv x, and declare -p x.
-  String.raw`(?<![\w-])(?:printenv|(?:declare|typeset|local|export|readonly)[ \t]+-(?=\w{0,8}p)\w{1,9})(?<shown>(?:[ \t]+[\w-]+){1,8})`,
+  // printenv x, declare -p "x" and declare -x -p x.
+  String.raw`(?<![\w-])(?:printenv|(?:declare|typeset|local|export|readonly)(?:[ \t]+-\w{1,9}){0,3}[ \t]+-(?=\w{0,8}p)\w{1,9})(?<shown>(?:[ \t]+["']?[\w-]+["']?){1,8})`,
   String.raw`(?<codeEnv>(?:(?<![$\w])(?:\w+\.)?env(?:iron)?b?(?:\.(?:get|fetch))?|getenv|\$ENV|\$_(?:ENV|SERVER))\s*[.[({]\s*b?\\?["']?)(?<inCode>\w+)`,
   String.raw`\$\{!(?<named>\w+)`,
   String.raw`\$(?<brace>\{?)${scoped('from')}(?<used>\w+)`,
@@ -232,8 +236,418 @@ const USES = new RegExp(String.raw`\$(\{?)${SCOPE.replace('?<S>', '')}(\w+)`, 'g
 // A loop, a function and a trap run their text again, or later: a name given a credential after it is held in it from the start.
 const RUNS_AGAIN = /(?:^|[;&|\n({"'\x60]|(?<![\w-])(?:do|then|else))[ \t]*(?:(?:for|while|until|select|function|trap|alias)(?![\w=-])|foreach[ \t]*\(|\w+[ \t]*\(\))|foreach-object|%[ \t]*\{/i
 
-// The command with every use of a copy written as the credential. holds: whether a text names a credential variable, in the clear.
+// @{ a = 1; b = $x }, [pscustomobject]@{ ... } and [ordered]@{ ... }: the text between its braces.
+const tableOf = (value: string) => {
+  const [opener = ''] = /^(?:\[(?:pscustomobject|psobject|ordered|hashtable)\]\s*|new-object\s{1,9}(?:-t\w*\s{1,9})?["']?(?:(?:system\.)?management\.automation\.)?ps(?:custom)?object["']?\s{1,9}(?:-p\w*\s{1,9})?)?@\{/i.exec(value) ?? []
+
+  return opener === '' || closeOf(value, opener.length - 1, true) < value.length ? undefined : value.slice(opener.length, -1)
+}
+// What of a table prints its values, beside the entry's own name: $h.Values, $h.GetEnumerator(), $h[$k].
+const WHOLE_TABLE = /^\}?(?!\.\w|\[)|^\}?(?:\.(?:get_\w+|values|getenumerator|tostring|clone|psobject|item)(?!\w)|\[["']?[^\w"'-])/i
+
+// Arguments: f() { echo "$1"; }; f "$GITHUB_TOKEN", set -- "$GITHUB_TOKEN"; echo "$1", and PowerShell's function f($t) { $t }; f $env:TOKEN.
+// A call that hands a function a credential is written as the function's body, with what it was handed in the place of its parameters.
+// A name may hold . : + and @ in bash, and script: before it in PowerShell. Its parameters' brackets and body are found by balance.
+const DEFINES = /(?:^|[;&|\n({]|(?<![\w-])(?:then|do|else))[ \t]*(?:(?:function|filter)[ \t]+(?:(?:script|global|local|private):)?([\w.:+@-]{1,64})|([\w.:+@-]{1,64})[ \t]*\([ \t]*\))/gi
+const CALLED = /(?<![\w$./"'+@:-])[\w.:+@-]{1,64}(?=[\s;&|)(<]|$)/g
+const MOST_ARGUMENTS = 100
+// Past these the command is read as one that prints it.
+const MOST_WRITTEN = 64
+const MOST_BODIES = 20_000
+const UNFOLLOWED = 'echo $GITHUB_TOKEN'
+const argumentsAt = (text: string, at: number) => {
+  const words: string[] = []
+  let i = at
+
+  while (i < text.length && words.length < MOST_ARGUMENTS) {
+    while (/[ \t]/.test(text[i] ?? '')) {
+      i++
+    }
+
+    const end = wordEnd(text, i, WORD_STOPS)
+
+    if (end === i) {
+      break
+    }
+    words.push(text.slice(i, end))
+    i = end
+  }
+
+  return { words, end: i }
+}
+// "for a; do" walks the arguments, and eval "echo \$1" reads one.
+const spelledArguments = (body: string) => {
+  const read = body.replace(/(?<![\w-])for[ \t]+(\w+)[ \t]*(?=;|\n|do(?!\w))/g, 'for $1 in "$@"')
+
+  return /(?<![\w-])eval(?![\w-])/.test(read) ? read.replace(/\\\$(?=[1-9@*{])/g, '$') : read
+}
+// What the shell calls its arguments, how many shifts have run, and whether their places are no longer known: each may then be the
+// credential.
+type Arguments = { words: readonly string[]; held: string; shifts: number; isLoose: boolean }
+// Whether the command at a place surely runs, once: a statement of its own, in no group, condition or loop, and not after && or ||.
+const surelyAt = (text: string) => {
+  const bare = outsideOf(text, false)
+  const depths = new Int32Array(text.length + 1)
+  let depth = 0
+  let from = 0
+
+  for (const { 0: { length }, 1: opens, index } of bare.matchAll(/(?<![\w-])(?:(if|for|while|until|case|select)|fi|done|esac)(?![\w-])/g)) {
+    depths.fill(depth, from, index)
+    depth = Math.max(0, depth + (opens === undefined ? -1 : 1))
+    from = index + length
+  }
+  depths.fill(depth, from)
+
+  // A here-document's lines are no statements. One in a pipe or in the background runs in a shell of its own.
+  const document = text.search(/(?<!<)<<(?!<)/)
+
+  return (at: number, end: number) =>
+    (document < 0 || at < document) &&
+    depths[at] === 0 &&
+    bare[at] === text[at] &&
+    /(?:^|[;\n])[ \t]*$/.test(`${at > 60 ? 'x' : ''}${bare.slice(Math.max(0, at - 60), at)}`) &&
+    /^[^;\n|&]{0,200}(?:$|[;\n]|&&|\|\|)/.test(text.slice(end, end + 202))
+}
+type Surely = ReturnType<typeof surelyAt>
+const AT_COMMAND = /(?:^|[;&|\n({!]|(?<![\w-])(?:then|do|else))[ \t]*$/
+const LOOPS = /(?<![\w-])(?:for|while|until|select)(?![\w-])/
+// $1, ${10}, ${1:-x}, ${!#}, $@ and $* outside '...', after the shifts that stand before them. After one that may not have run, and in a
+// loop that shifts, each place may hold the credential.
+const filledIn = (body: string, given: Arguments, isSure?: Surely): string => {
+  const isShift = (at: number) => isSure !== undefined && AT_COMMAND.test(`${at > 60 ? 'x' : ''}${body.slice(Math.max(0, at - 60), at)}`)
+
+  if (isSure !== undefined && LOOPS.test(body) && [...body.matchAll(/(?<![\w-])shift(?![\w-])/g)].some(({ index }) => isShift(index) && !isSure(index, index + 5))) {
+    given.isLoose = true
+  }
+
+  return body.replace(
+    /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|(?<![\w-])shift(?:[ \t]+(?:(\d{1,3})(?![\w>])|(["$][^\s;&|]*)))?(?![\w-])|\$(?:\{(\d{1,3}|[@*]|!#)(?=\W)([^{}]{0,80})\}|([1-9@*]))/g,
+    (found, by: string | undefined, counted: string | undefined, braced: string | undefined, rest: string | undefined, bare: string | undefined, at: number) => {
+      const words = given.words.slice(given.shifts)
+
+      if (found.startsWith('"')) {
+        return /^"\$(?:[@*]|\{[@*]\})"$/.test(found) ? words.join(' ') : `"${filledIn(found.slice(1, -1), given).replace(/(?<!\\)"/g, '')}"`
+      }
+      if (found.startsWith('shift')) {
+        if (isShift(at)) {
+          const count = Number(by ?? 1)
+
+          if (counted !== undefined || isSure?.(at, at + 5) !== true) {
+            given.isLoose = true
+          } else if (count <= words.length) {
+            // One that asks for more than there are moves nothing.
+            given.shifts += count
+          }
+        }
+
+        return found
+      }
+
+      const name = braced ?? bare
+
+      if (name === undefined || name === '0') {
+        return found
+      }
+      if (/[@*]/.test(name)) {
+        return words.join(' ')
+      }
+
+      const word = name === '!#' ? (words.at(-1) ?? '') : given.isLoose ? given.held : (words[Number(name) - 1] ?? '')
+      const variable = /^"?\$\{?(\w+)\}?"?$/.exec(word)?.[1]
+
+      return variable !== undefined && rest ? `\${${variable}${rest}}` : word
+    },
+  )
+}
+// A function that is fed the credential: read x keeps it, and a program that prints its input shows it.
+const READS_INPUT = /((?:^|[;&|\n({]|(?<![\w-])(?:do|then|while|until|if))[ \t]*)(?:IFS=\S{0,20}[ \t]+)?read(?![\w-])((?:[ \t]+-\w+)*)((?:[ \t]+[a-z_]\w*){0,12})/gi
+const PRINTS_INPUT = /(?:^|[;&\n({]|(?<![\w-])(?:do|then|else))[ \t]*(?:cat|tac|tee|rev|sed|[gm]?awk|head|tail|sort|uniq|cut|tr|fold|nl|xxd|od|base64|[ef]?grep|less|more|xargs)(?![\w-])[^|;&\n<>]*(?:$|[;&\n]|\|[ \t]*(?:cat|tac|tee|rev|sed|[gm]?awk|head|tail|sort|cut|tr|fold|xxd|od|base64|[ef]?grep)(?![\w-]))/i
+const fedShell = (body: string) => {
+  const read = body.replace(READS_INPUT, (_, before: string, _options: string, names: string) => `${before}${(names.trim() || 'REPLY').split(/\s+/).map(name => `${name}=$GITHUB_TOKEN`).join(' ')}`)
+
+  return PRINTS_INPUT.test(body) ? `${read}; echo $GITHUB_TOKEN` : read
+}
+const COMMON_OPTION = /^(?:ea|wa|ev|wv|ov|ob|pv|infa|iv|(?:error|warning|information|progress)action|(?:error|warning|information|out|pipeline)variable|outbuffer)$/i
+// isFed: the credential is piped in, as $_, $input or a parameter that takes the pipe.
+const handedPowerShell = (parameters: string | undefined, body: string, words: readonly string[], isFed = false) => {
+  const declared = /^\s*(?:\[cmdletbinding\([^()]*\)\]\s*)?param\s*\(/i.exec(body)
+  const list = parameters ?? (declared === null ? '' : body.slice(declared[0].length, closeOf(body, declared[0].length - 1, true) - 1))
+  const declaredNames = splitAt(list, /,/g, true).flatMap(one => {
+    const name = /\$(\w+)/.exec(one.replace(/\[[^\]]*\]/g, ''))?.[1]
+
+    return name === undefined ? [] : [{ name, isSwitch: /\[switch\]/i.test(one), isPiped: /valuefrompipeline/i.test(one) }]
+  })
+  const names = declaredNames.filter(({ isSwitch }) => !isSwitch).map(({ name }) => name)
+  const plain: string[] = []
+  const given = new Map<string, string>()
+
+  for (let i = 0; i < words.length; i++) {
+    const [, option, glued] = /^-([a-z]\w*)(?::(.+))?$/is.exec(words[i] ?? '') ?? []
+    // A parameter's name may be cut short: -tok for $token. A switch, and one the function does not name, takes no word.
+    const named = option === undefined ? undefined : declaredNames.find(({ name }) => name.toLowerCase().startsWith(option.toLowerCase()))
+
+    if (named !== undefined) {
+      given.set(named.name, glued ?? (named.isSwitch ? '$true' : (words[++i] ?? '')))
+    } else if (option !== undefined && COMMON_OPTION.test(option)) {
+      i += glued === undefined ? 1 : 0
+    } else {
+      plain.push(words[i] ?? '')
+    }
+  }
+
+  const left = names.filter(name => !given.has(name))
+  const rest: string[] = []
+
+  // An option the function does not name fills no parameter: it is left in $args.
+  plain.forEach(word => {
+    const name = /^-[a-z]/i.test(word) ? undefined : left.shift()
+
+    name === undefined ? rest.push(word) : given.set(name, word)
+  })
+  isFed && declaredNames.filter(({ isPiped }) => isPiped).forEach(({ name }) => given.set(name, HELD))
+
+  const own = (declared === null ? body : body.slice(closeOf(body, declared[0].length - 1, true)))
+    .replace(/\$args(?:\[(\d)\])?(?!\w)/gi, (_, at?: string) => (at === undefined ? rest.join(', ') || '$null' : (rest[Number(at)] ?? '$null')))
+    .replace(/\$(?:psboundparameters|myinvocation\.boundparameters)(?!\w)/gi, () => [...given.values()].join(', ') || '$null')
+  // process { $_ } runs for each thing piped in; begin and end run too.
+  const run = isFed ? own.replace(/(?<![\w$-])(?:begin|process|end)\s*(?=\{)/gi, '& ').replace(/\$(?:_|psitem|input)(?!\w)/gi, HELD) : own
+
+  return `& { ${[...given].map(([name, value]) => `$${name} = ${value}; `).join('')}${run} }`
+}
+// f @p, with $p = @{ t = $env:TOKEN }: the table's entries are the arguments.
+const splatted = (command: string, word: string) => {
+  const name = /^@(\w{1,64})$/.exec(word)?.[1]
+
+  if (name === undefined) {
+    return [word]
+  }
+
+  const entries = [...command.matchAll(new RegExp(String.raw`\$${name}(?:\.(\w+))?[ \t]*=(?!=)[ \t]*`, 'gi'))].slice(0, 8).flatMap(({ 0: { length }, 1: member, index }) => {
+    const value = command.slice(index + length, statementEnd(command, index + length)).trim()
+
+    return member === undefined ? splitAt(tableOf(value) ?? '', /[;\n]/g, true).map(one => /^\s*["']?([\w-]+)["']?\s*=([\s\S]*)$/.exec(one) ?? []) : [['', member, value]]
+  })
+
+  return entries.flatMap(([, key, value]) => (key === undefined ? [] : [`-${key}`, value?.trim() ?? '']))
+}
+// icm { param($t) $t } -ArgumentList $env:TOKEN and & { param($t) $t } $env:TOKEN: a block called where it stands.
+const RUNS_BLOCK = /(?<![\w$-])(?:invoke-command|icm|start-job|sajb|start-threadjob)[ \t]([^{};|\n]{0,200}?)(?=\{)|((?:^|[;|\n({=])[ \t]*)[&.][ \t]*(?=\{)/gi
+const blocksHanded = (command: string, isHeld: (word: string) => boolean) => {
+  let read = ''
+  let from = 0
+
+  for (const { 0: found, 1: options, 2: lead = '', index } of command.matchAll(RUNS_BLOCK)) {
+    const at = index + found.length
+
+    if (index < from) {
+      continue
+    }
+
+    const end = closeOf(command, at, true)
+    const { words, end: after } = argumentsAt(command, end)
+    const all = options === undefined ? words : [...argumentsAt(options, 0).words, ...words]
+    const first = options === undefined ? 0 : all.findIndex(word => /^-ar?\w*$/i.test(word)) + 1
+
+    // A cmdlet's block is handed what -ArgumentList names, and nothing else.
+    if (options !== undefined && first === 0) {
+      continue
+    }
+
+    const next = options === undefined ? -1 : all.findIndex((word, i) => i >= first && /^-[a-z]/i.test(word))
+    const list = all.slice(first, next < 0 ? undefined : next).flatMap(word => (options === undefined ? [word] : splitAt(word.replace(/^@?\(([^()]*)\)$/, '$1'), /,/g, true))).filter(word => word.trim() !== '')
+
+    if (list.some(isHeld)) {
+      read += command.slice(from, index) + lead + handedPowerShell(undefined, command.slice(at + 1, end - 1), list)
+      from = after
+    }
+  }
+
+  return read + command.slice(from)
+}
+// Comments out, so that a quote in one opens no string. A here-document may hold a # line of its own, so its command is left.
+const withoutComments = (text: string, isPowerShell: boolean) =>
+  /#/.test(text) && !/<<|<#|@["']/.test(text)
+    ? text.replace(isPowerShell ? /"(?:[^"`]|`[\s\S])*"|'[^']*'|`[\s\S]|(?<=^|[\s;({])#[^\n]*/g : /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|(?<=^|[\s;(])#[^\n]*/g, found => (found.startsWith('#') ? '' : found))
+    : text
+// The words set gives $1 and on: set -- a, set - a, set -eu -o pipefail a. None for a set that only turns options on.
+const setWords = (words: readonly string[]) => {
+  let i = 0
+
+  while (i < words.length && /^[-+]\w+$/.test(words[i] ?? '')) {
+    i += /o$/.test(words[i] ?? '') ? 2 : 1
+  }
+
+  return /^--?$/.test(words[i] ?? '') ? words.slice(i + 1) : i < words.length ? words.slice(i) : undefined
+}
+const MOST_PIPES = 64
+const handedOver = (written: string, isPowerShell: boolean, holds: (text: string) => boolean): string | undefined => {
+  const isHeld = (word: string) => holds(isPowerShell || !word.startsWith("'") ? word : '')
+  const command = isPowerShell ? blocksHanded(written, isHeld) : written
+  // Every definition of a name is kept: which one stands when it is called is not known.
+  const defined = new Map<string, { parameters?: string; body: string }[]>()
+  const bodies: (readonly [number, number])[] = []
+  const headers: (readonly [number, number])[] = []
+
+  for (const { index, 0: found, 1: named, 2: plain } of command.matchAll(DEFINES)) {
+    const skipped = (at: number) => at + (/^\s*/.exec(command.slice(at, at + 200))?.[0].length ?? 0)
+    let at = skipped(index + found.length)
+    let parameters: string | undefined
+
+    if (named !== undefined && command[at] === '(') {
+      const end = closeOf(command, at, isPowerShell)
+
+      parameters = command.slice(at + 1, end - 1)
+      at = skipped(end)
+    }
+    if (command[at] !== '{' && command[at] !== '(') {
+      continue
+    }
+
+    const end = closeOf(command, at, isPowerShell)
+    const name = isPowerShell ? (named ?? plain ?? '').toLowerCase() : (named ?? plain ?? '')
+    const same = defined.get(name) ?? []
+
+    same.push({ parameters, body: command.slice(at + 1, end - 1) })
+    defined.set(name, same)
+    headers.push([index, at])
+    bodies.push([index, end])
+  }
+
+  if (defined.size === 0 && isPowerShell) {
+    return command
+  }
+
+  const isInBody = (at: number) => bodies.some(([from, end]) => at >= from && at < end)
+  let left = MOST_BODIES
+  let count = 0
+  let pipes = 0
+  let read = ''
+  let from = 0
+  // What set -- gave stands until the next one that surely runs.
+  let positional: Arguments | undefined
+  let surely: Surely | undefined
+  const isSureAt: Surely = (at, end) => (surely ??= surelyAt(command))(at, end)
+  const plainText = (start: number, end?: number) => {
+    const text = command.slice(start, end)
+
+    if (positional === undefined) {
+      return text
+    }
+
+    const spelled = spelledArguments(text)
+
+    return filledIn(spelled, positional, spelled === text ? (at, to) => isSureAt(start + at, start + to) : () => false)
+  }
+  // f <<< "$TOKEN" and echo "$TOKEN" | f.
+  const isFedAt = (index: number, end: number) => {
+    const [string = ''] = isPowerShell ? [] : (/^[ \t]*(?:\d?>&?\d?[ \t]*)?<<<[ \t]*/.exec(command.slice(end, end + 80)) ?? [])
+
+    if (string !== '') {
+      return isHeld(command.slice(end + string.length, wordEnd(command, end + string.length, WORD_STOPS)))
+    }
+    if (!/(?<!\|)\|&?\s*$/.test(command.slice(Math.max(0, index - 40), index))) {
+      return false
+    }
+    if (++pipes > MOST_PIPES) {
+      return holds(command)
+    }
+
+    const pipe = splitAt(command.slice(Math.max(0, index - 1000), index), isPowerShell ? /[;\n]/g : /[;\n]|&&|\|\|/g, isPowerShell).at(-1) ?? ''
+    const [first = '', ...stages] = splitAt(pipe.replace(/\|&?\s*$/, ''), /\|&?/g, isPowerShell)
+    const filter = isPowerShell ? PS_FILTER : TEXT_FILTER
+
+    return holds(first) && (isPowerShell || filter.test(first)) && stages.every(stage => filter.test(stage))
+  }
+
+  for (const { index, 0: found } of command.matchAll(CALLED)) {
+    const name = isPowerShell ? found.toLowerCase().replace(/^(?:script|global|local|private):/, '') : found
+    const own = defined.get(name)
+    const isSet = own === undefined && name === 'set' && !isPowerShell
+
+    if (index < from || (own === undefined && !isSet)) {
+      continue
+    }
+
+    const { words: given, end } = argumentsAt(command, index + found.length)
+
+    if (own === undefined) {
+      const words = setWords(given)
+
+      if (words !== undefined && (given.includes('--') || AT_COMMAND.test(command.slice(Math.max(0, index - 60), index).replace(/(?:command|builtin)[ \t]+$/, ''))) && !isInBody(index)) {
+        const held = words.find(isHeld)
+        const isSure = isSureAt(index, end)
+
+        read += plainText(from, end)
+        // One that may not run leaves what stood before it.
+        if (isSure || held !== undefined) {
+          positional = held === undefined ? undefined : { words, held, shifts: 0, isLoose: !isSure }
+        } else if (positional !== undefined) {
+          positional.isLoose = true
+        }
+        from = end
+      }
+      continue
+    }
+
+    const words = isPowerShell ? given.flatMap(word => splatted(command, word)) : given
+    const isPast = given.length >= MOST_ARGUMENTS && holds(command)
+    // A function that neither shows its input nor reads it into a name may pass it to a login.
+    const isFed = isFedAt(index, end) && (isPowerShell || own.some(({ body }) => fedShell(body) !== body))
+    const held = words.find(isHeld) ?? (isFed ? '$GITHUB_TOKEN' : undefined)
+
+    // Its definition's own name is no call.
+    if ((held === undefined && !isPast) || headers.some(([start, at]) => index >= start && index < at)) {
+      continue
+    }
+
+    const before = plainText(from, index)
+    // $(f "$TOKEN") gives what the body prints.
+    const isWhole = /(?:\$\(|\x60)[ \t]*$/.test(before)
+
+    read += before
+    for (const { parameters, body } of own) {
+      if (isPast || ++count > MOST_WRITTEN || left < body.length) {
+        return undefined
+      }
+
+      const spelled = isPowerShell ? '' : spelledArguments(isFed ? fedShell(body) : body)
+      const one = isPowerShell ? handedPowerShell(parameters, body, words, isFed) : filledIn(spelled, { words, held: held ?? '', shifts: 0, isLoose: false }, surelyAt(spelled))
+
+      left -= one.length
+      read += `${own.length > 1 ? ' ; ' : ''}${isPowerShell || isWhole ? one : `{ ${one.trim().replace(/;$/, '')}; }`}`
+    }
+    from = end
+  }
+
+  return read + plainText(from)
+}
+
+// The command with every use of a copy written as the credential, its arguments followed into the functions it calls.
 export const followCopies = (command: string, isPowerShell: boolean, holds: (text: string) => boolean) => {
+  if (!HANDS_ON.test(command)) {
+    return followed(command, isPowerShell, holds)
+  }
+
+  let text = followed(withoutComments(command, isPowerShell), isPowerShell, holds)
+
+  // A function may hand it on to another. Past the last round it counts as printed.
+  for (let i = 0; ; i++) {
+    const next = handedOver(text, isPowerShell, holds)
+
+    if (next === text) {
+      return text
+    }
+    if (next === undefined || i === MOST_HANDED) {
+      return UNFOLLOWED
+    }
+    text = followed(next, isPowerShell, holds)
+  }
+}
+const MOST_HANDED = 12
+const HANDS_ON = /(?<![\w-])(?:function|filter|set|icm|invoke-command|start-job|sajb|start-threadjob)[ \t]|\([ \t]*\)\s*[{(]|[&.][ \t]*\{/i
+
+// The command with every use of a copy written as the credential. holds: whether a text names a credential variable, in the clear.
+const followed = (command: string, isPowerShell: boolean, holds: (text: string) => boolean) => {
   // sh:x, ps:x and env:x; PowerShell's names have no case, a shell's do.
   const again = RUNS_AGAIN.exec(command)?.index ?? Infinity
   const plain = surelyRun(command, isPowerShell)
@@ -247,6 +661,8 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
     const listed = new Set<string>()
     const harmless = new Set<string>()
     const arrays = new Set<string>()
+    // PowerShell's tables, each with its entries that hold one.
+    const tables = new Map<string, Set<string>>()
     const words = new Map<string, string[]>()
     const marked: [string, number][] = []
     let isLater = false
@@ -307,6 +723,12 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
       // $x = $y = value, and a cast to anything but a [bool].
       const value = text.trim().replace(/^(?:\$[\w:]+[ \t]*(?:\?\?|[-+*/%])?=(?!=)\s*){1,8}/, '')
       const [first = '', ...rest] = splitAt(value, /\|/g, true)
+      // A table that is piped on (to ConvertTo-Json) is text with every value in it.
+      const table = rest.length === 0 ? undefined : tableOf(first.trim())
+
+      if (table !== undefined) {
+        return rest.every(stage => PS_FILTER.test(stage)) && entriesHeld(table).length > 0
+      }
 
       return rest.every(stage => PS_FILTER.test(stage)) && !(LISTS_ENV.test(first) && ONLY_NAMES.test(value.slice(first.length))) && isStageCopy(first.trim(), depth)
     }
@@ -425,8 +847,26 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
       return (isArray || !PS_COMPARES.test(flat)) && holds(flat.replace(counts, '0'))
     }
 
-    const mark = (keys: readonly string[], at: number, isAll = false) =>
+    // The entries of a table that hold a credential, by name; * for one whose name is not plain.
+    const entriesHeld = (table: string, depth = 0): string[] =>
+      splitAt(table, /[;\n]/g, true).flatMap(one => {
+        const [, name = '*', value = one] = /^\s*["']?([\w-]+)["']?\s*=([\s\S]*)$/.exec(one) ?? []
+        const inner = tableOf(value.trim())
+
+        return (inner === undefined ? isCopy(value) : depth > 4 || entriesHeld(inner, depth + 1).length > 0) ? [name.toLowerCase()] : []
+      })
+    const hold = (name: string, entries: readonly string[], at: number) => {
+      const key = `ps:${name.toLowerCase()}`
+
+      // A variable held whole stays so.
+      if (entries.length > 0 && (!held.has(key) || tables.has(key))) {
+        tables.set(key, new Set([...(tables.get(key) ?? []), ...entries]))
+        mark([key], at, false, true)
+      }
+    }
+    const mark = (keys: readonly string[], at: number, isAll = false, isTable = false) =>
       keys.forEach(key => {
+        isTable || tables.delete(key)
         held.add(key)
         harmless.delete(key)
         marked.push([key, at])
@@ -443,7 +883,7 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
     const isPlainAt = (at: number, end: number) => at < again && plain.ends.get(at) === end
 
     const text = command.replace(hasPowerShell ? ALL_EVENTS : EVENTS, (found: string, ...rest: unknown[]) => {
-      const { set, index, read, names = '', each, printed, unset, braced, inBraces, scope, psSet, psEach, setter, envSet, shown, got, codeEnv, inCode, named, done, evalled, brace = '', from, used } = rest.at(-1) as Record<string, string | undefined>
+      const { set, index, read, names = '', each, printed, unset, braced, inBraces, scope, psSet, psEach, setter, envSet, shown, got, codeEnv, inCode, named, done, evalled, brace = '', from, used, owner, member, entry, adder, added, piped } = rest.at(-1) as Record<string, string | undefined>
       const at = rest.at(-3) as number
       const after = at + found.length
 
@@ -518,14 +958,37 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
         const key = `${isEnv ? 'env' : 'ps'}:${name.toLowerCase()}`
 
         const value = givenHere()
+        const table = isEnv || value === undefined ? undefined : tableOf(value.trim())
 
-        if (isGivenHere(value)) {
+        if (table !== undefined && value !== undefined) {
+          // A new table takes the old one's place, where it surely ran.
+          if (/[\w}][ \t]*=$/.test(found) && isPowerShell && isPlainAt(at, after + value.trimEnd().length) && tables.delete(key)) {
+            held.delete(key)
+          }
+          harmless.delete(key)
+          hold(name, entriesHeld(resolved(table)), at)
+        } else if (isGivenHere(value)) {
           mark([key], at, value !== undefined && LISTS_ENV.test(value))
         } else if (value !== undefined) {
           const isClean = /[\w}][ \t]*=$/.test(found) && NEW_PS_VALUE.test(value.trim()) && isPowerShell
 
           isClean && isPlainAt(at, after + value.trimEnd().length) ? clear([key], true) : harmless.delete(key)
         }
+      } else if ((owner ?? adder) !== undefined) {
+        const value = owner === undefined ? command.slice(after, Math.max(after, closeOf(command, command.indexOf('(', at), true) - 1)) : givenHere()
+        const inner = value === undefined ? undefined : tableOf(value.trim())
+
+        if (inner === undefined ? isGivenHere(value) : entriesHeld(resolved(inner)).length > 0) {
+          hold(owner ?? adder ?? '', [(member ?? entry ?? added ?? '*').toLowerCase()], at)
+        }
+      } else if (piped !== undefined) {
+        const args = givenHere()
+
+        if (args === undefined || holds(resolved(args))) {
+          hold(piped, [/-(?:notepropertyname|name|n)[ \t:]+["']?([\w-]+)/i.exec(args ?? '')?.[1]?.toLowerCase() ?? '*'], at)
+        }
+        // -PassThru gives the whole object.
+        return held.has(`ps:${piped.toLowerCase()}`) && /\s-pa/i.test(args ?? '') ? `${HELD}; ${found}` : found
       } else if (psEach !== undefined) {
         const value = givenHere()
 
@@ -545,7 +1008,7 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
       } else if (envSet !== undefined) {
         isGivenHere(givenHere()) && mark([`env:${envSet.toLowerCase()}`], at)
       } else if (shown !== undefined) {
-        return found.replace(/(?<=[ \t])\w+/g, name => (held.has(`sh:${name}`) || held.has(`env:${name.toLowerCase()}`) ? 'GITHUB_TOKEN' : name))
+        return found.replace(/(?<=[ \t]["']?)\w+/g, name => (held.has(`sh:${name}`) || held.has(`env:${name.toLowerCase()}`) ? 'GITHUB_TOKEN' : name))
       } else if (got !== undefined) {
         return held.has(`ps:${got.toLowerCase()}`) ? HELD : found
       } else if (codeEnv !== undefined && inCode !== undefined) {
@@ -554,7 +1017,14 @@ export const followCopies = (command: string, isPowerShell: boolean, holds: (tex
       } else if (named !== undefined) {
         return words.get(named)?.some(word => held.has(`sh:${word}`)) ? '${GITHUB_TOKEN' : found
       } else if (used !== undefined) {
-        const isNames = keysOf(used, from).some(key => listed.has(key)) && ONLY_NAMES.test(command.slice(after, after + 200))
+        const next = command.slice(after, after + 200)
+        const isNames = keysOf(used, from).some(key => listed.has(key)) && ONLY_NAMES.test(next)
+        const entries = from === undefined && !held.has(`sh:${used}`) ? tables.get(`ps:${used.toLowerCase()}`) : undefined
+
+        // $h.name of a table that holds one in $h.token.
+        if (entries !== undefined && !entries.has('*') && !WHOLE_TABLE.test(next) && !entries.has(/^\}?(?:\.|\[["']?)([\w-]+)/.exec(next)?.[1]?.toLowerCase() ?? '')) {
+          return found
+        }
 
         return isNames ? found : spell(found, brace, used, from)
       }

@@ -6,7 +6,7 @@ Each limit is also marked in the code with a `shortcut:` comment that says
 when it would be worth lifting.
 
 - **secret-allow-guard** (deprecated; the same scan now runs in config-guard) reads a key by its format or by the name or flag it follows. A key with no known prefix handed to a short flag (`flyctl -t <key>`, an MCP server's `args: ["-k", "<key>"]`) or put in a URL's path (`https://mcp.example.com/<key>/sse`) is not flagged: a short flag's meaning differs per tool and a path segment is far more often an id or a UUID, so either check would warn on ordinary settings.
-- **commit-secret-guard** reads a UTF-16 file only when NULs make up a third or more of its first 4 KB: one whose start is mostly non-ASCII text is read as binary. `ansible-vault decrypt x && cat x` and `EDITOR=cat ansible-vault edit x` (secret-read-guard) print the decrypted file unchecked, as any read of a file whose name is not a credential's does. secret-read-guard reads `dotenv_values` and `boto3 ... get_credentials()` in inline code as printing them, even when the code prints only `ok`. commit-secret-guard does not read what `git revert`, `cherry-pick`, `merge` or `rebase` commit on their own (only their `--continue`): the content comes from a commit already in history. secret-read-guard leaves a project's `.yarnrc.yml` readable (projects commit it), so an `npmAuthToken` written there in full is not guarded, nor is a project's `NuGet.Config` (the user one is). The shared secret formats take any `SK` and 32 lower-case hex as a Twilio key.
+- **commit-secret-guard** reads a UTF-16 file only when NULs make up a third or more of its first 4 KB: one whose start is mostly non-ASCII text is read as binary. `ansible-vault decrypt x && cat x` (secret-read-guard) prints the decrypted file unchecked, as any read of a file whose name is not a credential's does. secret-read-guard reads `dotenv_values` and `boto3 ... get_credentials()` in inline code as printing them, even when the code prints only `ok`. commit-secret-guard does not read what `git revert`, `cherry-pick`, `merge` or `rebase` commit on their own (only their `--continue`): the content comes from a commit already in history. secret-read-guard leaves a project's `.yarnrc.yml` readable (projects commit it), so an `npmAuthToken` written there in full is not guarded, nor is a project's `NuGet.Config` (the user one is). The shared secret formats take any `SK` and 32 lower-case hex as a Twilio key.
 - **prompt-secret-guard** reads the prompt's text only. An image or other
   attachment (a screenshot of a console showing a key) is not read, nor is
   context another plugin attaches to the prompt. It knows the fixed-shape
@@ -23,22 +23,21 @@ when it would be worth lifting.
   command writes it (`cat > x.sh <<EOF ... EOF; bash x.sh`): then what it
   writes is read as a script when the file's name stands again in the
   command (a script's extension, run as a program like `./x`, or beside a
-  shell, interpreter, `make`, `xargs` or `iex`). Not followed: code that
-  writes the file (`python -c "open(...)"`, `sed -n 'w x'`), a file
+  shell, interpreter, `make`, `xargs` or `iex`). Not followed: a program that
+  writes the file (`python gen.py > x.sh`, `sed -n 'w x'`), a file
   changed after it is written (`sed -i`), a value that reaches it through a
   PowerShell variable not set to one plain string or here-string, and a config file a task runner reads (`package.json`
   then `npm run`, `Taskfile.yml`, `go run`). Text joined from several writes
-  (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile made by a
-  process substitution (`make -f <(...)`) are not followed either. A `sed -f` script file is
+  (`(echo terraform; echo destroy) | tr '\n' ' ' | sh`) and a makefile a
+  process substitution makes from other files (`make -f <(cat a b)`) are not followed either. A `sed -f` script file is
   not read for GNU sed's `e` command (one on the line is refused). A `preview_start` is
   read from `.claude/launch.json` as it stands when the call is checked: a write to that
   file racing the call in the same turn is not seen. Where a variable or
   substitution stands in a place that decides what runs (the program word, a
   value before the operation) they deny instead; an alias or function set
   in the same command is followed, one set elsewhere (a shell profile) is not.
-  Denied though harmless: text put in a variable is read as the commands it
-  would run (`$c = @'...'@`, `c='...'`), since a later `iex $c` or `& $c` would
-  run it; text piped to a file (`@'...'@ | Set-Content x`) is not. On a
+  Text put in a variable (`$c = @'...'@`, `c='...'`) is read as the commands it
+  would run only where the line runs a variable (`iex $c`, `& $c`). On a
   line where a shell it starts runs a variable (`sh -c 'eval "$c"'`, a
   here-string fed to `bash`), every string on the line is read that way, so
   prose that starts like a denied command (`echo 'terraform apply
@@ -66,9 +65,9 @@ when it would be worth lifting.
   A cmdlet called through a variable is checked when the same command sets
   the variable to its name. It denies a list of known calls, not everything but reads, so a
   service or operation off the list runs: routine deploy calls
-  (`iam create-role`, `cloudformation delete-stack`, `s3 sync --delete`,
-  `route53 change-resource-record-sets`, security group rules) are left to
-  IAM and to review. `--dry-run` and `--dryrun` are trusted as written.
+  (`iam create-role`, `s3 sync --delete`,
+  `route53 change-resource-record-sets`, a security group rule that opens no
+  management port to the internet) are left to IAM and to review. `--dry-run` and `--dryrun` are trusted as written.
   The bare `aws configure` wizard is denied for the `aws` binary (it reads
   keys from stdin and writes them to disk); `aws configure list`, `sso`,
   `get` and the other subcommands run. Every `sso-admin` call but a read is denied,
@@ -190,8 +189,8 @@ when it would be worth lifting.
   `${...}`, or a pnpm `overrides:` flow map that does not close on its line.
   `scriptShell`, `nodeOptions`, `shell`, `git` and `packageExtensions` in
   `pnpm-workspace.yaml` are denied (a `git` or `shell` catalog entry with a
-  version runs). `setx npm_config_force false` and `uv self update --verbose
-  0.5.11` are denied too: harmless, but the same shape.
+  version runs). `uv self update --verbose 0.5.11` is denied too: harmless,
+  but the same shape.
 - **destructive-guard** cannot see the working tree, so `git reset --hard`
   is denied even when nothing is uncommitted: stash or commit first, then
   `git reset --keep`. It does not know the current branch, so a force push
@@ -252,14 +251,13 @@ when it would be worth lifting.
   true> THEN DELETE`, and `DROP INDEX ... CASCADE`. A command that these
   rewrites grow past 64 KB is denied as unreadable. Harmless commands denied
   by this reading: `cd .git && cd objects && cd ../.. && rm build` (a `cd` back
-  out of a history folder is not followed) and `rm -rf "$PWD/objects" && cd
-  .git && ls`. Code that deletes,
+  out of a history folder is not followed). Code that deletes,
   writes, renames or copies (`os.remove`, `writeFileSync`, `open(…, 'w')`,
   `shutil.move`, `[IO.File]::Move`, perl `unlink`) anywhere in a command that
   also names a history file or `.git` is denied, even in another statement
   (`node -e "fs.writeFileSync('out.txt','')" && cat .git/HEAD` is denied; a
-  script file's code is not read). A `*.lock` file there runs. `kubectl delete` and `docker volume`/`system
-  prune` are not read. Not read: a git alias saved in config (one set for
+  script file's code is not read). A `*.lock` file there runs. `kubectl delete` is left to cloud-guard, and `docker volume`/`system
+  prune` is not read. Not read: a git alias saved in config (one set for
   the command with `-c alias.x=` or `GIT_CONFIG_KEY_n` is denied), a local-only
   branch move (`git branch -f main x`), a substitution
   whose output is a flag, a `+main` refspec or a path (`rm -rf $(cat list)`),
@@ -485,11 +483,8 @@ when it would be worth lifting.
 
 What the guards still do not see, by mod, and harmless commands they now deny.
 
-- **A `\` at the end of a line.** The parser also reads it as the root folder, as PowerShell does, so `cp`, `mv`, `rm -rf`, `tar`,
-  `rsync` and `rimraf` continued on the next line are denied by config-guard or destructive-guard: write them on one line. The cloud
-  copies (`aws s3 sync`, `gsutil`, `rclone`, `kubectl cp`) run in Bash, and in the PowerShell tool are denied by config-guard.
-- **config-guard** denies `$files = Get-ChildItem *.ts; $files.Count` ("its guard failed"): a wildcard kept in a variable, then a
-  property of it as a command. `(Get-ChildItem *.ts).Count` runs.
+- **A `\` at the end of a line.** PowerShell reads it as the root folder, so in the PowerShell tool, and inside `bash -c '...'`, a `cp`, `mv`,
+  `rm -rf`, `tar`, `rsync --delete`, `rimraf` or `kubectl cp` continued that way is denied: write it on one line. In Bash it runs.
 - **All command guards.** Files a command runs are not read, nor is a value an earlier command, a profile or a file
   supplies. Several checks stop at a count (files, folders, statements): past it most deny, and the exceptions are named here.
   A program that wraps another command is looked through when the parser knows it; one off that list is not, nor is a command
@@ -517,14 +512,12 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   subfolder. `docker inspect` and `aws lambda get-function-configuration` run, and can print a credential kept in a
   container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
   credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere,
-  nor through a hashtable, positional or function arguments, or a program's error text. PowerShell strings piped to a block
-  are read only for a simple one (`'.env' | % { gc $_ }`): a block with inner braces, a `Where-Object` stage first, a line
-  break after the pipe or `-Parallel` is not.
-  *Harmless but denied:* `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
+  nor through a program's error text. PowerShell strings piped to a block kept in a variable (`'.env' | % $b`) are not read.
+  *Harmless but denied:* a value printed by its index in Python or JavaScript fed by a heredoc (`print(rows[0])`: give it a name first), `ls *.md | xargs -I{} sh -c 'head -1 {}'` (run `head -1 *.md`), `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
   `tar` with `--exclude` after the folder (put it first), listing all of `HKCU:`, and a PowerShell regular expression with a
   `*` in double quotes, after `-replace` or on a property (`$_.Name -match 'a.*'`), which is read as a wildcard for files.
 - **destructive-guard.** A `cd` that fails before a `;` is taken to have worked: join with `&&`. A delete whose list comes from
-  a file or another program is not checked. A bare `hg push` or `svn commit` and `make --eval` are not checked. A SQL file is checked only when the same command writes it, and not when it is
+  a file or another program is not checked, nor is a path that `dirname` gives (`rm -rf "$(dirname .git/HEAD)"`). A bare `hg push` or `svn commit` is not checked. A SQL file is checked only when the same command writes it, and not when it is
   copied or renamed in between. In inline code, only the first 200 delete calls are read, and a path kept in a variable
   is not followed everywhere. The body of a GitHub GraphQL call is not read from a file. *Harmless but denied:* any
   `diskshadow /s` script, `git repack -a -d` in a shallow or fresh clone, `include.path` set for one command, and a regular
@@ -543,8 +536,9 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **cloud-guard.** `az vm create` opens SSH or RDP to the internet by default and runs: pass `--nsg-rule NONE`. Properties given
   to `az resource` from a file, a manifest given to `kubectl delete -f`, and the list `kubectl apply --prune` uses by default
   are not read. A package script under another name (`npm run deploy`) is not opened. A Pulumi or CDK destroy whose prompt is
-  answered through a pipe runs. *Harmless but denied:* a binding and the
-  word cluster-admin in one manifest that do not belong together, `--yes false`, and a
+  answered through a pipe runs. Under the short name `k`, a verb the shell fills in (`k $OP ns prod`) runs, as `k` may be any
+  file or key. *Harmless but denied:* a binding and the
+  word cluster-admin in one manifest that do not belong together, `--yes false`, and `helm uninstall` or `kubectl delete --all` in a
   namespace kept in a variable (`-n $NS`), unless in Bash the line starts with a plain `NS=name;`: write its name.
 - **supply-chain-guard.** Proxy settings are not checked, nor is a custom CA given by a flag or a variable for one install. A pickle
   is checked only where inline code loads the download itself. A download that reaches a shell in a roundabout way, such as through
@@ -553,24 +547,25 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   then run is not seen as a download. A file with a data ending (`.txt`, `.csv`, `.env`) copied from a bucket or a host is not followed: running it as a script, or under a new name, passes. A requirements file handed to pipenv is not read. A copy onto a manifest (`Gemfile`,
   `Pipfile`, `composer.json`) is not read, nor is a package tool started through a second wrapper. A registry version added by
   `packageExtensions` runs: the lockfile diff shows it. *Harmless but denied:* copying an `.npmrc` or `nuget.config`, a
-  URL in a comment of a watched file, `uv run --extra`, a data file saved by `curl` or `wget` and handed to a shell script, one with a code ending or none (`tool`) copied from a bucket or a host and handed to one, or handed to one that an earlier part of the command names (`chmod +x load.sh`) or that is given options of the shell (`bash -x load.sh`), and one with any ending but a data file's (`x.bak`) handed to a script whose call has a redirection, `sudo` or `time` (`bash load.sh x.bak >> log`), a downloaded value that stands first behind `&&`, `||` or a parenthesis in a test or in arithmetic that also holds a parenthesis, a bracket, other quoted text or more than one line (`[[ $a && $x || $(cat f) ]]`, `=~ ^($x|b)$`, `$(( ($x + 1) * 2 ))`), and inline code that loads a pickle it downloaded, from localhost too.
+  URL in a comment of a watched file, `uv run --extra`, a data file saved by `curl` or `wget` and handed to a shell script, one with a code ending or none (`tool`) copied from a bucket or a host and handed to one, or handed to one that a shell runs after an earlier part of the command names it (`chmod +x load.sh; bash load.sh tool`) or that is given options of the shell (`bash -x load.sh`), and one with any ending but a data file's (`x.bak`) handed to a script whose call has a redirection, `sudo` or `time` (`bash load.sh x.bak >> log`), a downloaded value that stands first behind `&&`, `||` or a parenthesis in a test or in arithmetic that also holds a parenthesis, a bracket, other quoted text or more than one line (`[[ $a && $x || $(cat f) ]]`, `=~ ^($x|b)$`, `$(( ($x + 1) * 2 ))`), and inline code that loads a pickle it downloaded, from localhost too.
 - **config-guard.** Writes to `~/.aws/credentials` run, as do a folder moved or a download unpacked into `~/.aws`. Firewall changes
   through `nft` or `iptables-restore`, and an `iptables` rule that names only a protocol, are not checked. Options a program reads
   from a file are not read. The console's data folder is guarded at its default place only: one moved with
   `GUARDRAILS_CONSOLE_DATA` is not. *Harmless but denied:* deleting `~/.aws/config`, a PowerShell write to a path that starts
   with a type in brackets (`Set-Content [System.IO]$x`), running or linting your status line script, giving `~/.aws/config` to a
-  program the guard does not know, and `source ~/.bashrc` before another command.
+  program the guard does not know, `source ~/.bashrc` before another command, and a quoted search pattern that itself holds
+  a shell's name, a pipe and an unclosed quote (`... | grep -v 'PowerShell | "foreach'`): use the Grep tool.
 - **commit-secret-guard.** `git merge --squash` and `git revert -n` before a commit in the same command are not read, nor is a file
   another program writes in that command: commit in a separate call. A `cd` that fails is taken to have worked. An approval
   covers the file and the kind of secret, not the exact value. *Harmless but denied:* a file whose secret a repository's own filter
   would strip. Run `git add` first, then commit.
   A commit made inside a package script, inline code that runs git or a release tool the guard does not list is not seen
-  (scan in CI too). The files a `gh` or `glab` call publishes are read up to 1 MB in total, and not text a variable or
-  another program (`jq`, `grep`, `awk`) makes; comments posted through `gh api` are not scanned.
-- **Harmless but denied, in any guard that reads it.** `python -c` code that reads `sys.argv[1]` (aws-guard).
+  (scan in CI too). The files a `gh` or `glab` call publishes are read in full up to 1 MB in total and for keys alone up to
+  4 MB more; a file past that or not there yet is not read, nor is text a variable or another program (`jq`, `grep`, `awk`) makes.
 - **egress-guard.** Scripts and make targets that send are not read. Short values in a GET's address, a host name lookup or a
   header the guard does not know pass, so keep the sandbox's network allowlist on. A name or redirect that leads to a metadata
-  address is not resolved: require IMDSv2. A value set by an earlier call in a terminal that keeps its variables is not
+  address is not resolved: require IMDSv2. In a clean session a second request put into one `curl` by a variable built from another
+  (`n=next; x="--$n ..."; curl ... $x`) is not seen. A value set by an earlier call in a terminal that keeps its variables is not
   seen. In a clean session a helper that downloads may be handed file or secret content in the same command, and so may a function that is given the program to run in a variable.
   *Harmless but denied:* a deploy, build, publish or load (`gcloud run deploy`, `gcloud builds submit`, `bq load`, `az acr build`) beside a cloud copy in one command, even an upload, as the guard does not read which way every copy goes; two of the cloud calls that send but may print a reply or take an endpoint (`aws ses send-email`, `aws events put-events`, `gcloud functions call`), or one with a variable in it beside another command; a deploy after a pull or a request (`git pull && firebase deploy`), or before a request, which run in two calls (one line of `gcloud run`, `app` or `functions deploy`, `gcloud builds submit` or `firebase deploy` runs when, joined by `&&`, only `cd` and npm, pnpm or yarn build steps come before and one plain `curl` to a written-out URL comes last); a function deployed and then called with `gcloud functions call`; two cloud copies in one command unless each copies written-out local paths to a remote with plain options (not `--endpoint-url`, `--config` or one that runs a program), on a line with no pipe or redirection and beside no program but a few build and file commands; any two with MinIO's `mc`, whose remote paths look like local ones; and one cloud copy with a variable inside its path (`"s3://$B/x"`) beside another
   command unless that is its quoted destination, where the line holds anything but plain statements split by `&&`, `;` or a new line (a pipe, a redirection, `$(...)`, `if`, `B=x;`, another variable, or, outside the Bash tool, a line continued with a backslash), or a program other than
@@ -590,12 +585,16 @@ What the guards still do not see, by mod, and harmless commands they now deny.
 - **Organization policy.** A deny rule does not match a word that stands only in a variable's value from an earlier command. A
   repository rule knows the origin from the first call a mod judges, and at most 32 of them. Test a rule in
   [observe mode](admin.md#observe-mode-rollout), with a `mods` list that leaves config-guard out.
-- **Other agents.** Text sent to a shell that is already running is judged on its own, as if in the project folder: a variable, function,
-  alias, `(` or heredoc an earlier call set or left open is not seen, nor is a prompt it answers, apart from Terraform's and Pulumi's (their
-  destroys, and `pulumi up`, are denied for Codex and Copilot). On Windows, Codex does not say which shell reads the text, so a quote only
-  one of Git Bash and PowerShell would leave open passes (`<#`, a curly quote and `@"` count, unless a `<<` stands before them). An answer with one
-  apostrophe (`it's fine`) is denied, as a shell would open a quote there: type `it is fine`. A line in HTML that is only `<!--` is
-  denied, as a shell may fill it in from its history. The fields the adapters read come from each agent's documentation and source, not from live runs. On Windows and macOS the MCP proxy can
+- **Other agents.** Text sent to a shell that is already running (Codex, Copilot) is judged alone, then with the variables, functions,
+  aliases, folders and open brackets that earlier calls left in that shell. Not seen: what a sourced file or a program set there, a shell that
+  another program starts (`python -c 'pty.spawn(...)'`), a call that names no session, all but the last 14 or so `cd`s behind a folder the guard
+  cannot tell, and all but the last 100 commands that started a shell with a variable or a folder set. What the guards miss in one call
+  (`X=.git`, `cd $X`) they miss in several. A folder the shell fills in (`cd "$(git rev-parse --show-toplevel)"`) is not known, so a `git commit`
+  behind it is denied until a `cd` to a full path. A shell takes 64 different `export`s: config-guard reads no more in one command, and
+  leaving some out could hide one that matters. A prompt such a text could answer is known only for Terraform, Pulumi, `cdk deploy` and `destroy`, `azd down` and
+  `git checkout -p`: those commands are denied. An answer with one
+  apostrophe (`it's fine`) is denied, as a shell would open a quote there and the adapter cannot tell a shell from a program inside it: type
+  `it is fine`. A line in HTML that is only `<!--` is denied, as a shell may fill it in from its history. The fields the adapters read come from each agent's documentation and source, not from live runs. On Windows and macOS the MCP proxy can
   continue the state of an older client process, which only makes it stricter: pass `--session`.
 - **Console.** Each reading goes through every stored file, so a data folder of several hundred MB is slow: move old files away.
 
@@ -634,9 +633,9 @@ engine with its adapters, cloud-guard, a parser fuzz test and a signed release w
   from its typings, not a test.
 - **cloud-guard.** `kubectl delete -f`/`-k` files are not read; a filled-in pod or release name (`kubectl exec $POD`,
   `helm uninstall $REL`) runs though it could carry `-n kube-system` or `-n prod`; cdk.json's `requireApproval` is not read;
-  an Az cmdlet called by a wildcard lookup (`& (gcm Remove-AzRes*)`) is not found; SDK code (azure-mgmt, google-cloud,
+  an Az cmdlet called by a wildcard lookup (`& (gcm Remove-AzRes*)`) is denied by aws-guard, not here; SDK code (azure-mgmt, google-cloud,
   kubernetes clients) is not read.
-- **Engine.** Run only on Windows (Node 24); session.start, prompt.submit, tool.check, tool.result and command.run events are
+- **Engine.** session.start, prompt.submit, tool.check, tool.result and command.run events are
   not run, so the checks that live there (prompt-secret-guard, injection-guard's result scan, config-pin, done-check, the
   slash commands) do not apply outside Claude Code.
 - **Release workflow.** Verifiable only on a real tag: that harden-runner's egress policy allows every Sigstore endpoint,
@@ -688,9 +687,6 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   `env`, a credential path); inline code given more than 1024 such readings or more than three levels of quoting; and
   quoted text holding inline code in a call where any word names a program that runs its arguments (`git st` before a
   commit message).
-- **Inline code that prints the word `set`:** a quoted `'set'` in inline code (a check that prints `set` or `unset`)
-  is read as the `set` command, which dumps every variable, and is denied. Build the word from parts in the code
-  (`'se' + 't'`) or read it from a file.
 - **The log chain is unkeyed:** anything that can write the log, the agent included, can rewrite it from any line with
   fresh hashes and it verifies. Only an anchor kept where the agent cannot write proves the lines up to it.
 - **PII detection is narrow:** SSNs and card numbers only, read as displayed. Missed: email addresses and phone
@@ -787,7 +783,7 @@ above:
   is one naming cli/alias run in a quoted folder with a space. On a server
   that is not AWS's, input nested deeper than 8 levels is not read.
 - **terraform-guard.** `cdktf deploy` without `--auto-approve` runs (it
-  asks); `pulumi up --yes` and other IaC tools are not read. `terraform
+  asks); `pulumi up --yes` is read by cloud-guard, and other IaC tools are not read. `terraform
   refresh`, the same as `apply -refresh-only -auto-approve`, runs: it
   changes only the state to match what exists. `state mv` and `import` run.
   `workspace delete "$WS"` is denied, as the workspace name could be
@@ -938,39 +934,29 @@ the real limits on what a command can do.
   levels, with a `case` inside `$( )`, a `'` inside a quoted `${ }`, a `${`
   never closed or, where its end cannot be told, a `#` inside `(( ))` or an array
   subscript is denied as unreadable.
+  What a construct holds (`bash -c '...'`, `eval`, `( )`, `if`, a loop, a function) is also read as a command of its own, up to 8,000
+  characters and for the first one of the line; a later one is read only as part of the whole line, by the rules that find a command anywhere.
   Encoded text is decoded where it stands on the line in base64, hex, character
-  codes or escapes; text changed by a filter (`rev`, `tr`, `sed`, `cut`), reversed,
-  XOR-ed or compressed, or codes kept in variables and joined later, is not.
-  Nor is PowerShell code whose program and verb both come out of a `( )`
-  (`& ('terraform','x')[0] ('destroy','-auto-approve')`), or an alias whose
-  program a `( )` looks up (`Set-Alias t (where.exe terraform); t destroy -auto-approve`),
-  apart from a `Get-Command` in it.
+  codes or escapes, and read as a plain `rev`, `tr`, `sed` or `cut` leaves it; text joined
+  from several writes, XOR-ed or compressed is not decoded.
   A substitution is marked, not
-  expanded, and aliases from a shell profile are not followed. Input handed
-  to `source`, or to a function that sources it, by process substitution or
-  a file (`f < <(...)`, `f < file`, `source file`) is not read as a script,
-  nor is interpreter code that comes from a file or from a pipe longer than
-  one step (`python < f`, `cat f | python`, `echo ... | tee x | python`).
+  expanded, and aliases from a shell profile are not followed. A file handed
+  to `source` or to a function that sources it (`f < file`, `source file`) is not read as a script,
+  nor is interpreter code that comes from a file (`python < f`, `cat f | python`).
   A value set in an earlier command, a profile or the environment is not
   followed (`terraform destroy $F` alone, `Stop-EC2Instance @p` with `$p`
   built elsewhere). Names are followed by text, not by scope: every value a
   name gets anywhere in the line counts at once, and a value holding `$` or
-  a backtick is not followed. An unset variable glued to a flag in a stored
-  command (`c="... -auto-approve$Z"; $c`) is not split. `Get-Command` with
-  a wildcard that cuts a name short (`gcm np*`) is taken without the
-  wildcard. A line that runs a variable as code also reads its other
+  a backtick is not always followed. A line that runs a variable as code also reads its other
   strings as commands, so `eval "$c"` next to a quoted string that starts
   with a guarded command is denied. *Covered by:* IAM and the sandbox.
-- **terraform-guard.** A program and verb both filled in by the shell
-  (`$TF $(echo destroy -auto-approve)`) run. A terraform made by a link or
+- **terraform-guard.** A terraform made by a link or
   copy in an earlier command (the same command is denied) or named
-  `terraform-latest` runs. A command name built from variables inside an
-  interpreter's code (`awk 'BEGIN{c="terra"; system(c "form destroy
-  -auto-approve")}'`, the same in python and node) runs; strings joined
-  where they stand are read. A destroy started in the background some other
+  `terraform-latest` runs. A command name built from two variables or a list inside an
+  interpreter's code (`os.system(f'{a}{b} destroy -auto-approve')`,
+  `''.join(p)`) runs; strings joined where they stand are read. A destroy started in the background some other
   way, then answered by a later command, is not read (tmux, screen and
-  byobu in the same command are). GNU sed's `s` command with a delimiter
-  other than `/` is not read for its `e` flag. Denied though harmless: any
+  byobu in the same command are). Denied though harmless: any
   `<` together with a destroy, a variable before a terraform call (`sudo -u
   $USER terraform plan`), any destroy under `TG_ALL` or `TG_GRAPH` (terraform's
   too), a PowerShell `$env:TF_CLI_ARGS*` on an apply or destroy line that is
@@ -981,8 +967,7 @@ the real limits on what a command can do.
   and apply in CI with a protected environment; the agent's role should not
   hold apply rights.
 - **aws-guard.** An SDK script file and a cmdlet name known only at run
-  time (`& $cmd` alone) run, as does a CLI call whose service and operation
-  are both filled in by the shell (`$AWS $(echo iam delete-role)`), and so
+  time (`& $cmd` alone) run, and so
   does `$AWS configure <<EOF` (the binary named by a variable). Inside
   inline code, a bare `aws configure` and a command built at run time are
   not denied. `cloudwatch disable-alarm-actions` and `delete-alarms`, and
@@ -998,7 +983,7 @@ the real limits on what a command can do.
   variable whose arguments name a guarded service or start with a denied
   operation (`$G grep "$PAT" iam`, `$PY remove-dupes "$IN"`), and inline code
   whose text names `aws <service> <denied operation>`, even in a printed
-  string or a `perl -pe 's/aws iam delete-role/x/'`.
+  string (`python -c "print('aws iam delete-role')"`).
   *Covered by:* IAM least privilege and SCPs on the agent's role.
 - **supply-chain-guard.** A substitution that reads its words from a file
   (`python $(cat args)`) is not followed; `conda env
@@ -1006,9 +991,7 @@ the real limits on what a command can do.
   a file in the repo); `pip install -e .` runs, and
   resolves the project's dependencies unpinned; a config file written by
   a script file, or whose name is built at run time, and a variable name
-  built with `[char]` outside the setters it reads are not caught. A variable that
-  fills only the file name of a program path (`pnpm exec /usr/bin/$X install
-  x`) is not read. A registry already set in `.npmrc`, `pip.conf`,
+  built with `[char]` outside the setters it reads are not caught. A registry already set in `.npmrc`, `pip.conf`,
   `uv.toml` or a cargo config file is not read (writing one, or `npm`/`pip
   config set`, is denied); only the command line and environment
   assignments in the command are. Interpreter code is read by its words, so code that names both a
@@ -1030,13 +1013,7 @@ the real limits on what a command can do.
   `npm_config_package_lock` off, and a two-part conda version (`pkg=1.26`).
   *Covered by:* the sandbox's network allowlist and dependency review in CI.
 - **secret-read-guard.** A recursive search checks only the files directly in
-  the folder it names; `find | xargs grep`, a loop over a credential's
-  characters, and a file read by a nested call
-  (`git cat-file -p $(git rev-parse HEAD:.env)`) pass; a multi-line hashtable
-  with an unquoted key (`a = $env:T`) printed as a statement passes, as do a
-  credential kept in a variable and printed by a later statement
-  (`$h = @{a=$env:T}; Write-Host $h.a`), a printer named at run time
-  (`& ('Write-' + 'Host')`) and a printer off its list (`Out-File CON`). Denied
+  the folder it names; `find | xargs grep` passes. Denied
   though harmless: a credential-name read after `cd $VAR` or `cd "$(…)"`,
   `cat .env.ex*` and `cat config.*`, `grep -rl` in a folder that holds a
   credential file, comparisons such as `$env:TOKEN -eq 'x'`, a hashtable

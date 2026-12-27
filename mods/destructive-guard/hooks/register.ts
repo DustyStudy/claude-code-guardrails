@@ -2,7 +2,8 @@ import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
 import { outsideSandbox, settle } from './policy'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { commandOf, DYNAMIC, insideOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
+import { trReadings } from './tr'
 import { filledXargs } from './xargs'
 
 type Args = readonly string[]
@@ -677,7 +678,7 @@ const gitRefusal = (args: Args, command: string, context = NO_CONTEXT, depth = 0
         ? `\`git stash ${words[0]}\` throws saved work away. Leave the stash, or apply it (\`git stash apply\`) to check it first, ${USER}`
         : undefined
     case 'worktree':
-      return /^remove$/i.test(words[0] ?? '') && isForced
+      return (/^remove$/i.test(words[0] ?? '') || isFilled(words[0] ?? '')) && isForced
         ? `\`git worktree remove --force\` deletes the worktree's uncommitted and untracked files. Commit or stash there first, then remove it without --force, ${USER}`
         : undefined
     case 'rm':
@@ -1030,16 +1031,17 @@ const globMatchesGit = (target: string) =>
   }) || isHistoryGlob(target)
 // Right after a .git folder, a glob that may match objects, refs, logs, packed-refs or HEAD (.git/o*, .git/r?fs, .git/*) is history too.
 const isHistoryGlob = (path: string) =>
-  [path, resolved(path)].some(path => path.split(/[\\/]+/).some((part, i, parts) => i > 0 && /[*?[]/.test(part) && /\.git$/i.test(parts[i - 1] ?? '') && ['objects', 'refs', 'logs', 'packed-refs', 'HEAD'].some(name => globRegex(part)?.test(name) ?? true)))
+  [path, resolved(path)].some(path => path.split(/[\\/]+/).some((part, i, parts) => i > 0 && /[*?[]/.test(part) && /\.git$/i.test(parts[i - 1] ?? '') && ['objects', 'refs', 'logs', 'reftable', 'packed-refs', 'HEAD'].some(name => globRegex(part)?.test(name) ?? true)))
 const gitDirRefusal = (target: string) =>
-  (/(^|[\\/])\.git([\\/]+(objects|refs|logs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(tidy(target)) || /(^|[\\/])\.git([\\/]+(objects|refs|logs)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(resolved(target)) || isGitFolder(target) || (globMatchesGit(target) && !isWholeFolder(target)))
+  (/(^|[\\/])\.git([\\/]+(objects|refs|logs|reftable)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(tidy(target)) || /(^|[\\/])\.git([\\/]+(objects|refs|logs|reftable)([\\/].*)?)?[\\/]*(\*|\.\*)?$/i.test(resolved(target)) || isGitFolder(target) || (globMatchesGit(target) && !isWholeFolder(target)))
     ? `\`${target}\` is a repository's history: every commit, branch and stash not pushed is lost with it. Delete it only if the user asks, ${USER}`
     : undefined
 
-// A file of a repository's history in .git, a bare repo.git or $GIT_DIR: its objects, refs, packed-refs or HEAD, or its logs (the
-// reflog, and the only list of the stashes under the newest). A *.lock is git's own leftover.
+// A file of a repository's history in .git, a bare repo.git or $GIT_DIR: its objects, refs (or reftable), packed-refs or HEAD, or its
+// logs (the reflog, and the only list of the stashes under the newest). A *.lock is git's own leftover. A submodule's and a worktree's are kept
+// in .git/modules/<name> and .git/worktrees/<name>.
 const GIT_DIR = String.raw`((^|[\\/])[^\\/]*\.git|^["']?\$(\{GIT_(COMMON_)?DIR\}|GIT_(COMMON_)?DIR\b|env:GIT_(COMMON_)?DIR\b))`
-const GIT_HISTORY = new RegExp(String.raw`${GIT_DIR}[\\/]+((objects|refs|logs)([\\/]|$)|(packed-refs|HEAD)$)`, 'i')
+const GIT_HISTORY = new RegExp(String.raw`${GIT_DIR}[\\/]+((modules|worktrees)[\\/]+([^\\/]+[\\/]+){1,8}?)?((objects|refs|logs|reftable)([\\/]|$)|(packed-refs|HEAD)$)`, 'i')
 // .git/./objects and .git//refs are .git/objects and .git/refs.
 const tidy = (path: string) => path.replace(/[\\/]\.(?=[\\/])/g, '').replace(/([\\/])[\\/]+/g, '$1')
 // .git/hooks/../objects is .git/objects: a .. takes off the part before it. Read as a stack, so it stays linear.
@@ -1063,7 +1065,7 @@ const isGitFolder = (path: string) => [tidy(path), resolved(path)].some(path => 
 // Writing, moving or copying a file from code: fs.writeFileSync/renameSync, os.rename, shutil.move, open(..., 'w'), [IO.File]::Move, perl unlink.
 const CODE_FILE_WRITE = /\bunlink\s*["'($]|\b(writeFileSync|writeFile|renameSync|rename|copyFileSync|copyFile|truncateSync)\s*\(|\bshutil\.(move|copy\w*)\s*\(|\bos\.(rename|replace)\s*\(|\bopen\s*\([^()]*,\s*["'][wx]|\[(System\.)?IO\.(File|Directory)\]::(Move|Copy|Replace|Write\w*)\s*\(/i
 // '.git', 'HEAD' joined in code: os.path.join('.git','HEAD'), Path('.git') / 'refs'.
-const JOINED_HISTORY = /["']\.git["']\s*\)?\s*[,/]\s*["'](HEAD|objects|refs|logs|packed-refs)\b/i
+const JOINED_HISTORY = /["']\.git["']\s*\)?\s*[,/]\s*["'](HEAD|objects|refs|logs|reftable|packed-refs)\b/i
 const CODE_FILE_DELETE = /\[(System\.)?IO\.File\]::Delete\s*\(|\bos\.(remove|unlink)\s*\(|\b(unlinkSync|unlink|rmSync|rm|delete|remove)\s*\(/i
 const historyRefusal = (path: string, what: string) =>
   `\`${path}\` is part of a repository's history: ${what} it loses commits, branches and stashes not pushed. Leave .git to git, ${USER}`
@@ -1606,26 +1608,17 @@ const isXargsStageDeleting = (command: string, mask: string, from: number) => {
 // for a program. A list of programs, and no variable, substitution or redirection in the call. The git call itself is still judged.
 const XARGS_READS = new RegExp(
   String.raw`((?<=(?:^|[;&|(\n])[ \t]{0,9})g?xargs)(?:[ \t]{1,9}-(?:[0rt]{1,3}|[nPL][ \t]?\d{1,4})){0,4}[ \t]{1,9}-I[ \t]?(?:\{\}|[%@])(?:[ \t]{1,9}-(?:[0rt]{1,3}|[nPL][ \t]?\d{1,4})){0,4}[ \t]{1,9}` +
-    String.raw`(?:git[ \t]{1,9}(?:add|log|show|diff|blame|fetch|cat-file|rev-parse|ls-files|branch)|e?grep|cat|ls|wc|head|tail|echo|basename|dirname|stat|file|mkdir|touch)(?=[ \t])(?:[^;&|\n"'\\$\x60()<>]|"[^"$\\\x60\n]{0,300}"|'[^'\n]{0,300}')*(?=[;&|\n)]|$)`,
+    String.raw`(?:git(?:[ \t]{1,9}-C[ \t]{1,9}(?:\{\}|[%@]))?[ \t]{1,9}(?:add|log|show|diff|blame|fetch|cat-file|rev-parse|ls-files|branch|status)|e?grep|cat|ls|wc|head|tail|echo|basename|dirname|stat|file|mkdir|touch)(?=[ \t])(?:[^;&|\n"'\\$\x60()<>]|"[^"$\\\x60\n]{0,300}"|'[^'\n]{0,300}')*(?=[;&|\n)]|$)`,
   'g',
 )
-const TR_LINES = /\|[ \t]*tr[ \t]+(?:-s[ \t]+)?(["']?)([^\w\s"'\\])\1[ \t]+(?:"\\n"|'\\n'|\$'\\n'|"\n"|'\n'|\\\\n|(["']);\3)/
-// The command with each such tr done to the text before it. shortcut: the first 50; raise it if a line with more is seen.
-const inTrLines = (command: string) => {
-  let text = command
-
-  for (let i = 0; i < 50; i++) {
-    const found = TR_LINES.exec(text)
-
-    if (found === null) {
-      break
-    }
-
-    text = text.slice(0, found.index).replaceAll(found[2] ?? '', '\n') + text.slice(found.index + found[0].length)
-  }
-
-  return text
-}
+const XARGS_FOLDER = /(?<=\bxargs[ \t]{1,9}-I[ \t]?\{\}[ \t]{1,9}git[ \t]{1,9}-C[ \t]{1,9})\{\}(?=[ \t]{1,9}[a-z])/g
+// xargs -I{} rm -rf {}/dist and rm -rf dist/{}: a delete of a named folder below what is read, or of what is read below one. The delete
+// itself is still judged; it is only not read as a program the shell names.
+const BELOW = String.raw`\w[\w-]*(?:[./][\w-]+)*`
+const XARGS_DELETES = new RegExp(String.raw`((?<=(?:^|[;&|(\n])[ \t]{0,9})g?xargs)[ \t]{1,9}-I[ \t]?\{\}[ \t]{1,9}rm[ \t]{1,9}(?:-[a-zA-Z]{1,9}[ \t]{1,9}){0,3}(?:\{\}\/${BELOW}|(?:\.\/)?${BELOW}\/\{\})(?=[ \t]*(?:[;&|\n]|$))`, 'g')
+// echo build | xargs -I{} rm -rf ./{} is rm -rf ./build.
+const ONE_DELETED = new RegExp(String.raw`(?<=(?:^|[;&|(\n])[ \t]{0,9})echo[ \t]{1,9}(${BELOW})[ \t]{0,9}\|[ \t]{0,9}xargs[ \t]{1,9}-I[ \t]?\{\}[ \t]{1,9}rm[ \t]{1,9}((?:-[a-zA-Z]{1,9}[ \t]{1,9}){0,3})(?:\.\/)?\{\}(?=[ \t]*(?:[;&|\n]|$))`, 'g')
+const withOneDeleted = (command: string) => (!command.includes('xargs') || /\becho\s*\(|\b(?:function|alias)\b/.test(command) ? command : command.replace(ONE_DELETED, 'rm $2./$1'))
 let isTrSplit = false
 const INTO_XARGS = new RegExp(String.raw`&?\s*${RUN_BY}g?xargs\s`, 'iy')
 // { ... } and ( ... ) around a stage of a pipeline run it all the same: the brackets are blanked, three deep. The length stays.
@@ -2349,14 +2342,14 @@ const historyNameOf = (word: string) => {
   const first = word.replace(/["']/g, '').replace(/^(\.[\\/]+)+/, '').split(/[\\/]/)[0] ?? ''
 
   if (!/[*?[{]/.test(first)) {
-    return /^(objects|refs|logs|packed-refs|HEAD)$/i.test(first) ? first : undefined
+    return /^(objects|refs|logs|reftable|packed-refs|HEAD)$/i.test(first) ? first : undefined
   }
 
   // shortcut: a brace is read as one level of alternatives ({a,b}), not nested; a long glob reads as a match.
   const source = first.length > 200 ? undefined : first.replace(/\*+/g, '*').replace(/[.+^$()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^').replace(/\{/g, '(?:').replace(/\}/g, ')').replace(/,/g, '|')
 
   try {
-    return source === undefined ? 'objects' : ['objects', 'refs', 'logs', 'packed-refs', 'HEAD'].find(name => new RegExp(`^(?:${source})$`, 'i').test(name))
+    return source === undefined ? 'objects' : ['objects', 'refs', 'logs', 'reftable', 'packed-refs', 'HEAD'].find(name => new RegExp(`^(?:${source})$`, 'i').test(name))
   } catch {
     return undefined
   }
@@ -2393,7 +2386,7 @@ const historiesMovedTo = (moves: string[]) => {
       } else if (part !== '' && part !== '.') {
         gits += GIT_PART.test(part) ? 1 : 0
 
-        if (GIT_PART.test(stack.at(-1) ?? '') && /^(objects|refs|logs|packed-refs|HEAD)$/i.test(part)) {
+        if (GIT_PART.test(stack.at(-1) ?? '') && /^(objects|refs|logs|reftable|packed-refs|HEAD)$/i.test(part)) {
           return [[...stack, part].join('/')]
         }
 
@@ -2417,7 +2410,9 @@ const CRON_TIME = /(?<![^\s'"])(?:@(?:reboot|hourly|daily|midnight|weekly|monthl
 const PLACE_WORD = String.raw`("[^"\n()\x60]*"|'[^'\n()]*'|[^\s"'\x60()<>;&|]+)`
 const CD_PWD = new RegExp(String.raw`(?:\$\(|\x60)\s*cd(?:\s+--)?(?:\s+${PLACE_WORD})?\s*(?:&&|;)\s*pwd(?:\s+-[PL])?\s*[)\x60]`, 'g')
 const CD_LS = new RegExp(String.raw`(\$\(|\x60)\s*cd(?:\s+--)?(?:\s+${PLACE_WORD})?\s*(?:&&|;)\s*ls((?:\s+-\w+)*)\s*(?=[)\x60|])`, 'g')
-const DIRNAME = new RegExp(String.raw`(?:\$\(|\x60)\s*dirname\s+(?:--\s+)?${PLACE_WORD}\s*[)\x60]`, 'g')
+// What may stand before a program's name: command, sudo, the backslash that skips an alias, and its folder.
+const PROGRAM_PATH = String.raw`(?:(?:command|sudo)[ \t]{1,9})?\\?(?:[\w.~/:-]{0,99}/)?`
+const DIRNAME = new RegExp(String.raw`(?:\$\(|\x60)\s*${PROGRAM_PATH}dirname\s+(?:--\s+)?${PLACE_WORD}\s*[)\x60]`, 'g')
 const bareWord = (word = '~') => word.replace(/^["']|["']$/g, '') || '~'
 // A listing kept in a variable or an array: D=$(ls -d ~/*), a=($(ls)), mapfile -t a < <(find ~), $d = gci ~. Then a name given any other
 // value, and a use of one. Read in one pass, a use standing for its listing: rm -rf $D is rm -rf $(ls -d ~/*).
@@ -2518,9 +2513,131 @@ const pipesIntoXargs = (command: string) => {
   ].slice(0, 200)
 }
 let isXargsFilled = false
-// git rev-parse as the first stage of a pipe, printing the project's top folder, or (its group) the folder of its history.
+// git rev-parse as the first stage of a pipe, printing the project's top folder, the folder of its history or a file in that, among
+// whatever else its options ask for.
 const PRINTS_REPOSITORY =
-  /(?<=(?:^|[;&|(\n])[ \t]{0,9})git(?:[ \t]{1,9}(?:-[Cc][ \t]{0,9}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s;&|"']{1,300})|--no-pager|-P)){0,4}[ \t]{1,9}rev-parse(?:[ \t]{1,9}--path-format=\w{1,20})?[ \t]{1,9}--(?:show-toplevel|show-cdup|((?:absolute-)?git-(?:common-)?dir))(?:[ \t]{0,9}2>[ \t]{0,9}(?:\/dev\/null|\$null|&1))?(?=[ \t]{0,9}\|(?!\|))/g
+  /(?<=(?:^|[;&|(\n])[ \t]{0,9})(?:(?:command|sudo)[ \t]{1,9})?\\?(?:[\w.~/:-]{0,99}\/)?git(?:\.exe)?(?:[ \t]{1,9}(?:-[Cc][ \t]{0,9}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|[^\s;&|"']{1,300})|--no-pager|-P)){0,4}[ \t]{1,9}rev-parse((?:[ \t]{1,9}["'\w./=-]{1,200}){1,9})(?:[ \t]{0,9}2>[ \t]{0,9}(?:\/dev\/null|\$null|&1))?(?=[ \t]{0,9}\|(?!\|))/g
+const repositoryPrinted = (whole: string, asked: string) => {
+  const found = asked
+    .replace(/["']/g, '')
+    .trim()
+    .split(/[ \t]+/)
+    .flatMap((word, i, all) =>
+      /^--show-(?:toplevel|cdup)$/.test(word) ? ['$CLAUDE_PROJECT_DIR'] : /^--(?:absolute-)?git-(?:common-)?dir$/.test(word) ? ['.git'] : word === '--git-path' && all[i + 1] !== undefined ? [`.git/${all[i + 1]}`] : [],
+    )
+
+  return found.length === 0 ? whole : found.length === 1 ? `echo ${found[0]}` : `printf '%s\\n' ${found.join(' ')}`
+}
+// dirname as the first stage of a pipe prints the parent of each word it names.
+const DIRNAME_WORD = String.raw`(?:"[^"\n()\x60]{1,300}"|'[^'\n()]{1,300}'|[^\s"'\x60()<>;&|]{1,300})`
+const PRINTS_PARENT = new RegExp(
+  String.raw`(?<=(?:^|[;&|(\n])[ \t]{0,9})${PROGRAM_PATH}dirname(?:\.exe)?((?:[ \t]{1,9}${DIRNAME_WORD}){1,20})(?:[ \t]{0,9}2>[ \t]{0,9}(?:/dev/null|&1))?(?=[ \t]{0,9}\|(?!\|))`,
+  'g',
+)
+const parentPrinted = (whole: string, asked: string) => {
+  const words = (asked.match(new RegExp(DIRNAME_WORD, 'g')) ?? []).map(bareWord).filter(word => !/^-/.test(word) && !/["'\s\\]|\$(?!HOME\b|PWD\b|\{HOME\}|\{PWD\})/.test(word))
+
+  return words.length === 0 ? whole : `echo ${words.map(word => `${word.replace(/[\\/]+$/, '')}/..`).join(' ')}`
+}
+// The words a read is given in writing (echo --hard | while read f; do git reset $f; done, done <<< --hard, a heredoc), each word and each
+// whole line: a loop's read as the for loop over them, any other as the name given one of them. filledXargs follows them through sort,
+// tee and groups, a read standing there as an xargs.
+// shortcut: 20 words, options and names a rule may deny first, for the first 5 names; a file or another program's output is not read.
+const READS = String.raw`(?:read(?:[ \t]{1,9}-(?:[a-z]{0,5}[dnNptui][ \t]{1,9}(?:\$?'[^'\n]{0,99}'|"[^"\n]{0,99}"|[^\s"';|&]{1,99})|\w{1,9})){0,9}|(?:mapfile|readarray)(?:[ \t]{1,9}-\w{1,9}){0,9})((?:[ \t]{1,9}[A-Za-z_]\w{0,99}){0,20})(?![\w=(.-])`
+const LOOP_READ = new RegExp(String.raw`(?<![\w$-])(?:while|until)\s{1,9}(?:IFS=\S{0,20}\s{1,9})?${READS}(?=[ \t]{0,9}[;\n])`, 'g')
+const PLAIN_READ = new RegExp(String.raw`(^|[;&|({"'\n]\s{0,9}|(?<![\w$-])(?:while|until|if|do|then|else|!)\s{1,9})(?:IFS=\S{0,20}[ \t]{1,9})?${READS}`, 'g')
+// | while true; do read f: the read is what reads the pipe.
+const HEAD_READ = /([|({]&?\s{0,9})(?:while|until|if)\s{1,9}(?:(?!(?:IFS=\S{0,20}\s{1,9})?read\b)[^|;\n]{0,60}[;\n]\s{0,9}(?:do|then)\s{1,9})?/g
+const READ_MARK = 'xargs READ_IS_GIVEN ;'
+const LOOP_WORDS = String.raw`(?:"[^"\n$\x60]{0,300}"|'[^'\n]{0,300}'|"?\$\{?\w{1,60}\}?"?|[\w./~@%+:=,-]{1,300})`
+// x=--hard; echo $x | while read f.
+const KEEPS_WORD = /(?<![\w$.-])([A-Za-z_]\w{0,60})=("[^"\n$\x60]{0,300}"|'[^'\n]{0,300}'|[\w./~@%+:=,-]{1,300})(?=[\s;&|]|$)/g
+const READ_FROM = new RegExp(
+  String.raw`(?:echo|printf(?:[ \t]{1,9}["']?%s(?:\\n)?["']?)?)((?:[ \t]{1,9}${LOOP_WORDS}){1,20})[ \t]{0,9}\|\s{0,9}(?:while|until|if|read|[({])(?!\w)`,
+  'g',
+)
+// What ends in a <<<, a <( ) or a heredoc a read takes: done, a group's end, or the read itself, and other redirects.
+const READ_TAKES = String.raw`(?:(?<![\w$-])(?:done|(?:read|mapfile|readarray)(?:[ \t]{1,9}[\w"'-]{1,50}){0,9})|[)}])(?:\s{0,9}\d?>{1,2}[ \t]{0,9}(?:&\d|[\w./-]{1,99})){0,4}\s{0,9}`
+const READ_WORD = new RegExp(String.raw`${READ_TAKES}<<<\s{0,9}(${LOOP_WORDS})`, 'g')
+const READ_LIST = new RegExp(String.raw`${READ_TAKES}<\s{1,9}<\(([^()\n]{0,1000})\)`, 'g')
+// sort <<< x prints what echo x does.
+const KEEPS_HERE = new RegExp(String.raw`(?<=(?:^|[;&|(\n])\s{0,9})(?:sort|uniq|head|tail|tac|tee|shuf)(?:[ \t]{1,9}[\w./-]{1,99}){0,9}\s{0,9}<<<\s{0,9}(${LOOP_WORDS})`, 'g')
+const READ_HEREDOC =new RegExp(String.raw`${READ_TAKES}<<(?!<)|<<[^|;]{0,300}\|&?\s{0,9}(?:while|until|if|read|[({])(?!\w)`)
+// while read l; do echo "$l"; done <<EOF: a document each line of which is only printed, where nothing reads what is printed.
+const isOnlyPrinted = (command: string) => {
+  const { rest } = heredocs(command)
+  const names = [...new Set([...rest.matchAll(new RegExp(READS, 'g'))].flatMap(([, given = '']) => given.trim().split(/\s+/)).map(name => name || 'REPLY'))]
+
+  if (names.length > 20) {
+    return false
+  }
+
+  const left = rest.replace(/(?<![\w$-])(?:echo|printf)[ \t][^;&|\n<>()\x60]*(?=[;\n])/g, '')
+
+  return !/\bdone\b[^;\n]*\||(?<![\w$-])(?:eval|source)\b/.test(rest) && !names.some(name => new RegExp(String.raw`\$\{?[!#]?${name}(?!\w)`).test(left))
+}
+const withWordsRead = (command: string) => {
+  if (!/(?<![\w$-])(?:read|mapfile|readarray)(?![\w-])/.test(command)) {
+    return command
+  }
+
+  const kept = new Map([...command.matchAll(KEEPS_WORD)].slice(0, 20).map(([, name = '', value = '']) => [name, value] as const))
+
+  const here = [...command.matchAll(READ_WORD)].map(([, word = '']) => word)
+  const asXargs = [
+    command.replace(HEAD_READ, '$1').replace(PLAIN_READ, `$1${READ_MARK}`),
+    ...here.map(word => `echo ${word} | ${READ_MARK}`),
+    ...[...command.matchAll(READ_LIST)].map(([, list = '']) => `${list} | ${READ_MARK}`),
+  ]
+    .join('\n')
+    .replace(KEEPS_HERE, 'echo $1')
+  const lines = [
+    ...[...command.matchAll(READ_FROM)].map(([, words = '']) => words),
+    ...here,
+    ...(isOnlyPrinted(command) ? [] : heredocs(command).bodies).flatMap(({ opener, text }) => (READ_HEREDOC.test(opener) ? text.split('\n') : [])),
+    ...[...filledXargs(asXargs).matchAll(/(?<!xargs )READ_IS_GIVEN((?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\s;|&"']+))+)/g)].map(([, words = '']) => words),
+  ].map(line =>
+    line
+      .replace(/\$\{?(\w+)\}?/g, (whole, name: string) => kept.get(name) ?? whole)
+      .replace(/["']/g, '')
+      .trim(),
+  )
+  const words = [...new Set(lines.flatMap(line => [line, ...line.split(/\\n|\s+/)]))]
+    .filter(word => word !== '' && !/^\$(?!HOME\b|\{HOME\})\{?\w+\}?$/.test(word))
+    .sort((a, b) => Number(/^[\w@%+]/.test(a) && !/[*:]/.test(a)) - Number(/^[\w@%+]/.test(b) && !/[*:]/.test(b)))
+    .slice(0, 20)
+    // A wildcard stands bare, as in the loop it is read as: quotes would end those of a bash -c '...' around it.
+    .map(word => (/^(?:\$HOME\b|\$\{HOME\})?[\w./~@%+:=,*?-]*$/.test(word) ? word : `'${word}'`))
+
+  if (words.length === 0) {
+    return command
+  }
+
+  // One reading for each name a loop's read sets (read f g), or for each word where a read stands elsewhere, kept near the length of
+  // one long command.
+  let most = 1
+  const namesOf = (names: string) => (names.trim() === '' ? ['REPLY'] : names.trim().split(/\s+/))
+  const reading = (at: number) =>
+    command
+      .replace(LOOP_READ, (_, given: string) => {
+        const names = namesOf(given)
+        most = Math.max(most, Math.min(names.length, 5))
+
+        return `for ${names[Math.min(at, names.length - 1)]} in ${words.join(' ')}`
+      })
+      .replace(PLAIN_READ, (_, before: string, given: string) => {
+        most = Math.max(most, words.length)
+
+        return `${before}${namesOf(given).map(name => `${name}=${words[Math.min(at, words.length - 1)]}`).join(' ')}`
+      })
+  const readings = [reading(0)]
+
+  for (let at = 1; at < most && (at + 1) * command.length < 60_000; at++) {
+    readings.push(reading(at))
+  }
+
+  return readings.join('\n')
+}
 // Programs that delete a tree with no flag of their own, by name, path or package (npm:rimraf@6, .bin/rimraf.ps1, rimraf/bin.js), run on
 // their own, behind a wrapper the parser knows, or as a word of a package runner's call.
 const TREE_PROGRAM = /^(?:npm:|.*[\\/])?(?:rimraf|del-cli|srm)(?:@[\w.^~-]+)?(?:\.(?:cmd|ps1|exe))?$|[\\/](?:rimraf|del-cli)[\\/]\S*\.[cm]?js$/i
@@ -2622,9 +2739,12 @@ const withGithubAddress = (command: string) => {
   // All the pieces at once, so that reading the result again changes nothing.
   return read.replace(ADDED_PATH, (_, url: string, quote: string, pieces: string) => url + [...pieces.matchAll(new RegExp(PIECE, 'g'))].map(([, name = '', double = '', single = '']) => name + double + single).join('') + quote)
 }
+// $x, $y = gci ~ gives each name part of the listing: read as each one given all of it.
+const SETS_SEVERAL = /(?<=(?:^|[;\n{(])\s{0,9})(\$\w{1,60}(?:\s{0,9},\s{0,9}\$\w{1,60}){1,9})\s{0,9}=(?!=)\s{0,9}([^;\n]{1,500})/g
 const standIns = (command: string) => {
   const spelled = withGithubAddress(
     command
+      .replace(SETS_SEVERAL, (_, names: string, value: string) => names.split(',').map(name => `${name.trim()} = ${value}`).join('; '))
       .replace(SCOPED_HOME, '$$$1HOME$2')
       .replace(IN_STRING, (_, plain?: string, held?: string) => `$${(plain ?? held ?? '').replace(/^home$/i, 'HOME')}`)
       .replace(HOME_ITEM, '$$HOME')
@@ -2654,7 +2774,7 @@ const standIns = (command: string) => {
     .replace(/(?<=^|[\s;&|(\\/])lvm\s+(?=[lpv]v[a-z]+\b)/g, '')
     .replace(GIT_SUB, (whole: string, plain?: string, ticked?: string) => {
     const options = plain ?? ticked ?? ''
-    const part = /--git-path[\s=]+["']?(objects|refs|logs|packed-refs|HEAD)\b/i.exec(options)?.[1]
+    const part = /--git-path[\s=]+["']?(objects|refs|logs|reftable|packed-refs|HEAD)\b/i.exec(options)?.[1]
 
     // The project's top folder is . wherever the command moved: cd "$(git rev-parse --show-toplevel)/.git".
     return /--(absolute-)?git-(common-)?dir\b/i.test(options)
@@ -2736,7 +2856,7 @@ const standIns = (command: string) => {
 }
 
 // $(git rev-parse --show-toplevel), --show-cdup (empty or ../..), git options before rev-parse, and PowerShell's (git ...).
-const GIT_TOP = String.raw`git(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+(?:=[^\s)]+)?){0,10}?\s+--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)`
+const GIT_TOP = String.raw`${PROGRAM_PATH}git(?:\.exe)?(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?)){0,10}\s+rev-parse(?:\s+--?[\w-]+(?:=[^\s)]+)?){0,10}?\s+["']?--(?:show-(?:toplevel|cdup)|(?:absolute-)?git-dir|git-common-dir)["']?`
 const GIT_TOPLEVEL = new RegExp(String.raw`(^|\s)["']?(\.[\\/])?(?:\$?\(\s*${GIT_TOP}(?:\s+\d?>[^\s)]+)*\s*\)|\x60\s*${GIT_TOP}\s*\x60)["']?[\\/]?\*?(?=[\s;&|)]|$)`, 'i')
 const CHMOD = /^(.*[\\/])?chmod(\.exe)?$/i
 // A mode that lets everyone write: an octal one whose last digit has w (777, 666, 0772), or a clause for o or a that adds or sets w.
@@ -2802,6 +2922,9 @@ const CODE_REPO_DELETE = /\bdelete\s*\(\s*f?["'\x60]https:\/\/api\.github\.com\/
 // GraphQL's deleteRef and a forced updateRef, which name the branch by an id.
 const movesRef = (text: string) =>
   /\bdeleteRef\b/.test(text) || (/\bupdateRefs?\b/.test(text) && /\bforce\\?["'\]]*\s*[:=]\s*(?!false\b)[\w$]/.test(text.replace(/\$force\s*:\s*Boolean/g, '')))
+// repos/OWNER/REPO/actions/runs/1 with its owner and name empty.
+const REPO_PART =
+  /^\/?repos\/(?:actions|assignees|autolinks|branches|check-runs|code-scanning|collaborators|comments|contents|dependabot|deployments|environments|git|hooks|invitations|issues|keys|labels|milestones|pages|pulls|releases|rulesets|secret-scanning|subscription|tags|topics)\//
 // gh repo delete, gh repo sync --force (a hard reset of the target branch), and gh api deleting a repository or a protected
 // branch's ref, or force-moving one.
 const ghRefusal = (args: Args, isRefMoved = false): string | undefined => {
@@ -2904,30 +3027,76 @@ const githubCallRefusal = (args: Args, command: string): string | undefined => {
 const CODE_DELETES = /\bdelete(?:_?async)?\s*\(|["'\x60]DELETE["'\x60]|\bHttp(?:Method\]?)?(?:::|\.)Delete\b/i
 const CODE_PATCHES = /\bpatch(?:_?async)?\s*\(|["'\x60]PATCH["'\x60]|\bHttp(?:Method\]?)?(?:::|\.)Patch\b/i
 const NAMED_URL = /(?<![\w$.])\$?([A-Za-z_]\w*)\s{0,9}=\s{0,9}[fFrR]?["'\x60](https?:\/\/[^"'\x60\n]{1,300})["'\x60]/g
-const githubCodeRefusal = (code: string): string | undefined => {
+// A code's statements, each with the addresses kept in the names it holds. One counts where the name stands alone, not where a path is
+// added to it.
+// shortcut: the first 20 names.
+const statementsOf = (code: string) => {
+  const names = [...code.matchAll(NAMED_URL)].slice(0, 20).map(({ 1: name = '', 2: url = '' }) => [new RegExp(String.raw`(?<![\w.{])${name}(?![\w}]|\s*[=+/%.])`), url] as const)
+
+  return code.split(/;|(?<![(,{[\\])\n(?![ \t)\]}])/).map(statement => ({ statement, named: () => names.flatMap(([name, url]) => (name.test(statement) ? [url] : [])) }))
+}
+const githubCodeRefusal =(code: string): string | undefined => {
   if (!/api\.github\.com|\/api\/v3\//i.test(code)) {
     return undefined
   }
 
-  // An address kept in a name counts where the name stands alone, not where a path is added to it.
-  // shortcut: the first 20 names.
-  const names = [...code.matchAll(NAMED_URL)].slice(0, 20).map(({ 1: name = '', 2: url = '' }) => [new RegExp(String.raw`(?<![\w.{])${name}(?![\w}]|\s*[=+/%.])`), url] as const)
-
-  return code
-    .split(/;|(?<![(,{[\\])\n(?![ \t)\]}])/)
-    .map(statement => {
+  return statementsOf(code)
+    .map(({ statement, named }) => {
       const method = CODE_DELETES.test(statement) ? 'DELETE' : CODE_PATCHES.test(statement) ? 'PATCH' : undefined
-      const urls = method === undefined ? [] : [...[...statement.matchAll(GITHUB_URL)].map(match => match[0]), ...names.flatMap(([name, url]) => (name.test(statement) && GITHUB_API.test(url) ? [url] : []))]
+      const urls = method === undefined ? [] : [...[...statement.matchAll(GITHUB_URL)].map(match => match[0]), ...named().filter(url => GITHUB_API.test(url))]
 
       return urls.length === 0 ? undefined : asGhApi(method, !isPlainMove(statement), urls, statement)
     })
     .find(why => why !== undefined)
 }
 
+// ---- Other code hosts ----
+
+// glab repo delete, glab api -X DELETE projects/1, az repos delete, az devops project delete, tea repos delete; and the same through the host's API.
+const HOSTED_REPO_URL =
+  /\/api\/v4\/(?:projects|groups)\/[^/\s"'?#]+\/?(?:[?#][^\s"']*)?(?:["'\x60\s),]|$)|\/rest\/api\/(?:\d[\d.]*|latest)\/(?:projects\/|users\/(?=[^/\s"']+\/repos\/))[^/\s"'?#]+(?:\/repos\/[^/\s"'?#]+)?\/?(?:["'\x60\s),?#]|$)|api\.bitbucket\.org\/2\.0\/(?:repositories\/[^/\s"']+\/|workspaces\/[^/\s"']+\/projects\/)[^/\s"'?#]+\/?(?:["'\x60\s),?#]|$)|\/_apis\/(?:git\/repositories|projects)\/[^/\s"'?#]+\/?(?:["'\x60\s),?#]|$)|\/api\/v1\/(?:repos\/[^/\s"']+\/|orgs\/)[^/\s"'?#]+\/?(?:["'\x60\s),?#]|$)/i
+// An app on this machine has addresses of the same form (localhost:3000/api/v1/orgs/5), unless the call is sent elsewhere under that name.
+const LOCAL_URL = /(?<![\w.@/:-])(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/[^\s"'\x60,{}]*/gi
+const SENT_ELSEWHERE = /--(?:resolve|connect-to|proxy|preproxy|socks|unix-socket|config)|(?:^|\s)-[a-zA-Z]*[xK]|\b[Hh]ost\s*:/
+const isHostedUrl = (text: string, whole = text) => HOSTED_REPO_URL.test((SENT_ELSEWHERE.test(whole) ? text : text.replace(LOCAL_URL, '')).replace(/(?<!:)\/{2,}/g, '/'))
+// GitLab's library: gl.projects.delete(1), gl.projects.get(1).delete(), p = gl.projects.get(1) ... p.delete(), api.Projects.remove(1).
+const GITLAB_DELETE =
+  /\bdelete_(?:project|group)\s*\(|\.(?:projects|groups)\.(?:delete|remove)\s*\(|\.(?:projects|groups)\.get\s*\([^()\n]{0,200}\)\s*\.delete\s*\(|(?<![\w.])(\w{1,60})\s*=\s*[\w.]{1,60}\.(?:projects|groups)\.get\s*\([^()\n]{0,200}\)[\s\S]{0,2000}?(?<![\w.])\1\.delete\s*\(/i
+const deletesHostedInCode = (code: string) =>
+  statementsOf(code).some(({ statement, named }) => CODE_DELETES.test(statement) && [statement, ...named()].some(text => isHostedUrl(text))) || (/gitlab|gitbeaker/i.test(code) && GITLAB_DELETE.test(code))
+const DELETE_OVERRIDE = /X-(?:HTTP-)?Method(?:-Override)?["']?\s*[:=]\s*["']?DELETE\b|(?:^|[?&"'])(?:-d|--data=)?_method=delete\b/i
+const isDeleteCall = (args: Args) => args.some((word, i) => DELETE_OVERRIDE.test(word) || /^(?:-[a-z]*X=?|--request=|--(?:http-)?method=|-(?:me|cu)\w*:)?DELETE$/i.test(word) || (/^(?:-[a-z]*X|--request|--method|-(?:me|cu)\w*)$/i.test(args[i - 1] ?? '') && isFilled(word)))
+const deletesOnGlab = (args: Args, isAlias = false): boolean => {
+  const words = args.filter(word => !isFlag(word)).join(' ')
+  const [, expansion] = /^alias\s+set\s+\S+\s+(.+)$/is.exec(words) ?? []
+
+  return (
+    // glab -R o/r repo delete: the option's value stands first.
+    /^(?:\S+\/\S+\s+)?(?:repo|project|repos|group)\s+(?:delete|del|rm)\b/i.test(words) ||
+    (/^api\b/i.test(words) && isDeleteCall(args) && args.some(word => /^\/?(?:projects|groups)\/[^/\s?]+\/?(?:\?.*)?$/i.test(word) || isHostedUrl(word))) ||
+    // An alias is what it stands for: glab alias set x "repo delete".
+    (!isAlias && expansion !== undefined && deletesOnGlab(expansion.replace(/["']/g, '').replace(/^!?\s*(?:glab\s+)?/, '').split(/\s+/), true))
+  )
+}
+// az group is a resource group, which other guards judge.
+const deletesOnAzure = (args: Args) => {
+  const words = args.filter(word => !isFlag(word)).join(' ')
+
+  return (
+    // az -o json repos delete: a global option's value may stand first.
+    /^(?:(?:jsonc?|yamlc?|table|tsv|none)\s+)?(?:repos|devops project)\s+delete\b/i.test(words) ||
+    (/^(?:rest|devops invoke)\b/i.test(words) && isDeleteCall(args) && args.some(word => isHostedUrl(word) || /^(?:--resource=)?(?:repositories|projects)$/i.test(word)))
+  )
+}
+
 // ---- SQL ----
 
-const CLIENTS = 'psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|pgcli|mycli|litecli|usql|mysqlsh|clickhouse-client|clickhouse|cqlsh|snowsql|bq|sqlplus'
-const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?(${CLIENTS}|invoke-sqlcmd)(\.exe)?$`, 'i')
+const CLIENTS = 'psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|pgcli|mycli|litecli|usql|mysqlsh|clickhouse-client|clickhouse|cqlsh|snowsql|bq|sqlplus|cockroach|surreal|isql|tsql|ysqlsh|vsql|trino|presto|beeline|impala-shell|spark-sql|turso|wrangler'
+const SQL_CLIENT = new RegExp(String.raw`^(.*[\\/])?((?!turso|wrangler)(?:${CLIENTS})|invoke-sqlcmd)(\.exe)?$`, 'i')
+// Two that do much else, clients only in the one subcommand that sends SQL; also with a version, and behind pnpm or yarn.
+const WRANGLER = /^(?:npm:|.*[\\/])?wrangler(?:@[^\s\\/]+)?(?:\.cmd|\.exe|\.ps1|\.js)?$/i
+const TURSO = /^(.*[\\/])?turso(\.exe)?$/i
+const PACKAGE_RUNNER = /^(.*[\\/])?(?:node|p?npm|pnpx|npx|yarn|yarnpkg|bunx?|deno|corepack)(\.cmd|\.exe|\.ps1)?$/i
 // Redis's FLUSHALL and FLUSHDB, MongoDB's dropDatabase(), drop() and a delete of every document ({} as the filter).
 const REDIS = /^(.*[\\/])?(redis-cli|valkey-cli|keydb-cli)(\.exe)?$/i
 const MONGO = /^(.*[\\/])?(mongosh|mongo)(\.exe)?$/i
@@ -3404,6 +3573,9 @@ const QUOTE_OPERATOR = new RegExp(
   String.raw`(?:\bq[xwq]?|%[xwqQW])\s*(?:\(([^()]*)\)|\{([^{}]*)\}|\[([^\][]*)\]|<([^<>]*)>|${[...'/!|#~,@%+:=^.&$*?"\'-'].map(mark => `\\${mark}([^\\${mark}]*)\\${mark}`).join('|')})`,
   'g',
 )
+// rmtree(q(/home/me)), rm_rf(%(/home/me)), remove_tree qw(/home/me): the path they quote, in plain quotes.
+const withPlainQuotes = (code: string) =>
+  code.replace(/(?<=[(,]\s{0,9})%(?=[({[])/g, '%q').replace(QUOTE_OPERATOR, (...found: unknown[]) => `'${String(found.slice(1).find(text => text !== undefined) ?? '').trim()}'`)
 
 // A string over several lines: Python's """...""" and '''...''', JavaScript's template. Read only where the code hands a string to a
 // shell or a program (RUNS_STRING), as such a string is often a document the code writes.
@@ -3537,7 +3709,7 @@ const refusal = (command: string): Refusal => {
   reading += 1
 
   try {
-    const why = refusalOf(command)
+    const why = refusalOf(withOneDeleted(command))
 
     // One read after the budget for inline code ran out may have been cut short: not kept.
     if (why !== undefined || codeLines < MOST_CODE_LINES) {
@@ -3621,6 +3793,13 @@ const optionLines = (command: string) => [
 const asShellLine = (value: string) => value.replace(/^exec=/, '').replace(/\$\(shell\s/g, '$(').replace(/(^|[;\n])\s*[@+-]+(?=\s*\w)/g, '$1')
 
 const refusalOf = (command: string): Refusal => {
+  // First, as it is cheap and the text it stops at takes the parser seconds.
+  const splits = isTrSplit ? [] : trReadings(command)
+
+  if (splits === undefined) {
+    return ['unreadable', `its tr or sed makes more text than the guard can read, so it does not run. Split it up, ${USER}`]
+  }
+
   const unread = unreadable(command)
 
   if (unread !== undefined) {
@@ -3720,7 +3899,8 @@ const refusalOf = (command: string): Refusal => {
 
   // Judged once: what it makes is not filled again.
   // git rev-parse --show-toplevel | xargs rm -rf: what it prints is the whole project, or its history.
-  const filled = isXargsFilled ? command : filledXargs(command.replace(PRINTS_REPOSITORY, (_, history?: string) => (history === undefined ? 'echo $CLAUDE_PROJECT_DIR' : 'echo .git')))
+  const printing = /rev-parse|dirname/.test(command) ? command.replace(PRINTS_REPOSITORY, repositoryPrinted).replace(PRINTS_PARENT, parentPrinted) : command
+  const filled = isXargsFilled ? command : filledXargs(withWordsRead(printing))
 
   if (filled !== command) {
     isXargsFilled = true
@@ -3736,10 +3916,8 @@ const refusalOf = (command: string): Refusal => {
     }
   }
 
-  // echo 'ls@git reset --hard' | tr @ '\n' | sh: the text before a tr that turns one mark into line ends is read split there too.
-  const split = isTrSplit ? command : inTrLines(command)
-
-  if (split !== command) {
+  // echo 'ls@git reset --hard' | tr @ '\n' | sh: the text is read as the tr, sed or rev leaves it too.
+  for (const split of splits) {
     isTrSplit = true
 
     try {
@@ -3767,14 +3945,17 @@ const refusalOf = (command: string): Refusal => {
 
   // Each call read twice: with a substitution's word at the end, and where it stood.
   const calls = (binary: RegExp) => [...invocations(command, binary), ...invocations(command, binary, true)]
+  // xargs -I{} git -C {} status: the marker is a folder, and moved to the end it would leave status as the folder.
+  const inFolder = command.replace(XARGS_FOLDER, '_')
+  const directGit = inFolder === command ? calls(GIT) : [...invocations(inFolder, GIT), ...invocations(inFolder, GIT, true)]
   // A program the shell names ($GIT push -f, $(which rm) -rf /) is read as git, a delete or claude when the command names one
   // anywhere, so `$CARGO clean` or `$DOTNET restore .` is not read as git.
-  const shellNamed = namedByShell(command.replace(XARGS_READS, '$1 echo'))
+  const shellNamed = namedByShell(command.replace(XARGS_READS, '$1 echo').replace(XARGS_DELETES, '$1 echo'))
   const named = (program: RegExp) => (program.test(command) ? shellNamed : [])
 
   const dashedOf = (program: string) => DASHED.find(([, binary]) => binary.test(program))?.[0]
   const gitCalls: Args[] = [
-    ...calls(GIT),
+    ...directGit,
     ...(calls(DASHED_GIT).length > 0 ? DASHED.flatMap(([name, binary]) => calls(binary).map(args => [name, ...args])) : []),
     // $(git --exec-path)/git-push -f: the rest of the program's word comes first.
     ...named(/git/i).map(args => [dashedOf(args[0] ?? '') ?? args[0] ?? '', ...args.slice(1)]),
@@ -3791,7 +3972,7 @@ const refusalOf = (command: string): Refusal => {
     // HOME=/tmp/x git wipe: a command git does not have is an alias, and another home folder's config says what it runs.
     if (
       (changesHome(command) || /(?:^|[\s;&|("'])XDG_CONFIG_HOME\+?=|\benv:XDG_CONFIG_HOME\b/i.test(command)) &&
-      calls(GIT).some(args => !GIT_COMMANDS.test(gitSplit(args).sub ?? 'help'))
+      directGit.some(args => !GIT_COMMANDS.test(gitSplit(args).sub ?? 'help'))
     ) {
       return ['git', `a git alias read from another home folder (HOME or XDG_CONFIG_HOME set) can run any command. Write the git command out, or run it without that variable, ${USER}`]
     }
@@ -3937,7 +4118,7 @@ const refusalOf = (command: string): Refusal => {
   // As the command holds it, and as each interpreter gets it, its shell quoting gone (python3 -c "shutil.rmtree(\"/home/me\")").
   const read = new Set<string>()
 
-  for (const code of new Set([command, ...codes, ...codes.map(withNamedValues)])) {
+  for (const code of new Set([command, ...codes, ...codes.map(withNamedValues), ...codes.map(withPlainQuotes)])) {
     const inCode = codeDeleteRefusal(code, cwd, code !== command, read)
 
     if (inCode !== undefined) {
@@ -4050,13 +4231,19 @@ const refusalOf = (command: string): Refusal => {
 
   // The & of 2>&1 and |& ends no command: echo 'DROP TABLE x' 2>&1 | psql.
   const plain = plainRedirects(command)
-  const sqlCalls = [
-    ...calls(SQL_CLIENT),
-    ...calls(CONTAINER).flatMap(args => {
-      const at = args.findIndex(word => SQL_CLIENT.test(word))
+  const callsWithin = (runner: RegExp, client: RegExp) =>
+    calls(runner).flatMap(args => {
+      const at = args.findIndex(word => client.test(word))
 
       return at < 0 ? [] : [args.slice(at + 1)]
-    }),
+    })
+  const wrangler = [...calls(WRANGLER), ...callsWithin(PACKAGE_RUNNER, WRANGLER), ...callsWithin(CONTAINER, WRANGLER)]
+  const turso = [...calls(TURSO), ...callsWithin(CONTAINER, TURSO)]
+  const sqlCalls = [
+    ...calls(SQL_CLIENT),
+    ...callsWithin(CONTAINER, SQL_CLIENT),
+    ...wrangler.filter(args => /\bd1\s+(?:\S+\s+){0,6}execute\b/i.test(args.join(' '))),
+    ...turso.filter(args => /\bdb\s+(?:\S+\s+){0,6}shell\b/i.test(args.join(' '))),
   ]
 
   // wsl --unregister deletes the distribution's disk and every file in it.
@@ -4079,6 +4266,14 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // Any word of bq's, as a global option's value stands before its rm: bq --location US rm -r ds.
+  if (
+    turso.some(args => /\bdb\s+destroy\b/i.test(args.join(' '))) ||
+    // wrangler d1 --config x delete app: the two stand as words of their own.
+    wrangler.some(args => args.slice(args.findIndex(word => /^d1$/i.test(word)) + 1 || args.length).find(word => /^(?:delete|execute|list|info|create|export|insights|migrations|time-travel)$/i.test(word))?.toLowerCase() === 'delete')
+  ) {
+    return ['drop-database', `deleting a hosted database destroys it for good. ${ASK}`]
+  }
+
   if (calls(DROPDB).length > 0 || calls(/^(.*[\\/])?bq(\.exe)?$/i).some(args => args.some(word => /^rm$/i.test(word))) || calls(SQL_ADMIN).some(args => args.some(word => /^drop$/i.test(word)))) {
     return ['drop-database', `dropping a database destroys it for good. ${ASK}`]
   }
@@ -4114,7 +4309,8 @@ const refusalOf = (command: string): Refusal => {
         ...(DYNAMIC_SQL.test(text) ? [withoutComments(text)] : []),
       ]),
     ]
-      .map(sqlRefusal)
+      // SurrealDB drops with REMOVE.
+      .map(text => sqlRefusal(/\bsurreal\b/i.test(command) ? text.replace(/\bREMOVE\s+(?:NAMESPACE|NS|DATABASE|DB|TABLE)\b/gi, 'DROP DATABASE') : text))
       .find(why => why !== undefined)
 
     if (what !== undefined) {
@@ -4123,16 +4319,8 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // A client run in a container (docker compose exec redis redis-cli FLUSHALL) is read as the client.
-  const inContainer = (client: RegExp) => [
-    ...calls(client),
-    ...calls(CONTAINER).flatMap(args => {
-      const at = args.findIndex(word => client.test(word))
-
-      return at < 0 ? [] : [args.slice(at + 1)]
-    }),
-  ]
-  const redis = inContainer(REDIS)
-  const mongo = inContainer(MONGO)
+  const redis = [...calls(REDIS), ...callsWithin(CONTAINER, REDIS)]
+  const mongo = [...calls(MONGO), ...callsWithin(CONTAINER, MONGO)]
   const stdinOther = redis.length + mongo.length === 0 ? [] : [...(READS_STDIN_OTHER.test(plain) ? stdinTexts(plain) : []), ...fedTexts(plain)]
 
   if (
@@ -4147,7 +4335,14 @@ const refusalOf = (command: string): Refusal => {
   }
 
   // A gh alias set earlier in the command is read as it expands: gh alias set rd repo; gh rd delete o/r.
-  const ghCalls = calls(GH)
+  // The parser also reads a call with its variables empty: repos/$OWNER/$REPO/actions/runs/$ID is then repos/actions/runs/, no repository
+  // of that name. One whose owner is a variable is judged as written.
+  const written = calls(GH)
+  const emptied = new Set(
+    written.filter(args => args.some(word => /^\/?repos\/[^/\s]*\$/.test(word))).map(args => args.map(word => word.replace(/\$(?:\w+|\{\w+\})/g, '').replace(/\/{2,}/g, '/')).join(' ')),
+  )
+  // Only where what then stands as the owner is a part of the API's own, so another call that names a repository outright is still judged.
+  const ghCalls = written.filter(args => !args.some(word => REPO_PART.test(word)) || !emptied.has(args.join(' ')))
   const ghAliases = new Map(
     ghCalls.flatMap(args => {
       const words = args.filter(word => !isFlag(word))
@@ -4167,6 +4362,16 @@ const refusalOf = (command: string): Refusal => {
 
   if (calledWhy !== undefined || (codes.length > 0 && CODE_REPO_DELETE.test(command))) {
     return ['gh-destructive', calledWhy ?? `deleting a repository through GitHub's API cannot be undone. ${ASK}`]
+  }
+
+  if (
+    calls(/^(.*[\\/])?glab(\.exe|\.cmd)?$/i).some(args => deletesOnGlab(args)) ||
+    calls(/^(.*[\\/])?az(\.exe|\.cmd)?$/i).some(deletesOnAzure) ||
+    calls(/^(.*[\\/])?tea(\.exe|\.cmd)?$/i).some(args => /^(?:\S+\/\S+\s+)?repos?\s+(?:delete|del|rm)\b/i.test(args.filter(word => !isFlag(word)).join(' '))) ||
+    calls(HTTP_CLIENT).some(args => isDeleteCall(args) && args.some(word => isHostedUrl(word, args.join(' ')))) ||
+    codes.some(deletesHostedInCode)
+  ) {
+    return ['repo-delete', `this deletes a repository, a project or a group on GitLab, Bitbucket, Azure DevOps or Gitea, with its history, for good. ${ASK}`]
   }
 
   // Read in the whole command, as the body may come from a heredoc.
@@ -4282,7 +4487,76 @@ const mcpRefusal = (tool: string, input: Record<string, unknown>): Refusal => {
   return what === undefined ? undefined : ['sql-destructive', `${what} sent to a database destroys data for good. Use a WHERE that names the rows, or a migration the user reviews, ${USER}`]
 }
 
+// A history file written with a file tool loses what a shell's > onto it does. Windows reads HEAD. and HEAD::$DATA as HEAD, and GIT~1 and
+// PACKED~1 as .git and packed-refs.
+const FILE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+const asWindowsReads = (path: string) =>
+  path
+    .replace(/(?<=[^\\/:]{2}):[^\\/]*/g, '')
+    .replace(/(?<=[^\\/. ])[. ]+(?=[\\/]|$)/g, '')
+    .replace(/(^|[\\/])git~\d+(?=[\\/])/gi, '$1.git')
+    .replace(/(?<=[\\/])worktr~\d+(?=[\\/])/gi, 'worktrees')
+    .replace(/(?<=[\\/])packed~\d+$/i, 'packed-refs')
+const writtenHistory = (paths: Args) => paths.find(path => isGitHistory(path) || isGitHistory(asWindowsReads(path)))
+// A path on another machine's share or a device (\\host\x, \\?\UNC\host\x), on Windows: looking one up signs the user in to that host
+// before anybody approved the call, and can take longer than the hook has. \\?\C:\x is a file of this machine.
+const hostOf = (path: string) => (/^[\\/]{2}[?.][\\/]+[a-z]:/i.test(path) ? undefined : (/^(?:[\\/]{2,}([^\\/]*)|[\\/]\?\?)/.exec(path)?.[1] ?? (/^[\\/]\?\?/.test(path) ? '?' : undefined))?.toLowerCase())
+const isElsewhere = (path: string, cwd: string) => {
+  const host = /^\/(?!\/)/.test(cwd) ? undefined : hostOf(path)
+
+  return host !== undefined && (/^[?.]?$/.test(host) || host !== hostOf(cwd))
+}
+const FILE_WRITE_RULE = 'git-history'
+const fileWriteWhy = (path: string) => historyRefusal(path, 'writing')
+// Another server's tool that writes, moves or deletes the path it is handed; one that reads (read_file, get_file_contents) runs.
+const WRITES_PATH = /(?:^|[_-])(?:(?:over)?write|edit|create|move|rename|copy|delete|remove|append|insert|replace|truncate|save|put|update|patch|unlink|upload|download|modify|apply|set(?![a-z]))/i
+const PATH_KEY = /^(?:\w+_)?(?:path|file|file_?name|filepath|uri|source|destination|dest|src|target|from|to)s?$/i
+// fileWrite is file_Write.
+const snaked = (name: string) => name.replace(/([a-z\d])([A-Z])/g, '$1_$2')
+const pathsIn = (input: unknown, depth = 0): string[] =>
+  input === null || typeof input !== 'object' || depth > 8
+    ? []
+    : Object.entries(input).flatMap(([key, value]) =>
+        PATH_KEY.test(snaked(key)) && (typeof value === 'string' || Array.isArray(value)) ? [value].flat().flatMap(one => (typeof one === 'string' ? [one.replace(/^file:\/\//i, '')] : pathsIn(one, depth + 1))) : pathsIn(value, depth + 1),
+      )
+
 export const register: Register = on => {
+  on('tool.call', { tool: FILE_TOOLS }, async ($, e, next) => {
+    const input = e as { file_path?: unknown; notebook_path?: unknown }
+    const path = String(input.file_path ?? input.notebook_path ?? '')
+    let found = writtenHistory([path])
+    const cwd = await $.session.cwd().catch(() => '')
+
+    // Where a link leads: the file's own, or that of the nearest folder above it that is there. None that can be looked up: judged by
+    // its name. shortcut: 12 folders up.
+    for (let at = path.length, i = 0; found === undefined && !isElsewhere(path, cwd) && at >= 0 && i < 12; i++) {
+      const real = (await $.fs.stat(path.slice(0, at) || '.', { resolve: true }).catch(() => undefined))?.realPath
+
+      if (real !== undefined) {
+        found = writtenHistory([`${real}/${path.slice(at)}`.replace(/[\\/]+$/, '')])
+        break
+      }
+
+      at = at === 0 ? -1 : Math.max(path.slice(0, at).search(/[\\/]+[^\\/]*$/), 0)
+    }
+
+    if (found === undefined) {
+      return next(e)
+    }
+
+    const out = await settle($, { tool: e.tool, rule: FILE_WRITE_RULE, decision: 'deny', reason: fileWriteWhy(path), input: path })
+
+    return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called) {
+      return next(e)
+    }
+
+    await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason: 'its guard failed.' })
+
+    return { deny: `${$.plugin.name}: its guard failed.` }
+  })
+
   // A deny, not an ask: in auto mode an ask normally still waits for a person, and in `claude -p` whatever answers prompts decides it; a deny is final.
   on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
     // A Monitor that opens a WebSocket has no command.
@@ -4292,7 +4566,8 @@ export const register: Register = on => {
 
     // run_in_terminal's cwd is read as a cd before the command; a reused tab (tab_id) runs in a folder nobody can see, so a
     // whole-folder delete there is read with no cd at all.
-    const [rule, why] = refusal(inUnknownFolder(input) ? command : commandOf({ ...input, command })) ?? ['allow', '']
+    const text = inUnknownFolder(input) ? command : commandOf({ ...input, command })
+    const [rule, why] = refusal(text) ?? refusal(insideOf(text) ?? '') ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why === '' ? '' : `${why}${outsideSandbox(e)}`, input: command })
 
@@ -4350,7 +4625,8 @@ export const register: Register = on => {
 
     setProject(await $.session.cwd().catch(() => ''))
 
-    const [rule, why] = mcpRefusal(tool, input) ?? ['allow', '']
+    const written = WRITES_PATH.test(snaked(tool.slice(tool.lastIndexOf('__') + 2))) ? writtenHistory(pathsIn(input)) : undefined
+    const [rule, why] = written !== undefined ? [FILE_WRITE_RULE, fileWriteWhy(written)] : (mcpRefusal(tool, input) ?? ['allow', ''])
 
     if (why === '') {
       return next(e)

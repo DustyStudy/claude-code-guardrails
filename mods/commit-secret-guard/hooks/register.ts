@@ -5,6 +5,7 @@ import { outsideSandbox, settle } from './policy'
 import { secretsIn } from './secrets'
 import { isPii, piiIn } from './pii'
 import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
+import { filledXargs } from './xargs'
 
 // Every tool that hands a command line to a shell.
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash', 'mcp__Claude_Browser__preview_start', 'mcp__remote-devices__Claude_Browser__preview_start']
@@ -682,6 +683,11 @@ const TRACKED = [['commit', '-a']]
 // A package manager's own words, without its options and the values of those before its command.
 const namedIn = (args: string[]) => args.filter((word, i) => !word.startsWith('-') && !/^(-C|-w|-F|--(prefix|dir|cwd|workspace|filter|registry|userconfig|loglevel))$/.test(args[i - 1] ?? ''))
 const bumps = (args: string[]) => /^(version|verison)$/.test(namedIn(args)[0] ?? '') && !isGiven(args, /^--no-git-tag-version$/, /^--git-tag-version/)
+// Git programs by other people, run as git-town ship or git town ship.
+const gitTown = (args: string[]) => (!isDry(args) && (/^(commit|ship|compress)$/.test(args[0] ?? '') || args.some(word => /^(-c|--commit)$/.test(word))) ? STAGED : [])
+const gitFlow = (args: string[]) => (args.includes('finish') ? STAGED : [])
+const branchless = (args: string[]) => (/^(record|amend)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? TRACKED : [])
+const GIT_PROGRAMS = new Map([['town', gitTown], ['flow', gitFlow], ['branchless', branchless], ['release', () => TRACKED]])
 const OTHERS: readonly (readonly [RegExp, (args: string[]) => string[][]])[] = [
   [program('git-absorb'), () => STAGED],
   [program('git-spr'), args => (/^(update|amend|land|diff)$/.test(args[0] ?? '') ? STAGED : [])],
@@ -696,7 +702,26 @@ const OTHERS: readonly (readonly [RegExp, (args: string[]) => string[][]])[] = [
   [program('stg'), args => (/^(refresh|new|squash)$/.test(args[0] ?? '') ? TRACKED : [])],
   [program('cog'), args => (/^(commit|bump)$/.test(args.find(word => !word.startsWith('-')) ?? '') && !isDry(args) ? STAGED : [])],
   [program('bump2version|bumpversion|bump-my-version|tbump'), args => (isDry(args) || isGiven(args, /^(-n|--no-commit|--only-patch)$/) || /^(show|show-bump|replace|sample-config|init|current-version)$/.test(args[0] ?? '') ? [] : STAGED)],
-  [program('cargo'), args => (args[0] === 'release' && isGiven(args, /^(-x|--execute|-[a-z]*x)$/, /^--no-commit$/) ? STAGED : [])],
+  // cargo +nightly release patch -xv, cargo smart-release --execute, cargo workspaces version.
+  [
+    program('cargo'),
+    args => {
+      const [name = '', second = ''] = args.filter(word => !/^[-+]/.test(word))
+
+      return (/^(release|smart-release)$/.test(name) && isGiven(args, /^(--execute|-[a-z]*x[a-z]*)$/, /^--no-commit$/)) || (/^(workspaces|ws)$/.test(name) && /^(version|publish)$/.test(second) && !isGiven(args, /^--no-git-commit$/)) ? STAGED : []
+    },
+  ],
+  // changesets commits where its config says so.
+  [program('changeset|@changesets/cli'), args => (args.includes('version') ? TRACKED : [])],
+  // npm's semantic-release, and Python's (its version command).
+  [program('semantic-release'), args => (isDry(args) || isGiven(args, /^(-d|--noop|--print\S*|--no-commit)$/) || /^(changelog|generate-config)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? [] : TRACKED)],
+  [program('np'), args => (isGiven(args, /^--preview$/) ? [] : STAGED)],
+  [program('mvnw?'), args => (args.some(word => /(?:^|:)release(?:-plugin(?::[\w.-]+)?)?:(?:prepare|branch|update-versions)/.test(word)) && !args.includes('-DdryRun=true') ? STAGED : [])],
+  [program('git-town'), args => gitTown(args)],
+  [program('git-flow'), args => gitFlow(args)],
+  [program('git-branchless'), args => branchless(args)],
+  [program('git-release'), () => TRACKED],
+  [program('etckeeper'), args => (args[0] === 'commit' ? [['-C', '/etc', 'add', '-A'], ['-C', '/etc', 'commit']] : [])],
   [program('bun'), args => (/^pm version \S/.test(namedIn(args).join(' ')) && !isGiven(args, /^--no-git-tag-version$/) ? STAGED : [])],
   [program('sl|sapling|hg'), args => (/^(commit|ci|amend|am)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? TRACKED : [])],
   [program('but'), args => (/^(commit|amend|absorb)$/.test(args.find(word => !word.startsWith('-')) ?? '') ? [['add', '-A'], ['commit']] : [])],
@@ -710,6 +735,16 @@ const scriptsIn = (command: string, name: RegExp) =>
 
     return name.test(script) || name.test(/node_modules[\\/](?:@[\w.-]+[\\/])?([\w-]+)[\\/]/.exec(script)?.[1] ?? '') ? [args.slice(at + 1)] : []
   })
+// python -m bumpversion, python -m semantic_release: a program run as a module.
+const modulesIn = (command: string, name: RegExp) =>
+  /\s-[a-zA-Z]*m/.test(command)
+    ? invocations(command, PYTHON, true).flatMap(args => {
+        // -m bumpversion, and glued to it: -mbumpversion.
+        const at = args.findIndex((word, i) => name.test((/^-[a-ln-zA-Z]*m(.+)$/.exec(word)?.[1] ?? (/^-[a-zA-Z]*m$/.test(args[i - 1] ?? '') ? word : '')).replace(/_/g, '-')))
+
+        return at < 0 ? [] : [args.slice(at + 1)]
+      })
+    : []
 // uv add commitizen, poetry add commitizen: the parser takes uv and poetry for programs that run the next word. Only where no other
 // word of the line names it.
 const isOnlyAdded = (command: string) =>
@@ -728,7 +763,7 @@ const committersIn = (command: string): string[][] => [
     }),
     ...scriptsIn(command, COMMITIZEN),
   ].flatMap(commitizen),
-  ...OTHERS.flatMap(([name, commits]) => [...invocations(command, name, true), ...scriptsIn(command, name)].flatMap(args => (onlyShows(args) ? [] : commits(args)))),
+  ...OTHERS.flatMap(([name, commits]) => [...invocations(command, name, true), ...scriptsIn(command, name), ...modulesIn(command, name)].flatMap(args => (onlyShows(args) ? [] : commits(args)))),
   ...invocations(command, GRAPHITE, true).flatMap(args => {
     const [name = '', second = ''] = onlyShows(args) ? [] : args.filter((word, i) => !word.startsWith('-') && args[i - 1] !== '--cwd')
     const has = (short: RegExp, long: string) => args.some(word => word === long || short.test(word))
@@ -780,6 +815,236 @@ const gitLines = (command: string) =>
       return found === undefined ? [] : [long ?? (short || (rest[i + 1] ?? ''))]
     }).filter(text => text !== '' && !unread(text))
   })
+
+// Git run by inline code or a script the line holds: subprocess.run(['git', 'commit']), execSync('git add -A && git commit -m x'),
+// spawnSync('git', ['commit']). A list becomes the call it makes, a word of it that is no literal one the shell fills in; a string
+// that starts a step with git is a line. One that is only printed or compared is none.
+// shortcut: a command built by joins, formats or a loop is not read; the CI secret scan is the backstop.
+const CODE = /(?<![\w-])(?:python[\d.]*w?|pyw?|pypy[\d.]*|ipython|node|nodejs|deno|bun|tsx|ts-node|ruby|irb|perl|php|lua|osascript|uv|groovy|[gmn]?awk|expect|tclsh[\d.]*|wish|rscript)(?:\.exe)?(?![\w-])/i
+const RUNS = /\b(?:system|subprocess|check_\w+|exec\w*|spawn\w*|popen\w*|child_process|proc_open|passthru|shell_exec|open3|execa|zx|simple-git|deno\s?\.\s?(?:command|run))\b|\$\x60|%x|\bqx\b/i
+const GIT_WORD = /(["'\x60])(?:[^"'\x60\\\n]{0,200}[\\/])?(?:git|hub)(?:\.exe)?\1/gi
+// A step that runs git: at the start, after a separator, a bracket or a shell word (then, !), past settings and wrappers (A=1 sudo git).
+const GIT_STEP = /(?:^|[;&|\n({!]|\b(?:then|do|else|if|elif|while|until)(?=\s))\s*(?:(?:\w{1,64}=(?:"[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s"']{0,200})|sudo|doas|env|time|nohup|command|exec|nice)\s+(?:-\S{1,40}\s+){0,3}){0,6}(?:[^\s"']{0,200}[\\/])?(?:git|hub)(?:\.exe)?\s/i
+// Code in qx(...) and %x(...), and Tcl's own form: spawn git commit, exec git commit.
+const CODE_BLOCK = /(?:\bqx|%x)\s?[^\w\s"']([^\n]{0,2000}?)[)\]}/|!~]/g
+const TCL_STEP = /(?:^|[;\n{["'])\s{0,20}(?:spawn|exec)\s+(?:-\w{1,40}\s+){0,3}((?:git|hub)\s[^\n;\]}"']{0,2000})/g
+// A commit a git library makes, and the add before it.
+const LIBRARY = /\b(?:import|from)\s+(?:git|pygit2|dulwich)\b|["'](?:nodegit|isomorphic-git|simple-git|rugged)["']/
+const LIBRARY_COMMIT = /(?:\.(?:index|git)|\bgit|\bporcelain|\bsimplegit\([^()\n]{0,200}\))\s?\.\s?commit\s?\(|\bcreate_?commit\s?\(/i
+const LIST_ITEM = /\s*(?:,\s*(?:\{\s*args\s*:\s*)?[[(]?|\]?\s*\+\s*[[(]?)\s*(?:[frbuFRBU]{0,2}(?:"((?:[^"\\\n]|\\[\s\S]){0,2000})"|'((?:[^'\\\n]|\\[\s\S]){0,2000})'|\x60([^\x60]{0,2000})\x60)|(\*?[\w.$]{1,200}(?:\([^()\n]{0,200}\)|\[[^\][\n]{0,200}\])?))/y
+const CODE_STRING = /(?:([\w$.]{1,80})\s?\(?\s*)?[frbuFRBU]{0,2}(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|\x60([^\x60]*)\x60)/g
+const SAYS = /(?:^|\.)(?:print\w*|log|info|warn\w*|error|debug|puts|echo|write\w*|say|includes|\w*with|match\w*|test|search|find\w*|index\w*|replace\w*|join|describe|it|expect|assert\w*|raise|die)$/i
+const MOST_CODE = 64
+// The strings of a text that run git, and those inside one that holds code of its own (awk 'BEGIN{system("git commit")}').
+const gitStrings = (text: string, depth = 0): string[] =>
+  [...text.matchAll(CODE_STRING)].flatMap(([, caller = '', double, single, back]) => {
+    const line = double ?? single ?? back ?? ''
+
+    if (GIT_STEP.test(line) && !SAYS.test(caller) && (/^\s*(?:git|hub)\s/i.test(line) || !RUNS.test(line.replace(/\\?(["'\x60])(?:[^"'\x60\\]|\\[\s\S]){0,2000}?\\?\1/g, '_')))) {
+      return [line.replace(/\\n/g, '\n').replace(/\\(?=["'])/g, '')]
+    }
+
+    return depth < 3 && RUNS.test(line) && /\b(?:git|hub)\b/i.test(line) ? gitStrings(line, depth + 1) : []
+  })
+const codeLines = (command: string): string[] => {
+  if (!CODE.test(command) || !/\b(?:git|hub|dulwich)/i.test(command)) {
+    return []
+  }
+
+  const byLibrary = LIBRARY.test(command) && LIBRARY_COMMIT.test(command) ? [...(/\badd(?:_all)?\s?\(/.test(command) ? ['git add -A'] : []), 'git commit -a'] : []
+
+  if (!RUNS.test(command)) {
+    return byLibrary
+  }
+
+  // Its own quotes are escaped inside a shell's: python -c "run([\"git\", \"commit\"])".
+  const texts = [...new Set([command, command.replace(/[\\\x60](?=")/g, '')])]
+  const tooMany = () => {
+    throw new Refusal('its inline code runs more git commands than this guard reads. Run the commit in a command of its own')
+  }
+  const gits = texts.map(text => [...text.matchAll(GIT_WORD)])
+
+  if (gits.some(all => all.length > MOST_CODE) && /commit/i.test(command)) {
+    tooMany()
+  }
+
+  const lists = texts.flatMap((text, i) =>
+    (gits[i] ?? []).slice(0, MOST_CODE).map(({ 0: { length }, index }) => {
+      const words = ['git']
+      LIST_ITEM.lastIndex = index + length
+
+      for (let item = LIST_ITEM.exec(text); item !== null && words.length < 200; item = LIST_ITEM.exec(text)) {
+        words.push(item[1] ?? item[2] ?? item[3] ?? DYNAMIC)
+      }
+
+      return lineOf(words)
+    }),
+  )
+  // The code inside the shell's quotes, and a here-document's, whose strings stand in the text as they are.
+  const bodies = texts.flatMap(text => [text, ...[...text.matchAll(/(?<!\S)-{1,2}(?:[a-zA-Z]*[cepr]|eval|print)[ =]*(["'])/g)].slice(0, MOST_CODE).map(({ 0: { length }, index }) => text.slice(index + length))])
+  // Line by line too: an apostrophe in a comment opens a string that hides the rest.
+  const strings = [...bodies, ...(command.includes('\n') ? command.split('\n') : [])].flatMap(text => gitStrings(text))
+  const blocks = texts.flatMap(text => [...text.matchAll(CODE_BLOCK), ...(/expect|tclsh|wish/i.test(text) ? text.matchAll(TCL_STEP) : [])].map(([, line = '']) => line).filter(line => GIT_STEP.test(`${line} `)))
+  const found = [...new Set([...byLibrary, ...lists.filter(line => line.includes(' ', 'nohup \'git\''.length)), ...strings, ...blocks])]
+
+  if (found.slice(MOST_CODE).some(line => /commit|--con/.test(line))) {
+    tooMany()
+  }
+
+  return found.slice(0, MOST_CODE)
+}
+
+// The git calls xargs makes from words the line prints: echo add new.ts | xargs git.
+const xargsLines = (command: string): string[] => {
+  const filled = filledXargs(command)
+  const own = new Set(filled === command ? [] : gitCallsIn(command).map(args => JSON.stringify(args)))
+
+  return filled === command ? [] : gitCallsIn(filled).filter(args => !own.has(JSON.stringify(args))).map(args => lineOf(['git', ...args]))
+}
+// echo status | xargs git, and no more on the line, is git status: only plain words, so nothing else can be meant.
+const ONLY_XARGS = /^\s*echo[ \t]+([\w.][\w./@:=-]*(?:[ \t]+[\w./@:=-]+)*)[ \t]*\|[ \t]*xargs[ \t]+(git(?:[ \t]+[\w./@:=-]+)*)\s*$/
+const plainXargs = (command: string) => command.replace(ONLY_XARGS, '$2 $1')
+
+// NOTES=ok.md; git tag -F "$NOTES": a plain value set first and never again is put in its place. A name the shell itself changes, a
+// quoted $NOTES, and a line that can set a variable or run another script are left as they are.
+const SHELL_NAME = /^(?:_|IFS|PWD|OLDPWD|S?RANDOM|SECONDS|LINENO|DIRSTACK|FUNCNAME|GROUPS|UID|EUID|PPID|REPLY|PIPESTATUS|COLUMNS|LINES|SHLVL|(?:EPOCH|BASH|OPT|HIST|COMP|GIT)\w*)$/
+// shortcut: a message with ; | < > ( or & in it leaves the name unread, so the commit is denied; read the quotes if that is seen.
+const WRITES_NOTHING = /^(?:(?:git(?:\s+-C\s+[^\s;]+)?\s+(?:add|commit|tag|push|status|log|show|diff|rev-parse|fetch)|gh\s+(?:pr|release|issue)\s+(?:create|edit|comment|view|list)|cd|echo)(?![\w-])(?![^\n]*\s--?o)[^|<>()&]*)?$/
+const withLiterals = (command: string, tool: string): string => {
+  const [head = '', name = '', , value = ''] = /^\s*([A-Za-z_]\w{0,63})=(["']?)([\w./][\w./-]{0,300})\2[ \t]*(?:;|&&|\n)/.exec(command) ?? []
+  const rest = command.slice(head.length)
+  const named = new RegExp(String.raw`(?<![\\\w$])\$(?:${name}(?!\w)|\{${name}\})`, 'g')
+
+  return tool === 'PowerShell' ||
+    head === '' ||
+    SHELL_NAME.test(name) ||
+    /<<|'|\\|(?<![\w-])(?:IFS|eval|source|read|mapfile|readarray|getopts|unset|for|select|let|local|declare|typeset|export|readonly|printf|trap)(?![\w-])|(?:^|[;&|({\s])\.\s/.test(rest) ||
+    rest.replace(named, '').includes(name) ||
+    // Any other step could write the file, whose text is then not what this guard reads.
+    !rest.split(/;|&&|\|\||\n/).every(step => WRITES_NOTHING.test(step.trim()))
+    ? command
+    : head + rest.replace(named, value)
+}
+
+// The scripts a package manager runs from the project's package.json (npm run release), with those before and after each, and those
+// they run in turn. Only ones that may commit are read: a build script's text is no matter here.
+// shortcut: a workspace's own package.json (npm -w pkg run x), a Makefile and a script file (sh release.sh) are not read.
+const MAY_COMMIT = /commit|--con|\bam\b|\bg?cz\b|\brelease|version|\bbump|publish|changeset|\bnp\b|lerna|\bgt\b|\bjj\b/i
+const PACKAGE_JSON_BYTES = 1024 * 1024
+async function packageScripts($: Engine, command: string, placed: Place): Promise<string[]> {
+  let left = SCRIPT_BYTES
+  const known = new Map<string, string[]>()
+  // Each script is parsed once, however many folders and scripts name it, and all of them only up to a total.
+  const runs = (text: string) => {
+    const names = known.get(text) ?? scriptsRunBy(text)
+
+    known.set(text, names)
+
+    return names
+  }
+  const xargs = filledXargs(command)
+  const wanted = [...scriptsRunBy(command), ...(xargs === command ? [] : scriptsRunBy(xargs))]
+
+  if (wanted.length === 0) {
+    return []
+  }
+
+  const cwd = await $.session.cwd()
+  const named = [
+    ...invocations(command, CD, true).flatMap(args => args.filter(word => !word.startsWith('-'))),
+    ...invocations(command, PACKAGE_RUNNER, true).flatMap(args => args.flatMap((word, i) => {
+      const [found, glued] = PACKAGE_DIR.exec(word) ?? []
+
+      return found === undefined ? [] : [glued ?? args[i + 1] ?? '']
+    })),
+  ].filter(dir => dir !== '' && !filled(dir)).map(placed)
+  const lines = new Set<string>()
+  const read = new Set<string>()
+  const dirs = [...new Set([cwd, ...named.map(one => (/^([A-Za-z]:)?[\\/]|^~/.test(one) ? one : `${cwd}/${one}`))])]
+  const tooMany = () => {
+    throw new Refusal('it runs more package scripts than this guard reads. Run the commit in a command of its own')
+  }
+
+  if (dirs.length > MOST_SCRIPT_DIRS) {
+    tooMany()
+  }
+
+  for (const path of dirs.flatMap(dir => [`${dir}/package.json`, ...(/\bdeno\b/.test(command) ? [`${dir}/deno.json`] : [])])) {
+    const stat = await $.fs.stat(path).catch(() => undefined)
+    const text = stat?.kind === 'file' && stat.size <= PACKAGE_JSON_BYTES ? await $.fs.read(path).then(String, () => '') : ''
+    let scripts: Record<string, unknown> = {}
+
+    try {
+      const { scripts: own, tasks } = Object(JSON.parse(text.replace(/^\uFEFF/, '')))
+
+      scripts = { ...Object(own), ...Object(tasks) }
+    } catch {
+      continue
+    }
+
+    const seen = new Set<string>()
+    const queue = [...wanted]
+
+    for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+      if (seen.has(name)) {
+        continue
+      }
+
+      seen.add(name)
+
+      // run-s "build:*" runs every script of that shape.
+      if (name.includes('*')) {
+        const [before = '', after = ''] = name.split(/\*+/)
+
+        queue.push(...Object.keys(scripts).filter(one => one.startsWith(before) && one.endsWith(after) && !one.includes('*')))
+      }
+
+      for (const one of [`pre${name}`, name, `post${name}`]) {
+        const line = Object.hasOwn(scripts, one) ? scripts[one] : undefined
+
+        if (typeof line === 'string') {
+          left -= read.has(line) ? 0 : line.length
+          read.add(line)
+
+          if (left < 0) {
+            tooMany()
+          }
+
+          MAY_COMMIT.test(line) || /\bgit\b/.test(line) ? lines.add(line) : undefined
+          queue.push(...(PACKAGE_WORD.test(line) ? runs(line) : []))
+        }
+      }
+    }
+  }
+
+  // One that only reads or adds and commits nothing changes nothing here.
+  return [...lines].some(line => MAY_COMMIT.test(line)) || MAY_COMMIT.test(command) ? [...lines] : []
+}
+const PACKAGE_WORD = /\b(?:npm|pnpm|yarn|bun|npx|bunx|pnpx|run-[sp]|npm-run-all2?|turbo|nx|nr|deno|node)\b/
+// Every script one command may run, together: past it the reading could take the time the hook has.
+const SCRIPT_BYTES = 48 * 1024
+const MOST_SCRIPT_DIRS = 32
+// Runners of package.json's scripts beside the package managers. nx names a project first: nx run app:ship.
+const SCRIPT_RUNNER = program('run-s|run-p|npm-run-all2?|turbo|nx|nr')
+// Scripts npm runs on its own, beside those named pre and post.
+const LIFECYCLE = new Map([
+  ['publish', ['prepublishOnly', 'prepack', 'prepare', 'postpack', 'publish']],
+  ['pack', ['prepack', 'prepare', 'postpack']],
+  ['install', ['install', 'prepublish', 'prepare']],
+])
+const scriptsRunBy = (text: string) =>
+  [
+    ...invocations(text, PACKAGE_RUNNER, true).flatMap(args => {
+      const [first = '', second = ''] = namedIn(args)
+      // A bare yarn installs.
+      const name = /^(?:i|in|ins|isntall|add|ci|clean-install|)$/.test(first) ? 'install' : first
+
+      return /^(?:run|run-script|rum|urn)$/.test(first) ? [second] : /^t(?:e?st)?$/.test(first) ? ['test'] : [first, ...(LIFECYCLE.get(name) ?? [])]
+    }),
+    ...invocations(text, SCRIPT_RUNNER, true).flatMap(args => args.filter(word => !word.startsWith('-')).flatMap(word => word.split(/\s+/)[0] ?? []).flatMap(word => [word, ...(word.includes(':') ? [word.replace(/^.*:/, '')] : [])])),
+    ...invocations(text, NODE, true).flatMap(args => args.flatMap((word, i) => (args[i - 1] === '--run' ? [word] : word.startsWith('--run=') ? [word.slice(6)] : []))),
+    ...invocations(text, program('deno'), true).flatMap(args => (args[0] === 'task' ? [args.slice(1).find(word => !word.startsWith('-')) ?? ''] : [])),
+  ].filter(name => name !== '' && !unread(name))
 
 // Whether a word is a slip of commit (comit, commti): three letters at most added, dropped or changed.
 const isNearCommit = (word: string) =>
@@ -837,6 +1102,12 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
   // git cz is commitizen's git-cz, unless an alias says otherwise; git-absorb and git-spr commit what is staged.
   if (meanings.size === 0 && (/^(cz|absorb)$/.test(name) || (name === 'spr' && /^(update|amend|land|diff)$/.test(call.rest[0] ?? '')))) {
     return onlyShows(call.rest) ? [] : [{ ...call, command: 'commit', rest: name === 'cz' ? call.rest : [] }]
+  }
+
+  const commits = meanings.size === 0 ? GIT_PROGRAMS.get(name) : undefined
+
+  if (commits !== undefined) {
+    return onlyShows(call.rest) ? [] : commits(call.rest).map(([, ...rest]) => ({ ...call, command: 'commit', rest }))
   }
 
   if (meanings.size === 0) {
@@ -1182,7 +1453,12 @@ export const register: Register = on => {
 
     const [rule, why] =
       (await apiCommit($, command)
-        .then(async denial => denial ?? (await hostText($, command)) ?? check($, e.tool, command))
+        .then(async denial => {
+          // echo body.md | xargs gh gist create
+          const filled = filledXargs(command)
+
+          return denial ?? (await hostText($, command)) ?? (filled === command ? undefined : await hostText($, filled)) ?? check($, e.tool, command)
+        })
         .catch(refused)) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why && `${why}${outsideSandbox(e)}`, input: loggable(command) })
@@ -1625,28 +1901,202 @@ async function apiCommit($: Engine, command: string): Promise<Denial | undefined
 // gh pr create --body, gh gist create f, gh release upload v1 f, glab mr note -m: text anybody who can read the repo reads, as the MCP
 // tools' (MCP_TEXT). The command is read, and the files it names that are there.
 // So is what gh api and glab api send (issues/1/comments -f body=...).
-// shortcut: text another program or a variable makes, a wildcard, and files past the first MOST_HOST_BYTES of one call (a release's
-// archive) are not read, and the call runs.
+// shortcut: text another program makes (python gen.py | gh ...) or a variable set in an earlier call, a file that is not there, and files
+// past MOST_HOST_BYTES and MOST_KEY_BYTES of one call (a release's archive) are not read, and the call runs.
 const HOST_TEXT = /^(?:pr|mr|issue|incident|release|gist|snippet|discussion|label|milestone|repo) (?:create|new|edit|update|comment|note|review|merge|close|reopen|upload)$/
 // What one call's files may add up to: a hook that runs out of time lets the call through, and the commit on its line with it.
 const MOST_HOST_BYTES = 1024 * 1024
-// The files a reader prints into the call: --body "$(tail -n 50 f)", cat f g | gh gist create -, -F <(head f), -b (gc -Raw f).
-const PRINTED = /(?<![\w-])(?:cat|tac|nl|bat|batcat|head|tail|type|gc|get-content|sed[ \t]+-n)(?:\.exe)?((?:[ \t]+(?:"[^"\n]{0,400}"|'[^'\n]{0,400}'|\d?>{1,2}(?:&\d|[^\s()|;&<>]{1,400})|[^\s()"'|;&<>]{1,400})){1,24})[ \t]*(?=[)|])/gi
+// Files past those are read for keys alone, which is quick, up to this much more.
+const MOST_KEY_BYTES = 4 * 1024 * 1024
+// The files a reader prints into the call: --body "$(tail -n 50 f)", cat f g | gh gist create -, -F <(head f), -b (gc -Raw f), and
+// PowerShell's $b = gc -Raw f.
+const PRINTED = /(?<![\w-]|\bgit[ \t]|\bgh[ \t])(?:cat|tac|nl|bat|batcat|head|tail|type|gc|get-content|sed|([efz]?grep|rg)|[gm]?awk|jq|yq|cut|sort|uniq|select-string|sls|paste|fold|fmt|diff|comm|strings|pr|less|more|rev|column|expand|base64|xxd|od)(?:\.exe)?((?:[ \t]+(?:"[^"\n]{0,400}"|'[^'\n]{0,400}'|\d?>{1,2}(?:&\d|[^\s()|;&<>]{1,400})|[^\s()"'|;&<>\x60]{1,400})){1,24})[ \t]*(?=[)|;&\n\x60]|$)/gi
+// $b = gc -Raw f; gh pr comment 1 -b $b: the names a PowerShell reader's text is kept in ($env:B, [string]$b, $b.x).
+const KEPT_IN = /(\$[^;|\n=()]{1,80}?)[ \t]*\+?=[ \t]*(?:\[[\w.[\]]{1,40}\][ \t]*)?$/
+const isUsed = (kept: string, later: string) =>
+  [...kept.matchAll(/\$(?:\w{1,12}:)?\{?(\w{1,64})/g)].some(([, name = '']) => new RegExp(String.raw`[$@](?:\w{1,12}:)?\{?(?:\w{1,12}:)?${name}(?!\w)`, 'i').test(later))
+// A search that prints a count or file names, no text.
+// Only options known to take no value may stand before it: -eql is the pattern "ql", rg's -tcl a file type, -- ends the options.
+// rg's -L follows links, and its -r and -E take a value.
+const PLAIN_OPTIONS = String.raw`--(?:ignore-case|word-regexp|line-regexp|invert-match|line-number|no-ignore|hidden|fixed-strings|extended-regexp|recursive|text|no-filename|with-filename|no-messages)`
+const COUNTS = new RegExp(String.raw`^(?:\s+(?:-[hHinosvwxzFPUarRE]+|${PLAIN_OPTIONS}))*\s+(?:-[hHinosvwxzFPUarRE]*[clLq]|--(?:count|files-with-matches|files-without-match|quiet))(?=\s|$)`)
+const RG_COUNTS = new RegExp(String.raw`^(?:\s+(?:-[Hinosvwxz.FPUa]+|${PLAIN_OPTIONS}))*\s+(?:-[Hinosvwxz.FPUa]*[clq]|--(?:count|files-with-matches|files-without-match|quiet))(?=\s|$)`)
+// What wc makes of its input is a number.
+const COUNTED = /^\|\s*wc(?:[ \t]+-[clmwL]+)*[ \t]*(?=[;|)&\n"'\x60]|$)/
+// Text a pipeline can keep in a variable, or hand to a later step, without a > or a program this guard follows.
+const KEEPS_TEXT = /\s-(?:ov|outv\w*|pv|pipelinev\w*|outb\w*|ob)(?![\w-])|(?<![\w-])(?:set-variable|sv|new-variable|nv|mapfile|readarray|exec|coproc|start-transcript|alias|set-alias|sal|new-alias|function)(?![\w-])|(?:^|[;&|\n]|\b(?:do|then|while)\s)\s*read\s|\w\s?\(\)\s*\{/i
+// A pipeline that shows a file on the screen and hands it on nowhere: cat f | head -5; gh pr create. Every stage is one known to print
+// only, so a program nobody listed (sponge, dd, pandoc) counts as handing it on.
+const SHOWN_ONLY = /^(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc|cut|nl|cat|[efz]?grep)(?:[ \t]+(?:[\w.,:=/+-]{1,80}|"[\w .,:=/+-]{0,80}"|'[\w .,:=/+-]{0,80}'))*|(?:sort|uniq)(?:[ \t]+-[a-np-zA-Z]{1,8})*|less|more|out-null|out-host|(?:select-object|select|measure-object|measure)(?:[ \t]+-(?:first|last|skip|line|word|character)(?:[ \t]+\d{1,9})?)*))+[ \t]*(?=;|&&|\n|$)/i
+const isApart = (command: string, before: string, rest: string) =>
+  SHOWN_ONLY.test(rest) && !/[({]|(?<![\w-])(?:do|then|else)(?![\w-])/.test(command) && (/(?:^|[;\n]|&&|\|\|)[ \t]*$/.test(before) || (KEPT_IN.test(before) && /(?:^|[;\n])[ \t]*\$[^;|\n]*$/.test(before) && !isUsed(KEPT_IN.exec(before)?.[1] ?? '', rest)))
+// Which characters stand in a $( ), <( ) or backticks, or in a group or loop whose output goes on: { cat f; } | gh, for ...; done > f.
+const handedOn = (command: string): ((at: number) => boolean) => {
+  const steps = new Int32Array(command.length + 2)
+  const mark = (from: number, to: number) => {
+    steps[from] = (steps[from] ?? 0) + 1
+    steps[to] = (steps[to] ?? 0) - 1
+  }
+  const open: { at: number; isSub: boolean }[] = []
+  const goesOn = /[ \t]*(?:\|(?!\|)|>(?![ \t]*(?:\/dev\/null|\$null|&)))/y
+  const isPiped = (end: number) => {
+    goesOn.lastIndex = end
+
+    return goesOn.test(command)
+  }
+
+  for (const { 0: char, index } of command.matchAll(/[()]/g)) {
+    if (char === '(') {
+      open.push({ at: index, isSub: /[$<>@]/.test(command[index - 1] ?? '') })
+      continue
+    }
+
+    const from = open.pop()
+
+    from !== undefined && (from.isSub || isPiped(index + 1)) && mark(from.at, index)
+  }
+
+  open.filter(({ isSub }) => isSub).forEach(({ at }) => mark(at, command.length))
+
+  const ticks = [...command.matchAll(/(?<!\\)\x60/g)].map(({ index }) => index)
+
+  ticks.forEach((at, i) => i % 2 === 0 && mark(at, ticks[i + 1] ?? command.length))
+
+  const first = /(?:^|[\s;&|(])(?:\{|(?:do|then|else)(?![\w-]))/.exec(command)
+  const last = first === null ? undefined : [...command.matchAll(/(?:\}|(?<![\w-])(?:done|fi|esac)(?![\w-]))/g)].filter(({ 0: { length }, index }) => isPiped(index + length)).at(-1)
+
+  first !== null && last !== undefined && last.index > first.index && mark(first.index, last.index)
+
+  for (let i = 1; i < steps.length; i++) {
+    steps[i] = (steps[i] ?? 0) + (steps[i - 1] ?? 0)
+  }
+
+  return at => (steps[at] ?? 0) > 0
+}
 // A token read for the CLI itself is not published: GH_TOKEN=$(cat f) gh pr create, cat f | gh auth login --with-token.
 const FOR_LOGIN = /(?:token|key|pat|pass\w*|secret)["']?[ \t]*=[ \t]*["']?\$?\([ \t]*$/i
-const printedIn = (command: string) =>
-  [...command.matchAll(PRINTED)].flatMap(({ 0: stage, 1: words = '', index }) => {
-    const rest = command.slice(index + stage.length, index + stage.length + 2000)
-    const isLogin = rest.startsWith(')') ? FOR_LOGIN.test(command.slice(Math.max(0, index - 100), index)) : /^\|\s*\S{0,200}(?:gh|glab)(?:\.exe)?["']?\s+auth\s/i.test(rest)
+// [IO.File]::ReadAllText('f')
+const DOTNET_READ = /::\s*(?:readalltext|readalllines|readlines|readallbytes|opentext)\s*\(\s*(["']?)([^"'()\n,]{1,400})\1/gi
+const printedIn = (command: string) => {
+  const isHandedOn = handedOn(command)
+  const isKeeping = KEEPS_TEXT.test(command)
+  // for f in a b; do cat $f, and F=a; cat $F: the words a name may stand for.
+  const named = [...command.matchAll(/(?<![\w-])(?:for\s+(\w{1,64})\s+in\s+([^;\n]{1,2000})|(\w{1,64})=("[^"\n$]{1,400}"|'[^'\n]{1,400}'|[^\s;&|"'$()]{1,400}))/g)]
+    .slice(0, 64)
+    .map(([, loop, list = '', name = loop ?? '', value = list]) => ({ isIn: new RegExp(String.raw`\$\{?${name}(?!\w)`), value }))
+  const valuesOf = (words: string) => (words.includes('$') ? named.flatMap(({ isIn, value }) => (isIn.test(words) ? filesIn(value) : [])) : [])
 
-    return isLogin
-      ? []
-      : (words.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) ?? []).flatMap(word => {
-          const bare = word.replace(/^-\w+:(?=.)/, '').replace(/["']/g, '')
+  return [
+    ...[...command.matchAll(DOTNET_READ)].map(([, , file = '']) => file.trim()),
+    ...[...command.matchAll(PRINTED)].flatMap(({ 0: stage, 1: search, 2: words = '', index }) => {
+      const end = index + stage.length
+      const rest = command.slice(end, end + 2000)
+      const before = `${index > 100 ? 'x' : ''}${command.slice(Math.max(0, index - 100), index)}`
+      const isLogin = rest.startsWith(')') ? FOR_LOGIN.test(before) : /^\|\s*\S{0,200}(?:gh|glab)(?:\.exe)?["']?\s+auth\s/i.test(rest)
+      const isCount = search !== undefined && (/^rg$/i.test(search) ? RG_COUNTS : COUNTS).test(words)
+      const isPublished = () =>
+        isKeeping || (!COUNTED.test(rest) && (isHandedOn(index) || (/^[)|\x60]/.test(rest) ? !isApart(command, before, rest) : isUsed(KEPT_IN.exec(before)?.[1] ?? '', command.slice(end)))))
 
-          return bare.startsWith('-') ? [] : [bare, ...(bare.includes(',') ? bare.split(',') : [])]
-        })
+      return isLogin || isCount || !isPublished() ? [] : [...filesIn(words), ...valuesOf(words)]
+    }),
+  ]
+}
+const filesIn = (words: string) =>
+  (words.match(/"[^"\n]*"|'[^'\n]*'|[^\s"']+/g) ?? []).flatMap(word => {
+    const bare = word.replace(/^-\w+:(?=.)|^if=(?=.)/, '').replace(/["'\x60]/g, '')
+
+    return bare.startsWith('-') ? [] : [bare, ...(bare.includes(',') ? bare.split(',') : [])]
   })
+// What a file is made from on the same line: tail log > c.md; gh pr comment 1 -F c.md, cp log c.md, and what that was made from.
+const MOST_STEPS = 256
+const nameIn = (path: string) => path.replace(/^.*[\\/]/, '')
+// cp -r out c: c/log.txt is out/log.txt, or c/out/log.txt where c was there before.
+const copiedInto = (step: string, file: string) => {
+  const words = COPIER.test(step) ? filesIn(step.replace(/[|<>]/g, ' ')).map(word => word.replace(/[\\/]+$/, '')) : []
+  const dest = words.at(-1) ?? ''
+
+  if (dest === '' || !file.replaceAll('\\', '/').startsWith(`${dest.replaceAll('\\', '/')}/`)) {
+    return []
+  }
+
+  const rest = file.slice(dest.length + 1)
+
+  return words.slice(0, -1).flatMap(from => [`${from}/${rest}`, ...(rest.replaceAll('\\', '/').startsWith(`${nameIn(from)}/`) ? [`${from}${rest.slice(nameIn(from).length)}`] : [])])
+}
+const madeFrom = (command: string, files: string[]) => {
+  const steps = files.length > 0 ? pipelinesOf(command).map(stages => stages.map(({ raw }) => raw).join('|')).filter(step => step.length < 4000) : []
+  const found = new Set<string>()
+  let named = files
+
+  // c.md from b.md, b.md from body.md: a few links are followed.
+  for (let i = 0; i < 4 && named.length > 0; i++) {
+    const plain = [...new Set(named.filter(file => !unread(file) && file !== '' && file.length < 1000 && !/^[-$]/.test(file)))].slice(0, 16)
+    const names = plain.map(file => nameIn(file).toLowerCase())
+    const isInFolder = plain.some(file => /[\\/]/.test(file))
+    const some = steps.filter(step => names.some(name => step.toLowerCase().includes(name)) || (isInFolder && COPIER.test(step))).slice(0, MOST_STEPS)
+
+    named = some
+      .flatMap(step => [
+        // wc's count is all that is written where nothing before it writes.
+        ...(!/\|\s*wc(?:\s+-\w+)*\s*>[^|]*$/.test(step) || /(?<![\w-])(?:tee|sponge|tee-object)(?![\w-])/i.test(step)) && plain.some(file => !filled(file) && isWrittenBy(`${step}\ngh ${file}`, file)) ? filesIn(step.replace(/[|<>]/g, ' ')) : [],
+        ...plain.flatMap(file => copiedInto(step, file)),
+      ])
+      .filter(file => !found.has(file) && !files.includes(file))
+    named.forEach(file => found.add(file))
+  }
+
+  return [...found]
+}
+// The files a path with wildcards names: dist/*, */dist/key.txt, **/*.log. A set in brackets counts as any character.
+const MOST_GLOB = 1000
+const MOST_GLOB_FOLDERS = 500
+async function globbed($: Engine, path: string): Promise<string[]> {
+  const parts = path.split(/[\\/]+/)
+  const start = parts.findIndex(part => /[*?[]/.test(part))
+
+  if (start < 0 || path.length > 1000 || parts.some(part => /[$\x60%]/.test(part))) {
+    return []
+  }
+
+  const tooMany = () => {
+    throw new Refusal('a wildcard names more files than this guard reads. Name the files to publish')
+  }
+  let listings = 0
+  const list = async (dir: string) => {
+    ++listings > MOST_GLOB_FOLDERS && tooMany()
+
+    return (await $.fs.list(dir || '.').catch(() => [])).filter(one => !one.isLink)
+  }
+  let dirs = [start === 0 ? '' : `${parts.slice(0, start).join('/')}/`]
+
+  for (const [i, part] of parts.slice(start).entries()) {
+    const isLast = start + i === parts.length - 1
+
+    if (part === '**' && !isLast) {
+      // Any depth, and none.
+      for (let at = 0; at < dirs.length; at++) {
+        dirs.push(...(await list(dirs[at] ?? '')).filter(one => one.kind === 'dir' && one.name !== '.git').map(one => `${dirs[at]}${one.name}/`))
+      }
+    } else if (!/[*?[]/.test(part)) {
+      dirs = dirs.map(dir => `${dir}${part}${isLast ? '' : '/'}`)
+    } else {
+      // Past three stars a match can take too long: every file that starts as the name does is read instead.
+      const short = part.replace(/\[(?:\[:\w+:\]|[^\]])*\]?/g, '?').replace(/\*+/g, '*').split('*')
+      const like = new RegExp(`^${(short.length > 4 ? `${short[0]}*` : short.join('*')).replace(/[.+^$(){}|\\\]]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '.')}$`, 'i')
+      const next: string[] = []
+
+      for (const dir of dirs) {
+        next.push(...(await list(dir)).filter(one => one.kind === (isLast ? 'file' : 'dir') && like.test(one.name)).map(one => `${dir}${one.name}${isLast ? '' : '/'}`))
+      }
+
+      dirs = next
+    }
+
+    dirs.length > MOST_GLOB && tooMany()
+  }
+
+  return dirs
+}
 async function hostText($: Engine, command: string): Promise<Denial | undefined> {
   // What an API call sends, and the files it names. Its headers are not published.
   const sent = invocations(command, HOST_API).flatMap(args => (args.includes('api') ? [bodyOf('host', args.slice(args.indexOf('api') + 1))] : [])).filter(body => body.isWrite)
@@ -1660,7 +2110,7 @@ async function hostText($: Engine, command: string): Promise<Denial | undefined>
     return undefined
   }
 
-  const files = [
+  const named = [
     ...sent.flatMap(body => body.files),
     ...calls.flatMap(({ args, group }) =>
       args.flatMap((word, i) => {
@@ -1673,6 +2123,7 @@ async function hostText($: Engine, command: string): Promise<Denial | undefined>
     // gh gist create - < f
     ...redirectedIn(command),
   ]
+  const files = [...named, ...madeFrom(command, named)]
   const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined)) ?? '~'
   const cwd = await $.session.cwd()
   const isAbsolute = (path: string) => /^([A-Za-z]:)?[\\/]|^~(?=$|[\\/])/.test(path)
@@ -1684,20 +2135,24 @@ async function hostText($: Engine, command: string): Promise<Denial | undefined>
     ...sent.flatMap(body => body.values.flatMap(sensitiveIn)),
   ])
   let left = MOST_HOST_BYTES
+  let leftForKeys = MOST_KEY_BYTES
 
-  for (const file of [...new Set(files)].filter(one => one !== '' && !filled(one) && !STDIN.test(one) && !DEVICE.test(one)).slice(0, 64)) {
+  for (const file of [...new Set(files)].filter(one => one !== '' && !filledPath(one) && !STDIN.test(one) && !DEVICE.test(one)).slice(0, 256)) {
     if (isShare(file)) {
       return ['check-failed', `could not check what this call publishes for secrets: ${ON_SHARE}.`]
     }
 
-    for (const path of new Set(dirs.map(dir => placed(dir, file)))) {
+    const isGlob = filled(file)
+
+    for (const path of (await Promise.all([...new Set(dirs.map(dir => placed(dir, file)))].map(async one => (isGlob ? globbed($, one) : [one])))).flat()) {
       const stat = await $.fs.stat(path).catch(() => undefined)
+      const isWhole = stat !== undefined && stat.size <= left
 
-      if (stat?.kind === 'file' && stat.size <= left) {
-        left -= stat.size
-        const text = await $.fs.read(path).then(String, () => '')
+      if (stat?.kind === 'file' && (isWhole || stat.size <= leftForKeys)) {
+        isWhole ? (left -= stat.size) : (leftForKeys -= stat.size)
+        const text = asText(await $.fs.read(path).then(String, () => ''))
 
-        sensitiveIn(asText(text)).forEach(name => names.add(name))
+        ;(isWhole ? sensitiveIn(text) : secretsIn(text)).forEach(name => names.add(name))
       }
     }
   }
@@ -1755,10 +2210,14 @@ const heredocsOf = (command: string, binary: RegExp) => {
 const DEVICE = /^\/(dev|proc|sys)\//
 
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
-async function check($: Engine, tool: string, given: string): Promise<Denial | undefined> {
-  const placed = await placesOf($, tool, given)
-  // The lines package managers and git run stand after the command, so their folders, calls and messages are read as its own.
-  const run = [given, ...packageLines(given)].join('\n\n')
+async function check($: Engine, tool: string, written: string): Promise<Denial | undefined> {
+  const placed = await placesOf($, tool, written)
+  const given = withLiterals(plainXargs(written), tool)
+  // The lines package managers, inline code, xargs and git run stand after the command, so their folders, calls and messages are read as
+  // its own.
+  const scripts = await packageScripts($, given, placed)
+  const code = codeLines(given)
+  const run = [given, ...packageLines(given), ...xargsLines(given), ...(MAY_COMMIT.test([given, ...code].join('\n')) ? code : []), ...scripts].join('\n\n')
   const own = gitLines(run)
   const atTop = own.length === 0 ? [] : [...own, ...packageLines(own.join('\n\n'))]
   const command = [run, ...atTop].join('\n\n')
@@ -2041,7 +2500,9 @@ async function check($: Engine, tool: string, given: string): Promise<Denial | u
   })
   const catted = [...cattedIn(command, false), ...cattedIn(later, true)]
 
-  const read = [...(scope.read ?? []), ...redirected, ...catted].filter(file => file !== '' && !STDIN.test(file))
+  // A message file the line makes first is read as what it is made from: cat log > c.md; git commit -F c.md.
+  const made = madeFrom(command, (scope.read ?? []).filter(file => !filled(file) && !STDIN.test(file))).filter(file => !filled(file) && !DEVICE.test(file))
+  const read = [...(scope.read ?? []), ...redirected, ...catted, ...made].filter(file => file !== '' && !STDIN.test(file))
 
   // A message or patch file whose path the shell fills in ($TMPDIR/msg.txt) cannot be read before it runs; a device
   // (head -c 8 /dev/urandom) is never opened, as a read of one may not end.

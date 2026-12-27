@@ -53,8 +53,17 @@ other keys that can recall an earlier line are, and so is an Escape on its own, 
 would fill in from its history (`!!`, `!-2`, `!name`, `^a^b`, any `fc` but `fc -l`) is denied, as are `bind`, `bindkey` and `set -o vi`: put any
 other `!` in single quotes or before a blank. So is a pipe split over two calls: a line that ends in one or starts with one, or one into
 or out of a loop or bracket that the same call does not hold whole, and so is a quote, `<#`, `$(` or `<(` left open: type an answer without its apostrophe (`it is fine`). These tools could also type the
-yes a command waits for, so `terraform destroy`, `pulumi up` and `pulumi destroy` are denied here with or without their approve flag: the
-user runs them. In `write_powershell` a `!!` inside text (`"Done!!"`) is left alone.
+yes a command waits for, so `terraform destroy`, `pulumi up`, `pulumi destroy`, `cdk deploy`, `cdk destroy`, `azd down` and `git checkout -p`
+are denied here with or without their approve flag: the user runs them. More than 64 KB in one call is denied. In `write_powershell` a `!!`
+inside text (`"Done!!"`) is left alone.
+
+What a call types is read together with what earlier calls typed into the same shell (`shellId`, or `sessionId`; two that differ are a deny): a
+variable, function, alias, folder, or open bracket or heredoc they left, or the command that started a shell. A `bash` or `powershell` call that
+names a shell counts as typed there. Where it cannot tell whether a `cd` ran, a command is judged in both folders. One that is denied only for
+that says so: type the whole command in one call, `cd` to a full path first when it is the folder that cannot be told, or start a new shell. A
+shell given more than 64 different `export`s, 128 KB or 1,000 texts that set something takes no more. Not seen: what a sourced file set, a name
+the shell got from a program, all but the last 14 or so `cd`s behind a folder that cannot be told, and all but the last 100 commands that
+started a shell with a variable or a folder set.
 
 Copilot asks the hook about every call in one response before it runs any of them, so each edit is checked against the file as it
 was before the response. Edits of one file in the same response are not checked together, so text that only their sum makes is not

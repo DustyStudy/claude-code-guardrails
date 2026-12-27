@@ -1,12 +1,18 @@
 // What every adapter shares: read the agent's hook payload, run it through the guardrails engine, and fail closed.
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { evaluate, liveEnv, type ToolEvent as EngineEvent, type Verdict } from '../engine/evaluate.ts'
+import { allMods, evaluate, liveEnv, type ToolEvent as EngineEvent, type Verdict } from '../engine/evaluate.ts'
 import { readRegular } from '../engine/host.ts'
+import { stateDir, withSession } from '../engine/session.ts'
+import { earlierFor, joined, startsShell, withText, type Earlier, type Open, type Typed } from './shells.ts'
 
-/** canAnswer: the agent can type into what this command starts, and so answer a prompt that is meant for the user. */
-export type ToolEvent = EngineEvent & { canAnswer?: boolean }
+/**
+ * canAnswer: the agent can type into what this command starts, and so answer a prompt that is meant for the user. shell: the command is
+ * read by this one, started before. isTyped: it is typed there, line by line, and is no command of its own.
+ */
+export type ToolEvent = EngineEvent & { canAnswer?: boolean; shell?: string; isTyped?: boolean }
 export type { Verdict }
 
 // The most the mods read of a file.
@@ -30,23 +36,83 @@ const missingFolder = ({ tool, input, cwd }: ToolEvent, reason = ''): string => 
 
 // One plain call that only prints help or a preview, and so waits for no yes. No other flag may stand in it: one that takes a value would
 // take the --help (pulumi destroy -m --help destroys).
-const ONLY_SHOWS = /^[ \t]*(?:(?:terraform|tofu|terragrunt|cdktf|pulumi)(?:[ \t]+[a-z][\w-]*)+[ \t]+(?:--help|-h)|pulumi[ \t]+(?:up|update|destroy|refresh)(?:[ \t]+(?:-s|--stack|-C|--cwd)[ \t=][\w./][\w./-]*)*[ \t]+--preview-only)[ \t]*\n?$/
+const ONLY_SHOWS = /^[ \t]*(?:(?:terraform|tofu|terragrunt|cdktf|pulumi|cdk|azd)(?:[ \t]+[a-z][\w-]*)+[ \t]+(?:--help|-h)|pulumi[ \t]+(?:up|update|destroy|refresh)(?:[ \t]+(?:-s|--stack|-C|--cwd)[ \t=][\w./][\w./-]*)*[ \t]+--preview-only)[ \t]*\n?$/
 
 // What a call also does that the mods do not see in it, each with the one mod that judges it.
-const alsoDone = ({ tool, input, cwd, env, canAnswer }: ToolEvent): { event: EngineEvent; mod: string; why: string }[] => {
+const alsoDone = ({ tool, also, input, cwd, env, canAnswer }: ToolEvent): { event: EngineEvent; mod: string; why: string }[] => {
   const file = tool === 'Write' || tool === 'Edit' ? str(input.file_path) : undefined
   const why = ' (You could answer its prompt yourself here: give the user the command to run.)'
   // terraform-guard leaves a destroy that waits for its yes to a shell only the user can answer, and to no tool that keeps it open;
-  // cloud-guard knows a Pulumi that asks nothing by this variable.
-  const started = canAnswer && typeof input.command === 'string' && input.command !== '' && !ONLY_SHOWS.test(input.command)
+  // cloud-guard knows a Pulumi or CDK that asks nothing by these variables, and an azd down, or a git checkout -p, by what is piped into it.
+  const command = canAnswer && typeof input.command === 'string' && !ONLY_SHOWS.test(input.command) ? input.command : ''
+  const answered = command.replace(/(?<![\w./-])azd(?=(?:\.exe)?["']?\s)|(["'])(?:[^"'\n]{0,200}[\\/])?git(?:\.exe)?\1(?=\s)|(?<![\w./\\:~-])(?:[\w.~:-]{0,99}[\\/]){0,20}git(?=(?:\.exe)?\s)/g, 'yes | $&')
 
   return [
-    ...(started ? [
-      { event: { tool: 'mcp__agent__shell', input: { command: input.command }, cwd, env }, mod: 'terraform-guard', why },
-      { event: { tool, input: { command: input.command }, cwd, env: { ...env, PULUMI_SKIP_CONFIRMATIONS: 'true' } }, mod: 'cloud-guard', why },
-    ] : []),
+    ...(command === '' ? [] : [
+      { event: { tool: 'mcp__agent__shell', input: { command }, cwd, env }, mod: 'terraform-guard', why },
+      { event: { tool, also, input: { command: answered }, cwd, env: { ...env, PULUMI_SKIP_CONFIRMATIONS: 'true', CDK_YES: 'true' } }, mod: 'cloud-guard', why },
+    ]),
+    ...(answered === command ? [] : [{ event: { tool, also, input: { command: answered }, cwd, env }, mod: 'destructive-guard', why }]),
     ...(file === undefined ? [] : overwritten(file, cwd)).map(one => ({ event: { ...one, cwd, env }, mod: 'destructive-guard', why: '' })),
   ]
+}
+
+// Runs `use` on what this session's record holds under `key`, and keeps the list it gives.
+const recorded = <T>(event: ToolEvent, env: Record<string, string>, key: string, use: (kept: Typed[]) => { kept: Typed[]; result: T }): Promise<T> =>
+  withSession(stateDir(env), event.sessionId!, async ({ state }) => {
+    const { kept, result } = use((state.get(key)?.value as Typed[] | undefined) ?? [])
+    state.set(key, { value: kept, version: 0 })
+    return result
+  })
+
+// injection-guard only marks a session, which each text did on its own. egress-guard judges by what the session read before this call.
+const JOINED_WITHOUT = ['egress-guard', 'injection-guard']
+const STARTED = 'adapters\0started'
+const MOST_STARTED = 100
+
+/**
+ * Judges a text typed into a shell together with what the session typed there before, when it can use some of it. It is recorded before it is judged, as an agent
+ * may ask about several calls at once, and taken out again when it is denied.
+ */
+const withRecord = async (event: ToolEvent, env: Record<string, string>, judge: (event: ToolEvent, mods?: string[]) => Promise<Verdict>): Promise<Verdict> => {
+  const text = str(event.input.command) ?? ''
+  if (!event.sessionId || !event.canAnswer || text.trim() === '') return judge(event)
+  const verdict = event.shell === undefined ? await judge(event) : await withShell(event, event.shell, text, env, judge)
+  // shortcut: past the last hundred such commands the oldest is forgotten; keep them by shell once an agent names the one a command starts.
+  if (!event.isTyped && verdict.decision === 'allow' && startsShell(text)) await recorded(event, env, STARTED, kept => ({ kept: [...kept, { id: '', text }].slice(-MOST_STARTED), result: undefined }))
+  return verdict
+}
+
+const withShell = async (event: ToolEvent, shell: string, text: string, env: Record<string, string>, judge: (event: ToolEvent, mods?: string[]) => Promise<Verdict>): Promise<Verdict> => {
+  const key = `adapters\0typed\0${shell}`
+  const id = randomUUID()
+  const isPowerShell = event.tool === 'PowerShell' ? true : event.also?.includes('PowerShell') ? undefined : false
+  // A command that is no typed text is whole.
+  const leftOpen = event.isTyped ? leftOpenIn(isPowerShell) : () => undefined
+  const started = await recorded(event, env, STARTED, kept => ({ kept, result: kept.map(one => one.text) }))
+  const earlier = await recorded(event, env, key, kept => ({
+    kept: withText(kept, id, text.endsWith('\n') ? text : `${text}\n`, { cwd: event.cwd, isPowerShell, leftOpen, started }),
+    result: earlierFor(started, kept, text, event.cwd),
+  }))
+  const trial = async (parts: readonly Earlier[]) => (parts.length === 0 ? undefined : evaluate({ ...event, env, input: { command: joined(parts, text) }, isTrial: true }, { mods: ['egress-guard'] }))
+
+  // A push from another folder of the same repository goes to the remotes the session started with.
+  const elsewhere = earlier.filter(one => !one.isInRepo)
+  // Before the text is judged alone, which marks the session for a send of its own.
+  let together = await trial(elsewhere)
+  if (together?.decision === 'deny') {
+    // What stands for every program and was sent before the session read anything (export T=$(curl ...)) is no send of this text.
+    const own: Earlier[] = []
+    for (const one of elsewhere) if (one.isUsed || (await evaluate({ ...event, env, input: { command: one.text }, isTrial: true }, { mods: ['egress-guard'] })).decision === 'allow') own.push(one)
+    if (own.length < elsewhere.length) together = await trial(own)
+  }
+  let verdict = await judge(event)
+  if (verdict.decision === 'allow' && earlier.length > 0) {
+    if (together?.decision !== 'deny') together = await judge({ ...event, sessionId: undefined, input: { command: joined(earlier, text) } }, allMods().filter(mod => !JOINED_WITHOUT.includes(mod)))
+    if (together.decision !== 'allow') verdict = { ...together, reason: `${together.reason} (Read together with what you typed into this shell before. Type the whole command in one call, cd to a full path first if it is the folder that cannot be told, or start a new shell.)` }
+  }
+  if (verdict.decision !== 'allow') await recorded(event, env, key, kept => ({ kept: kept.filter(one => one.id !== id), result: undefined }))
+  return verdict
 }
 
 // An engine that throws, or an event that cannot be built, is a deny, the same as a mod guard that throws.
@@ -56,14 +122,16 @@ export async function check(event: ToolEvent | (() => ToolEvent)): Promise<Verdi
     const built = typeof event === 'function' ? event() : event
     // With no session named, nothing an earlier call brought in is on record: the call is judged as one that came after untrusted text.
     const env = built.env ?? liveEnv()
-    const verdict = await evaluate({ ...built, env, ...(built.sessionId ? {} : { isResumed: true }) })
-    if (verdict?.decision === 'allow') {
-      for (const { event: one, mod, why } of alsoDone({ ...built, env })) {
-        const more = await evaluate(one, { mods: [mod] })
+    const verdict = await withRecord(built, env, async (one, mods) => {
+      const own = await evaluate({ ...one, env, ...(one.sessionId ? {} : { isResumed: true }) }, mods && { mods })
+      if (own?.decision !== 'allow') return own
+      for (const { event, mod, why } of alsoDone({ ...one, env })) {
+        const more = await evaluate(event, { mods: [mod] })
         if (more?.decision !== 'allow') return { ...more, decision: 'deny', reason: `${more?.reason ?? 'guardrails denied this call.'}${why}` }
       }
-      return verdict
-    }
+      return own
+    })
+    if (verdict?.decision === 'allow') return verdict
     // The slash commands egress-guard's deny names exist only in Claude Code.
     const release = /\/(egress|injection)-release/.test(verdict?.reason ?? '') ? ' (That command exists only in Claude Code: here, the user starts a new session.)' : ''
     return { ...verdict, decision: 'deny', reason: `${verdict?.reason ?? 'guardrails denied this call.'}${release}${missingFolder(built, verdict?.reason)}` }
@@ -109,6 +177,8 @@ export function parseObject(text: string): Record<string, unknown> {
  */
 export const shellEvent = (base: Omit<ToolEvent, 'tool' | 'input'>, input: Record<string, unknown>, platform: string = process.platform): ToolEvent =>
   ({ ...base, tool: 'Bash', input, ...(platform === 'win32' ? { also: ['PowerShell'] } : {}) })
+
+const MOST_TYPED = 64 * 1024
 
 // Nothing but keys: arrows (not up), Home, End, Insert, Delete, Page Down, Shift-Tab, F10 and control characters. Page Up and other
 // function keys fetch an earlier line in some shells, and a lone Escape makes a key of what the next call types ([A is then an up arrow).
@@ -188,6 +258,7 @@ const bodyEnd = (text: string, word: string, hasTabs: boolean, from: number): nu
   return line.test(text) ? line.lastIndex : -1
 }
 
+const OPEN_HEREDOC = '\0'
 // A shell's text without what it only carries: comments, quoted text and the bodies of its heredocs, in the order they stand there.
 // closeOf: where a " that starts before the given place ends, or -1, when `quoted` matches only the mark.
 const structureOf = (typed: string, quoted: string, closeOf?: (start: number) => number): string => {
@@ -213,8 +284,11 @@ const structureOf = (typed: string, quoted: string, closeOf?: (start: number) =>
       // In (( )) a << is a shift.
       const at = body?.at ?? typed.indexOf('\n', index)
       const to = bodyEnd(typed, end, dash !== '', body?.to ?? at)
-      if (to < 0) missing.add(dash + end)
-      else body = { at, to }
+      if (to >= 0) body = { at, to }
+      else {
+        missing.add(dash + end)
+        out += OPEN_HEREDOC
+      }
     }
     from = carried.lastIndex
   }
@@ -231,8 +305,8 @@ const KEEPS = /^(?:then|else|elif|do|!|time)$/
 const TOKENS = /[<>]&|&>|>\||<\(|<<<|\|[|&]?|&&?|[;\n(){}"']|[^\s;&|(){}<>"']+/g
 
 // Whether a pipe goes into a loop, bracket or quote that is not closed here, or comes out of one that was not opened here, or a $( ),
-// <( ) or iex ( ) is not closed. quote: one is left open, and all behind it is unknown.
-const pipeEnd = (structure: string): 'half' | 'quote' | undefined => {
+// <( ) or iex ( ) is not closed. quote: one is left open, and all behind it is unknown. bracket: any other ( or { is left open.
+const pipeEnd = (structure: string): 'half' | 'quote' | 'bracket' | undefined => {
   // isRead: the command before the bracket takes what stands in it.
   const open: { word: string; isPiped: boolean; isRead: boolean; isRun: boolean }[] = []
   // isPiped: behind a pipe of the same pipeline. isTail: behind a closing word that nothing here opened. isFirst: where a command starts.
@@ -273,7 +347,8 @@ const pipeEnd = (structure: string): 'half' | 'quote' | undefined => {
     }
     if (token !== '\n') last = token
   }
-  return open.some(({ isPiped, isRead }) => isPiped || isRead) ? 'half' : undefined
+  if (open.some(({ isPiped, isRead }) => isPiped || isRead)) return 'half'
+  return open.some(({ word }) => word === '(' || word === '{') ? 'bracket' : undefined
 }
 
 const BASH_QUOTED = String.raw`"(?:\\[^]|[^"\\])*"`
@@ -353,8 +428,8 @@ const isOpenInBash = (text: string): boolean => {
 // Whether a quote or comment is left open: the next call's text would then be read as a command of its own, and be the end of this one's
 // (terraform destroy ", then " -auto-approve). An answer in words (it's fine) is no exception: typed into a shell it opens a quote like
 // any other, and '; rm x; ' behind it reads as one quoted word. isPowerShell undefined: either shell may read it.
-// shortcut: there, a quote only one of the two leaves open passes, apart from what is a mark in PowerShell alone (<#, a curly quote, @")
-// and stands behind no <<. Read it as PowerShell only once Codex says which shell it is.
+// There, a quote only one of the two leaves open passes, apart from what is a mark in PowerShell alone (<#, a curly quote, @") and stands
+// behind no <<: withRecord judges the next call together with this one.
 const isQuoteOpen = (text: string, isPowerShell: boolean | undefined): boolean => {
   if (isPowerShell === false) return isOpenInBash(text)
   const { open } = readPowerShell(text)
@@ -373,6 +448,21 @@ const isHalfPipe = (text: string): boolean => {
   return ends.includes('half') || ends.every(end => end === 'quote')
 }
 
+// The name of a function whose body comes behind it (g(), or function g), and PowerShell's $x = with no value yet.
+const HEADER = /(?:^|[\s;&|(){}])(?:[^\s;&|(){}"'`$=]+\s{0,20}\(\s{0,20}\)|(?:function|filter)\s{1,20}[^\s;&|(){}]+\s{0,20}(?:\([^()]{0,400}\))?)\s*$/i
+const NO_VALUE = /(?:^|[;\n{(])\s{0,9}(?:\[[^\]\n]{0,99}\]\s{0,9})?\$[^;\n]{0,400}[=,+]\s*$/
+
+// What a text that typedText took leaves open for the next one, by either shell that may read it.
+export const leftOpenIn = (isPowerShell: boolean | undefined) => (text: string): Open | undefined => {
+  const isIn = (view: string, quoted: string, unfinished: RegExp[]) => {
+    const structure = structureOf(view, quoted)
+    return structure.includes(OPEN_HEREDOC) || ['bracket', 'half'].includes(pipeEnd(structure) ?? '') || unfinished.some(form => form.test(structure))
+  }
+  const shell = readPowerShell(text)
+  if (isPowerShell === undefined && (shell.open !== undefined || isOpenInBash(text))) return 'quote'
+  return (isPowerShell !== true && isIn(text, BASH_QUOTED, [HEADER])) || (isPowerShell !== false && isIn(shell.code, '"[^"]*"', [HEADER, NO_VALUE])) ? 'bracket' : undefined
+}
+
 /**
  * What a call types into a program started before, as a command; undefined when it only presses keys. Only text whose line is known
  * is taken, any other is a throw: whole lines of plain characters. A key among them edits the line or fetches one from the shell's
@@ -383,6 +473,8 @@ export const typedText = (chars: string, { isPowerShell, platform = process.plat
   // Up, Ctrl-P, Ctrl-R and Ctrl-O bring an earlier line back, which Enter then runs unseen, in this call or the next.
   if (/\x1b[[O][\d;]*A|[\x0f\x10\x12]/.test(chars)) throw new Error('a key that recalls an earlier line: type the whole command instead')
   if (KEYS.test(chars)) return undefined
+  // The guards refuse a longer command too, unread.
+  if (chars.length > MOST_TYPED) throw new Error('typed text of more than 64 KB: write it to a file instead')
   if (/^[\x00-\x1f]*\x1b$/.test(chars)) throw new Error('an Escape at the end, which makes a key of what the next call types: send it with the rest (Escape, :wq and Enter), or send Ctrl-C')
   // Leaving vim, and the one-key answers that begin no command: a pager's q, a menu's number.
   if (/^(?:\x1b*:[wqax]{1,3}!?[\r\n]+|[q\d ])$/.test(chars)) return chars.replace(/\x1b/g, '')
