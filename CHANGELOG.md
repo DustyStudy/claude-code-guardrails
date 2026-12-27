@@ -4,6 +4,10 @@
 
 - secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
 - secret-read-guard: runs more everyday commands it denied for text that is no command and no file: a quoted `grep`, `rg` or `sed` pattern on a line that only searches and lists, Python code with `set(...)`, and a `find -type f` that leaves credential files out by name.
+- config-guard: from the folder above the live mods, git that only shows something runs, and so does a line that starts with `cd <another folder> &&` and goes on with `&&` or `|` only. An archive unpacked into a named folder below Temp or outside home runs, as do work in `.claude/worktrees` and a value cut with `${x%:*}`. `git config --show-scope --edit` counts as a write.
+- aws-guard: `sed -n '10,$p'` and one quoted wildcard word after `grep`, `-like` or `--include` no longer deny.
+- supply-chain-guard: `uv pip`'s `-p` and `--python-platform` values are not read as packages, and `env: { A: 1 }` in JavaScript or JSON is not read as PowerShell's `Env:` drive.
+- all mods with the shared parser: a comma in a sed address (`sed -n 1,5p`) no longer makes the script unreadable.
 - secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
 - supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
