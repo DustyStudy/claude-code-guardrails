@@ -70,7 +70,8 @@ check('an option PowerShell fills in', [
   `cd ~/.claude; $d = (gc n); git diff $d`,
   `cd ~/.claude; $d = '-' + (gc n); git diff $d`,
   `cd ~/.claude; foreach ($d in gc n) { git diff $d }`,
-], false, 'PowerShell')check('a filled word that can be no option, or a program with none that writes', [
+], false, 'PowerShell')
+check('a filled word that can be no option, or a program with none that writes', [
   'cat ~/.claude/skills/$(cat n)/SKILL.md',
   'cat ~/.claude/skills/$d/SKILL.md',
   'ls ~/.claude/$d',
