@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
+import { isPlainRead } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
 import { persistenceOf, pipelines } from './persist'
 import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
@@ -2992,8 +2993,12 @@ export const register: Register = on => {
 
   // What a construct holds is then read on its own too: if ($true) { $s = Get-Service WinDefend; $s.Stop() }.
   on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
+    const { command } = e as { command?: unknown }
+
     try {
-      const inside = insideOf(String((e as { command?: unknown }).command ?? ''))
+      // A line proven only to read needs no full parse, which can take the text it handles for commands.
+      if (isPlainRead(e.tool, command)) return await judged($, e, 'allow', '', String(command), () => next(e))
+      const inside = insideOf(String(command ?? ''))
 
       return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all))))
     } catch (error) {

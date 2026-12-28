@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { isPlainRead } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, insideOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable, unreadable } from './shell'
 
@@ -2940,7 +2941,8 @@ export const register: Register = on => {
     const command = input.command === undefined || input.command === null ? '' : commandOf(input)
     // A reused terminal tab (tab_id) is in a folder the guard has not seen: it counts as one that may be ~/.aws.
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
-    const [rule, reason] = refusal(command, cwd) ?? refusal(insideOf(command) ?? '', cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))) ?? ['allow', '']
+    // A line proven only to read needs no full parse, which can take the text it handles for commands.
+    const [rule, reason] = (isPlainRead(e.tool, input.command) ? undefined : (refusal(command, cwd) ?? refusal(insideOf(command) ?? '', cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))))) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 

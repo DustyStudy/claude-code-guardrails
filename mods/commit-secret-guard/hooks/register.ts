@@ -1,6 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { isPlainRead } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { secretsIn } from './secrets'
 import { isPii, piiIn } from './pii'
@@ -1451,9 +1452,12 @@ export const register: Register = on => {
       return next(e)
     }
 
+    // A line proven only to read needs no full parse, which can take the text it handles for commands.
+    const isRead = isPlainRead(e.tool, (e as { command?: unknown }).command)
     const [rule, why] =
-      (await apiCommit($, command)
+      (await (isRead ? Promise.resolve(undefined) : apiCommit($, command))
         .then(async denial => {
+          if (isRead) return undefined
           // echo body.md | xargs gh gist create
           const filled = filledXargs(command)
 

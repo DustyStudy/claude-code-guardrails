@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { isPlainRead } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { DYNAMIC, commandOf, insideOf, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 
@@ -1814,7 +1815,8 @@ export const register: Register = on => {
     const command = String(input.command ?? '')
     const text = command === '' ? '' : commandOf({ ...input, command })
     const env = await envOf($)
-    const [rule, why] = refusal(text, env) ?? refusal(insideOf(text) ?? '', env) ?? ['allow', '']
+    // A line proven only to read needs no full parse, which can take the text it handles for commands.
+    const [rule, why] = (isPlainRead(e.tool, command) ? undefined : (refusal(text, env) ?? refusal(insideOf(text) ?? '', env))) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why ? 'deny' : 'allow', reason: why && `${why}${outsideSandbox(e)}`, input: command })
 

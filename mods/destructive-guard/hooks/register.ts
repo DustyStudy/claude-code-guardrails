@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { isPlainRead } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, insideOf, inUnknownFolder, invocations, launchCommandOf, namedByShell, unreadable } from './shell'
 import { trReadings } from './tr'
@@ -4844,7 +4845,8 @@ export const register: Register = on => {
     // run_in_terminal's cwd is read as a cd before the command; a reused tab (tab_id) runs in a folder nobody can see, so a
     // whole-folder delete there is read with no cd at all.
     const text = inUnknownFolder(input) ? command : commandOf({ ...input, command })
-    const [rule, why] = refusal(text) ?? refusal(insideOf(text) ?? '') ?? ['allow', '']
+    // A line proven only to read needs no full parse, which can take the text it handles for commands.
+    const [rule, why] = (isPlainRead(e.tool, command) ? undefined : (refusal(text) ?? refusal(insideOf(text) ?? ''))) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: why === '' ? 'allow' : 'deny', reason: why === '' ? '' : `${why}${outsideSandbox(e)}`, input: command })
 

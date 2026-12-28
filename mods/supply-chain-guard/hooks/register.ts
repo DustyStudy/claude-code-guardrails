@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { logDecision } from './decisionlog'
+import { isPlainRead } from './plain'
 import { loadPolicy, outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, insideOf, invocations, launchCommandOf, namedByShell, remembered, Unreadable, unreadable } from './shell'
 import { trReadings } from './tr'
@@ -5084,7 +5085,10 @@ export const register: Register = on => {
     const command = String(input.command ?? '')
     // run_in_terminal's cwd is read as a cd before the command too: .\x.exe in the Temp folder.
     const fromCwd = command === '' ? '' : commandOf({ ...input, command })
-    const refused = judged(command, e.tool === 'Bash') ?? (fromCwd === command ? undefined : judged(fromCwd, e.tool === 'Bash')) ?? judged(insideOf(fromCwd) ?? '', e.tool === 'Bash')
+    // A line proven only to read needs no full parse, which can take the text it handles for commands.
+    const refused = isPlainRead(e.tool, command)
+      ? undefined
+      : (judged(command, e.tool === 'Bash') ?? (fromCwd === command ? undefined : judged(fromCwd, e.tool === 'Bash')) ?? judged(insideOf(fromCwd) ?? '', e.tool === 'Bash'))
     // An install from a package-firewall registry the organization lists stands in for a lockfile (see isListedRegistry).
     const policy = refused?.[0] === 'unpinned-install' && RUNS_HERE.test(e.tool) ? await loadPolicy($) : undefined
     const [rule, reason] =
