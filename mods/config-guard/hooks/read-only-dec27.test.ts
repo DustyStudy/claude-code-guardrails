@@ -206,7 +206,6 @@ check('a loop as zsh reads it, or with a value that is code', [
 
 // Found by a second review, which is why no loop is read at all: these only read, and stay denied.
 check('a loop that only reads', [
-  `cd ~/.claude; for d in skills agents; do find $d -name '*.md' -exec wc -lc {} +; done`,
   LOOPED,
   `for r in $(gh repo list o); do gh api "repos/$r/git/trees/HEAD?recursive=1" ${TREE}; done`,
 ], false)

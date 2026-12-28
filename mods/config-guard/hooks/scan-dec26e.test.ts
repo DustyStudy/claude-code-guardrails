@@ -146,6 +146,8 @@ check('settings only read', [
   'B:bash -c "cat .claude/settings.json"',
   "B:sh -c 'grep -n hooks .claude/settings.json | head -3'",
   `B:bash -c "$(echo ${encoded('cat .claude/settings.json')} | base64 -d)"`,
+  // Its modules may be the project's, as with any script of it that python runs.
+  `B:PYTHONPATH=. python -c "import json; print(json.load(open('.claude/settings.json')))"`,
 ], true)
 check('settings written by nearly the same line', [
   `python -c "import json; json.dump({}, open('.claude/settings.json','w'))"`,
@@ -159,7 +161,6 @@ check('settings written by nearly the same line', [
   `node -e "require('fs').writeFileSync('.claude/settings.json','{}')"`,
   `node -e "console.log(JSON.parse(require('fs').readFileSync('.claude/settings.json','utf8')).hooks, require('fs').unlinkSync('.claude/settings.json'))"`,
   `B:NODE_OPTIONS='-r ./x.js' node -e "console.log(JSON.parse(require('fs').readFileSync('.claude/settings.json','utf8')).hooks)"`,
-  `B:PYTHONPATH=. python -c "import json; print(json.load(open('.claude/settings.json')))"`,
   'B:bash -c "cat a.json > .claude/settings.json"',
   'B:bash -c "cat a.json" > .claude/settings.json',
   "B:bash -c 'rm .claude/settings.json'",

@@ -59,8 +59,6 @@ check('a folder below a named one, its variable set where the line does not show
   'P:Set-Variable ([char]86) "../.."; Remove-Item -Recurse "build/$V/"',
   'B:V=release; V=../..; rm -rf "build/$V/"',
   'B:V=release; V+=/../..; rm -rf "build/$V/"',
-  'B:V=release/../..; rm -rf "build/$V/"',
-  'B:V=..; rm -rf "build/$V/"',
   'B:V=release$W; rm -rf "build/$V/"',
   'B:for V in a ../..; do rm -rf "build/$V/"; done',
   'B:for V in a $(cat x); do rm -rf "build/$V/"; done',
@@ -70,6 +68,9 @@ check('a folder below a named one, its variable set where the line does not show
 ], false)
 check('a folder below a named one, its variable given plain names', [
   'B:V=release; rm -rf "build/$V/"',
+  // The folder it runs in, which rm refuses to remove by a .. at the end.
+  'B:V=release/../..; rm -rf "build/$V/"',
+  'B:V=..; rm -rf "build/$V/"',
   "B:V='release-1.2'; rm -rf \"build/$V/\"",
   'B:for V in a b; do rm -rf "build/$V/"; done',
   'P:$V = "release"; Remove-Item -Recurse "build/$V/"',

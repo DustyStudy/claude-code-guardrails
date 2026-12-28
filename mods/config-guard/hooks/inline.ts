@@ -165,7 +165,9 @@ const tclLines = (code: string) => {
 /** The code each interpreter of a line is handed. Ruby's, Perl's and PHP's backticks run a command: read as system(...). */
 export const codesOf = (written: string): string[] => {
   const command = withInterpreters(written)
-  const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args, args.join(' ')]).filter(word => /["'\x60({<[!|]/.test(word))
+  // A long text handed to a call in several readings of it (a loop's values, each option's) stands in the joined text once.
+  const once = (args: readonly string[]) => args.filter((word, i) => word.length < 200 || args.indexOf(word) === i)
+  const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args, once(args).join(' ')]).filter(word => /["'\x60({<[!|]/.test(word))
 
   // Tcl's code may stand anywhere in the line, as the parser does not know every name it is started by (tclsh8.6 <<< ...).
   const tcl = /tclsh|wish|expect/i.test(command) ? [command, ...invocations(command, TCL).map(args => args.join(' '))].flatMap(tclLines).map(line => `system(${quote(line)})`) : []
