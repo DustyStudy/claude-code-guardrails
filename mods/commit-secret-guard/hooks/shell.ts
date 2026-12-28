@@ -1423,11 +1423,11 @@ const WRITTEN_OUT = /\\(?:x|u00)[2-7][\da-f]|\bprintf[ \t]+['"]?\\{1,2}x?0?\$/i
 const RUNS_CODE = /\b(?:system|popen\d?|exec\w*|spawn\w*|subprocess|child_process|qx|eval)\b/i
 const CODE_NAME = /\b(python[\d.]*|node|perl|ruby|php|deno|bun)\b/
 const decodedBytes = (base64: string): string => {
-  try {
-    return atob(base64.replace(/\s/g, ''))
-  } catch {
-    return ''
-  }
+  const text = base64.replace(/\s/g, '')
+  const digits = text.replace(/={1,2}$/, '')
+
+  // What atob throws at, told beforehand: a throw for each word of a long line takes a second.
+  return /[^A-Za-z\d+/]/.test(digits) || digits.length % 4 === 1 || (digits !== text && text.length % 4 !== 0) ? '' : atob(text)
 }
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const base32Bytes = (text: string) => {
@@ -1465,6 +1465,8 @@ const textsOf = (bytes: string): string[] => {
 
   return [...new Set([text, wide])].filter(one => /^[\t\n\r\x20-\x7E]+$|[\t\n\r\x20-\x7E]{8}/.test(one)).map(one => one.replace(/[\0-\x08\x0B\x0C\x0E-\x1F\x7F\uFDD0-\uFDD5]/g, '\uFFFD'))
 }
+// A word's texts, kept: each reading of a line asks for the same words again.
+const wordTexts = remembered(word => textsOf(decodedBytes(word.replaceAll('-', '+').replaceAll('_', '/'))))
 // What the encoded words of a line decode to: each as written and with its quotes gone (dGVy''cmFm), and each quoted string and heredoc
 // body as one, blanks and line ends in it gone, as base64 prints lines of 76.
 const decodings = (source: string, state: State): Set<string> => {
@@ -1511,8 +1513,9 @@ const decodings = (source: string, state: State): Set<string> => {
   const found = new Set<string>()
 
   for (const word of encoded) {
+    wordTexts(word).forEach(text => found.add(text))
+
     for (const bytes of [
-      decodedBytes(word.replaceAll('-', '+').replaceAll('_', '/')),
       ...(isHex && /^[\da-f]+$/i.test(word) ? [hexBytes(word)] : []),
       ...(is32 && /^[A-Z2-7]+=*$/i.test(word) ? [base32Bytes(word)] : []),
     ]) {
@@ -6021,10 +6024,26 @@ const commandsOf = (source: string): string[][] => {
 
       const isReader = defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name)))
       const numbers = !source.includes('sed') || RENAMES.test(source) || RENAMES.test(plain) ? undefined : numbersOf(source)
+      // A line read once more, without its marks, has what the first reading left of the work to do.
+      let spent = 0
+      let used = 0
       const readAll = (text: string, marks: ReadonlySet<string>) =>
-        (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => read(one, 0, { left: WORK, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }))
+        (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => {
+          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
+          const commands = read(one, 0, state)
 
-      last = { commands: readApart(source, apart, readAll) }
+          used = Math.max(used, WORK - state.left)
+
+          return commands
+        })
+
+      last = {
+        commands: readApart(source, apart, (text, marks) => {
+          spent = used
+
+          return readAll(text, marks)
+        }),
+      }
     } catch (error) {
       last = { why: error instanceof Unreadable ? error.message : 'the command could not be read' }
     }
