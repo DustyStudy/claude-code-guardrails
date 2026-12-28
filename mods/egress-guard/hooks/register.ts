@@ -2,7 +2,6 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import { logDecision } from './decisionlog'
-import { readsOnly, type Call } from './plain'
 import { loadPolicy, outsideSandbox, settle } from './policy'
 import { commandOf, inUnknownFolder, DYNAMIC, invocations, launchCommandOf, namedByShell, remembered, unreadable, Unreadable } from './shell'
 import { ADMIN_PATH, C2_CHANNEL, decodedPath, dottedIn, isMetadataHost, isPrivateHost, reachOf, type Reach } from './ssrf'
@@ -776,7 +775,6 @@ const SERVICE_READS: [RegExp, { test: (words: string[]) => boolean }][] = [
 ]
 // A program's log holds what its users and callers sent it. injection-guard scans what the same programs print (its LOG_READ).
 const LOGS = "a program's log"
-const UNREAD_LINE = 'a command egress-guard could not read'
 const CONTAINERS = 'docker|docker-compose|podman|podman-remote|podman-compose|nerdctl'
 const COMPOSE_UP = verbs('up|compose up')
 const VERCEL_INSPECT = verbs('inspect')
@@ -3242,54 +3240,6 @@ const outsideRead = (written: string, folders: string[], roots: string[], env: R
   })
 }
 
-// Text on which a line that only reads still goes to the full parser: two slashes (a URL or a network share), a variable that leaves
-// two when it is empty, one set to a slash, another session's transcript, and a sed script the shell fills in, which the full parser
-// cannot read and so taints.
-const LOUD = /[\\/]["'\\]*(?:\$\{?\w+\}?["'\\]*)?[\\/]|\w=["']?[\\/]["']?(?:[\s;&|)]|$)|\.claude[\\/]+projects|\bchdir\b|\bsed\b[^|\n]*\$/i
-/**
- * The calls of a Bash line proven to only read, print and run the project's own scripts: it sends nothing and brings nothing in, but for
- * a file outside the project. Undefined when that is not proven, and scan judges the line.
- */
-const quietCalls = (tool: string, command: unknown): Call[] | undefined => {
-  if (tool !== 'Bash' || typeof command !== 'string' || LOUD.test(command)) return undefined
-
-  const calls = readsOnly(command, { hasWrites: true, hasScripts: true })
-  const words = (calls ?? []).flatMap(call => [...call.words, ...call.reads, ...call.writes])
-
-  // A share put together from pieces ("/"/host/share, /{/host/share,x}).
-  if (words.some(word => word.values?.some(value => /[\\/]{2}/.test(value) || (word.isGlob && value.includes('{'))))) return undefined
-
-  return calls?.some(call => SCRIPT_RUNNER.test(call.name)) && [NET_API, DOTNET_API, NET_CODE, CLOUD_LIBRARY].some(names => names.test(command)) ? undefined : calls
-}
-const SCRIPT_RUNNER = /^(?:python[\d.]*|node|bash|sh)$/
-// Programs whose words name no file outsideRead looks at.
-const PRINTS_NO_FILE = /^(?:python[\d.]*|node|bash|sh|echo|printf|ls|cd|test|\[|true|:|du|df|stat|wc|which|basename|dirname|export|sleep|date|pwd|seq)$/
-/** Whether every word of those calls, read from every folder the line is in, is known and under one of the roots: outsideRead then finds none. */
-const staysInside = (calls: Call[], cwd: string, roots: string[]) => {
-  const moves = calls.filter(call => call.name === 'cd').map(call => call.words)
-  const folders = [norm(cwd)]
-  const isInside = (path: string) => roots.some(root => isUnder(path, root))
-
-  // Every word is read from every folder: past a few, outsideRead decides.
-  if (moves.length > 20) return false
-
-  for (const [target, ...rest] of moves) {
-    const [folder, ...others] = target?.values ?? []
-
-    if (folder === undefined || others.length + rest.length > 0 || (moves.length > 1 && folder.includes('..'))) return false
-    folders.push(norm(folder, folders.at(-1)))
-  }
-
-  // xargs hands what any call prints to a program that may read it.
-  const readers = calls.some(call => call.name === 'xargs') ? calls : calls.filter(call => !PRINTS_NO_FILE.test(call.name))
-  const words = [...readers.flatMap(call => call.words), ...calls.flatMap(call => call.reads)]
-
-  return (
-    (words.length === 0 || folders.every(isInside)) &&
-    words.every(word => word.values?.every(value => [value, value.slice(value.indexOf('=') + 1)].every(path => folders.every(folder => isInside(norm(path, folder))))))
-  )
-}
-
 const hooksPath = async ($: Engine) => (await $.process.run(['git', 'config', '--get', '--type=path', 'core.hooksPath'], { cwd: await $.session.cwd() })).stdout.trim()
 /** A test of whether a path, from a folder, is one git runs or reads its settings from: its hooks and config, or what core.hooksPath names. */
 const gitFiles = async ($: Engine, hooks: string) => {
@@ -3714,40 +3664,6 @@ export const register: Register = on => {
       await taint($, 'a WebSocket')
     }
 
-    // A file outside the project that a line prints taints a session nothing else has.
-    const taintOutside = async (line: string, quiet?: Call[]) => {
-      const { cwd, home, temps, roots } = await placesOf($)
-      const all = [...roots, norm(await $.session.root().catch(() => ''), cwd)]
-
-      // With a $ in the line, a word's value may stand for any number.
-      if (quiet !== undefined && !line.includes('$') && staysInside(quiet, cwd, all)) return
-
-      const names = { HOME: home, USERPROFILE: home, PWD: cwd, TEMP: temps[0] ?? '', TMP: temps[1] ?? '', TMPDIR: temps[2] ?? '' }
-      let outside: string | undefined
-
-      try {
-        outside = outsideRead(line, foldersOf(line, cwd), all, Object.fromEntries(Object.entries(names).filter(([, path]) => path !== '')))
-      } catch (error) {
-        if (!(error instanceof Unreadable)) throw error
-
-        return taint($, UNREAD_LINE)
-      }
-
-      if (outside !== undefined) await taint($, `a file outside the project (${outside.slice(0, 200)})`)
-    }
-    const quiet = quietCalls(tool, input.command)
-
-    // A tainted session's write may be to a file later sessions read as instructions: judged below.
-    if (quiet !== undefined && !(why && quiet.some(call => call.writes.length > 0))) {
-      const command = commandOf({ ...input, command: input.command })
-
-      if (!why || why === LOGS) await taintOutside(spelled(command), quiet)
-
-      const out = await settle($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
-
-      return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
-    }
-
     if (SHELL_TOOLS.includes(tool)) {
       // The terminal tool runs in the folder its cwd names, or, in a reused tab or with none, in a folder not known here.
       // Joined at Bash's line breaks, so a path split over two lines is one (CLAU\<newline>DE.md).
@@ -3787,7 +3703,7 @@ export const register: Register = on => {
         if (!(error instanceof Unreadable)) throw error
         if (why) return deny('unreadable', `a command the guard cannot read (${error.message})`, command)
 
-        await taint($, UNREAD_LINE)
+        await taint($, 'a command egress-guard could not read')
 
         // The organization's own deny rules match the text, which needs no parse.
         const out = await settle($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })
@@ -3820,7 +3736,14 @@ export const register: Register = on => {
       if (source !== undefined) await taint($, source)
 
       if ((source === undefined || source === LOGS) && (!why || why === LOGS)) {
-        await taintOutside(line)
+        const { cwd, home, temps, roots } = await placesOf($)
+        const root = norm(await $.session.root().catch(() => ''), cwd)
+        const names = { HOME: home, USERPROFILE: home, PWD: cwd, TEMP: temps[0] ?? '', TMP: temps[1] ?? '', TMPDIR: temps[2] ?? '' }
+        const outside = outsideRead(line, foldersOf(line, cwd), [...roots, root], Object.fromEntries(Object.entries(names).filter(([, path]) => path !== '')))
+
+        if (outside !== undefined) {
+          await taint($, `a file outside the project (${outside.slice(0, 200)})`)
+        }
       }
 
       const out = await settle($, { tool, rule: 'allow', decision: 'allow', reason: '', input: command })

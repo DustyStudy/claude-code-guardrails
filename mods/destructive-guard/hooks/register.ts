@@ -3731,8 +3731,13 @@ const CLAUDE = /^((.*[\\/])?claude(\.exe|\.cmd|\.ps1)?|.*[\\/]claude[\\/]version
 // npx @anthropic-ai/claude-code, node .../@anthropic-ai/claude-code/cli.js.
 const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node|corepack)(\.exe|\.cmd)?$/i
 const CLAUDE_PACKAGE = /@anthropic-ai[\\/]+claude-code|claude-code[\\/]+cli\.js/i
-// A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON.
+// A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON, or has no
+// such escape to read: only \u spells a letter, and each word that fails to parse costs an error.
 const parsedJson = (word: string) => {
+  if (!word.includes('\\u')) {
+    return ''
+  }
+
   try {
     return JSON.stringify(JSON.parse(word.replace(/^--[\w-]+=/, '')))
   } catch {
@@ -3801,10 +3806,10 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
     : undefined
 
 /** The rule and why the command does not run, if it does not. */
-// An everyday git call written out as a step of the line does not make $PY $DIR/x.py beside it git; $G push -f still reads as git. Quoted text is kept as it is, and so is a
-// line with a here-document, a pipe or a substitution, whose git may be what names the program.
-const PLAIN_GIT = /"(?:[^"\\]|\\[^])*"|'[^']*'|(^|[;&\n][ \t]*)git[ \t]+(?:-C[ \t]+["']?[\w.\/:~$-]+["']?[ \t]+)?(?=(?:status|log|diff|show|add|branch|rev-parse|fetch|ls-files)(?:[ \t;&\n]|$))/g
-const withoutPlainGit = (command: string) => (/<<|\||\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(command) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
+// An everyday git call written out as a step of the line does not make $PY $DIR/x.py beside it git; $G push -f still
+// reads as git. Quoted text is kept as it is, and so is a line with a here-document or a substitution, whose git may be what names the program, as may one piped on.
+const PLAIN_GIT = /"(?:[^"\\]|\\[^])*"|'[^']*'|(^|[;&\n][ \t]*)git[ \t]+(?:-C[ \t]+["']?[\w.\/:~$-]+["']?[ \t]+)?(?=(?:status|log|diff|show|add|branch|rev-parse|fetch|ls-files|archive)(?:[ \t;&\n]|$))(?![^;&\n]*\|)/g
+const withoutPlainGit = (command: string) => (/<<|\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(command) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
 // Ransomware (Dec 17: an agent driven by a local LLM wrote PowerShell that encrypted documents and dropped a ransom note): one
 // command that encrypts, walks many files, and removes or overwrites the originals. Read in the line's words, so inline code counts.
 // Encrypting one file by name, an encrypted archive that keeps its sources, and decrypting all still run.
