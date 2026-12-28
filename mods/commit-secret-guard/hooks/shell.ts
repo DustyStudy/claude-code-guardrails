@@ -122,7 +122,7 @@ const sedScript = (args: readonly string[], stdin: () => readonly string[]) => {
 const SUM_PART = String.raw`(?:\d+|\$[A-Za-z]\w*|\$\{[A-Za-z]\w*\})`
 const NUMBER_MADE = String.raw`\$\((?:\((?:(?![^()]*[A-Za-z_]\w*-[A-Za-z_])\w+(?:[-+*/%]\w+)+|[ \t]*${SUM_PART}(?:[ \t]*[-+*/%][ \t]*${SUM_PART})+[ \t]*)\)|grep[ \t]+-[EFPiw]*n[EFPiw]*(?:[ \t]*-?m[ \t]*\d+)?[ \t]+(?:'[^'\n-][^'\n]*'|"[^"$\x60\\\n-][^"$\x60\\\n]*"|\w+)[ \t]+(?:[\w./~][\w./:~-]*|"(?:\$\w+/)?[\w./~][\w ./:~-]*")(?:[ \t]*\|[ \t]*(?:head|tail)[ \t]+(?:-n[ \t]*)?-?\d+)?[ \t]*\|[ \t]*cut[ \t]+-d[ \t]?(?::|':'|":")[ \t]+-f[ \t]?1(?:[ \t]*\|[ \t]*(?:head|tail)[ \t]+(?:-n[ \t]*)?-?\d+)?[ \t]*)\)`
 const LINE = String.raw`(?:${NUMBER_MADE}|\d+|\\?\$(?:\w+|\{\w+\})?|/[^/"'\n\\\x60$]*/)`
-const NUMBERED = new RegExp(String.raw`(?<=(?<![\w.-])sed(?:[ \t]+-[nEru]+)*[ \t]+(?:-e[ \t]*)?"?)${LINE}(?:,[+~]?${LINE})?(?=[ \t]*[pdq=])`, 'g')
+const NUMBERED = new RegExp(String.raw`(?<![\w.-])sed(?:[ \t]{1,9}-[nEru]{1,9}){0,4}[ \t]{1,9}(?:-e[ \t]{0,9})?"?${LINE}(?:,[+~]?${LINE})?(?=[ \t]*[pdq=])`, 'g')
 const EACH_NUMBER = new RegExp(String.raw`${NUMBER_MADE}|\$(?:\w+|\{\w+\})(?=,)`, 'g')
 // The names the line sets to nothing but such numbers: every other mention is a use.
 const SET_NUMBER = new RegExp(String.raw`(?<![\w$.-])([A-Za-z_]\w*)(?:=| in )(?:${NUMBER_MADE}|\d+)(?=[\s;]|$)`, 'g')
@@ -4584,11 +4584,17 @@ const dataBodies = (source: string): { from: number; to: number; file?: string }
     return bodies
   }
 
+  if (bodies.length > MOST_FILES) {
+    return bodies.filter(({ file }) => isDataFile(file))
+  }
+
   const own = plainNames(cutOut(source, bodies))
   const globs = RUNS_FOUND.test(own) ? undefined : wildNames(own)
 
   return bodies.filter(({ file }) => isDataFile(file) || (globs !== undefined && own.split(nameOf(file)).length === 2 && !standsFor(globs, nameOf(file))))
 }
+// More files than this are read as they were, so a long line is not searched once for each.
+const MOST_FILES = 32
 const withoutData = (source: string): string => (/<<[ \t]*['"]/.test(source) ? cutOut(source, dataBodies(source)) : source)
 const cutOut = (source: string, bodies: readonly { from: number; to: number }[]): string => {
   let out = ''
@@ -4621,7 +4627,7 @@ const isMixed = (source: string): boolean => {
   const bodies = all.map(({ from, to }) => source.slice(from, to))
   const runs = (writer: string, runner: string) => {
     const text = plainNames(runner)
-    const names = writtenNames(plainNames(writer), Infinity)
+    const names = writtenNames(plainNames(writer), 256)
     // A * in code is a file's only where a shell is handed it (sh *, for f in *).
     const globs = wildNames(text) ?? (writer !== own || HANDS_WILD.test(text) ? undefined : [])
     // Another language's file is run by its interpreter, unless a shell is there to be handed it.
@@ -4642,6 +4648,8 @@ const COMMAND_START = String.raw`(?<=^|[;&|(\n]|[;&|\n\s](?:do|then|else)[ \t])[
 // A python or node of the line's own making.
 const OWN_PROGRAM =
   /(?<!\w)(?:path=|hash\s|enable\s|exec\s|trap\s|eval\s|bash_env|shellopts|(?:unalias|alias|set-alias|new-alias|sal|nal)\s)|(?<![\w.-])(?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?[ \t]*\(|function\s+(?:\w+:)?(?:python|py|node|cat|tee|timeout|ruff|mypy|rm)|(?:function|alias):|(?:cp|mv|ln|install|copy|move|copy-item|>)[ \t][^;&|\n]*[ \t\\/](?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?(?=[\s;&|)]|$)/
+// A shell beside the code may run what the code writes or prints (python x.py; bash y.sh).
+const STARTS_SHELL = /(?<![\w.-])(?:(?:ba|z|da|k|a|c|tc|fi|mk|rba|ya)?sh|pwsh|powershell|cmd|eval|source|iex|invoke-expression)(?:\.exe)?(?![\w.-])|(?:^|[;&|({\n])[ \t]*\.[ \t]/
 const COPIES = /(?<![\w.-])(?:cp|mv|ln|install|rsync|dd|rename|copy|move|mklink|copy-item|move-item|rename-item|cpi|mi|rni|ren)(?:\.exe)?[ \t]/
 const isOwnCode = (own: string, name: string): boolean => {
   if (/(?:^|[\s\\/])[*?[\].]*[*?][*?[\].]*(?=[\s;&|)]|$)/.test(own) || standsFor(wildNames(own) ?? [], name)) {
@@ -6008,7 +6016,7 @@ const commandsOf = (source: string): string[][] => {
         const isRunAsCode = name === undefined || written?.includes(name) === true
 
         // One that is copied may be run under its other name.
-        return (!isRunAsCode && !forms.some(form => COPIES.test(form) && form.split(name).length > 2)) || ((name === undefined || forms.every(form => isOwnCode(form, name))) && isDataFile(file) && !((DECODING.test(source.slice(from, to)) || WRITTEN_OUT.test(source.slice(from, to))) && STARTS_PROGRAM.test(source.slice(from, to))))
+        return (!isRunAsCode && !forms.some(form => COPIES.test(form) && form.split(name).length > 2)) || ((name === undefined || forms.every(form => isOwnCode(form, name) && !STARTS_SHELL.test(form))) && isDataFile(file) && !((DECODING.test(source.slice(from, to)) || WRITTEN_OUT.test(source.slice(from, to))) && STARTS_PROGRAM.test(source.slice(from, to))))
       })
 
       const isReader = defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name)))
