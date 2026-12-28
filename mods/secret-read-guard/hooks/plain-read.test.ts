@@ -216,6 +216,19 @@ each(false, [
 each(true, ['file -b --mime-type README.md', "date -u +%FT%TZ --date='1 hour ago'", 'date -d @12 +%F', 'cat /proc/$(pgrep node)/status', 'wc -l README.md a.ts', 'git grep -n foo -- src/config'])
 // A variable that may hold a token, printed by echo or in another program's error.
 each(false, ['echo $GITHUB_TOKEN', 'printf %s "$GITHUB_TOKEN"', 'x=$GITHUB_TOKEN; echo $x', 'echo "${GITHUB_TOKEN}" | rev', "echo $GITHUB_TOKEN | grep 'a (b'"])
+// Bash's errors for a test or a sum that it cannot read name the word: [: ghp_x: integer expected.
+each(false, [
+  'test "$GITHUB_TOKEN" -gt 3; ls',
+  '[ "$GITHUB_TOKEN" -eq 1 ] && ls',
+  '! [ 3 -lt "$GITHUB_TOKEN" ]; ls',
+  '[ a "$GITHUB_TOKEN" b ]; ls',
+  '[ -t "$GITHUB_TOKEN" ]; ls',
+  'echo $((GITHUB_TOKEN))',
+  'x=$((1 + GITHUB_TOKEN)); echo $x',
+  'cat <<< "$GITHUB_TOKEN"',
+  'cat <<EOF\n$GITHUB_TOKEN\nEOF',
+])
+each(true, ['[ -n "$GITHUB_TOKEN" ] && echo set', '[ "$x" = y ] && ls src', 'echo $((MAX_TOKENS + 1))'])
 // Only a line for Bash: PowerShell and cmd read the same words another way.
 check('cd src && cat config/*.ts', false, { tool: 'PowerShell' })
 check('cd src && cat config/*.ts', false, { tool: 'mcp__terminal__run_in_terminal' })

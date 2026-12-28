@@ -3226,8 +3226,10 @@ const isNamedBy = (words: readonly string[], isErrorShown: boolean, isShown: boo
     return start >= 0 && args.slice(start + 1).some(word => IS_VALUE.test(word))
   }
 
-  // [ "$TOKEN" -eq 1 ] says it is no number; the tests of strings print nothing.
-  return /^(?:test|\[\[?)$/.test(name) && args.some(word => /^-(?:eq|ne|lt|le|gt|ge)$/.test(word)) && args.some(has)
+  // [ "$TOKEN" -eq 1 ] says it is no number, and [ a "$TOKEN" b ] no operator; the tests of strings print nothing.
+  const [, operator = '', ...rest] = args.filter(word => !/^\]\]?$/.test(word))
+
+  return /^(?:test|\[\[?)$/.test(name) && ((args.some(word => /^-(?:eq|ne|lt|le|gt|ge|t)$/.test(word)) && args.some(has)) || (rest.length === 1 && has(operator)))
 }
 const expressionPrints = (args: readonly string[]) => {
   const words = args[0] === 'substr' ? args.slice(1) : args
@@ -3345,6 +3347,8 @@ const lastWord = (command: string, tool: string) => {
   return read
 }
 const PRINTS_SECRET_VAR = new Map<string, boolean>()
+// Bash's arithmetic names what it cannot count in its error: $((X_TOKEN)) prints 9abc: value too great for base.
+const COUNTS_SECRET = /\(\([^()\n]{0,200}?(?<![A-Za-z\d])[A-Z][A-Z\d_]{0,60}_(?:TOKEN|SECRET|PASSWORD|PASSWD|PAT|API_KEY|ACCESS_KEY)(?!\w)/
 const printsSecretVar = (given: string, tool: string) =>
   memo(PRINTS_SECRET_VAR, `${tool}\n${given}`, () => {
     const command = lastWord(copied(byName(given), tool), tool)
@@ -3374,6 +3378,7 @@ const printsSecretVar = (given: string, tool: string) =>
       invocations(command, bin('julia')).some(args => args.some(arg => NAMED_IN_JULIA.test(arg))) ||
       invocations(command, CODE_RUNNER).some(args => args.some(arg => CODE_PRINTS_ARG.test(arg)) && args.some(arg => !CODE_PRINTS_ARG.test(arg) && SECRET_VAR.test(arg))) ||
       (invocations(command, CODE_RUNNER).length > 0 && [shown, ...shownScripts].some(text => (text.match(QUOTED) ?? []).some(part => part.startsWith('"') && CODE_PRINTS_VAR.test(part)))) ||
+      (tool !== 'PowerShell' && COUNTS_SECRET.test(shown)) ||
       printsHanded(shown, false) ||
       shownScripts.some(script => printsHanded(script, true)) ||
       shownStatements.some(stages => stages.some(stage => isTraced(unwrapped(stage)))) ||
@@ -6339,9 +6344,12 @@ const splitsSet = (script: string) => {
 const openedBy = ({ name, words, reads }: Call): Opened | undefined => {
   const read = reads.flatMap(word => word.values ?? [])
 
-  // They print nothing.
+  // They print nothing, but for a word in the error of a test that cannot be read: [: ghp_x: integer expected. One that is not known is
+  // left to be compared as text, or asked whether it is empty.
   if (/^(?:test|\[)$/.test(name)) {
-    return { files: read }
+    const shape = words.map(({ values }) => (values === undefined ? '?' : values.length === 1 && /^(?:!|=|==|!=|-[nzfderwxsL]|\])$/.test(values[0]!) ? values[0] : 'x')).join(' ')
+
+    return words.every(({ values }) => values !== undefined) || /^(?:! )?(?:-\w \?|[x?] (?:=|==|!=) [x?])(?: \])?$/.test(shape) ? { files: read } : undefined
   }
   // A word that is not known may be a variable that holds a token: echo prints it, and so does another program's error.
   // {-f.env,x} becomes an option.
@@ -6541,6 +6549,10 @@ const FIRST_CD = /^\s*cd[ \t]+(?:'[^']*'|"[^"]*"|[^\s;&|<>()"'\\]+)[ \t]*(?:&&|;
 
 /** Whether the line is proven to print no credential. */
 const isPlainlyClean = async ($: EngineInterface, line: string, given: World): Promise<boolean> => {
+  if (COUNTS_SECRET.test(line)) {
+    return false
+  }
+
   const calls = readsOnly(line, { hasWrites: true, hasGitHub: true })
   const opened = calls?.map(openedBy)
 
