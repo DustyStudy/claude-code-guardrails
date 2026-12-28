@@ -230,5 +230,7 @@ each(false, [
 ])
 each(true, ['[ -n "$GITHUB_TOKEN" ] && echo set', '[ "$x" = y ] && ls src', 'echo $((MAX_TOKENS + 1))'])
 // Only a line for Bash: PowerShell and cmd read the same words another way.
+check('ls Env:*', true)
+check('ls Env:*', false, { tool: 'PowerShell' })
 check('cd src && cat config/*.ts', false, { tool: 'PowerShell' })
 check('cd src && cat config/*.ts', false, { tool: 'mcp__terminal__run_in_terminal' })

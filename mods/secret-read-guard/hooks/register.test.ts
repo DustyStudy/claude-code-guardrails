@@ -131,7 +131,6 @@ const DENIED = [
   'Get-ChildItem Env:',
   'gci env:',
   'dir env:\\',
-  'ls Env:*',
   'Get-ChildItem Env:AWS*',
   'Get-ChildItem Env: | Format-Table Name,Value',
   '[Environment]::GetEnvironmentVariables()',
