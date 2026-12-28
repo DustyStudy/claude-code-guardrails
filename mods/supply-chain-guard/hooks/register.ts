@@ -4165,7 +4165,106 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
   return undefined
 }
 
+// PY=/x/.venv/Scripts/python; $PY run.py in the Bash tool: the program is written out, so the line is judged with the path in its place.
+// Only python, node or a .exe, under a name no shell sets itself, set once, as a statement of its own at the top of the line, before
+// every use, and with nothing there that could set it another way. Behind a cd x && it may not have been set: that reading, with the
+// name empty ($PY npm install x is then npm install x), is judged too. undefined where the line proves none of this.
+// shortcut: a value the name already had in the environment, when the assignment is skipped, is not seen.
+const SETS_PROGRAM =
+  /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=[\w./:-]{0,300}[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
+const SETS_ANY_NAME = /(?<![\w./-])(?:eval|source|vared|declare|typeset|local|readonly|integer|float|let|getopts|mapfile|readarray|zparseopts|select|coproc|alias|trap|enable|builtin|command|emulate|zmodload)(?![\w./-])|print(?:f|)[ \t]+["']?[-$]|IFS|\$'|\$\{[!(]|<<<|(?:^|[;\n&|(){}])\s*\.[ \t]|export[^;\n]*[{*?`]|(?<![\w./-])(?:read|unset)(?![\w./-])[^;\n]*[{*?`$]/
+// $PY $X install evil: X can be -m pip, so the program stays one the shell names. So does $PY install evil, which no python takes.
+const TAKES_WORDS = /^["']?[ \t]+(?:["']?\$\{?\w+\}?["']?[ \t][^;&|\n]*\b)?(?:install|download|wheel|pip|add|run|sync|tool|upgrade|update)(?![\w./-])/
+const CONDITIONAL = /(?:&&|\|\|)[^;\n]*$|(?<![\w./-])(?:then|else|elif|do|exit|return|break|continue|exec|if|while|until)(?![\w./-])/
+const withoutQuoted = (text: string) => text.replace(/'[^']*'|"(?:[^"$`\\]|\$(?![({]))*"/g, 'x')
+
+// Where the shell itself fills $name in; undefined where one stands in '...', behind a backslash or in a heredoc, which another shell may read.
+const usesOf = (command: string, name: string, from: number) => {
+  const uses: [start: number, end: number][] = []
+  const use = new RegExp(String.raw`\$(?:${name}(?![\w:\[])|\{${name}\})`, 'y')
+  let isQuoted = false
+
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+
+    if (c === '\\') {
+      i++
+    } else if (c === '"') {
+      isQuoted = !isQuoted
+    } else if (c === "'" && !isQuoted) {
+      i = command.indexOf("'", i + 1)
+      if (i < 0) break
+    } else if (c === '#' && !isQuoted && /[\s;&|(]/.test(command[i - 1] ?? ' ')) {
+      i = command.indexOf('\n', i)
+      if (i < 0) break
+    } else if ((c === '<' && command[i + 1] === '<') || (isQuoted && (c === '`' || (c === '$' && command[i + 1] === '(')))) {
+      // Quotes pair otherwise from here on: a use after this is not counted, so the name is not taken.
+      break
+    } else if (c === '$') {
+      use.lastIndex = i
+      const [whole] = use.exec(command) ?? []
+
+      if (whole !== undefined) {
+        uses.push([i, i + whole.length])
+        i += whole.length - 1
+      }
+    }
+  }
+
+  // Every other place the name stands could set it, or be read by another shell. Quotes gone, export P"Y"=npm is one too.
+  const stands = new RegExp(String.raw`(?<![\w/-]|(?<!\w)[a-zA-Z]:)${name}(?![\w/]|:[\\/])`, 'g')
+  const isAll = [command, command.replace(/["'\\]/g, '')].every(text => [...text.matchAll(stands)].length === uses.length + 1)
+
+  return uses.length > 0 && isAll && uses.every(([start, end]) => start > from && !TAKES_WORDS.test(command.slice(end, end + 2000))) ? uses : undefined
+}
+
+const withSetPrograms = (command: string): string[] | undefined => {
+  if (!isBashTool || SETS_ANY_NAME.test(command) || SETS_ANY_NAME.test(command.replace(/["'\\]/g, '')) || setsDynamicName(command)) {
+    return undefined
+  }
+
+  const sets = [...command.matchAll(SETS_PROGRAM)].flatMap(set => {
+    const before = withoutQuoted(command.slice(0, set.index))
+    const uses = /[(){}`#\\"']|<<|(?<!\|)\|\s*$/.test(before) ? undefined : usesOf(command, set[1] ?? '', set.index)
+
+    // A && PY=x && $PY a: where the whole way to the last use is one && chain, a use runs only once the name is set.
+    const isChain = !/[;\n&|(){}"'`\\]/.test(withoutQuoted(command.slice(set.index + set[0].length, uses?.at(-1)?.[0])).replace(/&&|\d?>&\d|(?<!\|)\|(?!\|)/g, ''))
+
+    return uses === undefined ? [] : [{ uses, value: set[3] ?? '', isSure: isChain || !CONDITIONAL.test(before.replace(/(&&|\|\|)\s+/g, '$1 ')) }]
+  })
+
+  // shortcut: two names at most, as each that may not be set doubles the readings.
+  if (sets.length === 0 || sets.length > 2) {
+    return undefined
+  }
+
+  let readings: [start: number, end: number, value: string][][] = [[]]
+
+  for (const { uses, value, isSure } of sets) {
+    readings = readings.flatMap(reading => (isSure ? [value] : [value, '']).map(text => [...reading, ...uses.map(([start, end]): [number, number, string] => [start, end, text])]))
+  }
+
+  return readings.map(reading => reading.sort(([a], [b]) => b - a).reduce((text, [start, end, value]) => text.slice(0, start) + value + text.slice(end), command))
+}
+
 const judged = (command: string, isBash = false) => {
+  const refused = judgedAsWritten(command, isBash)
+  const readings = refused?.[1].startsWith('`a program the shell names`') ? withSetPrograms(command) : undefined
+
+  if (readings === undefined) {
+    return refused
+  }
+
+  for (const reading of readings) {
+    const why = judgedAsWritten(reading, isBash)
+
+    if (why !== undefined) return why
+  }
+
+  return undefined
+}
+
+const judgedAsWritten = (command: string, isBash: boolean) => {
   isBashTool = isBash
   explored.clear()
   exploredLength = 0
