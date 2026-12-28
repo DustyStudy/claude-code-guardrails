@@ -41,7 +41,7 @@ releases may lack mod APIs the mods use.
 3. Start a new Claude Code session. The mods load at startup.
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.341)
+npm ci      # installs the pinned Claude Code release (2.1.352)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -54,7 +54,10 @@ terraform-guard, aws-guard, cloud-guard, supply-chain-guard, secret-read-guard, 
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
+fails if the copies drift apart. `hooks/xargs.ts` (what `xargs` builds from a pipe) and `hooks/tr.ts` (text spelled
+through `tr`) are shared the same way by the guards that need them, and so is `hooks/plain.ts`, a strict reader that proves
+an everyday Bash line harmless before the full parser is asked: it never denies, and a line it cannot prove is judged in
+full. `hooks/secrets.ts`, the secret formats a
 mod scans a text for, is shared the same way. Every mod but config-pin also carries the same
 `hooks/decisionlog.ts` (the [decision log](admin.md#decision-log)), checked the same
 way: give each deny or warning a new rule id. A guard that carries `hooks/policy.ts` passes a deny to
