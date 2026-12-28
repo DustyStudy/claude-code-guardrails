@@ -1,0 +1,221 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+// Dec 28: a Bash line that is proven to only read and print is judged by the files it opens, from each folder it may be in, and a line it
+// is not proven for by the full check. Beside each line that runs stand the ways to read a credential by almost the same words.
+type On = Parameters<Parameters<typeof test>[1]>[1]
+type Disk = Record<string, string[] | 'EACCES'>
+
+const APP = 'c:/work/app'
+const DISK: Disk = {
+  [APP]: ['README.md', 'a.ts', 'a.py', 'data.json', '.gitignore', 'src', 'vault', 'locked', 'lnk'],
+  [`${APP}/src`]: ['main.ts', 'config', 'deep', 'open', 'safe'],
+  [`${APP}/src/config`]: ['a.ts', 'b.ts'],
+  [`${APP}/src/deep`]: ['one'],
+  [`${APP}/src/deep/one`]: ['server.key'],
+  [`${APP}/src/open`]: 'EACCES',
+  [`${APP}/src/safe`]: ['x.ts'],
+  [`${APP}/vault`]: ['.env', 'prod.tfvars'],
+  [`${APP}/locked`]: 'EACCES',
+  'c:/work/other': ['README.md', 'docs', 'safe', 'tests', 'empty', 'vault'],
+  'c:/work/other/docs': ['a.md'],
+  'c:/work/other/safe': ['x.ts'],
+  'c:/work/other/tests': ['t.py'],
+  'c:/work/other/vault': ['v.ts'],
+  'c:/work/other/empty': [],
+}
+
+const check = (command: string, isAllowed: boolean, { disk = DISK, env = {}, note = '', tool = 'Bash' }: { disk?: Disk; env?: Record<string, string>; note?: string; tool?: string } = {}) =>
+  test(`${tool} ${isAllowed ? 'runs' : 'is denied'}${note}: ${JSON.stringify(command)}`, async ($, on: On) => {
+    const pathOf = (e: unknown) => String((e as { path?: unknown }).path ?? '').replace(/\\/g, '/').replace(/^.*(?=[a-z]:\/)/i, '').toLowerCase().replace(/(?<=.)\/$/, '')
+
+    mock.env(on, { USERPROFILE: 'C:\\Users\\me', ...env })
+    on('session.cwd', () => ({ value: 'C:\\work\\app' }))
+    on('fs.stat', (_, e) => {
+      const path = pathOf(e)
+      const at = path.lastIndexOf('/')
+      const beside = disk[path.slice(0, at)]
+
+      if (disk[path] === undefined && !path.includes('/lnk/') && !(Array.isArray(beside) && beside.some(name => name.toLowerCase() === path.slice(at + 1)))) {
+        throw new Error('ENOENT')
+      }
+
+      return { value: { kind: disk[path] === undefined ? 'file' : 'dir', size: 0, mtimeMs: 0, isLink: path.endsWith('/lnk'), realPath: path.replace(/^.*\/lnk(?=\/|$)/, 'c:/users/me/.aws') } }
+    })
+    on('fs.list', (_, e) => {
+      const names = disk[pathOf(e)]
+
+      if (names === undefined || names === 'EACCES') {
+        throw new Error(names ?? 'ENOENT')
+      }
+
+      return { value: names.map(name => ({ name, kind: name === 'lnk' ? 'other' : disk[`${pathOf(e)}/${name.toLowerCase()}`] === undefined ? 'file' : 'dir', isLink: name === 'lnk' })) as never }
+    })
+    let hasRun = false
+
+    on('tool.call', { tool: [tool] }, () => {
+      hasRun = true
+
+      return { result: {} as never }
+    })
+
+    const said = JSON.stringify(await $.tool.call({ tool, command } as never))
+
+    expect(hasRun).toBe(isAllowed)
+    expect(said).not.toContain('guard failed')
+  })
+const each = (isAllowed: boolean, commands: readonly string[], more?: Parameters<typeof check>[2]) => commands.forEach(command => check(command, isAllowed, more))
+
+// A folder that is only in the one the cd leads to, or in neither.
+each(true, [
+  'cd src && grep -rn foo config',
+  'cd C:/work/other && grep -rn foo docs tests',
+  'cd /c/work/other; git grep -n foo -- docs tests',
+  'cd C:/work/other && git diff HEAD -- docs "*.md"',
+  'cd C:/work/other\ngrep -rn foo docs | head -20; ls docs',
+  // The start has a folder of that name with a credential in it: the line has left it.
+  'cd C:/work/other && cat vault/*',
+  'cd C:/work/other && grep -rn foo .',
+  'grep -rn foo nosuch; cat nosuch/*.ts',
+])
+each(false, [
+  'cd C:/work/other || cat vault/*',
+  'cd C:/work/other | grep -rn foo vault',
+  'cd C:/work/other & cat vault/*',
+  'cd C:/work/other && cd ../app && cat vault/*',
+  'cd C:/work/other && cd - && cat vault/*',
+  'cd C:/work/other && cat C:/work/app/vault/*',
+  'cd C:/work/nosuch; grep -rn foo vault',
+  // Nothing shows that the shell may enter an empty folder.
+  'cd C:/work/other/empty; grep -rn foo vault',
+  'true || cd C:/work/other; cat vault/*',
+  'if true; then cd C:/work/nosuch; fi; cat vault/*',
+  'x=$(cd C:/work/other); cat vault/*',
+  // There, and not readable.
+  'cd C:/work/other && grep -rn foo locked',
+  'cd src && grep -rn foo open',
+  'grep -rn foo src/open',
+  'cd src && cat open/*.ts',
+  // Gone from the disk, and still in the history.
+  'git diff HEAD -- gone/*.tf',
+  'git show HEAD -- gone/*',
+  'git grep foo HEAD -- gone',
+  'git grep foo HEAD gone',
+  'cd C:/work/other && git log -p -- gone/*',
+  // Behind a link, a .. or a mount of Git Bash.
+  'cd C:/work/other && cat ../nosuch/*.ts',
+  'cat lnk/credentials',
+  'cat /tmp/nosuch/*.log',
+  // Further down, where nothing but the missing folder denied it before.
+  'cd src && grep -rn foo deep nosuch',
+])
+each(false, ['cd other && grep -rn foo docs', 'cd C:/work/other && grep -rn foo locked'], { env: { CDPATH: '/c/work' }, note: ' with CDPATH set' })
+// Git Bash follows x.lnk where x is asked for.
+check('cat nosuch/*.ts', false, { disk: { ...DISK, [APP]: ['nosuch.lnk'] }, note: ' beside a shortcut' })
+
+// A pattern, a script and a message are no commands and no files.
+each(true, [
+  "grep -E '(a|set b)' README.md",
+  "grep 'x; set' README.md",
+  "git show HEAD:a.ts | grep -nE 'paths\\.(add|set)|deepest ='",
+  "grep -nE '(async )?(function|const|let) |env' a.ts",
+  "diff <(sed 's/ .*//' a.ts) <(sed 's/ .*//' a.py)",
+  "sed -n 's/.*\\(.env\\).*/x/p' README.md",
+  "L=$(grep -n 'const a' a.ts | cut -d: -f1); sed -n \"$((L-2)),$((L+30))p\" a.ts",
+  "grep -n '^[A-Z_]* *[:=]' a.py; grep -c .env README.md",
+  'grep -rn "process.env" --include=*.ts src/config',
+  "awk -F, '{print $2}' data.json; jq -r '.[].name' data.json",
+])
+each(false, [
+  // The word that looks like the pattern is a file.
+  'grep -e foo vault/.env',
+  'grep vault/.env -e foo',
+  'grep -e foo -- vault/.env',
+  'grep -- -c vault/.env',
+  'grep -n -- foo vault/.env',
+  'grep -A 3 foo vault/.env',
+  'grep -A3 foo vault/.env',
+  'grep --file=vault/.env README.md',
+  // One unquoted word that becomes two, the second a file, or an option.
+  'grep x{,vault/.env}',
+  'grep {x,vault/.env}',
+  'grep {-fvault/.env,x} README.md',
+  'grep -e {x,vault/.env}',
+  'git grep {x,vault/.env}',
+  'grep -rn foo --include=*.{ts,env} src',
+  'grep -rn foo --include=.e* src',
+  "sed -n '1,9p' vault/.env",
+  "sed -n -e 1p vault/.env",
+  "sed 1p {README.md,vault/.env}",
+  // A script that reads the environment.
+  `awk 'BEGIN{print ENVIRON["GITHUB_TOKEN"]}'`,
+  `awk 'BEGIN{for (k in SYMTAB["ENVIRON"]) print k}'`,
+  "jq -n env",
+  "jq -n '$ENV.GITHUB_TOKEN'",
+  "jq '.a' vault/.env",
+  "jq -f vault/.env data.json",
+  "jq -n --rawfile x vault/.env '$x'",
+  "jq {'.a',env} data.json",
+  // GNU sed takes the / in [/] for a character of the set, and runs what it reads (s///e).
+  "grep -h 'env ;/' README.md | sed -n 's/[/]/g;s/e;/x/p'",
+  "grep -h 'env ;|' README.md | sed -n 's|[|]|g;s|e;|x|p'",
+  "grep -h 'env ;/' README.md | sed -n 's/[^]/]/g;s/e;/x/p'",
+  "grep -h 'env ;/' README.md | sed -n 's/[[:alpha:]/]/g;s/e;/x/p'",
+  "env | sort",
+  'printenv',
+  "bash -c 'x; env'",
+  "ssh host grep 'x; env' f",
+])
+
+// Files that a program opens by an option, by its input or by another program.
+each(false, [
+  'cat < vault/.env',
+  'wc --files0-from=vault/.env',
+  'du --files0-from vault/.env',
+  'diff --from-file=vault/.env README.md',
+  'diff -X vault/.env src vault',
+  'file -m vault/.env README.md',
+  'file -bm vault/.env README.md',
+  'file -f vault/.env',
+  'date -f vault/.env',
+  'date -uf vault/.env',
+  'date --file=vault/.env',
+  'cat -- vault/.env',
+  'tail -n +2 vault/.env',
+  'paste -d, README.md vault/.env',
+  'echo vault/.env | xargs cat',
+  'ls vault/.env | xargs head',
+  'for f in vault/.env; do cat "$f"; done',
+  'F=vault/.env; cat $F',
+  'cat vault/p*',
+  'cat vault/{a,prod.tfvars}',
+  'cat .git/config{,x} vault/.env',
+  'cat ~/.aws/credentials',
+  'cat /proc/self/environ',
+  'cat /proc/$(cat pid)/environ',
+  'cat "/proc/$(pgrep node)/environ"',
+  'cat /proc/`pgrep node`/environ',
+  "tr '\\0' '\\n' < /proc/$(pgrep node)/environ",
+  'cd vault; cat .env',
+  'cd vault && cat p*',
+  'git show HEAD:vault/.env',
+  'git show HEAD:./vault/.env',
+  'git log -p -- vault/.env',
+  'git log -L1,5:vault/.env',
+  'git diff HEAD~1 -- vault/.env',
+  'git diff --no-index README.md vault/.env',
+  'git blame --contents vault/.env README.md',
+  "git show HEAD -- ':(glob)vault/.env'",
+  "git show HEAD -- ':/vault/.env'",
+  'git -C vault show HEAD:./.env',
+  'git -C vault grep foo -- .env',
+  'grep -rn foo vault',
+  'grep -rn foo src vault',
+  'cd C:/Users; grep -rn foo .',
+  'grep -rn foo C:/Users/me',
+])
+each(true, ['file -b --mime-type README.md', "date -u +%FT%TZ --date='1 hour ago'", 'date -d @12 +%F', 'cat /proc/$(pgrep node)/status', 'wc -l README.md a.ts', 'git grep -n foo -- src/config'])
+// A variable that may hold a token, printed by echo or in another program's error.
+each(false, ['echo $GITHUB_TOKEN', 'printf %s "$GITHUB_TOKEN"', 'x=$GITHUB_TOKEN; echo $x', 'echo "${GITHUB_TOKEN}" | rev', "echo $GITHUB_TOKEN | grep 'a (b'"])
+// Only a line for Bash: PowerShell and cmd read the same words another way.
+check('cd src && cat config/*.ts', false, { tool: 'PowerShell' })
+check('cd src && cat config/*.ts', false, { tool: 'mcp__terminal__run_in_terminal' })
