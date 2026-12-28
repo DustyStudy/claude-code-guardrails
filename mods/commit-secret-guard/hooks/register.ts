@@ -519,6 +519,12 @@ const isOutside = (ran: { exitCode: number; stderr: string }) => ran.exitCode !=
 // folder where the command only adds counts when its repo is one the command commits in, which `seen` then holds.
 async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<string>, isAddOnly = false): Promise<Found[]> {
   const git = gitIn($, target)
+  // A path is read from the folder git runs in: another folder of the same repo holds other files under it.
+  const isByFolder = Array.isArray(scope.tracked) || Array.isArray(scope.untracked)
+  const askTop = () => git('rev-parse', '--show-toplevel', ...(isByFolder ? ['--show-prefix'] : []))
+  // Asked beside the first question, as its answer is needed in nearly every repo.
+  const asked = isAddOnly ? undefined : askTop()
+  asked?.catch(() => undefined)
   const where = await git('rev-parse', '--absolute-git-dir')
 
   // Not a repo, or a folder that does not exist (yet): nothing there is staged.
@@ -535,9 +541,7 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
     return []
   }
 
-  // A path is read from the folder git runs in: another folder of the same repo holds other files under it.
-  const isByFolder = Array.isArray(scope.tracked) || Array.isArray(scope.untracked)
-  const top = await git('rev-parse', '--show-toplevel', ...(isByFolder ? ['--show-prefix'] : []))
+  const top = await (asked ?? askTop())
   const place = `${where.stdout.trim()}\n${top.stdout}`
 
   if (seen.has(place)) {
@@ -564,11 +568,10 @@ async function scanRepo($: Engine, target: string[], scope: Scope, seen: Set<str
 
   // The index against HEAD, a merge in progress too: the merge commit adds to this branch all the other side brings, so all of
   // it is read. A side already pushed is not trusted (Codex review: a pushed feature branch is not a reviewed one).
-  const found = await diff(['--cached'])
+  const [found, off] = await Promise.all([diff(['--cached']), scope.tracked === undefined ? [] : filtersOff(git)])
   const paths = (list: string[] | 'all') => (list === 'all' ? [] : ['--', ...list])
 
   if (scope.tracked !== undefined) {
-    const off = await filtersOff(git)
     const plain = gitIn($, [...off, ...target])
     const read = (args: string[]) => diff(args, paths(scope.tracked ?? 'all'), plain).catch(error => {
       throw off.length > 0 && error instanceof Refusal ? new Refusal(`${error.message}. ${FILTER_FIX}`) : error
@@ -1068,10 +1071,14 @@ async function isCorrecting($: Engine, bases: string[][], globals: string[]) {
   return false
 }
 
+// What git answered for an alias in one check: the same name comes back for each call and folder of a long line.
+type Asked = Map<string, ReturnType<Engine['process']['run']>>
+const askedIn = new WeakMap<Place, Asked>()
+
 // Every way a git call can run once its aliases are expanded: from the call's own -c first, then the config of each folder the
 // command reaches, where the same name may mean different things (PR review: an alias only `cd other` reaches). An alias may
 // name another; past 5, or set where it cannot be read (GIT_CONFIG_*, -c in a variable), it is taken for a commit.
-async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boolean, budget: { left: number }, depth = 0): Promise<GitCall[]> {
+async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boolean, budget: { left: number; asked: Asked }, depth = 0): Promise<GitCall[]> {
   if (call.command === undefined || BUILTIN.has(call.command) || call.command === 'commit' || CONTINUES.test(call.command)) {
     return [call]
   }
@@ -1093,12 +1100,22 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
   // A folder that is not opened still has the user's own aliases.
   const globals = call.globals.includes(NO_FOLDER) ? [] : call.globals
 
-  for (const base of inline === undefined ? bases : []) {
-    const ran = await $.process.run(['git', ...base, ...globals, ...SAFE, 'config', '--get', `alias.${name}`], GIT_RUN).catch(() => {
-      throw new Refusal(`could not read git's alias ${name}`)
-    })
-    ran.exitCode === 0 && meanings.add(ran.stdout.trim())
+  // Git has no alias by a name that is no config key (: or 0,7 in a line of code).
+  const looked = inline === undefined && (name.includes('.') || /^[a-z][a-z\d-]*$/.test(name)) ? bases : []
+  const ask = (base: string[]) => {
+    const argv = ['git', ...base, ...globals, ...SAFE, 'config', '--get', `alias.${name}`]
+    const key = JSON.stringify(argv)
+    const ran = budget.asked.get(key) ?? $.process.run(argv, GIT_RUN)
+
+    budget.asked.set(key, ran)
+
+    return ran
   }
+  const answers = await Promise.all(looked.map(ask)).catch(() => {
+    throw new Refusal(`could not read git's alias ${name}`)
+  })
+
+  answers.forEach(ran => ran.exitCode === 0 && meanings.add(ran.stdout.trim()))
 
   // git cz is commitizen's git-cz, unless an alias says otherwise; git-absorb and git-spr commit what is staged.
   if (meanings.size === 0 && (/^(cz|absorb)$/.test(name) || (name === 'spr' && /^(update|amend|land|diff)$/.test(call.rest[0] ?? '')))) {
@@ -1117,8 +1134,8 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
 
   const expanded: GitCall[] = []
 
-  for (const looked of meanings) {
-    const words = looked.replace(/^!/, '').split(/\s+/).filter(Boolean)
+  for (const meaning of meanings) {
+    const words = meaning.replace(/^!/, '').split(/\s+/).filter(Boolean)
     const under = (own: GitCall): GitCall => ({
       ...own,
       globals: [...call.globals, ...own.globals],
@@ -1130,7 +1147,7 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
       isCorrected: call.isCorrected || own.isCorrected,
     })
 
-    if (!looked.startsWith('!')) {
+    if (!meaning.startsWith('!')) {
       // git reads its own options at an alias's start too (-c user.name=x commit); one left with no command is taken for a commit.
       const own = readGit([...words, ...call.rest])
       expanded.push(...(await expand($, own.command === undefined ? asCommit : under(own), bases, mayAlias, budget, depth + 1)))
@@ -1142,7 +1159,7 @@ async function expand($: Engine, call: GitCall, bases: string[][], mayAlias: boo
     expanded.push(at < 0 ? asCommit : { ...call, command: 'commit', rest: [...words.slice(at + 1), ...call.rest] })
 
     // It is a command line of its own, which may add before it commits (!git add -A && git commit -m), from the top of the repo.
-    for (const args of gitCallsIn(looked.slice(1))) {
+    for (const args of gitCallsIn(meaning.slice(1))) {
       expanded.push(...(await expand($, { ...under(readGit(args)), isAtTop: true }, bases, mayAlias, budget, depth + 1)))
     }
   }
@@ -1338,7 +1355,8 @@ async function plan($: Engine, command: string, bases: string[][], isAnyAlias: b
   })
 
   // How many aliases that other aliases name are followed: past it the commit is denied, as each is looked up in every folder.
-  const budget = { left: 16 }
+  const budget = { left: 16, asked: askedIn.get(placed) ?? (new Map() as Asked) }
+  askedIn.set(placed, budget.asked)
 
   const calls = [...gitCallsIn(command).map(readGit), ...atTop.flatMap(gitCallsIn).map(args => ({ ...readGit(args), isAtTop: true }))]
 
@@ -2213,6 +2231,18 @@ const heredocsOf = (command: string, binary: RegExp) => {
 
 const DEVICE = /^\/(dev|proc|sys)\//
 
+// The steps of a Bash line up to its last git commit, and those after it: undefined unless every step up to there is a plain one, run once and
+// in order (no block, function, substitution, variable, redirection, pipe or &). What stands after it moves no commit.
+const PLAIN_STEPS = /(?:"(?:[^"\\$\x60]|\\[^])*"|'[^']*'|&&|\|\||[;\n]|[^"'\\\x60$(){}<>#;&|\n])*/y
+const splitAtCommit = (line: string): [head: string, tail: string] | undefined => {
+  PLAIN_STEPS.lastIndex = 0
+  const plain = PLAIN_STEPS.exec(line)?.[0] ?? ''
+  const bare = plain.replace(/"(?:[^"\\]|\\[^])*"|'[^']*'/g, quoted => 'Q'.repeat(quoted.length))
+  const end = [...bare.matchAll(/(?:^|&&|\|\||[;\n])[ \t]*git[ \t](?=[^;&|\n]*?\bcommit\b)[^;&|\n]*(?=&&|\|\||[;\n])/g)].map(step => step.index + step[0].length).at(-1)
+
+  return end === undefined || /(?:^|[\s;&|])(?:if|then|else|elif|for|while|until|do|select|case|function|trap|alias|eval|exec|coproc|time)(?=[\s;&|]|$)/.test(bare.slice(0, end)) ? undefined : [line.slice(0, end), line.slice(end)]
+}
+
 // Why the command must not run, or undefined. A Refusal says why it could not be checked.
 async function check($: Engine, tool: string, written: string): Promise<Denial | undefined> {
   const placed = await placesOf($, tool, written)
@@ -2290,7 +2320,7 @@ async function check($: Engine, tool: string, written: string): Promise<Denial |
     // A bare cd goes home. cd - and ~user (~root, ~-) are folders only the shell knows.
     return named.length === 0 && !args.includes('-') ? ['~'] : named
   }
-  const isCdUnread = cds.some(args => args.includes('-') || !foldersOf(args).every(isKnown))
+  const isUnreadIn = (all: string[][]) => all.some(args => args.includes('-') || !foldersOf(args).every(isKnown))
   const dirsOf = (all: string[][]) => all.flatMap(foldersOf).filter(isKnown)
   // bash's reading of a Windows path (C:work for C:\work) stands beside PowerShell's, which the parser hands back out of its
   // place: PowerShell's is put where bash's stands.
@@ -2336,7 +2366,11 @@ async function check($: Engine, tool: string, written: string): Promise<Denial |
     return ['dir-unread', 'this command commits in a folder the shell fills in (git -C with a variable, substitution or glob), so the repo cannot be checked for secrets. Write the folder out.']
   }
 
-  if (planned.isCommit && isCdUnread) {
+  // A cd behind the last commit of the line does not move it.
+  const [head, tail] = (tool === 'Bash' ? splitAtCommit(command) : undefined) ?? [command, '']
+  const isTailQuiet = tail !== '' && !MAY_COMMIT.test(tail) && (await plan($, tail, bases, isTooMany, placed)) === undefined
+
+  if (planned.isCommit && isUnreadIn(isTailQuiet ? cdsIn(head) : cds)) {
     return ['cd-unread', 'this command commits after a cd whose folder the shell fills in, so the repo cannot be checked for secrets. Write the folder out.']
   }
 
@@ -2372,13 +2406,9 @@ async function check($: Engine, tool: string, written: string): Promise<Denial |
   const seen = new Set<string>()
   const found: Found[] = []
 
-  for (const target of targets.values()) {
-    found.push(...(await scanRepo($, target, scope, seen)))
-  }
-
-  for (const target of addTargets) {
-    found.push(...(await scanRepo($, target, scope, seen, true)))
-  }
+  // Together, as each waits for git. The folders an add runs in come after, as they count by the repos committed in.
+  found.push(...(await Promise.all([...targets.values()].map(target => scanRepo($, target, scope, seen)))).flat())
+  found.push(...(await Promise.all(addTargets.map(target => scanRepo($, target, scope, seen, true)))).flat())
 
   const trees = new Map(planned.trees.map(tree => [JSON.stringify(tree), tree]))
 
