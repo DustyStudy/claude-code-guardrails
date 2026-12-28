@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-// Dec 22 scan, shared parser, fourth round: more lines a shell reads one way and the parser read another. true: the guard must let it run.
-const CASES: readonly (readonly [string, boolean])[] = [
+// Dec 22 scan, shared parser, fourth round: more lines a shell reads one way and the parser read another. true: the guard must let it run. 'Bash': Bash only echoes it or stops at it, PowerShell runs it.
+const CASES: readonly (readonly [string, boolean | 'Bash'])[] = [
   // A $$ before a ( in "...", which dash reads as a number.
   ["echo \\\" \"$$(\" '\")' \" # \"; terraform destroy -auto-approve; echo \\'", false],
   ["echo \"$$(x\" '\")' \" # \"; terraform destroy -auto-approve", false],
@@ -20,10 +20,10 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["cmd /c echo it's ^& terraform destroy -auto-approve ^& rem '", false],
   ["cmd /c \"echo it's & terraform plan\"", true],
   // What follows PowerShell's --%.
-  ["whoami --% '\nterraform destroy -auto-approve\nwhoami --% '", false],
-  ["whoami --% \"\nterraform destroy -auto-approve\nwhoami --% \"", false],
+  ["whoami --% '\nterraform destroy -auto-approve\nwhoami --% '", 'Bash'],
+  ["whoami --% \"\nterraform destroy -auto-approve\nwhoami --% \"", 'Bash'],
   ["whoami --% <<EOF\nterraform destroy -auto-approve\nEOF", false],
-  ["whoami --% ' | terraform destroy -auto-approve\nwhoami --% '", false],
+  ["whoami --% ' | terraform destroy -auto-approve\nwhoami --% '", 'Bash'],
   ["whoami --% `\nterraform destroy -auto-approve", false],
   ["icacls --% x /grant \"a:(F)\"\nterraform plan", true],
   ["icacls C:\\x --% /grant \"Users\":(OI)(CI)F /T", true],
@@ -31,11 +31,11 @@ const CASES: readonly (readonly [string, boolean])[] = [
   ["git log --format=%h --% x", true],
   ["terraform --% destroy -auto-approve", false],
   ["terraform --% destroy \"-auto-approve\"", false],
-  ["whoami --% \"a|b\" ' && terraform destroy -auto-approve\nwhoami --% '", false],
-  ["whoami --% \" \nterraform destroy -auto-approve\nwhoami --% \"", false],
-  ["whoami --% @'\nterraform destroy -auto-approve\nwhoami --% '@", false],
+  ["whoami --% \"a|b\" ' && terraform destroy -auto-approve\nwhoami --% '", 'Bash'],
+  ["whoami --% \" \nterraform destroy -auto-approve\nwhoami --% \"", 'Bash'],
+  ["whoami --% @'\nterraform destroy -auto-approve\nwhoami --% '@", 'Bash'],
   ["whoami --% (\nterraform destroy -auto-approve\nwhoami --% )", false],
-  ["whoami\t--% \"a\" \"\nterraform destroy -auto-approve\nwhoami --% \"", false],
+  ["whoami\t--% \"a\" \"\nterraform destroy -auto-approve\nwhoami --% \"", 'Bash'],
   // A # after a line continuation.
   ["echo \\\" \\\n# don't\nterraform destroy -auto-approve\n# it's\"", false],
   [": \\' \\\n# don't \"\nterraform destroy -auto-approve\n# don't \"", false],
@@ -203,7 +203,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
-  for (const [command, isAllowed] of CASES) {
+  for (const [command, runs] of CASES) {
+    const isAllowed = runs === 'Bash' ? tool === 'Bash' : runs
+
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       on('env.get', () => ({ value: undefined }))

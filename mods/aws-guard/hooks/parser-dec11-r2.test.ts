@@ -106,6 +106,9 @@ const DENIED: readonly string[] = [
   "$p=[ordered]@{InstanceId='i-1'}; $p.Insert(0,'Terminate',$true); Stop-EC2Instance @p",
 ]
 
+// Denied in PowerShell, whose \ escapes no quote. Bash only prints it.
+const PRINTED_BY_BASH = `echo "<#\\"; ${CMD}; echo \\"#>"`
+
 const ALLOWED: readonly string[] = [
   "(New-Object -ComObject Shell.Application).ShellExecute('notepad.exe','readme.txt')",
   `(New-Object -ComObject Shell.Application).ShellExecute('${P}','${SAFE}')`,
@@ -152,7 +155,7 @@ const ALLOWED: readonly string[] = [
 ]
 
 for (const tool of ['Bash', 'PowerShell'] as const) {
-  for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
+  for (const [command, isAllowed] of [...DENIED.map(c => [c, tool === 'Bash' && c === PRINTED_BY_BASH] as const), ...ALLOWED.map(c => [c, true] as const)]) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${short(command)}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       let hasRun = false

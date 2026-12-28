@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 // Dec 22 scan, second round, shared parser: command lines a shell reads one way and the parser read another. An object is what the
-// terminal tool is given. true: the guard must let it run.
-const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_id?: string }, boolean])[] = [
+// terminal tool is given. true: the guard must let it run. 'Bash': Bash only echoes it or stops at it, PowerShell runs it.
+const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_id?: string }, boolean | 'Bash'])[] = [
   // cmd's if, its condition and an @ before the program.
   ['cmd /c "if exist .git terraform destroy -auto-approve"', false],
   ['cmd /c "@terraform destroy -auto-approve"', false],
@@ -56,7 +56,7 @@ const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_i
   ["$a=$b# '\nterraform destroy -auto-approve # '", false],
   ["$a=@(1)[0]# '\nterraform destroy -auto-approve # '", false],
   ["$a='x','y'# '\nterraform destroy -auto-approve # '", false],
-  ["echo 'x'# '\nterraform destroy -auto-approve # '", false],
+  ["echo 'x'# '\nterraform destroy -auto-approve # '", 'Bash'],
   ["$a=1,# '\n2;terraform destroy -auto-approve # '", false],
   ["$a='x'# <#\nterraform destroy -auto-approve\n# #>", false],
   ["-1# '\nterraform destroy -auto-approve # '", false],
@@ -77,7 +77,9 @@ const CASES: readonly (readonly [string | { command: string; cwd?: string; tab_i
 ]
 
 for (const tool of ['Bash', 'PowerShell', 'mcp__terminal__run_in_terminal']) {
-  for (const [given, isAllowed] of CASES) {
+  for (const [given, runs] of CASES) {
+    const isAllowed = runs === 'Bash' ? tool === 'Bash' : runs
+
     if ((typeof given === 'string') === (tool === 'mcp__terminal__run_in_terminal')) {
       continue
     }

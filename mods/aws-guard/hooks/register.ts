@@ -652,6 +652,20 @@ const DENIED_WITH = new Map<string, (args: readonly string[], valued: ReadonlySe
   ),
 ])
 const GUARDED = new Set([...DENIED.keys(), ...[...DENIED_WITH.keys()].map(call => call.split(' ')[0] ?? '')])
+// Whether the text could start a call that is denied: it names aws, a guarded service or a denied operation, quotes and escapes gone,
+// or holds a $'...' or a brace list, which can spell one. Every deny of the marked reading (denied) needs one of these words, so a
+// line with none that only that reading cannot parse (Python's print(x['a']['b'])) is judged by the line as written. Not one whose
+// sed script the shell fills in: that may run a file nobody read.
+const NAMES_AWS = new RegExp(
+  [
+    r`(?<![\w-])aws(?![a-z\d_]|-(?!cli))|awscli|AWS\.Tools|\$'|\{[^\s{}]*,[^\s{}]*\}`,
+    `(?<![\\w-])(?:${[...GUARDED].join('|')})(?![\\w-])`,
+    // Those of one plain word (rb, disable) are read where they stand: the line as written shows them.
+    r`(?<![\w-])(?=\w+-)(?:${[...DENIED].filter(([service]) => !ANY_WRITE.has(service)).map(([, operations]) => operations.source.slice(1, -1)).join('|')}|${[...DENIED_WITH.keys()].map(call => call.split(' ')[1]).join('|')})(?![\w-])`,
+  ].join('|'),
+  'i',
+)
+const canNameAws = (text: string) => NAMES_AWS.test(text) || NAMES_AWS.test(text.replace(/\\\r?\n|["'\\^`]/g, ''))
 // The option that makes a call only say what it would do, for the services that have one.
 const DRY_RUN = new Map([
   ['ec2', '--dry-run'],
@@ -1350,13 +1364,20 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
     return undefined
   }
 
-  if (unread !== undefined && !isIndex) {
+  const isNamed = unread !== undefined && !isIndex && (/^sed/.test(unread) || canNameAws(command))
+
+  // A nested one (python -c's code) is no command line: the parser read the whole line, and refused what a shell would run unread.
+  if (unread !== undefined && depth > 0 && !isNamed) {
+    return undefined
+  }
+
+  if (isNamed) {
     return unread.includes('give the value a name')
       ? 'a command with an index the guard cannot read (in code, give the value a name first: x = rows[0], then print(x))'
       : 'a command with more substitutions than the guard reads'
   }
 
-  for (const text of new Set(isIndex ? [command, scripted] : [command, marked, scripted, mark(scripted)])) {
+  for (const text of new Set(unread !== undefined ? [command, scripted] : [command, marked, scripted, mark(scripted)])) {
     // A program the shell names ($AWS, $(which aws)) is read as aws once a word names a guarded service, or a filled-in word stands
     // before a denied operation ($AWS $SVC delete-role); other programs ($EDITOR "$FILE") pass. PowerShell's array is one word: & $a @('iam','delete-role').
     const named = namedByShell(text)
@@ -1377,6 +1398,12 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
       }
 
       const operation = (args[0] ?? '').replace(/[\\^`]/g, '')
+
+      // Python's import x after a program the shell names: aws configure import takes its file by --csv, or from the shell.
+      if (operation === 'import' && !args.some(word => /^--c/.test(word) || word === DYNAMIC || FILLED.test(word) || word.includes('\0'))) {
+        return []
+      }
+
       const services = [
         ...[...DENIED].filter(([service, operations]) => !ANY_WRITE.has(service) && operations.test(operation)).map(([service]) => service),
         ...[...DENIED_WITH.keys()].filter(call => call.endsWith(` ${operation}`)).map(call => call.split(' ')[0] ?? ''),
