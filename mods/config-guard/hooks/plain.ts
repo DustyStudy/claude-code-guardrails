@@ -407,10 +407,12 @@ const only = (pattern: RegExp) => (words: readonly Word[]) => areKnown(words) &&
 const always = () => true
 
 // Sed commands that neither run (e, s///e) nor write (w, s///w): addresses with p, d, q and the like, and s with g, p, I and a count.
-const SED_PATTERN = String.raw`/(?:[^/\\\n]|\\[^\n])*/I?`
+// The delimiter in a [set] ends nothing (s/[/]/g;s/e;/x/p is one s with the flag e), so a set stands whole and without it;
+// one that starts with a ] of its own is left out.
+const SED_PATTERN = String.raw`/(?:[^/\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|[^\][/\\\n])*\])*/I?`
 const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|${SED_PATTERN})`
 const SED_COMMAND = new RegExp(
-  String.raw`^\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:[+~]?\d+|${SED_ADDRESS}))?\s*!?\s*)?(?:[pdq=nNgGhHxDP]|s([/|#,:@!~])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpIi\d]*)\s*(?:[;\n]\s*|$)`,
+  String.raw`^\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:[+~]?\d+|${SED_ADDRESS}))?\s*!?\s*)?(?:[pdq=nNgGhHxDP]|s([/|#,:@!~])(?:(?!\1)[^\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|(?!\1)[^\][\\\n])*\])*\1(?:(?!\1)[^\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|(?!\1)[^\][\\\n])*\])*\1[gpIi\d]*)\s*(?:[;\n]\s*|$)`,
 )
 
 const isSedScript = (word: Word) =>
