@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- destructive-guard: its tests of where a `\\?\C:\` path leads pass on Windows too. The guard itself is unchanged.
 - config-guard: denies a reader with an option that writes (`find`, `fd`, `rg`, `tree`, `less`, git) that is handed what another command prints beside a guarded path, as that may be the option. After `--`, as the value of an option such as `-name`, and for git's own commit and branch names it runs.
 - config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.
 - secret-read-guard: denies more ways a credential file is read: options that name a list of files (`wc --files0-from`, `git blame --contents`), `diff` of two folders, brace lists in `find`, folders reached through a link or named with `=` or `,`, and words PowerShell changes before the program gets them.
