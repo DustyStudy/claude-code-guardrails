@@ -35,6 +35,8 @@ const MOST_DEPTH = 4
 
 // A name that changes what a program or the shell does is written in capitals (PATH, IFS, PS4, LD_PRELOAD, GIT_PAGER, HOME).
 const FREE_NAME = /^(?:[a-z][a-z0-9_]*|[A-Z]{1,2}|[A-Z]\d)$/
+// zsh, the shell of a Mac, ties these to PATH and the like.
+const TIED = /^(?:path|fpath|cdpath|manpath|mailpath|module_path|fignore|psvar|watch|status|pipestatus|argv|options|prompt|histchars|keymap|signals|functions\w*|aliases|commands|builtins|parameters|dirstack|userdirs|nameddirs|widgets|region_highlight)$/
 const EXPORTED = /^PYTHON(?:PATH|UTF8|IOENCODING|DONTWRITEBYTECODE|UNBUFFERED|WARNINGS|HASHSEED)$/
 const LOCALE = /^(?:LC_ALL|LANG|LC_CTYPE|LC_COLLATE|TZ|NO_COLOR)$/
 const OPENS = new Set(['if', 'while', 'until'])
@@ -90,7 +92,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
   let at = 0
 
   const setName = (name: string, value: Word, isSure: boolean) => {
-    if (!FREE_NAME.test(name)) no()
+    if (!FREE_NAME.test(name) || TIED.test(name)) no()
     // Set twice, a loop may bring the later value back to an earlier use: only that all of them are numbers is known.
     if ((sets.get(name) ?? 0) > 1) {
       if (!value.isDigits) broken.add(name)
@@ -110,6 +112,8 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     }
     const match = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/.exec(line.slice(at, at + 200)) ?? no()
     at += match[0].length
+    // zsh takes a part of the value ($d[2,-1]) or edits it ($d:s/x/-/).
+    if (match[1] !== undefined && /^(?:\[|:[A-Za-z&])/.test(line.slice(at, at + 2))) no()
 
     return names.get(match[1] ?? match[2] ?? '') ?? UNKNOWN
   }
