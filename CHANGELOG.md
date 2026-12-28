@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- destructive-guard: its tests of where a `\\?\C:\` path leads pass on Windows too. The guard itself is unchanged.
 - aws-guard: denies opening SSH or RDP to the internet, `cloudformation delete-stack`, `eksctl delete` and `sam delete`.
 - cloud-guard: denies `kubectl drain` (also as `k`) and deletes of whole gcloud, az and Az PowerShell resources.
 - destructive-guard: denies writes into `.git` history, deleting a hosted repository, deletes inside `.git` reached by a folder held in a variable or a glob, and more SQL clients.
