@@ -19,6 +19,7 @@ const ALLOWED: readonly string[] = [
 ]
 
 const CODE = `python -c "print(d['a']['b'])"`
+const MANY = Array.from({ length: 70 }, (_, i) => `'word${i}'`).join(',')
 
 const DENIED: readonly string[] = [
   `sed -n "$X" f`,
@@ -67,6 +68,18 @@ const DENIED: readonly string[] = [
   `python -c "print(d['a']['b']); import boto3; c=boto3.client('i'+'am'); getattr(c,'delete'+'_role')(RoleName='x')"`,
   `python - <<'E'\nimport os\nprint(d['a']['b'])\nos.system('aws iam delete-role --role-name x')\nE`,
   `bash -c "print(d['a']['b']); aws $(echo iam) $(echo delete-role)"`,
+  // A loop name that something else sets as well, or that no loop sets.
+  'for n in 1 2; do read $m; aws s3 $n s3://b --force; done',
+  'for n in 1 2; do read $m; sed -n ${n}p a; aws s3 $n s3://b --force; done',
+  "for n in 1 2; do read -r $'\\x6e'; sed -n ${n}p a; done",
+  'for n in 1 2; do printf -v $m 1e; sed -n ${n}p a; done',
+  'for n in 1 2; do eval "$F"; sed -n ${n}p a; done',
+  'for n in 1 2; do . ./f; sed -n ${n}p a; done',
+  '# for n in 1 2; do\nsed -n ${n}p a',
+  'echo "\nfor n in 1 2; do "; sed -n ${n}p a',
+  // One string that hides the name among more than are read.
+  `python -c "x=[${MANY}]"; schtasks /create /tn t /tr "/usr/bin/?ws i?m d*-role --role-name x"`,
+  `python -c "x=[${MANY}]"; ssh h "a?s iam d*-role --role-name x"`,
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {

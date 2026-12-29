@@ -165,6 +165,21 @@ const DENIED: readonly string[] = [
   "sed -i 's/(a[/b/' x; npm install evil; sed \"s/c)/d/\" y",
   "sed -i 's/(a[/b/' x; $(echo npm) install evil; sed \"s/c)/d/\" y",
   "echo '(a[b'; pwsh -c \"npm (echo install) evil)\"",
+  // Text of a sed script that does not balance, beside a shell with another grammar.
+  "sed \"s/(a[/b/\" x; sed 's/c)/d/' y; fish -c '(echo npm) install evil'",
+  "sed \"s/(a[/b/\" x; sed 's/c)/d/' y; nu -c '^(echo npm) install evil'",
+  // A timeout in front of a program that starts another one, and one that is a function of that name.
+  'timeout 5 strace npm install evil',
+  'timeout 5 ./retry.sh npm install evil',
+  'timeout ( ) { shift; "$@"; }; timeout 9 node $X $Y evil',
+  'echo "$(timeout 5 $S install evil)"',
+  'cat <(timeout 5 $S $V evil)',
+  'timeout 5 python $S install evil',
+  'timeout 5 python -X dev $S install evil',
+  'timeout 5 node -r x.js $S install evil',
+  // from as the word of a program, not of an import.
+  "cd /tmp; flock from './x.js'",
+  "cd /tmp; exec -a from './x.js'",
 ]
 const POWERSHELL: readonly (readonly [command: string, isDenied: boolean])[] = [
   ["$py='C:/x/python.exe'; $f='C:/x/cmp.py'; (Get-Content $f -Raw).Replace('a(','b(') | Set-Content $f; & $py $f; & $py -m app.cli hook --state y", false],
@@ -174,6 +189,7 @@ const POWERSHELL: readonly (readonly [command: string, isDenied: boolean])[] = [
   ["$py='C:/x/python.exe'; $script:py='npm'; & $py install evil; cat a.py", true],
   ["$py='C:/x/python.exe'; ${global:py}='npm'; & $py install evil; cat a.py", true],
   ["$py='C:/x/python.exe'; Set-Variable py npm; & $py install evil; cat a.py", true],
+  ["sal import saps; cd $env:TEMP; import('./x.js')", true],
 ]
 
 for (const [tool, command, isDenied] of [...ALLOWED.map(c => ['Bash', c, false] as const), ...DENIED.map(c => ['Bash', c, true] as const), ...POWERSHELL.map(([c, isDenied]) => ['PowerShell', c, isDenied] as const)]) {

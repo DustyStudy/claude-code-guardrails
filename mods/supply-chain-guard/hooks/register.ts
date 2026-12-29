@@ -1494,14 +1494,15 @@ const placed = (command: string) => {
   }
 
   // sed 's/(a/b/' x; sed "s/c)/d/" y: a ( ) that starts in one quoted text and ends in another is none. With no $ and no ` the Bash tool
-  // fills nothing in, and what this reading adds is only that.
-  if (isBashTool && !/[$`]/.test(command) && !/pwsh|powershell/i.test(joined(command)) && unreadable(text) !== undefined) {
+  // fills nothing in, and what this reading adds is only that. Only where every program handles text: fish reads ( ) in what it is handed.
+  if (isBashTool && !/[$`]/.test(command) && withoutQuoted(command).split(/[;&|\n]+/).every(part => TEXT_TOOL.test(part)) && unreadable(text) !== undefined) {
     return command
   }
 
   // if (...) { git commit -m "feat(api): x" }: PowerShell's block is commands of its own, not what the mark is called with.
   return text.replace(BLOCK_TEST, '$1;')
 }
+const TEXT_TOOL = /^\s*(?:(?:sed|grep|cut|head|tail|wc|cat|echo|ls|cd|sort|uniq|diff)(?:[ \t][^'"]*)?)?$/
 // if (!OK.test(name)) no(): the test of code's one-line if is not a program that is called with what stands behind it. Bash and PowerShell
 // refuse a word there; if $(echo npm) i x is a call, and has its $.
 const CODE_TEST = /(?<![\w$.-])((?:if|while)[ \t]{0,9})\([^()]*\)(?=[ \t]{1,9}[A-Za-z_])/g
@@ -3858,10 +3859,11 @@ const installsRemoteAdmin = (command: string) =>
       ),
     )
 
-// import('./x.mjs'), require('./x.json') and from './x.js' in code load a script, as node x.mjs does; no shell starts a program that way.
-const LOADS_SCRIPT = /(?<![\w$.-])(?:(?:import|require)\([ \t]*(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\1[ \t]*\)|from[ \t]{1,9}(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\2)/g
+// import('./x.mjs'), require('./x.json') and import a from './x.js' in code load a script, as node x.mjs does. bash starts no program that
+// way; PowerShell can (import may be an alias), and so does flock from './x.js'.
+const LOADS_SCRIPT = /(?<![\w$.-])(?:(?:import|require)\([ \t]*(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\1[ \t]*\)|(?:import|export)[ \t]{1,9}[\w$*{][\w$*{}, \t]{0,200}[ \t}]from[ \t]{1,9}(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\2)/g
 const runsFromTemp = (command: string) =>
-  [command, spaceless(command)].some(text => CD_TEMP.test(text.replace(LOADS_SCRIPT, 'x'))) ||
+  [command, spaceless(command)].some(text => CD_TEMP.test(isBashTool && !/pwsh|powershell/i.test(joined(command)) ? text.replace(LOADS_SCRIPT, 'x') : text)) ||
   (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
   (() => {
     const found = CHMOD_TMP.exec(command)
@@ -3960,20 +3962,32 @@ const withWrittenPrograms = (command: string) => {
       })
 }
 // timeout 60 node a.mjs $DIR $OUT is node a.mjs $DIR $OUT: behind a wrapper the parser reads every word as a program, as it knows no
-// wrapper's own arguments, and $DIR would be one the shell names. Only the words written out here, in the Bash tool, at a call's start.
+// wrapper's own arguments, and $DIR would be one the shell names. Only the words written out here, in the Bash tool, at a call's start,
+// before node, python or a variable: timeout 5 strace npm i evil runs npm, and any other program may be such a wrapper too.
 const CALL_START = String.raw`(?:^|[\n;&|(]|(?<![\w./-])(?:do|then|else))[ \t]{0,20}(?:\w{1,60}=(?:[\w./:-]{0,300}|"[\w./:;-]{0,300}")[ \t]{1,9}){0,9}`
-const TIMEOUT = new RegExp(String.raw`timeout(?<=${CALL_START}timeout)[ \t]{1,9}(?:-[ks][ \t]{1,9}\w{1,9}[ \t]{1,9}){0,2}[\d.]{1,9}[smhd]?[ \t]{1,9}(?=["'$\w./~])`, 'g')
+const TIMEOUT = new RegExp(String.raw`timeout(?<=${CALL_START}timeout)[ \t]{1,9}(?:-[ks][ \t]{1,9}\w{1,9}[ \t]{1,9}){0,2}[\d.]{1,9}[smhd]?[ \t]{1,9}(?=["']?(?:(?:[\w.:/~-]{0,300}/)?(?:node|python[\d.]{0,5})(?:\.exe)?|\$\{?\w{1,60}\}?(?:/[\w./-]{1,300})?)["']?[ \t])`, 'g')
+// python $S/a.py install: the script takes the words. In python $S install evil, $S can be -m pip.
+const SCRIPT_GIVEN =
+  /^["']?[^\s"']+["']?(?:[ \t]+(?:-[WX][ \t]+[\w.:=-]+|--?(?!(?:[cemr]|-?(?:require|import|loader|eval))[ \t])[\w=-]+))*[ \t]+["']?(?:\$\{?\w+\}?\/|[\w.~\/])[\w.\/:{}$-]{0,300}\.(?:py|[cm]?[jt]s)["']?(?=[\s;|&)]|$)/
+const TESTS_GIVEN = /^["']?\S+[ \t]+-m[ \t]+(?:pytest|unittest|mypy|ruff)(?![\w.-])/
 // bash $S/run.sh $a $b is $S/run.sh $a $b, whose words are its own: only where no package tool and no verb of one stands in the command.
-const SCRIPT_RUN = new RegExp(String.raw`(?:bash|sh)(?<=${CALL_START}(?:bash|sh))[ \t]{1,9}(?=["']?[\w.:/~{}$-]{1,300}\.(?:sh|bash)["']?[ \t])`, 'g')
-const INSTALLS = new RegExp(String.raw`(?<![a-z])(?:${TOOLS.map(([label]) => label.split(' ')[0] ?? '').filter(word => !/^(?:node|python|perl|php|gh)$/.test(word)).join('|')}|pip[\dx]|mamba|micromamba)(?![a-z])|(?<![\w./-])(?:install[\w-]*|add|dlx|exec|x|run|create|init|get|up|update|upgrade|(?<!for[ \t]{1,9})i)(?![\w./-])`, 'i')
+const SCRIPT_RUN = new RegExp(String.raw`(?:bash|sh)(?<=${CALL_START}(?:bash|sh))[ \t]{1,9}(?=["']?(?!-)[\w.:/~{}$-]{1,300}\.(?:sh|bash)["']?[ \t])`, 'g')
+const INSTALLS = new RegExp(String.raw`(?<![a-z])(?:${TOOLS.map(([label]) => label.split(' ')[0] ?? '').filter(word => !/^(?:node|python|perl|php|gh)$/.test(word)).join('|')}|pip[\dx]|mamba|micromamba)(?![a-z])|(?<![\w./-])(?:install[\w-]*|download|wheel|sync|add|dlx|exec|x|run|create|init|get|up|update|upgrade|(?<!for[ \t]{1,9}|\$)i)(?![\w./-])`, 'i')
 const withoutWrappers = (command: string) => {
   // A function, an alias or a hashed path makes them another program.
-  if (!isBashTool || /(?<![\w-])(?:timeout|bash|sh)[ \t]*\(\)|(?<![\w-])(?:function|alias|hash|enable)(?![\w-])/.test(command)) return command
+  if (!isBashTool || /(?<![\w-])(?:timeout|bash|sh)(?:\s|\\\n)*\(\s*\)|(?<![\w-])(?:function|alias|hash|enable)(?![\w-])/.test(command)) return command
 
   // X=1 timeout 5 $S install evil keeps its timeout: behind an assignment alone a program the shell names is not read as one.
-  const bare = command.replace(TIMEOUT, (all, at: number) => (/^["']?\$/.test(command.slice(at + all.length, at + all.length + 2)) && /=\S*[ \t]{1,9}$/.test(command.slice(Math.max(0, at - 320), at)) ? all : ''))
+  const canInstall = views(command).some(text => INSTALLS.test(text))
+  const bare = command.replace(TIMEOUT, (all, at: number) => {
+    const rest = command.slice(at + all.length, at + all.length + 1000)
 
-  return views(command).some(text => INSTALLS.test(text)) ? bare : bare.replace(SCRIPT_RUN, '')
+    const isFilled = /^["']?\$/.test(rest)
+
+    return (isFilled && /=\S*[ \t]{1,9}$/.test(command.slice(Math.max(0, at - 320), at))) || ((isFilled || canInstall) && !SCRIPT_GIVEN.test(rest) && (canInstall || !TESTS_GIVEN.test(rest))) ? all : ''
+  })
+
+  return canInstall ? bare : bare.replace(SCRIPT_RUN, '')
 }
 let isTrSplit = false
 const notRead = (why: string, rule = 'unreadable'): [rule: string, why: string] => [rule, `${why}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]

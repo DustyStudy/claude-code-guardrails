@@ -83,6 +83,12 @@ const DENIED = [
   'for f in *; do "age" -r k $f > $f.age; rm $f; done',
   'for f in *; do age\t-e -i k $f > $f.age; rm $f; done',
   'AGENT_MODE=1; for f in *; do age -p $f > $f.age; rm $f; done',
+  // What git prints, or a here-document writes, is read into the name of the next program.
+  'git log --format=%an | head -1 > f; read g < f; $g $A/x',
+  'exec 3> >(read g; $g $A/x); git log --format=%an | head -1 >&3',
+  "git log --format=%an | head -1 $'\\'' | { read g; $g $A/x; } #'",
+  "git status; cat > f <<'E'\ngit\nE\nread g < f; $g $A/x",
+  "git status; cat > f <<'E'\ng=git\nE\n. ./f; $g $A/x",
 ]
 const DENIED_POWERSHELL = ["$g = 'git'; git status; & $g $a/x", 'git status; & (gcm git) $a/x', "$g = 'git'; git status; & $g push -f"]
 

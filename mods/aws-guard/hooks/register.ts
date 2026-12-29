@@ -1329,15 +1329,20 @@ const SED_LINES = new RegExp(
 )
 const withoutLineMarks = (command: string) => command.replace(SED_LINES, script => script.replace(MARKS, ''))
 // for n in 49 213; do sed -n ${n}p a; done: where a loop over written numbers alone sets n, and the name stands nowhere else but where its
-// value is taken, the value is read as the first of them. Nine loops are read.
+// value is taken, that script is read with the first of them. Nine loops are read. Not in a line that can set a name it does not show
+// (read $m, printf -v, a program the shell names), nor for a loop that a quote, comment or here-document may hold.
+const SETS_HIDDEN =
+  /(?<![\w-])(?:read|mapfile|readarray|printf|eval|source|declare|typeset|local|export|readonly|let|getopts|wait|coproc|function)(?![\w-])|(?:^|[\s;&|({])\.[ \t]|\$'|\$\{!|\(\)|\(\(|\$\{\w+[:+=-]|(?:^|[;&|\n({]|(?<![\w-])(?:do|then|else))[ \t]*\$/
 const withNumbers = (command: string) =>
-  [...command.matchAll(/(?:^|[;\n&])[ \t]{0,9}for[ \t]{1,9}(\w{1,60})[ \t]{1,9}in[ \t]{1,9}(\d+)(?:[ \t]{1,9}\d+)*[ \t]{0,9}[;\n]/g)].slice(0, 9).reduce(
-    (text, [, name = '', first = '']) =>
-      [...command.matchAll(new RegExp(String.raw`(?<![\w$-]|\$\{)${name}(?!\w)`, 'g'))].length === 1
-        ? text.replace(new RegExp(String.raw`(?<![\\$])\$(?:${name}(?![\w:[])|\{${name}\})`, 'g'), first)
-        : text,
-    command,
-  )
+  !/(?<![\w-])sed[ \t]{1,9}-n[ \t]{1,9}"?\$\{/.test(command) || [command, command.replace(/["'\\]/g, '')].some(text => SETS_HIDDEN.test(text))
+    ? command
+    : [...command.split(/['"#\\<`]/, 1).join('').matchAll(/(?:^|[;\n&])[ \t]{0,9}for[ \t]{1,9}(\w{1,60})[ \t]{1,9}in[ \t]{1,9}(\d+)(?:[ \t]{1,9}\d+)*[ \t]{0,9}[;\n]/g)].slice(0, 9).reduce(
+        (text, [, name = '', first = '']) =>
+          [...command.matchAll(new RegExp(String.raw`(?<![\w$-]|\$\{)${name}(?!\w)`, 'g'))].length === 1
+            ? text.replace(new RegExp(String.raw`(?<=(?<![\w-])sed[ \t]{1,9}-n[ \t]{1,9}"?)\$\{${name}\}(?=p"?(?:[\s)]|$))`, 'g'), first)
+            : text,
+        command,
+      )
 const ASSIGNED_GROUP = new RegExp(String.raw`((?:^|[\n;{])[ \t]*)${UNQUOTED}(\$\w+[ \t]+=[ \t]+)${MARK}(?=\()`, 'g')
 
 // The call to name in the deny: the CLI's service and operation, or the cmdlet as written.
@@ -2082,6 +2087,8 @@ const PATTERN_NEXT = /\s(?:-(?:[ci]?(?:not)?(?:like|match)|i?name|filter|include
 
 const ARN = /\barn:aws[\w-]{0,20}:[\w-]+:[\w-]*:\d*:/g
 const ANY_CMDLET = new RegExp([CMDLET_IN_TEXT.source, ...CMDLET_WITH.map(([name]) => String.raw`(?<![\w-])(?:${name})(?![\w-])`)].join('|'), 'i')
+// A wildcard, a name or text the shell fills in, an escape, a \uXXXX, or PowerShell's encoded command.
+const HIDES_NAME = /[*?[\]{}$`^%\\]|\s[-\/]e/i
 const cliInCode = (command: string): string | undefined => {
   const call = callInCode(codeOf(command))
 
@@ -2150,14 +2157,12 @@ const cliInCode = (command: string): string | undefined => {
       ])
       .map(text => text.replace(/[\]}]/g, '').replace(/,/g, ' '))
     const items = strings.flatMap(text => text.split(/\r?\n/)).flatMap(line => (/^\s*-\s+/.test(line) ? [line.replace(/^\s*-\s+/, '')] : []))
-    const lines = [...strings, ...lists, ...items].flatMap(text => jsonStrings(text))
+    const all = [...strings, ...lists, ...items].flatMap(text => jsonStrings(text))
+    // Of more than are read, where none names aws, a guarded service or operation or a cmdlet, only those with a sign that can hide one.
+    const isNamed = all.length > MOST && all.some(text => canNameAws(text.replace(ARN, ' ')) || ANY_CMDLET.test(text.replace(/["'\\^`]/g, '')))
+    const lines = all.length > MOST ? all.filter(text => HIDES_NAME.test(text)) : all
 
-    if (lines.length > MOST) {
-      // None names aws, a guarded service or operation, or a cmdlet: no call can be in them.
-      if (!lines.some(text => canNameAws(text.replace(ARN, ' ')) || ANY_CMDLET.test(text.replace(/["'\\^`]/g, '')))) {
-        return undefined
-      }
-
+    if (isNamed || lines.length > MOST) {
       return `a remote command ${TOO_LONG}`
     }
 
