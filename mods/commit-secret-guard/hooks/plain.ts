@@ -602,7 +602,8 @@ const READERS = new Map<string, (words: readonly Word[]) => boolean>([
   ['date', only(/^\+|^-u$/)],
   ['sed', sedReads],
   ['awk', awkReads],
-  ['find', none(/^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls|files0-from)$/)],
+  // supply-chain-guard's full check refuses find . -name pip -name install, and its tests hold it to that.
+  ['find', none(/^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls|files0-from)$|^pip3?$/)],
   ['git', gitReads],
   ['xargs', words => xargsReads(words)],
 ])
