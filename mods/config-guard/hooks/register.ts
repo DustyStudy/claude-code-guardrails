@@ -2543,7 +2543,7 @@ const MOST_PLACES = 512
 // Home, or in quotes a folder really named ~: which one was written does not show here.
 const eitherTilde = (word: string) => (/^~/.test(word) ? [word, `./${word}`] : [word])
 const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, session, placed: { home, guarded } }: World, hasWrites = true) => {
-  const isScript = ({ name, words }: Call) => RUNS_FILE.test(name) && (name !== 'timeout' || words.some(({ values = [] }) => values.some(value => /(?:^|[\\/])(?:python|node|bash|sh)/i.test(value))))
+  const isScript = ({ name, words }: Call) => RUNS_FILE.test(name) && (name !== 'timeout' || words.some(({ values = [] }) => values.some(value => /(?:^|[\\/])(?:python[\d.]*|node|bash|sh)(?:\.exe)?$/i.test(value))))
   const named = [...calls.filter(isScript).flatMap(({ words, reads }) => [...words, ...reads]), ...(hasWrites ? calls.flatMap(({ writes }) => writes) : [])]
   const folders = calls.filter(({ name }) => name === 'cd').map(({ words: [folder, ...more] }) => (more.length > 0 || folder?.isGlob || folder?.isLoose ? undefined : folder?.values))
 

@@ -74,8 +74,8 @@ const LABEL = /^(?:PowerShell|Bash|claude-code)$/
 // where npm installs: claude-code is the program's folder there.
 const HOLDS_PROFILES = /^[a-z]:[\\/]*$|~|\.\.|(?:^|[\\/])(?:root|node_modules|@anthropic-ai|program files[^\\/]*|windows|system32|etc|opt|usr|(?:users|home)(?![\\/][^\\/]+[\\/]appdata[\\/]local[\\/]temp[\\/]))(?:[\\/]|$)/i
 const withoutLabels = (call: Cut): Cut => {
-  // Another word may be that folder: node rm.mjs ~/Documents PowerShell.
-  if (call.words.slice(1).some(({ values }) => values?.some(value => HOLDS_PROFILES.test(value)))) return call
+  // Another word may be that folder: node rm.mjs ~/Documents PowerShell. A ../a.txt alone names none.
+  if (call.words.slice(1).some(({ values }) => values?.some(value => /documents|\.config/i.test(value) || HOLDS_PROFILES.test(value.replaceAll('..', ''))))) return call
 
   const last = call.words.findLastIndex(({ values, isGlob, isLoose }) => isGlob || isLoose || values?.every(value => LABEL.test(value)) !== true)
 

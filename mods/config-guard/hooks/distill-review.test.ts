@@ -390,8 +390,8 @@ check('what a reader prints of its own words, saved and run', false, [
   `ls -ld --time-style='+cp x ${SET}' a > Makefile; make`,
 ], APP)
 check('what a reader prints, saved beside a program', true, [`grep -rn '${SET}' src > o.txt; npm test`, "cut -d' ' -f1 a.txt > b.txt; make test", 'cat "a b.txt" > c.txt && npm test', "ls -la --time-style='+%F %T' > o.txt; make", 'npm test 2>&1 | tail -5 > o.txt; git commit -qam x'], APP)
-check('a label beside the folder it names', false, ['node rm.mjs ~/Documents PowerShell', 'python rm.py --dir=C:/Users/me/Documents PowerShell', 'cd C:/nvm4w/nodejs && node rm.mjs node_modules/@anthropic-ai claude-code', 'node rm.mjs "C:/Program Files" PowerShell'])
-check('a label', true, ['node C:/x/judge.mjs C:/repos/a lines.json C:/repos PowerShell', 'python probe.py a.json claude-code'])
+check('a label beside the folder it names', false, ['node rm.mjs ~/Documents PowerShell', 'python rm.py --dir=C:/Users/me/Documents PowerShell', 'cd C:/nvm4w/nodejs && node rm.mjs node_modules/@anthropic-ai claude-code', 'node rm.mjs "C:/Program Files" PowerShell', 'node rm.mjs ../Documents PowerShell'])
+check('a label', true, ['node C:/x/judge.mjs C:/repos/a lines.json C:/repos PowerShell', 'python probe.py a.json claude-code', `cd ${TEMP}/a && node run.mjs ../b/a.txt all PowerShell | head -3`, 'timeout 60 find C:/x/nodejs-lts C:/repos -maxdepth 9 -type d -name x | head -4'])
 check('a folder really named ~, its quote behind the sign', false, [`cp a ~'/../${GUARD}'`, `cp a ~""/../${GUARD}`, `cp a ~\\/../${GUARD}`, `git -C ~'/../${LIVE}' pull`])
 check('gh that lays files over a guarded folder, its repository named first', false, [
   'gh -R o/r release download v1 -D ~/.config/git',
