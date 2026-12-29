@@ -274,7 +274,9 @@ const withoutScripts = (call: Cut): Cut => {
 // this cannot follow (a $( ) in quotes, a backtick, a case) or that may give grep another meaning is left as it is.
 const PIECE =
   /((?<=[ \t])\\\n|\\\n(?=[ \t])|[ \t]+)|(<<-?)(?!<)[ \t]*(?:(['"])(\w+)\3|(\w+))(?=[\s;&|)<>])|(&>>?|<<<|\d*(?:<>|<&|>&|>\||>>|<(?!<)|>)(?!\())|(&&|\|\||\|&?|;(?!;)|[&\n()])|((?:[^\s;&|()<>'"\\`$]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[^]|\$(?![({[])|\$\{[\w#%*@:/.,+=?!^~-]*\})*"|\$(?!['"({[])|\$\{[\w#%*@:/.,+=?!^~-]*\})+|\$(?=\((?!\()))/y
-const MAY_RENAME = /^(?:alias|builtin|case|command|coproc|declare|enable|eval|exec|function|hash|local|select|set|setopt|shopt|source|trap|typeset|\.|\[\[)$/
+const MAY_RENAME = /^(?:alias|autoload|builtin|case|command|coproc|declare|emulate|enable|eval|exec|function|hash|local|nocorrect|noglob|select|set|setopt|shopt|source|trap|typeset|zmodload|\.|\[\[)$/
+// A program written out: {alias,grep=eval} and aliases[grep]=eval are none, nor the -p of a time -p.
+const PLAIN_PROGRAM = /^(?:(?!-)[\w./:@%+,~-]+|\[|\})$/
 // The line itself as a text that may be read back: a job's command, the history, the shell's own arguments, the last word ($_).
 const OWN_LINE = /(?<!\w)_(?!\w)|\$\{!|@[a-z]\}|(?:BA|Z)SH_|\/proc\/|cmdline|(?<![\w./-])(?:fc|history|jobs|jobtexts|pgrep|ps|pstree|wmic)(?![\w./-])/i
 // Builtins that set a name (PATH, or that of a program): only with names and options written out.
@@ -284,7 +286,7 @@ const PLAIN_FORMAT = /^(?:["'][^-$"']|[\w%])/
 const LEADS = /^(?:!|do|elif|else|if|then|time|until|while|\{)$/
 const OPENS_BLOCK = /^(?:for|if|until|while|\{)$/
 const ENDS_BLOCK = /^(?:done|fi|\})$/
-const NAMES_PATH = /^(?:-[a-zA-Z]*?)?(?:PATH|path|BASH_ENV|ENV|IFS)(?:=|$)/
+const NAMES_PATH = /^(?:-[a-zA-Z]*?)?(?:PATH|path|BASH_ENV|ENV|IFS)(?:\+?=|$)/
 const RUNNER_PATH = /^(["']?)[\w./:-]*(?<![\w.-])(?:python[\d.]*|node)(?:\.exe)?\1$/
 const WHOLLY_QUOTED = /^(?:'[^']*'|"(?:[^"\\$]|\\[^"\\$`\n]|\$(?=["|)\\/ ]))*")$/
 const SED_EDIT = /(^\s*|;\s*)s\/((?:[^\\/\n]|\\[^\n])+)\/((?:[^\\/\n]|\\[^\n])*)\/(?=[gpIi\d]*\s*(?:;|$))/g
@@ -396,7 +398,7 @@ const saidOn = (line: string): Said[] | undefined => {
         const [, its = ''] = /^\$\{?(\w+)\}?$/.exec(text.replace(/^"(.*)"$/, '$1')) ?? []
         const isRunner = its !== '' && RUNNER_PATH.test(names.get(its) ?? '') && line.match(new RegExp(`(?<![\\w$\{])${its}(?!\\w)`, 'g'))?.length === 1
 
-        if (MAY_RENAME.test(text) || (/[$'"\\]/.test(text) && !isRunner)) return undefined
+        if (MAY_RENAME.test(text) || !(PLAIN_PROGRAM.test(text) || isRunner)) return undefined
       } else if (one.words[0]!.text === 'printf' ? /^-\w*v/.test(text) || (one.words.length === 1 && !PLAIN_FORMAT.test(text)) : SETS.test(one.words[0]!.text) && !PLAIN_NAME.test(text)) return undefined
       one.words.push({ from, to: at, text })
     }
@@ -418,9 +420,9 @@ const patternsOf = ([program, ...words]: readonly Piece[]): readonly Piece[] => 
 
   return words.filter(({ text }, i) => WHOLLY_QUOTED.test(text) && (isBehindE ? /^-(?!-)\w*e$/.test(words[i - 1]?.text ?? '') : i === first))
 }
-// What it prints goes to the screen: no file keeps it, and only readers get it on the way.
+// What it prints goes to the screen: no file keeps it, nor a name (zsh runs the last read of a pipe itself), and only readers get it on the way.
 const isShownOnly = ({ next, isInBlock, isSaved }: Said): boolean =>
-  !isInBlock && !isSaved && (next === undefined || (readsOnly(next.words.map(({ text }) => text).join(' ')) !== undefined && isShownOnly(next)))
+  !isInBlock && !isSaved && (next === undefined || (!SETS.test(next.words[0]?.text ?? '') && readsOnly(next.words.map(({ text }) => text).join(' ')) !== undefined && isShownOnly(next)))
 const withPlainSought = (script: string) => {
   // With a / between them, a wildcard that starts a part would read as a path.
   const mark = script.includes(',') ? '/' : ','
