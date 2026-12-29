@@ -7013,7 +7013,8 @@ const maskOf = (line: string): { mask: string; heredocs: Heredoc[] } | undefined
     const isQuoted = open.at(-1) === '"'
 
     if (char === '\\') {
-      if (at + 1 >= line.length) return undefined
+      // \ and a line break are nothing: whether a # behind them begins a comment hangs on what stands before.
+      if (at + 1 >= line.length || line.startsWith('\n#', at + 1)) return undefined
       mask += IN_SINGLE.repeat(2)
     } else if (char === '\x60' || (char === '$' && /^\$\{[^}]*["'\x60\\]/.test(line.slice(at, at + 200)))) {
       return undefined
@@ -7024,7 +7025,7 @@ const maskOf = (line: string): { mask: string; heredocs: Heredoc[] } | undefined
       mask += IN_DOUBLE
     } else if (char === '$' && line[at + 1] === '(') {
       open.push('(')
-      mask += isQuoted ? IN_DOUBLE.repeat(2) : '$('
+      mask += '$('
     } else if (isQuoted) {
       mask += IN_DOUBLE
     } else if (char === "'") {
@@ -7037,7 +7038,7 @@ const maskOf = (line: string): { mask: string; heredocs: Heredoc[] } | undefined
       mask += char
     } else if (char === ')') {
       if (open.pop() !== '(') return undefined
-      mask += open.at(-1) === '"' ? IN_DOUBLE : char
+      mask += char
     } else if (char === '#' && /^$|[\s;&|(]/.test(line[at - 1] ?? '')) {
       const end = line.indexOf('\n', at)
 
@@ -7072,38 +7073,17 @@ const maskOf = (line: string): { mask: string; heredocs: Heredoc[] } | undefined
 }
 
 // Code that a line writes to a file or hands to python or node is text to the shell. It is let be only when nothing in it, its strings
-// joined, names a credential file or variable, the environment, or a program that prints one, and no string is put together from codes.
+// joined, names a credential file or variable, the environment, or a program that prints one, and readByCode() can follow it whole.
 // A word too many here only keeps a line denied that was denied before.
 const CODE_NAMES =
-  /\.env|environ|processenv|getenv|printenv|\.aws|\.ssh|\.kube|\.docker|\.azure|\.gnupg|\.npmrc|\.pypirc|\.pgpass|\.dev\.vars|\.config|\.codex|\.claude\.json|appdata|netrc|credential|creds|secret(?!-(?:read-)?guard)|token|passw|passphrase|private_?key|api_?key|access_?key|_auth|cookie|login|keychain|keyring|keystore|keytab|kubeconfig|tfstate|tfvars|tfplan|id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|pfx|p12|ppk|jks|key|kdbx)(?!\w)|_history|histfile|hosts\.yml|vault|shadow|ntds|registry|metadata|169\.254|decrypt|\/proc|procself/i
-const CODE_HIDES =
-  /(?:["'\x60]|(?<!\w)\(\s*(?:"[^"]*"|'[^']*'|\x60[^\x60]*\x60)\s*\))\s*\.(?:replace\w*|translate|slice|substr\w*|[lr]?strip|trim\w*|lower|to(?:Lower|Upper)Case|casefold|at|charAt|remove\w+|concat|padStart)\(|["'\x60\/]\.(?:\$?\{|["'\x60]\s*[+%])|getReport|process\.report|\\(?:x[2-7]|u00|u\{|[0-7]{2})|charcode|codepoint|\bchr\b|atob|b(?:ase)?64|b(?:ase)?85|unhex|fromhex|unhexlify|['"]hex['"]|rot_?13|reverse|\[::|codecs|marshal|pickle|zlib|gunzip|\beval\b|(?<![\w.])exec\(|__(?:import|builtins|getattr|loader|spec|subclasses|globals|class__|code)|getattr|globals\(|\bvars\(|Function\(|\.format\(|(?<!\bre\.)\bcompile\(|\bgit\W+config\b/i
-// The first part of a credential's name, kept to be joined to the rest: n = '.e', and later n + 'nv'.
-const CODE_HALVES =
-  /['"\x60\/\\]\.(?:en?|aw?|az\w{0,2}|ss?|ku?b?|np?m?r?|ne\w{0,3}|gn?\w{0,2}|pg?\w{0,3}|pyp\w*|do?c?k?e?|co?n?f?i?|co?d?e?|de?v?|tfs?\w*|cl\w*)['"\x60]|=\s*['"\x60]\.['"\x60]\s*(?:$|[\n;,)])|['"\x60\/]\.%/i
+  /\.env|environ|processenv|getenv|printenv|\.aws|\.ssh|\.kube|\.docker|\.azure|\.gnupg|\.npmrc|\.pypirc|\.pgpass|\.dev\.vars|\.config|\.codex|\.claude\.json|appdata|netrc|credential|creds|secret(?!-(?:read-)?guard)|token|passw|passphrase|private_?key|api_?key|access_?key|_auth|cookie|login|keychain|keyring|keystore|keytab|kubeconfig|tfstate|tfvars|tfplan|id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|pfx|p12|ppk|jks|key|kdbx)(?!\w)|_history|histfile|hosts\.yml|vault|shadow|ntds|registry|metadata|169\.254|decrypt|constructor|\/proc|procself/i
 const CODE_DUMPS = /\benv\b|lsass|export\s+-p|^#!(?!.*(?:python|node))/i
 const CODE_HOMES = /homedir|expanduser|userprofile|homepath|\bhome\s*\(|\bhome\b['"]/i
-// It reads the files of a folder, and what it may pick them by.
-const CODE_WALKS = /walk|listdir|scandir|readdir|glob(?!al)|iterdir|opendir|copytree|cpSync|make_archive/i
-const CODE_PICKS = /endswith\(|\*\.\w|\.suffix|extname/i
-const CODE_STARTS =
-  /child_?process|subprocess|\bsystem\b|popen|\bpty\b|spawn|\bos\s*\.\s*(?:exec|posix)|startfile|execa\b|\bzx\b|shelljs|pexpect|plumbum|fabric|paramiko|ctypes|cffi|importlib|import\(|createrequire|mainmodule|process\.binding|\b(?:Bun|Deno)\b|require\((?!\s*['"\x60])|check_output|getoutput/i
-// A setting by its name, and the environment handed on to a program that the same line starts.
-const CODE_SETTINGS =
-  /(?<=(?:exec|spawn|fork)\w*\([^;\n]{0,300})\benv:\s*\{\s*\.\.\.process\.env\b|(?<=(?:run|Popen|call|check_\w+)\([^;\n]{0,300})\benv\s*=\s*(?:\{\s*\*\*|dict\()\s*os\.environ\b|\bprocess\.env\.(?<member>\w+)|\bos\.(?:environ\.get|getenv)\(\s*(?<q>['"])(?<got>\w+)\k<q>|\bos\.environ\[\s*(?<p>['"])(?<item>\w+)\k<p>\s*\]/g
-const READS_FOLDERS = /(?<![\w-])(?:[ef]?grep|rg|findstr|select-string|tar|zip|7z|cp|copy|robocopy|xcopy|rsync|scp|diff)(?![\w-])/i
-// What code may import: modules that hand it no credential, and a file by its path. Any other may be a cloud's SDK, or dotenv.
-const IMPORTS = [/(?:^|[\n;])[ \t]*from[ \t]+(\S+)[ \t]+import\b/g, /(?:^|[\n;])[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)[ \t]*(?=$|[\n;#])/g, /(?:\bfrom|\bimport|(?:\brequire|\bimport)[ \t]*\()\s*['"\x60]([^'"\x60]*)['"\x60]/g]
-const PLAIN_MODULE =
-  /^(?:(?:node:)?(?:fs|fs\/promises|path|url|util|os|assert|child_process|module|perf_hooks|readline|worker_threads|events|crypto)|(?:re|json|sys|io|time|math|random|ast|csv|glob|shutil|pathlib|subprocess|collections|itertools|functools|statistics|string|textwrap|difflib|datetime|hashlib|typing|dataclasses|argparse|tempfile|unicodedata|tokenize|bisect|heapq|copy|operator|decimal|fractions|enum|contextlib|traceback|concurrent|threading|multiprocessing|__future__|os\.path|collections\.abc|concurrent\.futures)|(?:\.{1,2}|[A-Za-z]:|)\/[\w./ -]+)$/
-const importsOf = (code: string) => IMPORTS.flatMap(one => [...code.matchAll(one)].flatMap(([, names = '']) => names.split(',').map(name => name.trim().replace(/\s+as\s+\w+$/, ''))))
-const MOST_STRINGS = 1000
-// shortcut: a program with more strings that may be commands stays denied, as each takes some 30 ms; raise it when denial() is faster.
-const MOST_LINES = 16
-// Another way to a program or a file than by its name: Reflect.get(fs, name), import os as csv, from random import _os.
-const CODE_ROUNDS = /\b(?:Reflect|Proxy|constructor|runIn\w+|vm|open(?:er|_\w+))\b|\bos\s+as\b|\bimport\s[^\n]*(?<!\w)_|(?:system|popen|run|call|exec\w*|spawn\w*|output|open|Path|[rR]ead\w*)\(\s*[\w.]+\[(?!\d*:)/
-const INDEXES = /(?<![\w$.\])])(?<root>[A-Za-z_$][\w$]*)(?<rest>(?:\??\.\w+)*)(?:\?\.)?\[/g
-const OPENS_NAME = /(?<![\w.])(?:open|Path|(?:fs\.)?(?:readFile|createReadStream)\w*)\(\s*(?<name>[A-Za-z_]\w*)\s*[,)]/g
+// A setting by its name.
+const CODE_SETTINGS = /\bprocess\.env\.(?<member>\w+)|\bos\.(?:environ\.get|getenv)\(\s*(?<q>['"])(?<got>\w+)\k<q>|\bos\.environ\[\s*(?<p>['"])(?<item>\w+)\k<p>\s*\]/g
+type Language = 'python' | 'node'
+// Each value that the code indexes (rows[0]) is one that it set itself.
+const INDEXES = /(?<![\w$.\])])(?<root>[A-Za-z_$][\w$]*)(?:(?:\??\.\w+)*)(?:\?\.)?\[/g
 const OWN_NAMES = [
   /(?:^|[;{(]|\b(?:const|let|var|with)\b)[ \t]*((?:[[{(][\w\s,:.]*[\]})]|[\w \t,*.]+))(?::[^=\n]*)?[ \t]*[-+|]?=(?!=)/gm,
   /\bfor\b[ \t(]*([\w\s,()[\]{}:]{1,200}?)\s(?:in|of)\b/g,
@@ -7111,25 +7091,172 @@ const OWN_NAMES = [
   /\b(?:def|function|lambda)\b\s*\w*\s*\(?([^)\n:]*)/g,
   /\bas\s+(\w+)/g,
 ]
-const MODULE_NAMES = [/\bimport\s+([^'"\n;(]*)/g, /\b(?:const|let|var)\s+(\{[^}]*\}|\w+)\s*=\s*(?:await\s+)?(?:require|import)\(/g]
 const KEYWORD = /^(?:const|let|var|in|of|return|yield|and|or|not|if|else|await|case|typeof|is)$/
-const wordsIn = (text: string, patterns: readonly RegExp[]) => new Set(patterns.flatMap(one => [...text.matchAll(one)].flatMap(found => found.slice(1).flatMap(part => (part ?? '').split(/\W+/)))))
-// Whether each value that the code indexes, and each file it opens by a name, is one that it set itself and no module: fs['re' + 'ad'].
-const isSelfMade = (code: string) => {
-  // One blank for many: the patterns above take long over a line of blanks.
-  const bare = code.replace(STRING, "''").replace(/[ \t]+/g, ' ').replace(/\n\s+/g, '\n').replace(/(?<=[(,=:]\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/g, "''")
-  const modules = wordsIn(bare, MODULE_NAMES)
-  const own = wordsIn(bare, OWN_NAMES)
-  const isOwn = (name: string) => own.has(name) && !modules.has(name)
-
-  return (
-    !CODE_ROUNDS.test(bare) &&
-    [...bare.matchAll(INDEXES)].every(({ groups }) => isOwn(groups!.root!) || KEYWORD.test(groups!.root!) || /^(?:sys|process)\.argv$/.test(groups!.root! + groups!.rest!)) &&
-    [...bare.matchAll(OPENS_NAME)].every(({ groups }) => isOwn(groups!.name!))
-  )
+// A comment, or a string (a regular expression is read as one).
+const TOKENS: Record<Language, RegExp> = {
+  python: /#.*|(?<kind>\b[rbuft]{1,2})?(?:("""|''')(?<long>[\s\S]*?)\2|"(?<one>(?:\\[\s\S]|[^"\\\n])*)"|'(?<two>(?:\\[\s\S]|[^'\\\n])*)')/gi,
+  node: /\/\/.*|\/\*[\s\S]*?\*\/|"(?<one>(?:\\[\s\S]|[^"\\\n])*)"|'(?<two>(?:\\[\s\S]|[^'\\\n])*)'|\x60(?<long>(?:\\[\s\S]|[^\x60\\])*)\x60|(?=\/)(?<=(?:[(,=:[!&|?{;>]|\breturn)[ \t]*)(?<regex>\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*)/g,
 }
-const stringsOf = (code: string) => [...code.matchAll(STRING)].map(([, one, two, three]) => one ?? two ?? three ?? '')
-const isCodeClean = (code: string, world: World) => {
+const MOST_STRINGS = 1000
+const MOST_FILES = 32
+/** The code with each string written as its number ('7'), and what a string fills in as code behind it, or undefined if unsure. */
+const codeOf = (text: string, language: Language, strings: string[]): string | undefined => {
+  let isUnsure = strings.length > MOST_STRINGS || /[\x85\u2028\u2029]/.test(text)
+  const code = text.replace(TOKENS[language], (found, ...rest) => {
+    const { kind = '', long, one, two, regex } = rest.at(-1) as Record<string, string | undefined>
+    const value = long ?? one ?? two
+
+    if (value === undefined && regex === undefined) return ' '
+
+    const fills = language === 'python' ? /[ft]/i.test(kind) : long !== undefined
+    const [plain, holes] = language === 'python' ? [(value ?? '').replace(/\{\{|\}\}/g, ''), /\{([^{}]*)\}/g] : [value ?? '', /\$\{([^{}]*)\}/g]
+    const filled = fills ? [...plain.matchAll(holes)].map(([, hole]) => codeOf(hole!, language, strings)) : []
+
+    isUnsure ||= filled.includes(undefined) || (fills && (language === 'python' ? /[{}]/ : /\$\{/).test(plain.replace(holes, '')))
+    strings.push(value === undefined || filled.length > 0 ? '\0' : value)
+
+    return `'${strings.length - 1}'${filled.map(one => `\u0001${one}\u0001`).join('')}`
+  })
+  const left = text.replace(TOKENS[language], ' ')
+
+  // A quote that closes nothing. A / that is no comment and no regular expression, before a string: which of the two it began is not known.
+  return isUnsure || /['"\x60\\]|[^\x00-\x7f]|<!--|-->/.test(left) || (language === 'node' && /\/[^\n']*'/.test(code)) ? undefined : code
+}
+
+// What code may hold, else it is not followed: these modules, the environment and the files by no other way than these calls, and
+// nothing that reaches a thing by a name put together (getattr, eval, this, a module handed on).
+const PURE_MODULE: Record<Language, RegExp> = {
+  python: /^(?:json|re|math|statistics|collections|itertools|datetime|time|difflib|textwrap|string|random|csv|hashlib)$/,
+  node: /^(?:(?:node:)?(?:path|url|assert|crypto|perf_hooks)|(?:\.{1,2}|[A-Za-z]:|)\/(?!.*node_modules)[\w./ -]+\.(?:[cm]?[jt]s|json))$/,
+}
+const FS = /^(?:node:)?fs$/
+const FILE_CALL = String.raw`(?:readFileSync|writeFileSync|appendFileSync|existsSync|statSync|mkdirSync|readdirSync)`
+const NODE_IMPORT = new RegExp(String.raw`(?:\bimport\s+(?:\*\s*as\s+)?|\b(?:const|let|var)\s+|(?<='\)),\s*)(?<bound>[\w$]+|\{[\w\s,]*\})\s*(?:from\s*'(?<from>\d+)'|=\s*(?:await\s+import|require)\('(?<got>\d+)'\)(?!\s*[.[(]))|\brequire\('(?<used>\d+)'\)\.(?=${FILE_CALL}\()|\b(?:await\s+import|require)\('(?<handed>\d+)'\)`, 'g')
+const PYTHON_IMPORT = /(?<=(?:^|[\n;])[ \t]*)(?:import[ \t]+(?<whole>\w+(?:[ \t]*,[ \t]*\w+)*)|from[ \t]+(?<from>\w+)[ \t]+import[ \t]+(?<names>\w+(?:[ \t]*,[ \t]*\w+)*))[ \t]*(?=[\n;]|$)/g
+const UNFOLLOWED: Record<Language, RegExp> = {
+  python:
+    /(?<!\w)_\w|_frame\b|\bf_\w|\b(?:import|eval|exec|compile|getattr|setattr|delattr|vars|globals|locals|input|breakpoint|type|modules|codecs|popen|system|format|format_map|Formatter|rename|io|fileinput|home|parents?|joinpath|with_name|with_suffix|with_stem|r?glob|iterdir|walk|symlink_to|hardlink_to)\b|\bos\b(?!\.(?:path\.(?:join|exists|basename|dirname|isfile|isdir|getsize|relpath|normpath|abspath)|sep|getcwd|makedirs|mkdir)\b)|\bsys\b(?!\.(?:argv|stdin|stdout|stderr|exit)\b)|\bpathlib\b(?!\.Path\()|\b(?:open|Path)\b(?!\()|\bopen\w/,
+  node: /\b(?:import|require)\b(?!\.meta\.(?:url|dirname|filename)\b)|__|\b(?:eval|Function|Reflect|Proxy|globalThis|global|window|self|this|arguments|with|module|Deno|Bun|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|WebAssembly|getBuiltinModule|promises|vm|runIn\w+)\b|\bprocess\b(?!\.(?:argv|exit|exitCode|stdout|stderr|cwd|platform)\b)|\bexport\b[^\n;]*\bfrom\b|[)\]]\s*(?:\?\.\s*)?\(|\[\s*'\d+'\s*\+|\+\s*'\d+'\s*\]/,
+}
+const READS: Record<Language, RegExp> = { python: /\b(?:open|Path)\(([^(),]*)([,)])?((?:\s*\/\s*'\d+'(?!\s*[+%.[]))*)/g, node: /\breadFileSync\(([^(),]*)([,)])?()/g }
+const CODE_HANDS = /(?:\b(?:open|Path|readFileSync|writeFileSync|existsSync|statSync|appendFileSync|print|log|len|str)\([^()\n]*|\u0001)$/
+// A word that the line hands it, judged there: whole, and never with another string.
+const ARGUMENT = '\0argument'
+const TAKES_ARGUMENT = /(?:(?:\b(?:const|let|var)[ \t]+[\w$]+[ \t]*=[ \t]*|\b(?:open|Path|readFileSync)\(\s*)(?:sys|process)|(?:^|[\n;])[ \t]*\w+[ \t]*=[ \t]*sys)\.argv\[\d+\](?=\s*(?:[;,\n]|$|(?<=\([^()=]*)\)))/g
+/** What a name may hold when each line that sets it sets it to a string as it stands, or undefined. */
+const textsOf = (name: string, code: string, language: Language, strings: readonly string[]): string[] | undefined => {
+  const values: string[] = []
+
+  for (const { index } of code.matchAll(new RegExp(String.raw`(?<![\w$.])${name.replaceAll('$', String.raw`\$`)}(?![\w$])`, 'g'))) {
+    const before = (index > 200 ? 'x' : '') + code.slice(Math.max(0, index - 200), index)
+    const after = code.slice(index + name.length, index + name.length + 2000)
+    const set =
+      (language === 'python' ? /(?:^|[\n;])[ \t]*$/ : /\b(?:const|let|var)[ \t]+$/).test(before)
+        ? (language === 'python' ? /^[ \t]*=[ \t]*'(\d+)'[ \t]*(?=[\n;]|$)/ : /^\s*=\s*'(\d+)'\s*(?=[;,]|$|(?<=\n\s*)[A-Za-z}])/).exec(after)?.[1]
+        : undefined
+    const isArgument = /^[ \t]*=[ \t]*\u0002/.test(after)
+    const list = (language === 'python' ? /\bfor[ \t]+$/ : /\bfor\s*\(\s*(?:const|let|var)\s+$/).test(before) ? /^\s+(?:in|of)\s*[[(]\s*('\d+'(?:\s*,\s*'\d+')*)\s*,?\s*[\])]\s*[:)]/.exec(after)?.[1] : undefined
+
+    if (isArgument) {
+      values.push(ARGUMENT)
+    } else if (set !== undefined || list !== undefined) {
+      values.push(...(set ?? list)!.split(/[^\d]+/).filter(Boolean).map(at => strings[+at]!))
+    } else if (!/^\.\w/.test(after) && !(CODE_HANDS.test(before) && /^\s*(?:[,)\u0001]|\+(?![+=]))/.test(after))) {
+      return undefined
+    }
+  }
+
+  return values
+}
+/** The files that code reads, when it can be followed whole, or undefined. */
+const readByCode = (text: string, language: Language): string[] | undefined => {
+  const strings: string[] = []
+  const whole = codeOf(text, language, strings)
+  let isKnown = whole !== undefined
+  const handles: string[] = []
+  const files: string[] = []
+  let code = (whole ?? '').replace(language === 'python' ? PYTHON_IMPORT : NODE_IMPORT, (found, ...rest) => {
+    const { bound, from = '', got, used, handed, whole: all, names = '' } = rest.at(-1) as Record<string, string | undefined>
+
+    if (language === 'python') {
+      isKnown &&= all === undefined ? PURE_MODULE.python.test(from) || (from === 'pathlib' && names === 'Path') : all.split(',').every(one => PURE_MODULE.python.test(one.trim()) || /^(?:os|sys|pathlib)$/.test(one.trim()))
+
+      return ' '
+    }
+
+    const name = strings[+(from || got || used || handed)!]!
+
+    if (FS.test(name)) {
+      const taken = bound?.startsWith('{') === true ? bound.slice(1, -1).split(',').map(one => one.trim()).filter(Boolean) : []
+
+      isKnown &&= handed === undefined && taken.every(one => new RegExp(`^${FILE_CALL}$`).test(one))
+      if (bound !== undefined && !bound.startsWith('{')) handles.push(bound)
+    } else {
+      isKnown &&= PURE_MODULE.node.test(name) && used === undefined
+      if (/[/]/.test(name)) files.push(name)
+    }
+
+    return ' '
+  })
+
+  for (const handle of handles) {
+    code = code.replace(new RegExp(String.raw`(?<![\w$.])${handle.replaceAll('$', String.raw`\$`)}\.(?=${FILE_CALL}\()`, 'g'), ' ')
+    isKnown &&= !new RegExp(String.raw`(?<![\w$])${handle.replaceAll('$', String.raw`\$`)}(?![\w$])`).test(code)
+  }
+
+  if (
+    !isKnown ||
+    UNFOLLOWED[language].test(code) ||
+    new RegExp(String.raw`\b${FILE_CALL}\b(?!\()|\b(?:def|class|function)\s+(?:open|Path|print|log|len|str|${FILE_CALL})\b`).test(code) ||
+    // Path('a') / name
+    (/\bPath\(/.test(code) && code.replace(READS.python, ' ').includes('/'))
+  ) {
+    return undefined
+  }
+
+  // One blank for many: the patterns take long over a line of blanks.
+  const bare = code.replace(/'\d+'/g, "''").replace(/[ \t]+/g, ' ').replace(/\n\s+/g, '\n')
+  const own = new Set(OWN_NAMES.flatMap(one => [...bare.matchAll(one)].flatMap(found => found.slice(1).flatMap(part => (part ?? '').split(/\W+/)))))
+
+  if ([...bare.matchAll(INDEXES)].some(({ 0: found, groups }) => !own.has(groups!.root!) && !KEYWORD.test(groups!.root!) && !/^(?:sys|process)\.argv\[$/.test(found))) {
+    return undefined
+  }
+
+  const handing = code.replace(TAKES_ARGUMENT, found => found.replace(/\w+\.argv\[\d+\]$/, '\u0002'))
+
+  // An argument set anew, or all of them.
+  code = /\bargv\b/.test(handing) ? code : handing
+
+  const known = new Map<string, string[] | undefined>()
+  const textsOnce = (name: string) => {
+    if (!known.has(name)) known.set(name, textsOf(name, code, language, strings))
+
+    return known.get(name)
+  }
+
+  for (const [, handed = '', end, below = ''] of code.matchAll(READS[language])) {
+    let paths = ['']
+
+    // Its standard input.
+    if (language === 'node' && /^\s*0\s*$/.test(handed)) continue
+    if (end === undefined) return undefined
+    for (const part of handed.split('+')) {
+      const at = /^\s*'(\d+)'\s*$/.exec(part)?.[1]
+      const name = /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(part)?.[1]
+      const values = part.trim() === '\u0002' ? [ARGUMENT] : at !== undefined ? [strings[+at]!] : name !== undefined ? textsOnce(name) : undefined
+
+      if (values === undefined || values.length === 0 || values.length * paths.length > 64) return undefined
+      paths = paths.flatMap(path => values.map(value => path + value))
+    }
+    files.push(...paths.filter(path => path !== ARGUMENT || below !== '').map(path => [path, ...[...below.matchAll(/\d+/g)].map(([at]) => strings[+at]!)].join('/')))
+  }
+
+  const named = [...new Set(files)]
+
+  return named.length <= MOST_FILES && named.every(file => /^[\w./:@+ -]+$/.test(file)) ? named : undefined
+}
+/** The files that code reads, or undefined where it may read a credential. Text that is no code (a .md, a .json) is judged by its words. */
+const cleanCode = (code: string, language: Language | undefined, world: World): string[] | undefined => {
   const text = code.replace(/appdata[\\/]+local[\\/]+temp(?![\w-])/gi, 'temp').replace(CODE_SETTINGS, (found, ...rest) => {
     const { member, got, item } = rest.at(-1) as Record<string, string | undefined>
 
@@ -7138,56 +7265,64 @@ const isCodeClean = (code: string, world: World) => {
   // The words run together, so that '.e' + 'nv' and ['.a', 'ws'] are found.
   const joined = text.replace(/[\s'"\x60+,()[\]{}\\$]|\bf(?=['"])/g, '')
 
-  if ([CODE_NAMES, CODE_HIDES, CODE_HALVES,CODE_DUMPS, CODE_HOMES, /\\N\{/].some(one => one.test(text)) || CODE_NAMES.test(joined) || dumpsInText(text) || !isSelfMade(text) || !importsOf(text).every(name => PLAIN_MODULE.test(name))) {
-    return false
+  if ([CODE_NAMES, CODE_DUMPS, CODE_HOMES].some(one => one.test(text)) || CODE_NAMES.test(joined) || dumpsInText(text)) {
+    return undefined
   }
 
   const words = [...new Set(text.split(/[\s'"\x60()[\]{},;|&<>=+]+/))].filter(word => word.length < 300 && !/[*?^$\\]/.test(word))
-  const strings = stringsOf(text)
-  // join(home, '.x', 'y.json'): each run of strings as the parts of one path.
-  const paths = strings.flatMap((_, i) => [2, 3, 4, 5].map(most => strings.slice(i, i + most).join('/'))).filter(one => /^[\w./:~ -]{1,300}$/.test(one))
-  const patterns = strings.filter(one => /[*?]/.test(one) && /^[\w./:~*?[\]{},-]{1,300}$/.test(one))
 
-  if (
-    strings.length > MOST_STRINGS ||
-    secretIn([...words, ...paths], world) !== undefined ||
-    (CODE_WALKS.test(text) && (!CODE_PICKS.test(text) || aboveHome(words, world) !== undefined || secretIn(patterns, world) !== undefined))
-  ) {
-    return false
-  }
-  if (!CODE_STARTS.test(joined) && !CODE_STARTS.test(text)) {
-    return true
-  }
-
-  // What it may run is judged as a line: each string, and the strings of a statement, from each on, as the words of one.
-  const said = text.split('\n').flatMap(line => stringsOf(line).map((_, i, all) => all.slice(i).join(' ')))
-  const lines = new Set([...strings, ...said].map(one => one.trim()).filter(one => /[a-z]/i.test(one)))
-
-  return (
-    lines.size <= MOST_LINES &&
-    [...lines].every(line => {
-      const own = apartFrom(world)
-
-      // A folder it reads would have to be listed.
-      return denial('Bash', line, own) === undefined && own.asked.size === 0 && (own.maybe.size === 0 || !READS_FOLDERS.test(line))
-    })
-  )
+  return secretIn(words, world) !== undefined ? undefined : language === undefined ? [] : readByCode(text, language)
 }
 
 const CODE_PROGRAMS = String.raw`(?:python[\d.]*|py|node)(?:\.exe)?`
-// Where a program's name stands.
-const STARTS_CALL = String.raw`(?:^|[\n;&|({]|(?<![\w-])(?:do|then|else|if|time|env|nohup|command|sudo|!))[ \t]*`
 // The body of a script for a shell stays in the line, and so does a package.json, whose scripts are shell commands.
 const WRITES_BODY = /^[ \t]*cat[ \t]*(?<to>>>?[ \t]*(?:"[\w./:~ -]*?(?<name>[\w.-]+)"|[\w./:~-]*?(?<bare>[\w.-]+)))[ \t]*$/
-const TEXT_KINDS = /(?<!^package)\.(?:py|[cm]?[jt]sx?|json|jsonl|md|txt|html|css|csv|patch|diff)$/
-const RUNS_BODY = new RegExp(String.raw`^[ \t]*(?:[A-Z_]+=[\w./:-]+[ \t]+)*(?:[\w.:~-]*/)*${CODE_PROGRAMS}(?:[ \t]+[\w./:~=,@%-]+)*(?:[ \t]*2>&1|[ \t]*>[ \t]*[\w./:~-]+)*[ \t]*$`)
-// What a body prints, and a file it is written to, may reach none of these: a program that runs what it reads, or one not known.
-const TAKES_COMMANDS = new RegExp(
-  String.raw`(?<![\w./-])(?:eval|source|exec|xargs|parallel|envsubst|trap|alias|chmod|(?:ba|z|da|k)?sh|pwsh|powershell|cmd|ssh|docker|wsl)(?![\w-])|(?:^|[\s;&|])\.[ \t]|${STARTS_CALL}[$\u0002]|\|[ \t]*(?:python|node|perl|ruby|while|tee)`,
+const TEXT_KINDS = /(?<!^package)\.(?:(?<python>py)|(?<node>[cm]?[jt]s)|json|jsonl|md|txt|html|css|csv|patch|diff)$/
+// Only a python or node that reads its code there, and none planted beside the line.
+const RUNS_BODY = new RegExp(
+  String.raw`^[ \t]*(?:[A-Z_]+=[\w./:-]+[ \t]+)*(?!\.{0,2}/(?:tmp/|dev/|\w+$)|\.{1,2}/|\S*(?:[Tt]e?mp|node_modules)/)(?:[\w.:~-]*/)*${CODE_PROGRAMS}(?:[ \t]+-(?:[uBIsE]+|X[ \t]+\w+|W[ \t]+\w+|-(?:no-warnings|input-type=\w+)))*(?:[ \t]+-(?:[ \t]+[\w./:~=,@%-]+)*)?(?:[ \t]*2>&1|[ \t]*>[ \t]*[\w./:~-]+)*[ \t]*$`,
 )
-// sed has a command, e, that runs what it reads.
+const languageOf = (call: string): Language => (/(?:^|[\s/])(python[\d.]*|py|node)(?:\.exe)?(?!\S)/.exec(call.replace(/\b[A-Z_]+=\S*/g, ''))?.[1] === 'node' ? 'node' : 'python')
+// The programs that may stand beside code and what it wrote: none runs, or takes for a list of files, what it reads.
+const KNOWN_BESIDE =
+  /^(?:(?:cd|cat|head|tail|cut|ls|wc(?![^\n]*--files)|uniq|tr|echo|printf|true|false|sleep|wait|mkdir|rm|diff|date|test|pwd|touch|(?:[\w.:~-]*\/)*(?:ruff|mypy)|actionlint|zizmor|(?:[ef]?grep(?![^\n]*\s-(?:\w*f|-file)))|sort(?![^\n]*--(?:files|compress)))(?![\w./-])|\[ |set[ \t]+[-+][euxo]|git(?:[ \t]+-C[ \t]+[\w./:-]+)?[ \t]+(?:--no-pager[ \t]+)?(?:diff|status|log|show|add|commit|push|fetch|stash|ls-files|rev-parse|branch|grep)(?![\w-])|gh[ \t]+(?:pr|issue|run|api)[ \t]|sed[ \t]+-n[ \t]+[\d,$p;]+[ \t]|export[ \t]+[A-Za-z_]\w*=|for[ \t]+\w+[ \t]+in[ \t])/
+// Not when the line wrote files: a copy, or a line changed in one, is not what was read.
+const KNOWN_WITH_NO_FILE = /^(?:cp|mv)[ \t]/
+// s and p and d, by which sed neither runs, reads nor writes a thing.
+const PLAIN_SED = /^sed(?<inPlace>[ \t]+-i)?(?:[ \t]+-[nE]+)*[ \t]+(?:'(?<one>[^']+)'|"(?<two>[^"$\\]+)")(?=[ \t]|$)/
+const PLAIN_SED_SCRIPT = /^(?:[ \t]*[\d,$]*(?:s([#|/,@%!])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gpI\d]*|[pd])[ \t]*(?:;|$))+$/
+const KNOWN_ALONE = /^(?:break|continue|cd|ls|cat|cut|wc|uniq|sort|date|pwd|wait|true|false|echo|head|tail|git[ \t]+(?:diff|status|log|show|stash|push|branch))$/
+const RUNS_SCRIPT = new RegExp(String.raw`^(?:[\w.:~-]*/)*${CODE_PROGRAMS}(?:[ \t]+-(?:[uBIsE]+|X[ \t]+\w+|W[ \t]+\w+|-(?:no-warnings|test|experimental-\S+|disable-warning=\w+)))*[ \t]+(?:-(?=[ \t]|$)|-[cep][ \t]+0(?=[ \t]|$)|-m[ \t]+[\w.]+|(?<script>"?[\w./:~$-]+"?|\u0002+))`)
+const SETS_RUNNER = /(?<![\w$])(?:NODE_OPTIONS|NODE_PATH|PYTHONSTARTUP|PYTHONHOME|PYTHONINSPECT|GIT_\w+|GH_\w+|\w*PAGER|\w*EDITOR|VISUAL|BROWSER|BASH_\w+|ENV|LD_\w+|PROMPT_COMMAND|LESS\w*)=|(?<![\w$])PATH=["']?\./
+/** Whether each program of a line is one of those. mask: as of maskOf(). hasFiles: the line wrote files, which are not to be copied to another name. */
+const isKnownBeside = (line: string, mask: string, hasFiles: boolean): boolean => {
+  const shown = mask.replace(/\u0003/g, ' ').replace(/>&/g, '>_')
+  let at = 0
+
+  return (
+    !SETS_RUNNER.test(line) &&
+    shown.split(/[\n;|&(){}]/).every(part => {
+      const from = at
+
+      at += part.length + 1
+
+      const lead = /^\s*(?:(?:do|then|else|elif|if|!|time|done|fi)(?![\w./-])[ \t]*)*(?:[A-Za-z_]\w*=[^\s\u0001\u0002]*(?:[\u0001\u0002]+)?(?:[ \t]+|$))*(?:timeout[ \t]+\d+[sm]?[ \t]+)?/.exec(part)![0].length
+      const call = part.slice(lead).trimEnd()
+      const script = RUNS_SCRIPT.exec(call)
+      const sed = PLAIN_SED.exec(line.slice(from + lead))?.groups
+
+      if (script !== null) {
+        const name = line.slice(from + lead, from + lead + script[0].length).replace(/["']/g, '')
+
+        return !/<|(?<!2)>[ \t]*\S+\.(?:py|[cm]?[jt]s)(?!\w)/.test(call) && (script.groups!.script === undefined || (languageOf(call.split(/[ \t]/)[0]!) === 'node' ? /\.[cm]?[jt]s$/ : /\.py$/).test(name))
+      }
+
+      return call === '' || /^\d?>+[ \t_]*[\w./-]*$/.test(call) || KNOWN_ALONE.test(call) || ((KNOWN_BESIDE.test(`${call} `) || (!hasFiles && KNOWN_WITH_NO_FILE.test(call)) || (sed !== undefined && !(hasFiles && sed.inPlace !== undefined) && PLAIN_SED_SCRIPT.test(sed.one ?? sed.two!) && !/[ \t]-\S/.test(call.replace(/^sed[^\u0001\u0002]*[\u0001\u0002]+/, '')))) && !(hasFiles && /^(?!echo x >)[^>]*(?<!2)>(?![ \t]*\/dev\/null|_)/.test(call)))
+    })
+  )
+}
 const PRINTS_ON = /^\|[ \t]*(?:head|tail|grep|cut|sort|uniq|wc)(?![\w./-])/
-const PIPES_ELSEWHERE = /(?<!\|)\|(?!\|)(?!&?[ \t]*(?:head|tail|grep|cut|sort|uniq|wc)(?![\w./-]))/
+const PIPES_ELSEWHERE = /(?<!\|)\|(?!\|)(?!&?[ \t]*(?:head|tail|grep|cut|sort|uniq|wc)(?![\w./-]))|(?<!2)>(?![ \t]*\/dev\/null|_)|[<$]\(|\([ \t]*\)|(?<![\w-])function(?![\w-])/
 const RUNS_CODE = new RegExp(String.raw`(?<![\w.-])${CODE_PROGRAMS}(?![\w-])[^\n;|&]*`, 'g')
 const UNKNOWN_WORD = /\$(?!PWD\/[\w.])|[*?[{~]/
 const INLINE_CODE = new RegExp(String.raw`(?<![^\s;&|(/])${CODE_PROGRAMS}(?:[ \t]+-(?:-[a-z][\w=-]*|[A-Zu]+|W[ \t]+\w+))*[ \t]+-[cep][ \t]+(?=[\u0001\u0002])`, 'g')
@@ -7208,6 +7343,7 @@ const withoutCode = (line: string, world: World): string | undefined => {
   const mask = read.mask.replace(/>&/g, '>_')
   const edits: [from: number, to: number, text: string][] = []
   let readsSettings = false
+  let hasFiles = false
   const files: string[] = []
 
   for (const { at, opened, from, to, end } of heredocs) {
@@ -7216,17 +7352,20 @@ const withoutCode = (line: string, world: World): string | undefined => {
     const after = opened + mask.slice(opened).search(/[;|&\n]|$/)
     const call = `${before} ${line.slice(opened, after)}`.trimEnd()
     const written = WRITES_BODY.exec(call)?.groups
-    const file = written?.name ?? written?.bare ?? ''
+    const kind = TEXT_KINDS.exec(written?.name ?? written?.bare ?? '')
+    const language = written === undefined ? languageOf(call) : kind?.groups?.python !== undefined ? 'python' : kind?.groups?.node !== undefined ? 'node' : undefined
+    const reads = (written === undefined ? !RUNS_BODY.test(call) : kind === null) || (/^\|(?!\|)/.test(mask.slice(after)) && !PRINTS_ON.test(mask.slice(after))) ? undefined : cleanCode(line.slice(from, to), language, world)
 
-    if ((written === undefined ? !RUNS_BODY.test(call) : !TEXT_KINDS.test(file)) || (/^\|(?!\|)/.test(mask.slice(after)) && !PRINTS_ON.test(mask.slice(after))) || !isCodeClean(line.slice(from, to), world)) {
+    if (reads === undefined) {
       return undefined
     }
     readsSettings ||= line.slice(from, to).search(CODE_SETTINGS) >= 0
+    files.push(...reads)
 
     if (written === undefined) {
       edits.push([at, opened, ''])
     } else {
-      files.push(file)
+      hasFiles = true
       edits.push([at - before.length, after, ` echo x ${written.to}`])
     }
     edits.push([from, end, ''])
@@ -7242,9 +7381,11 @@ const withoutCode = (line: string, world: World): string | undefined => {
       : /^"(?:[^"\\$]|\\[\s\S]|\$(?![\w({]))*"$/.test(text)
         ? text.slice(1, -1).replace(/\\(["\\$\x60])/g, '$1')
         : undefined
+    const reads = code === undefined ? undefined : cleanCode(code, languageOf(found), world)
 
-    if (code !== undefined && isCodeClean(code, world)) {
-      readsSettings ||= code.search(CODE_SETTINGS) >= 0
+    if (reads !== undefined) {
+      readsSettings ||= code!.search(CODE_SETTINGS) >= 0
+      files.push(...reads)
       edits.push([from, from + quoted.length, '0'])
     }
   }
@@ -7252,7 +7393,7 @@ const withoutCode = (line: string, world: World): string | undefined => {
   const hasCode = edits.length > 0
 
   // The pattern of a grep that is not handed its text picks lines, and names no file, unless an -e or -f behind it makes it one.
-  for (const { index, 0: found, groups } of PIPES_ELSEWHERE.test(mask) || TAKES_COMMANDS.test(mask) || IN_GIT_DIR.test(line) ? [] : mask.matchAll(GREPS)) {
+  for (const { index, 0: found, groups } of PIPES_ELSEWHERE.test(mask) || IN_GIT_DIR.test(line) ? [] : mask.matchAll(GREPS)) {
     const from = index + found.length
     const [quoted = ''] = /^\u0001+/.exec(mask.slice(from)) ?? []
     const text = line.slice(from, from + quoted.length)
@@ -7278,9 +7419,9 @@ const withoutCode = (line: string, world: World): string | undefined => {
     return done
   }
 
-  const left = maskOf(done)?.mask.replace(/>&/g, '>_')
+  const left = maskOf(done)?.mask
 
-  if (left === undefined || TAKES_COMMANDS.test(left) || files.some(file => new RegExp(String.raw`${STARTS_CALL}(?:[\w.:~-]*/)*${file.replaceAll('.', String.raw`\.`)}(?![\w.-])`).test(left))) {
+  if (left === undefined || !isKnownBeside(done, left, hasFiles)) {
     return undefined
   }
 
@@ -7290,17 +7431,19 @@ const withoutCode = (line: string, world: World): string | undefined => {
   }
 
   // The code may open what it is handed: the name of a credential file, or a word that is not known, is not let by.
-  const isHandedMore = [...left.matchAll(RUNS_CODE)].some(({ index, 0: found }) => {
-    const start = Math.max(...['\n', ';', '&'].map(one => left.lastIndexOf(one, index))) + 1
+  const shown = left.replace(/>&/g, '>_')
+  const isHandedMore = [...shown.matchAll(RUNS_CODE)].some(({ index, 0: found }) => {
+    const start = Math.max(...['\n', ';', '&'].map(one => shown.lastIndexOf(one, index))) + 1
 
-    return UNKNOWN_WORD.test(found) || secretIn(done.slice(start, index + found.length).split(/[\s|<>()]+/), world) !== undefined
+    return UNKNOWN_WORD.test(found) || /\\|\$(?!PWD\/[\w.])/.test(done.slice(index, index + found.length)) || secretIn(done.slice(start, index + found.length).split(/[\s|<>()]+/), world) !== undefined
   })
 
-  return isHandedMore ? undefined : done
+  // What the code reads is read by the line.
+  return isHandedMore ? undefined : [done, ...[...new Set(files)].map(file => `cat "${file}"`)].join('\n')
 }
 
 // S=C:/x; ls $S/y is ls C:/x/y, when S is set once, by a plain word in a statement of its own. The setting itself stays.
-const KEPT_NAME = /^(?:PATH|HOME|IFS|ENV|PWD|OLDPWD|CDPATH|USERPROFILE|TE?MP|TMPDIR|SHELL\w*|BASH\w*|GIT_\w*|LD_\w*|NODE_\w*|PYTHON\w*|POSIX\w*|_)$/
+const KEPT_NAME = /^(?:PATH|HOME|IFS|ENV|PWD|OLDPWD|CDPATH|USERPROFILE|TE?MP|TMPDIR|SHELL\w*|BASH\w*|GIT_\w*|LD_\w*|NODE_\w*|PYTHON\w*|POSIX\w*|_|E?UID|PPID|GROUPS|RANDOM|SRANDOM|SECONDS|LINENO|DIRSTACK|FUNCNAME|EPOCH\w*|COMP_\w*|PIPESTATUS)$/
 const SETS_PLAIN = String.raw`(?:export[ \t]+)?(?:[A-Za-z_]\w*=(?:"[\w./:@%+=, -]*"|[\w./:@%+=,-]*)(?:[ \t]+(?=[A-Za-z_]\w*=)|(?=[\s;&]|$)))+[ \t]*(?:;|\n|&&|$)`
 const LEADING = new RegExp(String.raw`^(?:\s*${SETS_PLAIN})+`)
 const SET_ALONE = new RegExp(String.raw`(?<=^|[;\n][ \t]*)${SETS_PLAIN}`, 'g')
@@ -7325,8 +7468,11 @@ const withValues = (line: string): string => {
     for (const { index, 0: found } of [...shown.slice(0, nested < 0 ? undefined : nested).matchAll(SET_ALONE)].slice(0, 32)) {
       const end = index + found.length
 
-      // Behind an && at the end of the line before, it may not be set.
-      if (mask[index] !== shown[index] || /[&|]\s*$/.test(mask.slice(Math.max(0, index - 99), index))) {
+      const before = mask.slice(0, index).replace(/\u0003+/g, '')
+      const last = before.trimEnd()
+
+      // Behind an && at the end of the line before, it may not be set. A \ at that end makes it a word of that line.
+      if (last !== '' && (/[&|]$/.test(last) || !(last.endsWith(';') || before.includes('\n', last.length)))) {
         continue
       }
 
@@ -7452,7 +7598,10 @@ const makesNoFolder = (line: string) =>
             (/^(?:python[\d.]*|py|node)$/.test(name) && /^-[ce]$/.test(verb) && next === '0')
   }) === true
 
-const SETS_OTHERWISE = /(?<![\w./-])(?:eval|declare|typeset|local|readonly|read|mapfile|readarray|getopts|let|alias|trap|source|printf[ \t]+-v)(?![\w./-])|\$\{!/
+const SETS_OTHERWISE = /(?<![\w./-])(?:eval|declare|typeset|local|readonly|read|mapfile|readarray|getopts|let|alias|trap|source|unset|hash|enable|BASH_\w+|wait[ \t]+-\w*|coproc|select|printf[ \t]+-v)(?![\w./-])|(?:^|[\n;&|({]|(?<![\w./-])(?:do|then|else|command|builtin)[ \t])[ \t]*\.[ \t]|\$\{!/
+// export A""B=x sets AB, by a name that is not seen.
+const EXPORTS = /(?<![\w./-])export(?![\w./-])/g
+const EXPORTS_PLAIN = /(?<![\w./-])export(?=(?:[ \t]+[A-Za-z_]\w*(?:=(?:"[^"]*"|'[^']*'|[^\s"'\\;&|]*))?)+[ \t]*(?:[;\n&|)]|$))/g
 /** The same line written plainer, with the folders it is judged in, or undefined where it cannot be. */
 const plainer = async ($: EngineInterface, written: string, world: World): Promise<{ line: string; worlds: World[] } | undefined> => {
   // $env:X is PowerShell's: the line may be meant for it.
@@ -7472,7 +7621,7 @@ const plainer = async ($: EngineInterface, written: string, world: World): Promi
   // The text check follows a credential's variable through the line as it was written: n=GITHUB_TOKEN; eval 'echo $'$n.
   const bare = outs[0].replace(/["'\\]/g, '')
 
-  return SETS_OTHERWISE.test(bare) || (bare.match(/(?<![\w-])\w+(?![\w-])/g) ?? []).some(word => SECRET_ONLY.test(word)) ? undefined : { line: outs[0], worlds }
+  return SETS_OTHERWISE.test(bare) || bare.match(EXPORTS)?.length !== outs[0].match(EXPORTS_PLAIN)?.length || (bare.match(/(?<![\w-])\w+(?![\w-])/g) ?? []).some(word => SECRET_ONLY.test(word)) ? undefined : { line: outs[0], worlds }
 }
 
 /** What a command that its text does not deny is denied for, once the folders, links and git config it names are looked at. */

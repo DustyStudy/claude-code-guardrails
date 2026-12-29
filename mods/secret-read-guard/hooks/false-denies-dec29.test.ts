@@ -224,3 +224,86 @@ denied([
   "grep -h 'cat .env' README.md > a.sh; sh a.sh",
   "grep 'extraheader = (x' .git/config",
 ])
+
+// The hostile review of the above. Code reads a file only by a name that can be followed: one put together, handed on, set twice, or
+// opened by another function keeps the line denied.
+const JOINED = "d = 'a.b'\nprint(open(d[1] + 'en' + 'v').read())"
+const JOINED_JS = "const d = 'a.b'\nconsole.log(require('fs').readFileSync(d[1] + 'en' + 'v', 'utf8'))"
+
+denied([
+  ...[
+    JOINED,
+    "e, d = 'en', '.'\nprint(open(d + e + 'v').read())",
+    'print(open(bytes([46, 101, 110, 118])).read())',
+    "import os\nprint(open(os.curdir + 'en' + 'v').read())",
+    "import json\nfor f in json.load(open('data.json')):\n    print(open(f).read())",
+    "f = 'a.ts'\nf = f.replace('a.ts', '.') + 'en' + 'v'\nprint(open(f).read())",
+    "f = 'a.ts'\ndef show(f):\n    print(open(f).read())\nshow('.' + 'en' + 'v')",
+    "f = open\nprint(f('.' 'en' 'v').read())",
+    "a = 'src/.'\nb = 'en'\nprint(open(a + b + 'v').read())",
+    "for f in ['.e' 'nv']:\n    print(open(f).read())",
+    "from pathlib import Path\np = Path('.')\nprint((p / ('.' + 'en' + 'v')).read_text())",
+    "import json\nprint(json.codecs.open('.' + 'en' + 'v').read())",
+    "import sys\nprint(sys.modules)",
+    "import sys\nsys.argv[1] = '.' + 'en' + 'v'\nprint(open(sys.argv[1]).read())",
+    "import subprocess\nsubprocess.run('se' + 't', shell=True)",
+    "f = type(open('a.ts', 'rb', 0))\nprint(f('.' + 'en' + 'v').read())",
+    // Code that a comment, a string or a filled-in string would hide.
+    `# it's\n${JOINED}\n# it's`,
+    "d = 'a.b'\nprint(f'{open(d[1] + \"en\" + \"v\").read()}')",
+    "d = 'a.b'\nprint(t'{open(d[1] + \"en\" + \"v\").read()}')",
+  ].map(body => heredoc('python3 -', `x = [1]\nprint(x[0])\n${body}`, '\nls')),
+  ...[
+    JOINED_JS,
+    "console.log(require('fs').readFileSync(Buffer.from([46, 101, 110, 118]), 'utf8'))",
+    "const { readFileSync: r } = require('fs')\nconsole.log(r('.' + 'en' + 'v', 'utf8'))",
+    "import fs from 'node:fs'\nfs.copyFileSync('.' + 'en' + 'v', 'o.txt')",
+    'console.log(process)',
+    'for (const v of Object.values(process)) console.log(v)',
+    "const f = 'a.ts'\nconst show = f => require('fs').readFileSync(f, 'utf8')\nconsole.log(show('.' + 'en' + 'v'))",
+    "let f = '.e'\n  .concat('nv')\nconsole.log(require('fs').readFileSync(f, 'utf8'))",
+    "const f = process.argv[2]\nconsole.log(require('fs').readFileSync('.' + f, 'utf8'))",
+    "console.log((() => 1)['con' + 'structor']('return 1')())",
+    `if (1) /'/.test('x'); ${JOINED_JS.replace('\n', '; ')}; /'/.test('x')`,
+    "const d = 'a.b'\nconsole.log(`${require('fs').readFileSync(d[1] + 'en' + 'v', 'utf8')}`)",
+  ].map(body => heredoc('node -', `const x = [1]\nconsole.log(x[0])\n${body}`, '\nls')),
+  heredoc('cat > a.py', `x = [1]\nprint(x[0])\n${JOINED}`, '\npython a.py'),
+  // One language read as the other.
+  heredoc('cat > a.py', "x = [1]\nconsole.log(x[0], process)", '\nnode a.py'),
+])
+
+// A file it writes is run, or taken for a list of files, by a program that is not named here.
+denied([
+  ...['/bin/sh go.md', 'fish go.md', 'make -f go.md', 'tar -czf - -T go.md', 'cat $(<go.md)', 'f=/bin/sh; $f go.md', 'cp go.md x; /bin/sh x', 'mv go.md x.sh; ./x.sh', 'cat go.md > x.sh; ./x.sh', 'cat go.md | /bin/sh', '\\. go.md', 'npm run a', 'ls a\\\n#b; sh go.md', 'awk -f go.md', 'node -r ./go.md x.mjs', 'python go.md', "git -c core.pager='sh go.md' log"].map(run =>
+    heredoc('cat > go.md', 'set', `\n${run}`),
+  ),
+  // What sed makes of clean code is not what was read, and a word handed on may be any.
+  heredoc('cat > a.py', "x = [1]\nprint(x[0], open('Xen' 'v').read())", "\nsed -i 's/X/./' a.py; python a.py"),
+  ...['.e\\nv', '"$F"', '$(ls -a | head -3)', '.e*'].map(word => heredoc('cat > a.py', 'import sys\nx = [1]\nf = sys.argv[1]\nprint(x[0], open(f).read())', `\npython a.py ${word}`)),
+  "grep -h '; env' README.md > a.sh; ./a.sh",
+  "grep -h '; env' README.md | /bin/sh",
+  `grep() { bash -c "$2"; }; grep -h '; env' README.md`,
+  "hash -p /bin/bash grep; grep -c '; env' README.md",
+  // A python that is another program, or that hands its input to one.
+  ...['PATH=.:$PATH; python -', './python -', '/tmp/python -', 'python -m bash -'].map(call => heredoc(call, 'set')),
+  heredoc('NODE -', 'const x = [1]\nconsole.log(x[0])\nconsole.log(process)'),
+  heredoc('python3 -', 'x = [1]\nprint(x[0])', "\nsed 'p' -s -f x README.md"),
+  heredoc('node -', "const x = [1]\nconsole.log(x[0])\nlet f\n;[\nf = process.argv[2]\n] = ['.' + 'en' + 'v']\nconsole.log(require('fs').readFileSync(f, 'utf8'))", '\nls'),
+])
+runs([
+  heredoc('cat > a.py', 'import sys\nf = sys.argv[1]\nprint(f, open(f).read())', '\npython a.py src/main.ts'),
+  heredoc('python3 -', "from pathlib import Path\np = Path('src/main.ts')\ns = p.read_text()\np.write_text(s.replace('a[0]', 'b'))\nprint(f'{len(s)} {s[0]}')", "\nsed -n '1,5p' src/main.ts; git add src"),
+  heredoc('node -', "import { readFileSync, writeFileSync } from 'node:fs'\nfor (const f of ['a.ts', 'src/main.ts']) {\n  const s = readFileSync(f, 'utf8')\n  writeFileSync(f, s.split('\\n')[0])\n  console.log(`${f} ${s.length}`)\n}", '\nls'),
+])
+
+// A name set by a statement that does not run, or by a name put together.
+denied([
+  'true || # x\nD=src/config\ncat $D/*; node x.mjs',
+  'true || \\\nD=src/config\ncat $D/*; node x.mjs',
+  'AB=src/config; export A""B=vault; cat $AB/*; node x.mjs',
+  'AB=src/config; x=A; export ${x}B=vault; cat $AB/*; node x.mjs',
+  "AB=src/config; unset 'A'B; cat $AB/*; node x.mjs",
+  'D=src/config; . ./x; cat $D/*; node x.mjs',
+  'x="$(ls; D=src/config)"; cat $D/*; node x.mjs',
+  'FUNCNAME=src/; cat ${FUNCNAME}vault/*; git status',
+])
