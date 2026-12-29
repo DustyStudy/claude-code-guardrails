@@ -2559,7 +2559,7 @@ const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, ses
   }
 
   // --out=x, -ox, a,b and ["x"] hold a path too, but .* is a pattern's.
-  const words = [...new Set(named.flatMap(({ values }) => values!).flatMap(value => [value, value.replace(/^-\w/, ''), ...value.split(/[=,;:\s]+/), ...value.split(/[=,;|@"'()[\]{}\s]+/).flatMap(one => [one, ...one.split(/:(?:\/\/\/)?/)]).filter(one => !/^\.?[*?+]/.test(one))]).filter(Boolean).flatMap(eitherTilde))]
+  const words = [...new Set(named.flatMap(({ values }) => values!).flatMap(value => [value, value.replace(/^-\w/, ''), ...value.split(/[=,;:\s]+/), ...value.split(/[^\w.\\/:*?~$+-]+/).flatMap(one => [one, one.replace(/^\\+/, ''), ...one.split(/:(?:\/\/\/)?/)]).filter(one => !/^\.?[*?+]/.test(one))]).filter(Boolean).flatMap(eitherTilde))]
   const paths = new Map([...bases].flatMap(base => [[base, base] as const, ...words.map(word => [resolve(word, base, home), word] as const)]))
   const isHeld = (path: string) => isGuarded(path, guarded) || isHomeOwn(path, guarded) || AGENT_PATH.test(fold(path)) || guarded.claudeDirs.includes(norm(path))
 

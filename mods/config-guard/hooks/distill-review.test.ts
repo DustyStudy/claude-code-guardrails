@@ -404,6 +404,7 @@ check('a script told of a guarded file inside another text', false, [
   `cd ${LIVE}; python x.py '["mods/config-guard/hooks/register.ts"]'`,
   `cd ${LIVE}; python x.py '{"p":"mods/config-guard/hooks/register.ts"}'`,
   `python x.py '["C:/repos/${GUARD}"]'`,
+  ...['<mods/config-guard/hooks/register.ts>', '`mods/config-guard/hooks/register.ts`', '\\mods/config-guard/hooks/register.ts', 'a&mods/config-guard/hooks/register.ts', 'mods/config-guard/hooks/register.ts#L12'].map(word => `cd ${LIVE}; node x.mjs '${word}'`),
   `timeout 60 /usr/bin/python3 x.py ${GUARD}`,
   `timeout 60 /bin/bash x.sh ${GUARD}`,
 ])
