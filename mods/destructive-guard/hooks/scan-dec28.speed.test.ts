@@ -15,5 +15,5 @@ for (const command of COMMANDS) {
 
     await $.tool.call({ tool: 'Bash', command })
     expect(performance.now() - start).toBeLessThan(4_000)
-  }, 60_000)
+  })
 }
