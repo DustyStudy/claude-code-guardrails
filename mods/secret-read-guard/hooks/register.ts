@@ -1160,14 +1160,15 @@ const decodedPath = (text: string) => {
     const bytes = /^(?:[2-7][\da-f])+$/i.test(text) ? text.replace(/../g, pair => String.fromCharCode(parseInt(pair, 16))) : atob(text.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/'))
     const name = bytes.replace(/\0/g, '').trimEnd()
 
-    return /^[\w ./:\\@%+=,~-]+$/.test(name) ? name : undefined
+    // .env is the shortest name looked for; a plain word that decodes to .. or ~ is none.
+    return /^[\w ./:\\@%+=,~-]{4,}$/.test(name) && /\w{2}/.test(name) ? name : undefined
   } catch {
     return undefined
   }
 }
 // The strings code decodes from base64 or hex (in \" inside a shell's string too, and in pieces put together), where one may be a path.
 const decodedNames = (code: string) =>
-  /b64decode|base64|atob|hex/i.test(code)
+  /b64decode|base64|atob|fromhex|unhexlify|["']hex\\?["']/i.test(code)
     ? [...code.replace(/(["'])[ \t]*\+?[ \t]*\1/g, '').matchAll(/(\\?["'\x60])([\w+/-]{4,6000}={0,2})\1/g)].flatMap(([, , text = '']) => decodedPath(text) ?? [])
     : []
 // $(echo dmF1bHQvLmVudg== | base64 -d) and base64 -d <<< dmF1bHQvLmVudg==, read as an echo of the path; xxd -r -p too.
@@ -1494,7 +1495,7 @@ const ghFilters = (given: readonly string[]) => {
 
   return args.flatMap((arg, i) => (/^(?:-[a-zA-Z]*q|--jq)$/.test(args[i - 1] ?? '') ? [arg] : (/^(?:-[a-zA-Z]*?q=?|--jq=)([\s\S]+)$/.exec(arg)?.slice(1) ?? [])))
 }
-// The file that gh api repos/x/y/contents/.env prints. A folder prints names, and so does a filter for one. Of an option given twice the
+// The file that gh api repos/x/y/contents/.env prints, under the repository's own folder: its config is not ~/.aws/config. A folder prints names, and so does a filter for one. Of an option given twice the
 // last counts, and --verbose prints the whole answer.
 const ghContents = (args: readonly string[]) => {
   const method = args.flatMap((arg, i) => (/^(?:-X|--method)$/.test(args[i - 1] ?? '') ? [arg] : (/^(?:-X|--method=)(.+)$/.exec(arg)?.slice(1) ?? []))).at(-1) ?? ''
@@ -1502,7 +1503,7 @@ const ghContents = (args: readonly string[]) => {
 
   return !args.includes('api') || /^(?:PUT|DELETE)$/i.test(method) || args.includes('--silent') || isNamed
     ? []
-    : args.flatMap(arg => /\/contents\/([^?#]+)/.exec(arg)?.slice(1) ?? []).map(decoded).filter(file => !SECRET_DIR.test(`/${file}`))
+    : args.flatMap(arg => /\/contents\/([^?#]+)/.exec(arg)?.slice(1) ?? []).map(decoded).filter(file => !SECRET_DIR.test(`/${file}`)).map(file => `repository/${file}`)
 }
 const ENV_CODE: readonly (readonly [RegExp, Pick<RegExp, 'test'>])[] = [
   // environ by any name (from os import environ, import os as o; o.environ); the import's own word is no use of it, unless it is
@@ -3865,7 +3866,6 @@ const readersOf = (command: string) => {
         : []),
     ].filter(args => args.length > 0),
     ...invocations(command, bin('git')).map(gitShown),
-    ...invocations(command, bin('gh')).map(ghContents),
     ...unindexedSearches,
     // GIT_CONFIG_GLOBAL=~/.my.cnf git config -l prints that file as settings.
     ...(/GIT_CONFIG/i.test(command) && invocations(command, bin('git')).some(args => says(args, / config /)) ? [[...command.matchAll(GIT_CONFIG_FILE)].map(([, file = '']) => file.replace(/["']/g, ''))] : []),
@@ -4349,6 +4349,7 @@ const readParts = (command: string) => {
       : []
   const sends = [...SENDERS.flatMap(([program, files]) => invocations(command, program).map(files)), ...transferred]
   const stored = STORES.map(([program, copy, cat, object]) => ({ calls: invocations(command, program), copy, cat, object }))
+  const repoFiles = invocations(command, bin('gh')).flatMap(ghContents)
   // irm -Form @{ f = Get-Item .env } uploads the item.
   const formed = invocations(command, bin('Invoke-WebRequest|iwr|Invoke-RestMethod|irm')).some(args => args.some(arg => /^-fo(rm?)?(:|$)/i.test(arg)))
     ? // [IO.FileInfo]'.env' as a value uploads the file too: with -Form every word of the command is read.
@@ -4385,7 +4386,16 @@ const readParts = (command: string) => {
         .map(([from = '', to = '-']) => [from, inFolder(from, to)]),
       ...stored.flatMap(({ calls, copy, object }) => calls.filter(args => says(args, copy)).flatMap(args => downloaded(args, object))),
     ],
-    objects: stored.flatMap(({ calls, cat, object }) => calls.filter(args => says(args, cat)).flatMap(args => args.filter(arg => object.test(arg)).flatMap(arg => [arg, objectName(arg)]))),
+    objects: [
+      ...stored.flatMap(({ calls, cat, object }) => calls.filter(args => says(args, cat)).flatMap(args => args.filter(arg => object.test(arg)).flatMap(arg => [arg, objectName(arg)]))),
+      ...repoFiles,
+      // for f in .env a.ts; do gh api repos/a/b/contents/$f; done
+      ...(repoFiles.some(file => file.includes('$')) ? [...command.matchAll(/(?<![\w-])for\s+(\w+)\s+in\s+([^;\n]{1,2000})/g)] : []).flatMap(([, name = '', words = '']) => {
+        const held = new RegExp(String.raw`\$(?:\{${name}\}|${name}(?!\w))`, 'g')
+
+        return repoFiles.filter(file => file.search(held) >= 0).flatMap(file => words.split(/\s+/).filter(word => /^[\w./-]+$/.test(word)).map(word => file.replace(held, word)))
+      }),
+    ],
     awsCalls: invocations(command, bin('aws')),
     isAwkSending: invocations(command, AWKS).some(args => args.some(arg => AWK_NETWORK.test(joinedStrings(arg)))),
     folderSends: folderSends(command),

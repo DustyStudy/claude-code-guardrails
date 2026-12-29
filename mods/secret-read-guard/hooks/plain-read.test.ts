@@ -653,6 +653,19 @@ each(false, [
   'gh api repos/a/b/contents/.env --verbose --jq .sha',
   'gh api repos/a/b/contents/$(echo .env)',
   'f=.env; gh api repos/a/b/contents/$f',
+  'for f in .env a.ts; do gh api repos/a/b/contents/$f --jq .content; done',
+])
+// From recorded lines: a name that is not known is no wildcard, what another program lists is not handed to gh, and a word that decodes
+// to two dots is no path.
+each(true, [
+  "R=repos/a/b; for f in $(gh api $R/contents/.github/workflows --jq '.[].path'); do echo \"=== $f\"; gh api $R/contents/$f -H 'Accept: application/vnd.github.raw'; done",
+  "R=repos/a/b; for f in requirements.in requirements.txt; do gh api $R/contents/proof/$f | grep -E '^pg'; done; ls src/",
+  'gh api repos/a/b/contents/config',
+  'for f in config hub hosts; do gh api repos/a/b/contents/src/$f.rs; done',
+  'g(){ gh api "repos/a/$1/contents/$2"; }; for f in config hub README.md; do g b $f; done',
+  'gh api repos/a/b/contents/$path --jq .content | base64 -d',
+  'ls ../..; gh api repos/a/b/contents/README.md',
+  "python x.py hex; python - <<'E'\nimport base64\nt = 'Li4v'\nprint(t)\nE",
 ])
 // 52
 each(true, [
