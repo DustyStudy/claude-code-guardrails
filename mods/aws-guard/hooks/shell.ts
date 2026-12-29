@@ -594,7 +594,8 @@ const PRINTS_FILE = String.raw`(?:cat|head|tail|sed|tac|tr|grep|awk|cut|sort|pas
 const isEvaluatedFile = (source: string, name: string) => {
   const file = String.raw`(?<![\w.-])${name.replace(/[^\w]/g, '\\$&')}(?![\w-]|\.\w)`
 
-  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?)${file}`).test(source)) {
+  // awk '{ system($0) }' x runs each line of it.
+  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|[gmn]?awk\s[^\n]{0,400}?\bsystem\b[^\n]{0,400}?|(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?)${file}`).test(source)) {
     return true
   }
 

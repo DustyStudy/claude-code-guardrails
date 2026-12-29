@@ -302,7 +302,7 @@ for (const lead of [
 // $SHELL is a shell, and a file's text runs behind a wrapper or an assignment as well.
 for (const run of [
   '$SHELL F', '$BASH F', '${SHELL:-bash} F', '"$SHELL" F', 'mv F y; $SHELL y', 'cat *.md > y; $SHELL y', '$SHELL < F', 'cat F | $SHELL', 'exec $BASH F', 'env $(cat F)', 'sudo $(cat F)', 'nohup $(cat F) &', 'timeout 60 $(cat F)', 'nice $(cat F)', 'A=1 $(cat F)', 'c=$(< F); env $c',
-  'c=$(head -1 F); $c', 'c=$(sed -n 1p F); $c', 'c=$(tail -1 F); eval $c', 'set -- $(cat F); "$@"', '$(paste F)', 'env -S "$(cat F)"', "trap '$(cat F)' EXIT",
+  'c=$(head -1 F); $c', 'c=$(sed -n 1p F); $c', 'c=$(tail -1 F); eval $c', 'set -- $(cat F); "$@"', '$(paste F)', 'env -S "$(cat F)"', "trap '$(cat F)' EXIT", "awk '{system($0)}' F",
 ]) {
   test(`is seen in a document: ${run}`, () => expect(isSeen(doc('x.md') + run.replaceAll('F', () => 'x.md'))).toBe(true))
 }
