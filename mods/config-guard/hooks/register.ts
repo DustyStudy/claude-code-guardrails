@@ -1384,7 +1384,7 @@ const basesOf = (command: string, cwd: string, home: string) => {
 // A line that goes to / only to stand there: behind each cd / to its end, or to the end of the bash -c '...' it is in, come only true, pwd
 // and the rm of the folder that the line's first statement made with mktemp -d. Nothing on it may give those names another meaning.
 const TO_ROOT = /(?<![\w-])cd[ \t]+\/(?=[ \t]*(?:[;&\n]|$))/
-const IDLE = /^[ \t]*(?:[;&\n][ \t]*(?:(?:true|pwd)[ \t]*)?)*(?:$|')/
+const IDLE = /^[ \t]*(?:[;&\n][ \t]*(?:(?:true|pwd)[ \t]*)?)*(?:$|'(?=[\s;&|)]|$))/
 const REMOVES_MADE = /^[ \t]*(?:&&|[;\n])[ \t]*rm[ \t]+-(?:r|rf|fr)[ \t]+"\$(\w+)"\s*$/
 const MADE = /^\s*(\w+)=\$\(mktemp -d\)[ \t]*(?:&&|[;\n])/
 const OTHER_MEANING = /\(\s*\)|`|PATH|(?<![\w-])(?:alias|enable|eval|exec|function|hash|source|trap)(?![\w-])|(?:^|[\s;&|({])\.\s/
@@ -1396,7 +1396,8 @@ const isIdleAtRoot = (command: string, cwd: string, home: string) => {
 
   return (
     parts.length > 1 &&
-    !OTHER_MEANING.test(command) &&
+    // tr''ap is one too.
+    ![command, command.replace(/\\\n|["'\\]/g, '')].some(text => OTHER_MEANING.test(text)) &&
     parts.slice(1).every((rest, i) => {
       const [idle = ''] = IDLE.exec(rest) ?? []
 

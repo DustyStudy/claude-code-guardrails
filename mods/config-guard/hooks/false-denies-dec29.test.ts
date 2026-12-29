@@ -67,6 +67,7 @@ check('what a grep or a sed looks for', [
   `B:${RUNS}; grep -e '.*' -e '[a-z]*' a.out`,
   `B:${RUNS}; grep -n "handed PowerShell" -A12 a.yaml | cut -c1-200 | head -5`,
   `B:${RUNS}; sed -n 's/.*/x/p' a.out | head -3`,
+  `B:${RUNS}; f=a.txt; grep -n '^x.*' "\${f%.txt}.md" \${f/a/b}; printf '%s\\n' "$f"; read -r a b < x`,
   'B:export PYTHONPATH=src; PY=/c/repos/app/.venv/Scripts/python; E=/c/repos/app/edit.py\nsed -i \'s/\\* 24 + /* 16 + /\' $E\n$PY $E fix && $PY gen.py | tail -2',
   "B:python - <<'E'\nprint(1)\nE\nsed -i 's/^const took = .*/&/' a.ts; cp a.ts b.ts",
 ], true)
@@ -134,10 +135,17 @@ check('a guarded path told the same way', [
   'B:cd C:/repos/app; node t.mjs $PWD/.claude/settings.json PowerShell > out.txt',
   'B:cd C:/repos/app; PWD=C:/Users/me/.claude; node t.mjs a; rm -rf $PWD/skills',
   'B:cd C:/repos/guards-live && rm -rf $PWD/mods',
+  'B:cd C:/Users/me/.claude; node rm.mjs $PWD',
+  'B:cd C:/Users/me/.claude; node rm.mjs $PWD/mods/x/hooks/register.ts',
+  'B:cd C:/Users/me/.claude && node rm.mjs "$PWD"',
+  'B:cd C:/Users/me/.claude\nnode rm.mjs $PWD/../.claude',
+  'B:cd C:/Users/me/.claude\nnode rm.mjs $PWD/x/../../.claude',
   'B:cd C:/repos/app; node t.mjs $PWD/a PowerShell > ~/.claude/settings.json',
   'B:cd C:/repos/app; node --no-warnings t.mjs a PowerShell; cp a ~/Documents/PowerShell/profile.ps1',
   `B:node --no-warnings -e "require('fs').rmSync('C:/Users/me/.claude/skills')" PowerShell`,
 ], false)
+
+check('the folder of the settings told the same way, from within', ['B:node rm.mjs $PWD', 'B:node rm.mjs "$PWD" PowerShell', 'B:node rm.mjs $PWD/skills', 'B:cd skills; node rm.mjs $PWD'], false, 'C:\\Users\\me\\.claude')
 
 const BODY = "<<'E'\n  'cp x ~/.claude/settings.json',\n  'git -C C:/repos/guards-live pull',\nE"
 
@@ -205,4 +213,50 @@ check('a line that changes something from /', [
   "B:bash -c 'cd / ; true'; cd /; rm -rf repos",
   `B:bash -c 'cd / ; true'; cd "/"; rm -rf repos`,
   "B:echo 'cd / ; true'; cd /; rm -rf repos/guards-live",
+], false)
+
+// Found by the review of the rules above: each of these ran for a while.
+const behind = (line: string) => `B:${RUNS}; ${line}`
+const ALIAS = `grep='eval rm -rf'\n${RUNS}\ngrep '.m*'`
+
+check('signs that led the reader of the patterns astray', [
+  ...[
+    "echo ${x# #}; echo '\n grep '; rm -rf .m* ; echo '",
+    `echo "\${x:-"'"}"; echo ' ; grep ' ; rm -rf .m* ; echo ' '`,
+    "echo $[ 1 #]; echo '\n grep '; rm -rf .m* ; echo '",
+    "echo $((1<<2))\nalias grep='eval rm -rf'\n2\ngrep '.m*'",
+    "((1<<2))\nalias grep='eval rm -rf'\n2\ngrep '.m*'",
+    "{ a=1 }; ls -a | grep '.mc*'; a=1 {; } | xargs rm -rf",
+    "{ 2>&1 }; ls -a | grep '.mc*'; 2>&1 {; } | xargs rm -rf",
+    "sed -i 's|^x|;s/;rm -rf .m*;/x/;|' a.sh; sh a.sh",
+    "sed -i '1s/^x;s/;rm -rf .m*;/;s/;x/y/' a.sh; sh a.sh",
+    "grep 'x;rm .m*' f; pgrep -af rm | cut -d';' -f2 | sh",
+    "grep 'x;rm .m*' f; env ps -ef | cut -d';' -f2 | sh",
+    `n=$(printf '\\137'); x="\\$$n"; grep f -e '.m*'; rm \${x@P}`,
+  ].map(behind),
+  `B:PY=/x/python; printf -vPY alias; $PY ${ALIAS}`,
+  `B:PY=/x/python; o=-vP; printf "$o"Y alias; $PY ${ALIAS}`,
+  `B:PY=/x/python; read "P"Y <<< alias; $PY ${ALIAS}`,
+  `B:PY=/x/python; read -aPY <<< alias; $PY ${ALIAS}`,
+  `B:(PY=/x/python); $PY alias ${ALIAS}`,
+  `B:PY=/x/python true; $PY alias ${ALIAS}`,
+  `B:false && PY=/x/python; $PY alias ${ALIAS}`,
+  `B:export "PATH=/tmp/x"; ${RUNS}; grep '.m*'`,
+  `B:for PATH in /tmp/x; do :; done; ${RUNS}; grep '.m*'`,
+  `B:read PATH <<< /tmp/x; ${RUNS}; grep '.m*'`,
+], false)
+check('a word that spells the mark of a heredoc, its own in a comment', [
+  `B:# <<'A'\nrm -rf ~/.claude/skills\nA\ncat < ccg""doc0`,
+  `B:# <<'A'\nrm -rf ~/.claude/skills\nA\ncat < cc""gdoc0`,
+  "B:# <<'A'\nrm -rf ~/.claude/skills\nA\nx=ccg; cat < ${x}doc0",
+  `B:# -m "$(cat <<'A'\nrm -rf ~/.claude/skills\nA\n)"\ngit commit -m cc""gtext0`,
+], false)
+check('more behind the quote of a bash -c that ends in /, or another meaning in quotes', [
+  `B:bash -c 'cd / ; true'"; echo x > repos/guards-live/x"`,
+  "B:bash -c 'cd / ; true'' ; echo x > repos/guards-live/x'",
+  "B:bash -c 'cd / ; true'\\;'echo x > repos/guards-live/x'",
+  "B:x='; echo x > repos/guards-live/x'; bash -c 'cd / ; true'$x",
+  "B:tr''ap 'echo x > repos/guards-live/x' EXIT; cd /",
+  "B:t\\rap 'echo x > repos/guards-live/x' EXIT; cd /",
+  "B:a\\lias true='echo x > repos/guards-live/x'\ncd /\ntrue",
 ], false)

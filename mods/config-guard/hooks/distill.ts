@@ -153,7 +153,11 @@ const isDoc = (word: Word) => word.values?.length === 1 && /^ccgdoc\d+$/.test(wo
 // Each heredoc is one call's input, or a word (-m, --body=) of some call and nowhere less than the whole of it. In a comment or between
 // two quotes it is neither: what was taken for its body are commands. That of a loop or an if feeds every call in it.
 const isHeld = (calls: readonly Call[], line: string, docs: readonly Doc[]) => {
-  const texts = calls.flatMap(({ words, writes, reads }) => [...words, ...writes, ...reads]).flatMap(({ values = [] }) => values)
+  const textsOf = (all: readonly Call[]) => all.flatMap(({ words, writes, reads }) => [...words, ...writes, ...reads]).flatMap(({ values = [] }) => values)
+  const texts = textsOf(calls)
+
+  // cc""gdoc0 is no mark of ours: with ours renamed, none is left. The heredoc it stands for may be in a comment, its body commands.
+  if (docs.length > 0 && textsOf(plainCalls(line.replace(/ccg(?=(?:doc|text)\d)/g, 'ccgx')) ?? calls).some(text => /ccg(?:doc|text)\d/.test(text))) return false
 
   return docs.every((_, i) => {
     if (line.includes(`< ccgdoc${i}`)) return calls.filter(({ name, reads }) => name !== ':' && reads.some(word => word.values?.join() === `ccgdoc${i}`)).length === 1
@@ -183,12 +187,12 @@ export const withTemp = (line: string, temp: string) => {
 
   return isFilled ? line.replace(TEMP_NAME, () => temp) : line
 }
-// $PWD, where a script is told it, is the folder the line stands in there.
-const TOLD_PWD = /(?<=(?:^|[;&|\n])[ \t]*(?:node|python3?)[ \t](?:[^;&|\n]*[ \t])?["']?)\$(?:PWD(?!\w)|\{PWD\})(?=[\s\\/"';|&]|$)/g
-const withPwd = (line: string) => {
+// $PWD, where a script is told it, is the folder the line stands in there. On a line with a .., and in a .claude folder, the full reader judges it.
+const TOLD_PWD = /(?<=(?:^|[;&|\n])[ \t]*(?:node|python3?)[ \t](?:[^;&|\n]*[ \t])?["']?)\$(?:PWD|\{PWD\})(?=\/\.?\w|["']?(?:[\s;&|]|$))/g
+const withPwd = (line: string, session: string) => {
   const read = line.replace(TOLD_PWD, '.')
 
-  return read.includes('PWD') ? line : read
+  return /PWD|\.\./.test(read) || /\.claude/i.test(read + session) ? line : read
 }
 // A call with a text of its own taken out: a program behind it may still run what it saved, so the line keeps the text for that one.
 type Cut = Call & { dropped?: string[] }
@@ -269,18 +273,23 @@ const withoutScripts = (call: Cut): Cut => {
 // for a path, so in such a pattern these go, and all else in it stays. Only where a shell surely hands the pattern to that program: a line
 // this cannot follow (a $( ) in quotes, a backtick, a case) or that may give grep another meaning is left as it is.
 const PIECE =
-  /((?<=[ \t])\\\n|\\\n(?=[ \t])|[ \t]+)|(<<-?)(?!<)[ \t]*(?:(['"])(\w+)\3|(\w+))(?=[\s;&|)<>])|(&>>?|<<<|\d*(?:<>|<&|>&|>\||>>|<(?!<)|>)(?!\())|(&&|\|\||\|&?|;(?!;)|[&\n()])|((?:[^\s;&|()<>'"\\`$]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[^]|\$(?!\())*"|\$(?!['"(]))+|\$(?=\())/y
+  /((?<=[ \t])\\\n|\\\n(?=[ \t])|[ \t]+)|(<<-?)(?!<)[ \t]*(?:(['"])(\w+)\3|(\w+))(?=[\s;&|)<>])|(&>>?|<<<|\d*(?:<>|<&|>&|>\||>>|<(?!<)|>)(?!\())|(&&|\|\||\|&?|;(?!;)|[&\n()])|((?:[^\s;&|()<>'"\\`$]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[^]|\$(?![({[])|\$\{[\w#%*@:/.,+=?!^~-]*\})*"|\$(?!['"({[])|\$\{[\w#%*@:/.,+=?!^~-]*\})+|\$(?=\((?!\()))/y
 const MAY_RENAME = /^(?:alias|builtin|case|command|coproc|declare|enable|eval|exec|function|hash|local|select|set|setopt|shopt|source|trap|typeset|\.|\[\[)$/
 // The line itself as a text that may be read back: a job's command, the history, the shell's own arguments, the last word ($_).
-const READS_LINE = /^(?:fc|history|jobs|ps|wmic)$/
-const OWN_LINE = /(?<!\w)_(?!\w)|\$\{!|BASH_|\/proc\/|cmdline/i
+const OWN_LINE = /(?<!\w)_(?!\w)|\$\{!|@[a-z]\}|(?:BA|Z)SH_|\/proc\/|cmdline|(?<![\w./-])(?:fc|history|jobs|jobtexts|pgrep|ps|pstree|wmic)(?![\w./-])/i
+// Builtins that set a name (PATH, or that of a program): only with names and options written out.
+const SETS = /^(?:export|getopts|mapfile|read|readarray|readonly|unset)$/
+const PLAIN_NAME = /^(?:''|-r?[a-z]|\w+(?:=[^]*)?)$/
+const PLAIN_FORMAT = /^(?:["'][^-$"']|[\w%])/
 const LEADS = /^(?:!|do|elif|else|if|then|time|until|while|\{)$/
 const OPENS_BLOCK = /^(?:for|if|until|while|\{)$/
 const ENDS_BLOCK = /^(?:done|fi|\})$/
-const NAMES_PATH = /^(?:PATH|path|BASH_ENV|ENV|IFS)=/
+const NAMES_PATH = /^(?:-[a-zA-Z]*?)?(?:PATH|path|BASH_ENV|ENV|IFS)(?:=|$)/
 const RUNNER_PATH = /^(["']?)[\w./:-]*(?<![\w.-])(?:python[\d.]*|node)(?:\.exe)?\1$/
 const WHOLLY_QUOTED = /^(?:'[^']*'|"(?:[^"\\$]|\\[^"\\$`\n]|\$(?=["|)\\/ ]))*")$/
 const SED_EDIT = /(^\s*|;\s*)s\/((?:[^\\/\n]|\\[^\n])+)\/((?:[^\\/\n]|\\[^\n])*)\/(?=[gpIi\d]*\s*(?:;|$))/g
+// A script of such edits alone. Behind any other, what looks like one may be what it writes: s|^x|;s/rm .m*/y/;|.
+const SED_EDITS = /^(?:\s*s(?:\/(?:[^\\/\n]|\\[^\n])*){2}\/[gpIi\d]*\s*(?:;|$))+$/
 type Piece = { from: number; to: number; text: string }
 type Said = { words: Piece[]; isInBlock: boolean; isSaved: boolean; next?: Said }
 const saidOn = (line: string): Said[] | undefined => {
@@ -291,6 +300,10 @@ const saidOn = (line: string): Said[] | undefined => {
   const open: (Said | undefined)[] = []
   let one: Said = { words: [], isInBlock: false, isSaved: false }
   let blocks = 0
+  // The names this statement sets: for good where it is a statement of its own. Behind one, or a redirection, a { or done is no sign.
+  let given: [string, string][] = []
+  let isBegun = false
+  let isOwn = true
   let into: 'read' | 'write' | undefined
   // Where the last word or $( ) ended: what stands right behind it is more of the same word.
   let end = -1
@@ -313,13 +326,16 @@ const saidOn = (line: string): Said[] | undefined => {
     else if (redirect !== undefined) {
       if (into !== undefined) return undefined
       into = redirect.includes('>') ? 'write' : 'read'
+      isBegun = true
     } else if (sign === '(') {
       const isValue = line[from - 1] === '$'
 
-      // f() { ...; } names a function: grep may be one.
-      if (into !== undefined || (!isValue && one.words.length > 0)) return undefined
+      // f() { ...; } names a function: grep may be one. In a=(...) and ((...)) stand no calls.
+      if (into !== undefined || (!isValue && (one.words.length > 0 || end === from || line[at] === '('))) return undefined
       open.push(isValue ? one : undefined)
       one = { words: [], isInBlock: true, isSaved: false }
+      given = []
+      isBegun = isOwn = false
     } else if (sign === ')') {
       if (into !== undefined || open.length === 0) return undefined
       all.push(one)
@@ -327,8 +343,17 @@ const saidOn = (line: string): Said[] | undefined => {
 
       if (outer !== undefined) end = at
       one = outer ?? { words: [], isInBlock: blocks > 0 || open.length > 0, isSaved: false }
+      given = []
+      isBegun = true
+      isOwn = false
     } else if (sign !== undefined) {
       if (into !== undefined) return undefined
+      const isEnd = sign === ';' || sign === '\n'
+
+      if (isOwn && isEnd && one.words.length === 0 && !one.isInBlock) for (const [name, value] of given) names.set(name, value)
+      given = []
+      isBegun = false
+      isOwn = isEnd
       const next: Said = { words: [], isInBlock: blocks > 0 || open.length > 0, isSaved: false }
 
       if (sign === '|' || sign === '|&') one.next = next
@@ -357,9 +382,11 @@ const saidOn = (line: string): Said[] | undefined => {
         const [, name = '', value = ''] = /^(\w+)=([^]*)$/.exec(text) ?? []
 
         if (name !== '') {
-          names.set(name, value)
+          given.push([name, value])
+          isBegun = true
           continue
         }
+        if (isBegun && (LEADS.test(text) || OPENS_BLOCK.test(text) || ENDS_BLOCK.test(text))) return undefined
         blocks += OPENS_BLOCK.test(text) ? 1 : ENDS_BLOCK.test(text) ? -1 : 0
         if (LEADS.test(text)) {
           one.isInBlock ||= blocks > 0
@@ -369,8 +396,8 @@ const saidOn = (line: string): Said[] | undefined => {
         const [, its = ''] = /^\$\{?(\w+)\}?$/.exec(text.replace(/^"(.*)"$/, '$1')) ?? []
         const isRunner = its !== '' && RUNNER_PATH.test(names.get(its) ?? '') && line.match(new RegExp(`(?<![\\w$\{])${its}(?!\\w)`, 'g'))?.length === 1
 
-        if (MAY_RENAME.test(text) || READS_LINE.test(text) ||(/[$'"\\]/.test(text) && !isRunner)) return undefined
-      }
+        if (MAY_RENAME.test(text) || (/[$'"\\]/.test(text) && !isRunner)) return undefined
+      } else if (one.words[0]!.text === 'printf' ? /^-\w*v/.test(text) || (one.words.length === 1 && !PLAIN_FORMAT.test(text)) : SETS.test(one.words[0]!.text) && !PLAIN_NAME.test(text)) return undefined
       one.words.push({ from, to: at, text })
     }
   }
@@ -398,11 +425,11 @@ const withPlainSought = (script: string) => {
   // With a / between them, a wildcard that starts a part would read as a path.
   const mark = script.includes(',') ? '/' : ','
 
-  return readsOnly(`sed ${quoted(script.replace(/ {2,}/g, ' '))}`) === undefined ? script : script.replace(SED_EDIT, (_, lead: string, sought: string, put: string) => `${lead}s${mark}${sought.replace(/[*?[]/g, '_')}${mark}${put}${mark}`)
+  return !SED_EDITS.test(script) || readsOnly(`sed ${quoted(script.replace(/ {2,}/g, ' '))}`) === undefined ? script : script.replace(SED_EDIT, (_, lead: string, sought: string, put: string) => `${lead}s${mark}${sought.replace(/[*?[]/g, '_')}${mark}${put}${mark}`)
 }
 /** A Bash line, its patterns with no wildcard and no PowerShell left in them. */
 export const withPlainPatterns = (line: string) => {
-  const said = line.length <= 20_000 && /(?<![\w./-])(?:[ef]?grep|sed)[ \t]/.test(line) && /[*?[]|powershell/i.test(line) && !OWN_LINE.test(line) ? (saidOn(line) ?? []) : []
+  const said = line.length <= 20_000 && !/[\r\u2028\u2029]/.test(line) && /(?<![\w./-])(?:[ef]?grep|sed)[ \t]/.test(line) && /[*?[]|powershell/i.test(line) && !OWN_LINE.test(line) ? (saidOn(line) ?? []) : []
   const patterns = said
     .filter(one => /^(?:[ef]?grep|sed)$/.test(one.words[0]?.text ?? '') && (one.words[0]!.text === 'sed' && one.words.some(({ text }) => /^-\w*i/.test(text)) ? one.next === undefined : isShownOnly(one)))
     .flatMap(({ words }) => patternsOf(words).map(word => ({ ...word, isSed: words[0]!.text === 'sed' })))
@@ -648,7 +675,7 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
-  const spoken = withPwd(written)
+  const spoken = withPwd(written, session)
   const cut = spoken.includes('<<') && !OWN_MARK.test(spoken) ? withoutDocs(spoken) : { line: spoken, docs: [] }
 
   // A number not known stands as a 7, which in a short name (CLAUDE~$n) would be another file.
