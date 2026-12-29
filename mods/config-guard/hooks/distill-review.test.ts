@@ -349,6 +349,8 @@ check('a program told of a guarded folder in a new repository', false, [
 check('a new repository, built and left', true, [
   'git clone -q https://h.example/x r && cd r && npm ci && npm test && cd .. && rm -rf r',
   'cd C:/repos/app && git pull -q && cd sub && python -m pytest -q && cd .. && git status',
+  'cd C:/repos/app; for i in 1 2; do git pull -q; sleep 1; done; git push',
+  'cd C:/repos/app; mkdir -p n; cd sub; for v in a b; do python $v.py | tail -4; done; git lfs version',
   'git -C C:/repos/app pull -q; git -C C:/repos/app-two pull -q; git -C C:/repos/app-two/sub status -s',
 ])
 check('a message read back from where git keeps it', false, [

@@ -287,8 +287,10 @@ const reached = (from: string, to: string) => {
 const BUILDS = /^(?:npm|yarn|pip3?|ruff|mypy|pytest|black|make|cargo|go|docker)$/
 const STEERS = /(?:^|[\\/=:\s"'])(?:mods|plugins|hooks|skills|agents|commands|rules|\.claude|\.git)(?=[\\/\s"']|$)/i
 // A repository may hold a link to any folder. The cds that enter one git may have laid on this line: below a folder it made, or, behind a
-// checkout or pull, further down.
-const intoLaid = (calls: readonly Call[], session: string) => {
+// checkout or pull, further down. In any order, a clone may come before a cd in front of it.
+// shortcut: a checkout behind the cd in a loop is not taken to come before it, as cd app; for ...; do git pull; done is ordinary.
+const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) => {
+  const calls = isAnyOrder ? [...once, ...once] : once
   const laid: string[] = []
   const found: (Word | undefined)[] = []
   // Where the line may stand, as a cd may fail: last where each went well.
@@ -301,7 +303,7 @@ const intoLaid = (calls: readonly Call[], session: string) => {
   // git -C enters a folder for its own call.
   const enters = (call: Call) => call.name === 'cd' || (call.name === 'git' && call.words[0]?.values?.includes('-C') === true)
 
-  for (const call of calls.slice(0, calls.findLastIndex(enters) + 1)) {
+  for (const [i, call] of calls.slice(0, calls.findLastIndex(enters) + 1).entries()) {
     const isCd = call.name === 'cd'
     const folder = enters(call) ? call.words[isCd ? 0 : 1] : undefined
     const to = folder?.values?.join('\n') ?? ''
@@ -315,6 +317,7 @@ const intoLaid = (calls: readonly Call[], session: string) => {
 
     if (dir === '*') isUnknown = true
     else if (dir === '') {
+      if (i < calls.length - once.length) continue
       isTree = true
       laid.push(places.at(-1)!)
     } else if (dir !== undefined) laid.push(...places.map(place => reached(place, dir)))
@@ -383,7 +386,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     isLoop ||
     isBackground ||
     calls.some(({ name, words, writes, isFed }) => isFed && (writes.length > 0 ? !PASSES_ON.test(name) || words.some(({ values = [] }) => values.includes('/dev/fd/63')) : name === 'sed' && words[0]?.values?.[0] === '-i'))
-  const linked = intoLaid(isAnyOrder ? [...calls, ...calls] : calls, session)
+  const linked = intoLaid(calls, session, isAnyOrder)
   // Of cd x && ls & the whole list is in the background, its cd with it.
   const first = calls[0]?.name === 'cd' && (isBackground ? /[;\n]$/ : /cd/).test(STARTS_IN.exec(line)?.[0] ?? '') ? calls[0].words[0] : undefined
   const put = (call: Call, isWhole: boolean, lines: readonly string[], hasSaved = false) => {
