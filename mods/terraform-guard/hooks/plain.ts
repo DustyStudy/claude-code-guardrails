@@ -35,6 +35,8 @@ export type Call = {
 
 const MOST_CHARS = 20_000
 const MOST_VALUES = 32
+// All values a line's words and names stand for, together: 32 long ones in each of a thousand words take minutes.
+const MOST_TOLD = 200_000
 const MOST_DEPTH = 4
 // Names, and substitutions: each substitution copies every name.
 const MOST_NAMES = 100
@@ -102,6 +104,11 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
   let folders: Word[] | undefined = []
   let at = 0
   let substitutions = 0
+  let told = 0
+  const spend = (values: readonly string[] | undefined) => {
+    for (const value of values ?? []) told += value.length
+    if (told > MOST_TOLD) no()
+  }
   // A sum that fails (1/0, 08) ends its line there, and the next line runs with every name behind it empty.
   let hasSum = false
   // Another call's output reaches the input of the call at hand, and of what its $( ) hold.
@@ -190,6 +197,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     }
     const expand = (isQuoted: boolean) => {
       const one = line.startsWith('$((', at) ? arithmetic() : line[at + 1] === '(' ? substitution(depth) : named()
+      spend(one.values)
       const isSplit = !isQuoted && !one.isDigits && (one.values === undefined || one.values.some(value => /[\s*?[\\]/.test(value)))
 
       isLoose ||= !isQuoted && (one.isLoose || isSplit || (one.values?.includes('') ?? false))
@@ -246,6 +254,8 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     if (/^[<>]\(/.test(line.slice(at, at + 2))) no()
     // [ alone is the test, not a pattern.
     isGlob &&= line.slice(from, at) !== '['
+
+    spend(values)
 
     // A word with a written letter in it does not vanish; one of numbers alone that splits is numbers still.
     return { values, isDigits, isGlob, isLoose: isLoose && !(isWritten && values !== undefined), ...(values === undefined && isMade ? { isMade } : {}) }
@@ -393,7 +403,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
       } else {
         // $PY x.py, with PY=... in the line: where that was not run, x.py is the program, a script all the same.
         const isMaybe = program.values?.length === 2 && program.values[1] === '' && !program.isGlob
-        const name = programOf(literal(program) ?? (isMaybe ? program.values![0]! : no()))
+        const name = programOf(literal(program) ?? (isMaybe ? program.values![0]! : no()), folders)
 
         if (isMaybe && !INTERPRETER.test(name)) no()
         // date prints TZ as it stands, and a program its locale: neither may hold what is not known.
@@ -472,16 +482,19 @@ export const plainCalls = (line: string): Call[] | undefined => {
 }
 
 const INTERPRETER = /^(?:python(?:3(?:\.\d+)?)?|node|bash|sh)$/
-const baseOf = (spelled: string) => {
+// Where a dropper puts a program, and what a tool or a guard keeps: python from there is not the system's or the project's own.
+const STRAY = /(?:^|[\\/])(?:te?mp|%\w+%|shm|downloads|public|programdata|_?npx|node_modules|hooks|mods|\.(?!\.?[\\/]|v?env)[^\\/]*)[\\/]|~\d/i
+const baseOf = (spelled: string, folders: readonly Word[] = []) => {
   const path = spelled.replace(/\\/g, '/')
   const base = path.slice(path.lastIndexOf('/') + 1)
   const name = base.replace(/\.exe$/i, '')
 
-  if (isElsewhere(path)) return undefined
+  // cd /tmp; ./venv/bin/python x.py
+  if (isElsewhere(path) || STRAY.test(path) || (/^(?![a-z]:)[^/]+\//i.test(path) && texts(folders).some(folder => STRAY.test(`${folder}/`)))) return undefined
   // The system's own only by its bare name or from /bin; python also from an environment or by its whole path.
   return path === base || /^\/(?:usr\/)?bin\/\w+$/.test(path) || (/^python/.test(name) && /^(?:[A-Za-z]:)?\/(?!\/)|(?:^|\/)\.?v?env\w*\/(?:bin|Scripts)\/[\w.]+$/i.test(path)) ? name : undefined
 }
-const programOf = (spelled: string) => baseOf(spelled) ?? no()
+const programOf = (spelled: string, folders?: readonly Word[]) => baseOf(spelled, folders) ?? no()
 // A file on another machine.
 const isElsewhere = (text: string) => /^[\\/]{2}|:\/\//.test(text)
 // The same, in a list of folders as well.
@@ -659,7 +672,7 @@ const unwrapped = (call: Call): Call | undefined => {
   const [spelled, empty, ...more] = program?.values ?? []
 
   if (!/^[\d.]+[smh]?$/.test(literal(limit) ?? '') || spelled === undefined || program!.isGlob || more.length > 0) return undefined
-  const name = baseOf(spelled)
+  const name = baseOf(spelled, call.folders)
 
   return name !== undefined && INTERPRETER.test(name) ? (empty === undefined || empty === '' ? { ...call, name, words } : undefined) : literal(program) === name && name !== 'timeout' ? { ...call, name, words } : undefined
 }
@@ -685,22 +698,27 @@ const runsModule = ([module, ...words]: readonly Word[]): boolean => {
 }
 const SCRIPT = [/^[^-].*\.py$/, /^[^-].*\.[cm]?js$/, /^[^-].*\.sh$/]
 // An installed tool started by its own file is that tool, not a script of the project: node_modules/npm/bin/npx-cli.js.
-const INSTALLED = /(?:node_modules|(?:site|dist)-packages|corepack|claude-code|\.(?:yarn|pnpm|claude)|[\\/]s?bin)[\\/]|~\d/i
+const INSTALLED = /(?:node_modules|(?:site|dist)-packages|corepack|claude-code|\.(?:yarn|pnpm|claude)|[\\/]s?bin|system32|syswow64)[\\/]|~\d/i
+// The same for a script in a folder named for its tool, or named for it itself: rimraf/dist/esm/bin.mjs, npm/index.js, yarnpkg.js.
+const TOOL_SCRIPT = /(?:^|[\\/])(?:p?np[mx]|yarn[\w-]*|corepack|rimraf|del|del-cli|trash|trash-cli|shx)(?:[\\/]|\.[cm]?js$)|^[\\/]+(?:usr|opt|snap|nix)[\\/]/i
 // Programs a guard has rules for: a script told of one may run it, so its words go to the full parser.
 const TOOLS =
-  /terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|ansible|wipefs|diskpart|fdisk|sgdisk|blkdiscard|clear-disk|[lpv]v(?:remove|reduce)|zpool|vssadmin|wevtutil|mppreference|systemctl|auditctl|iptables|remove-item|dropdb|mysqladmin|sqlite3|sqlcmd|mariadb|easy_install|composer|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip\d*|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|zfs|wmic|chmod|chown|pdm)\b(?![\\/])(?<!\.sh)/i
+  /rm_?(?:rf|tree|sync)|\brm_r\b|(?:rmdir|rename)sync|remove_?(?:tree|sync|dir|entry)|copy_?tree|unpack_archive|extract(?:all|todirectory)|zipfile|\b(?:fs|fsp|fse|promises|fileutils|shutil|os|directory)\.[a-z]|terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|ansible|wipefs|diskpart|fdisk|sgdisk|blkdiscard|clear-disk|[lpv]v(?:remove|reduce)|zpool|vssadmin|wevtutil|mppreference|systemctl|auditctl|iptables|remove-item|dropdb|mysqladmin|sqlite3|sqlcmd|mariadb|easy_install|composer|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip\d*|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|zfs|wmic|chmod|chown|pdm)\b(?![\\/])(?<!\.sh)/i
 // The same as a whole word: names that also stand in a path or before an ending (a.zip, x.py), and what PowerShell calls its own.
 const NAMED_TOOL =
   /(?:^|\s)(?:python[\w.]*|pypy[\w.]*|ipython|py|node|tsx|ts-node|aws(?:v?2|cli\d?|curl)|samcli|setx|export|unset|nix|dnx|yay|apk|zypper|pacman|dnf|yum|msiexec|mas|netlify|ntl|eas|aria2c|bitsadmin|rclone|iwr|irm|iex|rcim|cp|mv|ln|7z|zip|cipher|(?:add|clear|copy|disable|enable|expand|get|invoke|move|new|register|remove|restart|set|start|stop|unregister|update|write)-\w+)(?=\s|$)/i
 // What a machine, a shell or an app starts from, wherever it lies, and the names of what guards look for in any word.
-const STARTS = /(?:^|[\\/=\s])etc(?:[\\/]|$)|launch(?:agents|daemons|ctl)|systemd|cron|spool|powershell|profile\.ps1|startup|start menu|roaming|application support|programdata|globalroot|env:|win32_|npm_config|userconf|(?:package-lock|lockfile)=|anydesk|rustdesk|teamviewer/i
+const STARTS = /(?:^|[\\/=\s])etc(?:[\\/]|$)|launch(?:agents|daemons|ctl)|systemd|cron|spool|powershell|profile\.ps1|startup|start menu|roaming|application support|programdata|globalroot|env:|win32_|npm_config|(?:user|global)conf|(?:gem|mamba|conda)rc|registertask|(?:package-lock|lockfile)=|anydesk|rustdesk|teamviewer/i
 // A variable that may set what a guard or a program does: CLAUDE_CONFIG_DIR, HOME=.
 const VARIABLE = /(?<![\w.-])[A-Z][A-Z\d]*_[A-Z\d_]+(?![\w.])|(?:^|\s)[A-Z]{2,}\+?=/m
-// A shell script told of a program may run it, and no list holds every one a guard has rules for (format C:, sc delete x): its words are
-// options, numbers, a=b, one letter or files with an ending. Another word goes to the full parser.
-const NO_PROGRAM = /^(?!.*\.(?:exe|com|cmd|bat|ps1|phar|pyz)$)(?:-\S*|[\d.,:]+|\w|\w+=\S*|[^\s.]\S*\.[a-z]\w*|\.)$/i
-// What a Python or Node script is told is read for code alone.
-const CODE = /[();<>|&`$]/
+// A script told of a program may run it, and no list holds every one a guard has rules for (format C:, sc delete x): its words are options,
+// numbers, a=1, one letter (W1) or files with an ending (fs.unlinkSync has a longer one). Another word goes to the full parser, a
+// folder too: ./wipe is one or a program. So does ./a.b for a shell script.
+const NO_PROGRAM = /^(?:-[^\s=]*|[\d.,:]+|\w\d*|[a-z\d-]+=(?:[\d.,:]*|\w\d*|[^\s=,]*\.[a-z]\w*)|[^\s.=][^\s\\/=]*\.[a-z]\w{0,4}|(?=\S*[\\/])[^\s.=][^\s=]*\.[a-z]\w*|\.)$/i
+const FILE_HERE = /^\.\.?[\\/]\S*\.[a-z]\w*$/i
+// Code, or a file from elsewhere, which a later call may run.
+const CODE = /[();<>|&`$]|:\/\//
+const PROGRAM_FILE = /\.(?:exe|scr|com|pif|cpl|cmd|bat|ps1|vb[se]|jse|ws[fh]|hta|msix?|appx|dll|ocx|sys|lnk|jar|phar|pyz)$/im
 // python x.py, node x.mjs, bash x.sh and python -m pytest: no guard reads the script's own file. No -c code, none on its input, and no
 // word that is not known.
 const runsScript = ({ name, words, reads, hasInput }: Call): boolean => {
@@ -711,18 +729,20 @@ const runsScript = ({ name, words, reads, hasInput }: Call): boolean => {
   if (words.some(word => word.values === undefined || (word.isGlob && !word.values.every(value => /^[^-*?[{][^*?[{]*\*\.\w+$|^\*\.\w+$/.test(value))))) return false
   const told = texts(words).join('\n')
 
-  if ([TOOLS, NAMED_TOOL, STARTS, VARIABLE, SETTINGS].some(pattern => pattern.test(told))) return false
+  if ([TOOLS, NAMED_TOOL, STARTS, VARIABLE, SETTINGS, PROGRAM_FILE].some(pattern => pattern.test(told))) return false
   // <(cmd) and /dev/stdin hand it what a call prints. A path on another machine may be a way to one that is not.
   if (DEVICE.test(told) || /^(?:[\\/]{2}|\\\?\?)/m.test(told)) return false
   while (kind === 1 && /^--(?:no-warnings|disable-warning=\w+|experimental-strip-types|test)$/.test(literal(words[i]) ?? '')) i++
 
   for (; kind === 0 && /^-(?:[BuOsSEIq]+|W)$/.test(literal(words[i]) ?? ''); i++) if (literal(words[i]) === '-W' && literal(words[++i]) === undefined) return false
   const first = words[i]
+  // Node's test runner starts the file it is told of, and a shell script may.
+  if ((kind === 2 || i > 0) && texts(words).some(value => STRAY.test(value) && /\.js$/i.test(value))) return false
 
   if (reads.length > 0 || first?.values === undefined || first.isGlob || first.isLoose) return false
   if (kind === 0 && literal(first) === '-m') return runsModule(words.slice(i + 1))
 
-  return !hasInput && first.values.every(value => SCRIPT[kind]!.test(value) && !isElsewhere(value)) && !texts(words).some(value => INSTALLED.test(value)) && texts(words.slice(i + 1)).every(value => (kind === 2 ? NO_PROGRAM.test(value) : !CODE.test(value)))
+  return !hasInput && first.values.every(value => SCRIPT[kind]!.test(value) && !isElsewhere(value)) && !texts(words).some(value => INSTALLED.test(value) || TOOL_SCRIPT.test(value)) && texts(words.slice(i + 1)).every(value => NO_PROGRAM.test(value) || (kind !== 2 && FILE_HERE.test(value))) && !CODE.test(told)
 }
 
 // xargs wc -l: the words it adds are not known, so only a program no word can turn.
@@ -757,6 +777,8 @@ const isOutput = (file: Word) =>
 
 // Git Bash keeps the registry, and any system what a process was started with, in files below /proc.
 const PROC = /^(?:[^\s|()]*[\\/])?proc(?:[\\/]|$)/i
+// A folder of that name in another one, written out: src/proc/a.c, C:/a/proc, HEAD:src/proc/a.c. Nothing behind it leads out again.
+const OWN_PROC = /^(?:~[\\/]|[\\/](?:home|users|[a-z])[\\/])?(?:(?!proc[\\/])\w[\w.:@+-]*[\\/])+proc(?:[\\/]|$)(?!.*(?:\.[.*?[]|\{))/i
 
 /** The calls of a line that only reads and prints, or undefined when that is not proven. */
 export const readsOnly = (line: string, { hasWrites = false, hasScripts = false, hasGitHub = false }: Allowed = {}): Call[] | undefined => {
@@ -764,7 +786,7 @@ export const readsOnly = (line: string, { hasWrites = false, hasScripts = false,
   // Every cd of the line: in a loop, one written later runs before the next round's writes.
   const folders = calls.filter(call => call?.name === 'cd').flatMap(call => (call!.words.length === 1 ? call!.words : [UNKNOWN]))
   const isAtHand = folders.every(folder => folder.values?.every(value => isPath(value) && !/^-|^$|-info$|^(?:[a-z]:)?[\\/]+$/i.test(value)) === true && !folder.isGlob && !folder.isLoose)
-  const isInstalled = texts(folders).some(folder => INSTALLED.test(`${folder}/`))
+  const isInstalled = texts(folders).some(folder => INSTALLED.test(`${folder}/`) || TOOL_SCRIPT.test(`${folder}/`))
   // A file handed to a loop (done < f) is the input of the scripts in it.
   const isRead = calls.some(call => call?.name === ':' && call.reads.length > 0)
   const isScripted = calls.some(call => INTERPRETER.test(call?.name ?? ''))
@@ -772,8 +794,8 @@ export const readsOnly = (line: string, { hasWrites = false, hasScripts = false,
   return calls.length > 0 &&
     calls.every(call => {
       if (call === undefined || (call.writes.length > 0 && (!hasWrites || isScripted || !isAtHand || !call.writes.every(isOutput)))) return false
-      // find prints names alone, and is told of /proc to leave it out.
-      if (call.name !== 'find' && texts(call.words).some(text => PROC.test(text))) return false
+      // find prints names alone, and is told of /proc to leave it out; ls does too, but another call may open what it names.
+      if (call.name !== 'find' && !(call.name === 'ls' && calls.length === 1) && texts(call.words).some(text => PROC.test(text) && !OWN_PROC.test(text))) return false
       if (INTERPRETER.test(call.name)) return hasScripts && isAtHand && !isInstalled && !isRead && runsScript(call)
       if (call.name === 'gh') return hasGitHub && ghReads(call.words)
 
