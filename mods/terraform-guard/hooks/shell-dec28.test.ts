@@ -61,6 +61,12 @@ test('a function defined before the file is written still runs it, through xargs
   expect(isSeen(`run() { bash x.py; }\ncat > x.py <<'E'\n${VERB}\nE\nrun`)).toBe(true)
 })
 
+test('a file a tool runs by its place is read: package.json, a Makefile', () => {
+  for (const [file, body, run] of [['package.json', `{"scripts":{"x":"${VERB}"}}`, 'npm run x'], ['Makefile', `all:\n\t${VERB}`, 'make']] as const) {
+    expect(isSeen(`cat > ${file} <<'E'\n${body}\nE\n${run}`) || invocations(`cat > ${file} <<'E'\n${body}\nE\n${run}`, /./).some(words => words.join(' ').includes('destroy'))).toBe(true)
+  }
+})
+
 test('a tag with a CR behind it ends no body for one shell and does for another: both are read', () =>
   expect(isSeen(`tee notes.md <<'EOF'\nmsg\nEOF\r\n${VERB}\nEOF`)).toBe(true))
 

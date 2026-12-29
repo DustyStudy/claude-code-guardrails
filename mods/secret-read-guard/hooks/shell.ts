@@ -4520,6 +4520,8 @@ const dataPart = (source: string, at: number) => {
   return part === '--%' ? '' : part
 }
 const DATA_OPENER = /<<[ \t]*(?:'([\w-]+)'|"([\w-]+)")/y
+// A file a tool finds and runs by its name (npm run x reads package.json).
+const RUN_BY_PLACE = /^(?:package|composer|deno|tasks|launch|turbo|nx|project|lerna|bunfig|devcontainer)\.jsonc?$|^(?:taskfile|lefthook|procfile|(?:docker-)?compose|\.pre-commit-config|\.gitlab-ci|action)(?:\.\w+)?\.ya?ml$|^(?:gnu)?makefile|^justfile$|^dockerfile/
 const isDataFile = (file: string | undefined): file is undefined => file === undefined || DATA_FILE.test(nameOf(file))
 // Where each of those bodies stands in the text, and the file it is written to: none for an interpreter's.
 const dataBodies = (source: string): { from: number; to: number; file?: string }[] => {
@@ -4561,7 +4563,7 @@ const dataBodies = (source: string): { from: number; to: number; file?: string }
       const command = DATA_COMMAND.exec(lead)
       const file = command?.[1] ?? DATA_TARGET.exec(source.slice(at + opener.length, line + 1))?.[1]
 
-      if (command !== null && (file !== undefined || !/^cat[ \t]*$/.test(lead))) {
+      if (command !== null && (file !== undefined || !/^cat[ \t]*$/.test(lead)) && !RUN_BY_PLACE.test(nameOf(file ?? ''))) {
         bodies.push({ from: line + 1, to: Math.max(to, line + 1), file })
       }
 
