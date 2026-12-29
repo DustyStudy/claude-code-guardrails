@@ -40,6 +40,12 @@ for (const [name, command] of [
   ['many blanks', upTo('ls', ' ')],
   ['a long script path', upTo('python ', 'a/', 'x.py')],
   ['many reads', upTo('', 'read a; ')],
+  ['a value that doubles under new names', `${Array.from({ length: 60 }, (_, i) => `a${i + 1}="$a${i}$a${i}";`).join('').replace('"$a0$a0"', 'xxxxxxxx')}printf "$a60"`],
+  ['a sed script of blanks', upTo("sed '1,2", ' ', "k' f")],
+  ['a sed script of blanks in short runs', upTo("sed '", '1        ,', "k' f")],
+  ['many names and substitutions', `${Array.from({ length: 1_700 }, (_, i) => `a${i}=;`).join('')}echo ${'$(:)'.repeat(2_000)}`],
+  ['many folders and writes', `${'cd a;'.repeat(1_900)}${'>a.txt;'.repeat(1_400)}`],
+  ['a long word like a file of requirements', upTo('ls > ', 'requirements', '.log')],
 ] as const) {
   test(`${name} (${command.length} characters)`, () => expect(took(command)).toBeLessThan(1_000))
 }

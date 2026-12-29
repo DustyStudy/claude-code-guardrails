@@ -15,12 +15,43 @@ const PROVEN = [
   'while read -r l; do echo "$l"; done < a.txt', 'test -f a && cat a', 'test "$x" = y && echo same', 'test 1 -lt 2', 'echo $((1 + 2))', 'n=3; echo $((n * 2))', 'diff <(sort a) <(sort b)', 'n=$(seq 1 3); echo $n', 'echo "$(git status)"',
   "sed -n '1,5p' a.txt", "sed 's/a/b/g' a.txt", "sed -n -e '/x/p' -e 5q a", "awk '{print $1}' a.txt", "awk -F: '$1 || $2 {print}' a", 'find . -name "*.ts" -type f', 'sort -u a', 'sort -k2 -n a', 'sort a | uniq -c', "date +%s", 'file a.bin', "printf '%s\\n' a", 'jq . a.json',
   'ls | xargs wc -l', 'ls | xargs -n 1 cat', 'timeout 5 ls', 'timeout -k 5 60 cat a', '! ls a', 'time ls', 'LC_ALL=C sort a', '/bin/ls', '/usr/bin/cat a',
+  '[ -f a ] && cat a', '[ ! -d a ] || ls a', '[ "$x" = a ] && ls', 'x=a; for i in 1 2; do sort "$x"; done', 'for x in a b; do sort "$x"; done', 'ls && \\\n cat a', 'cat a |\n sort', 'exit 1', 'ls; exit $?', 'wait', 'uniq -f1', 'echo $((3 - 1))',
   'git status', 'git status --short; git log --oneline -5', 'git -C ../x diff', 'git --no-pager show HEAD', 'git branch', 'git branch --show-current', 'git remote -v', 'git stash list', 'git worktree list', 'git ls-files | wc -l', 'git grep -n foo', 'git log --extended-regexp --grep=x',
 ]
 const PROVEN_IF_ALLOWED: [Allowed, string[]][] = [
   [{ hasWrites: true }, ['ls > out.txt', 'cat a >> logs/a.log', 'ls 2> err.log', 'ls &> all.txt', 'cd web && ls > a.txt', 'git diff > /tmp/a.diff', 'ls > C:/tmp/a.txt', 'ls > ../out.csv']],
-  [{ hasScripts: true }, ['python x.py', 'python3 -B x.py --n 3', 'python -m pytest -q', 'node x.mjs a', 'node --test x.js', 'bash x.sh', 'sh ./x.sh a', 'PYTHONPATH=src python x.py', 'export PYTHONUTF8=1; python x.py', 'PY=venv/python; $PY x.py', 'timeout 60 python x.py']],
-  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list']],
+  [{ hasScripts: true }, ['python x.py', 'python3 -B x.py --n 3', 'python -m pytest -q', 'python -m pytest tests -k "a and b" --tb=short -p no:cacheprovider', 'python -m unittest discover -s tests', 'python -m ruff check src', 'python -m mypy --strict x.py', 'python x.py *.json', 'C:/Python312/python.exe x.py', '.venv/bin/python x.py', 'timeout 60 venv/Scripts/python x.py', 'node x.mjs a', 'node --test x.js', 'bash x.sh', 'sh ./x.sh a', 'PYTHONPATH=src python x.py', 'export PYTHONUTF8=1; python x.py', 'PY=venv/bin/python; $PY x.py', 'timeout 60 python x.py']],
+  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list', 'gh search code foo', "gh api repos/a/b/pulls --jq '.[].number'", 'gh api --paginate "repos/a/b/pulls?state=all&q=a:b"']],
+]
+
+// Each of these ran a program or wrote a file in a real shell while an earlier draft took it for a plain read.
+const RAN = [
+  // What # and a line end cut away do inside a word.
+  'cat <(echo a)#; touch m', 'cat <(echo a)b', 'x=f; xy=-om; sort $x\\\ny f', 'x=f; xy=-om; sort "$x\\\ny" f', 'PATH\\\n=./b python x.py', 'so\\\nrt a',
+  // A word handed to xargs, timeout, git or python that splits, vanishes or is several.
+  'x=$(echo 1 touch m); echo q | xargs -n $x cat', 'ls | xargs -P $x cat', 'ls | xargs -n cat rm', 'x=$(echo 1 5 touch m); timeout -k $x 5 cat f', 'timeout -s $x 5 cat f',
+  'n=$(grep -n zz f | cut -d: -f1); git -C $n log evil', 'git -C g{,-evil} log', 'git -C p{,ush} log', 'git -C * log',
+  // A number that is not there, or is negative.
+  'n=$(grep -n zz f | cut -d: -f1); sort "${n}-o" m f', 'n=$(grep -n zz f | cut -d: -f1); find d "${n}-delete"', 'n=1; n=; sort "${n}-o" m f', 'x=$(seq 3 1); find d "${x}-delete"', 'sort "${PIPESTATUS[9]}-o" m f', 'n=$(seq 2 1); sed p "${n}-i" f', 'git grep "$((0-1))O./pg" foo', 'x=0; echo $((--x)); git grep "${x}O./pg" foo', 'x=0; echo $((x++))',
+  // A name set where it does not reach, or not at all.
+  'x=a & sort "${x}-o" m f', 'x=a && : & sort "${x}-o" m f', 'false && for x in a; do :; done; sort "${x}-o" m f', 'cat f | for x in a; do :; done; sort "${x}-o" m f', 'if false; then for x in a; do :; done; fi; find d "${x}-delete"', 'for x in a; do :; done & find d "${x}-delete"',
+  // A name set in a way not counted.
+  'x=a; for i in 1 2; do sort "$x" f; read -r \\\nx < opt.txt; done', "x=a; for i in 1 2; do sort \"$x\" f; 'read' -r x < opt.txt; done", 'x=a; for i in 1 2; do sort "$x" f; for \\\nx in -om; do :; done; done', ': {PATH}>o.txt; grep a f', "cat f {a['$(touch m)']}>o.txt", 'cat {x}<f', "printf '%n' PATH; grep a f", "printf '1%5n' PATH", 'wait -p PATH; grep a f', 'wait -np x',
+  // A line end behind an operator.
+  'echo x |\nsh', 'echo x | # a\n\nsh', 'echo q |\n xargs -n $x cat',
+  'uniq 1 2', 'uniq -f 1 2', 'uniq -f1 2 3', 'git log --help', 'git log --hel',
+  "sed 's/[/]/g;s/e;/x/p' f", "sed 's/[^/]/g;s/e;/x/p' f", "sed 's/[]/]/g;s/e;/x/p' f", "sed 's/[^]/]/g;s/e;/x/p' f", "sed 's/[[:alpha:]/]/g;s/e;/x/p' f", "sed 's|[|]|g;s|e;|x|p' f", "sed '/[/]/s/e;/x/p' f",
+  // zsh takes these for arithmetic, with the $( ) of an index in it.
+  "exit 'a[$(touch m)]'", "break 'a[$(touch m)]'", "printf %d 'a[$(touch m)]'", "[ 1 -eq 'a[$(touch m)]' ]", "test 'a[`touch m`]' -lt 2", 'exit $X',
+]
+const RAN_WITH = [
+  'python -m pytest --basetemp=d t.py', 'python -m pytest --basetemp d', 'python -m pytest --junitxml=package.json x.py', 'python -m pytest --junit-xml=a', 'python -m pytest --debug=m x.py', 'python -m pytest --pastebin=all', 'python -m pytest -p x', 'python -m pytest -px', 'python -m pytest -p no:a -p x', 'python -m pytest --rootdir=a', 'python -m pytest -c a.ini', 'python -m pytest -o a=b', 'python -m pytest @a', 'python -m pytest $X', 'python -m pytest --pdb', 'python -m pytest //h/s/t.py',
+  'python -m ruff check --output-file=package.json x.py', 'python -m ruff check --fix x.py', 'python -m ruff check --unsafe-fixes', 'python -m ruff format x.py', 'python -m ruff', 'python -m ruff clean', 'python -m black x.py', 'python -m mypy --install-types --non-interactive x.py', 'python -m mypy --python-executable ./pg x.py', 'python -m mypy --html-report d x.py', 'python -m mypy @a', 'python -m constructor x', 'python -m toString',
+  "n=$(grep -n zz f | cut -d: -f1); python -W $n x.py -c 'open()'", 'python -W * x.py',
+  'bash run.sh terr?form apply', 'bash run.sh ter{raform,} apply', 'python x.py *', 'python x.py -*.json', 'python x.py ?.json', 'bash run.sh find . -delete', 'bash run.sh packer build', 'bash run.sh vault write', 'bash run.sh perl -e 1', 'bash run.sh conda install a', 'python x.py -m ensurepip',
+  'timeout 5 ./bin2/node x.js', './bin2/python x.py', 'python2/python x.py', 'timeout 5 ./bin2/python x.py', 'PY=./b/python; $PY x.py', '//h/s/python x.py', 'python //h/s/x.py', "python '\\\\h\\s\\x.py'", 'node //h/s/x.js', 'bash //h/s/x.sh',
+  'for i in 1 2; do echo a > x.txt; cd .h; done', 'ls > a.txt; cd $X', 'echo a > e.egg-info/entry_points.txt', 'echo a > e.dist-info/a.txt', 'cd e.dist-info; echo a > a.txt', 'echo a > entry_points.txt', 'echo a > top_level.txt', 'echo a > conanfile.txt',
+  'gh api a -X POST', 'gh api -XDELETE a', 'gh api a --method PUT', 'gh api a -f b=c', 'gh api a -F b=c', 'gh api a --field b=c', 'gh api a --raw-field b=c', 'gh api a --input b', 'gh api graphql', 'gh api /graphql', 'gh api a -H b:c', 'gh api a --hostname b', 'gh api https://b/a', 'gh api $X', 'gh api a $X', 'gh api a b', "gh api a --jq 'env.X'", "gh api a -q '$ENV.X'", 'gh api a --jq', "gh api a --jq='.a'", 'gh api a -t b', 'gh search',
 ]
 
 const NOT_PROVEN = [
@@ -73,7 +104,7 @@ const NOT_PROVEN_WITH: [Allowed, string[]][] = [
     'bash', 'bash -c ls', 'bash -x x.sh', 'bash -s', 'bash < x.sh', 'cat x.sh | bash', 'bash x', 'bash <(ls)', 'sh -c ls', 'bash x.sh | sh', 'bash "$X"', './x.sh', 'x.sh', 'zsh x.sh', 'dash x.sh', '/tmp/bash x.sh', './node x.js', '/tmp/node x.js',
     ...['terraform destroy', 'tofu', 'cdk deploy', 'pulumi up', 'aws s3 rb a', 'gcloud', 'kubectl', 'helm', 'npm i a', 'npx a', 'pnpm', 'yarn', 'pip install a', 'uv', 'docker', 'git push', 'gh api', 'rm -rf a', 'dd', 'shred', 'sudo', 'curl a', 'wget a', 'ssh a', 'claude', 'bash', 'eval', 'exec', 'powershell', 'cmd', 'crontab'].map(words => `python x.py ${words}`), 'python x.py "a; rm b"', 'bash x.sh --run=curl', 'timeout 60 python -c 1', 'timeout 60 python x.py rm',
     // gh: what changes, sends or opens a browser, and a call to the API.
-    'gh', 'gh api a', 'gh pr create', 'gh pr merge 3', 'gh pr checkout 3', 'gh pr close 3', 'gh pr comment 3', 'gh issue create', 'gh release create a', 'gh release download a', 'gh repo clone a', 'gh repo delete a', 'gh run rerun 3', 'gh run download 3', 'gh workflow run a', 'gh secret list', 'gh auth token', 'gh pr view 3 --web', 'gh pr view 3 -w', 'gh pr view 3 -cw', 'gh pr view $X', 'gh $X list', 'gh pr $X', 'gh -R a/b pr list', 'gh alias set a b', 'gh extension list', 'gh a',
+    'gh', 'gh api', 'gh pr create', 'gh pr merge 3', 'gh pr checkout 3', 'gh pr close 3', 'gh pr comment 3', 'gh issue create', 'gh release create a', 'gh release download a', 'gh repo clone a', 'gh repo delete a', 'gh run rerun 3', 'gh run download 3', 'gh workflow run a', 'gh secret list', 'gh auth token', 'gh pr view 3 --web', 'gh pr view 3 -w', 'gh pr view 3 -cw', 'gh pr view $X', 'gh $X list', 'gh pr $X', 'gh -R a/b pr list', 'gh alias set a b', 'gh extension list', 'gh a',
   ]],
   // Each is allowed only by its own option.
   [{ hasWrites: true, hasGitHub: true }, ['python x.py', 'node x.js', 'bash x.sh']],
@@ -91,6 +122,7 @@ const nameOf = (allowed: Allowed) => Object.keys(allowed).join() || 'nothing'
 
 test('everyday lines are proven', () => expect(wrong(PROVEN, true)).toEqual([]))
 test('no other line is proven', () => expect(wrong(NOT_PROVEN, false)).toEqual([]))
+test('no line that ran something in a real shell is proven', () => expect(wrong([...RAN, ...RAN_WITH], false, ALL)).toEqual([]))
 test('odd blanks, control characters and a line too long are not proven', () => expect(wrong(ODD, false, ALL)).toEqual([]))
 
 for (const [allowed, commands] of PROVEN_IF_ALLOWED) {

@@ -7,7 +7,7 @@
 /** What a word can be. `values` holds every text it can become; none when the shell fills it in at run time. */
 export type Word = {
   values?: string[]
-  /** Only digits, blanks and line ends, whatever it becomes; each number not known stands as 7 in `values`. */
+  /** Only digits, blanks and line ends, whatever it becomes. A number not known stands as 7 in `values`: x-$n is not the path x-7. */
   isDigits: boolean
   /** It holds an unquoted wildcard or brace list: `values` is the pattern as written. */
   isGlob: boolean
@@ -32,6 +32,8 @@ export type Call = {
 const MOST_CHARS = 20_000
 const MOST_VALUES = 32
 const MOST_DEPTH = 4
+// Names, and substitutions: each substitution copies every name.
+const MOST_NAMES = 100
 
 // A name that changes what a program or the shell does is written in capitals (PATH, IFS, PS4, LD_PRELOAD, GIT_PAGER, HOME).
 const FREE_NAME = /^(?:[a-z][a-z0-9_]*|[A-Z]{1,2}|[A-Z]\d)$/
@@ -53,12 +55,14 @@ const no = (): never => {
 }
 
 const UNKNOWN: Word = { isDigits: false, isGlob: false, isLoose: true }
-const NUMBER: Word = { values: ['7'], isDigits: true, isGlob: false, isLoose: true }
+// What prints a number may print nothing, so -o may stand alone in "${n}-o".
+const NUMBER: Word = { values: ['7', ''], isDigits: true, isGlob: false, isLoose: true }
+const SURE_NUMBER: Word = { ...NUMBER, values: ['7'], isLoose: false }
 const literal = (word: Word | undefined) => (word?.values?.length === 1 && !word.isGlob && !word.isLoose ? word.values[0]! : undefined)
 
 // Every text two parts can make together.
 const joined = (left: string[] | undefined, right: string[] | undefined) =>
-  left === undefined || right === undefined || left.length * right.length > MOST_VALUES ? undefined : left.flatMap(one => right.map(two => one + two))
+  left === undefined || right === undefined || left.length * right.length > MOST_VALUES || (left[0]?.length ?? 0) + (right[0]?.length ?? 0) > MOST_CHARS ? undefined : left.flatMap(one => right.map(two => one + two))
 
 // $( ) that prints only numbers: seq 1 9, or grep -n pattern file | head -1 | cut -d: -f1 of one file (of two, the name would stand first).
 const printsNumbers = (made: readonly Call[]) => {
@@ -90,9 +94,10 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
   const names = new Map<string, Word>()
   let folders: Word[] | undefined = []
   let at = 0
+  let substitutions = 0
 
   const setName = (name: string, value: Word, isSure: boolean) => {
-    if (!FREE_NAME.test(name) || TIED.test(name)) no()
+    if (!FREE_NAME.test(name) || TIED.test(name) || names.size > MOST_NAMES) no()
     // Set twice, a loop may bring the later value back to an earlier use: only that all of them are numbers is known.
     if ((sets.get(name) ?? 0) > 1) {
       if (!value.isDigits) broken.add(name)
@@ -108,12 +113,12 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     if (status !== null) {
       at += status[0].length
 
-      return { ...NUMBER, isLoose: false }
+      return status[0] === '$?' ? SURE_NUMBER : NUMBER
     }
     const match = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/.exec(line.slice(at, at + 200)) ?? no()
     at += match[0].length
-    // zsh takes a part of the value ($d[2,-1]) or edits it ($d:s/x/-/).
-    if (match[1] !== undefined && /^(?:\[|:[A-Za-z&])/.test(line.slice(at, at + 2))) no()
+    // zsh takes a part of the value ($d[2,-1]) or edits it ($d:s/x/-/), and a line end cut away may lengthen the name.
+    if (match[1] !== undefined && /^(?:\[|:[A-Za-z&]|\\\n)/.test(line.slice(at, at + 2))) no()
 
     return names.get(match[1] ?? match[2] ?? '') ?? UNKNOWN
   }
@@ -123,11 +128,11 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     const end = line.indexOf('))', at)
     const text = end < 0 ? no() : line.slice(at + 3, end)
 
-    if (!/^[\w\s+*/%-]*$/.test(text)) no()
+    if (!/^[\w\s+*/%-]*$/.test(text) || /--|\+\+/.test(text)) no()
     for (const [name] of text.matchAll(/\b[A-Za-z_]\w*/g)) if (names.get(name)?.isDigits !== true) no()
     at = end + 2
 
-    return { ...NUMBER, isLoose: false }
+    return text.includes('-') ? { ...SURE_NUMBER, values: ['7', '-7'], isDigits: false } : SURE_NUMBER
   }
 
   const substitution = (depth: number): Word => {
@@ -135,6 +140,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     // Names and folders set inside stay inside.
     const outside = [...names]
     const outsideFolders = folders
+    if (++substitutions > MOST_NAMES) no()
     at += 2
     list(depth + 1, ')')
     names.clear()
@@ -145,6 +151,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
   }
 
   const word = (depth: number): Word => {
+    const from = at
     let values: string[] | undefined = ['']
     let isDigits = true
     let isGlob = false
@@ -193,6 +200,8 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
         }
         at++
       } else if (c === '\\') {
+        // A line end cut away inside a word: what stands before and behind it is one word.
+        if (next === '\n' && !/[ \t]/.test(line[at + 2] ?? ' ')) no()
         add(next === '\n' ? '' : next === '' ? no() : next, next !== '\n')
         at += 2
       } else if (c === '$') {
@@ -205,6 +214,9 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
         at++
       }
     }
+
+    // [ alone is the test, not a pattern.
+    isGlob &&= line.slice(from, at) !== '['
 
     // A word with a written letter in it does not vanish; one of numbers alone that splits is numbers still.
     return { values, isDigits, isGlob, isLoose: isLoose && !(isWritten && values !== undefined) }
@@ -223,6 +235,8 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     if (depth > MOST_DEPTH) no()
 
     let blocks = 0
+    // The name of each `for` still open, '' for a while.
+    const loops: string[] = []
     let isBranch = false
     let isFed = false
 
@@ -231,6 +245,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
       const reads: Word[] = []
       const writes: Word[] = []
       const assigned: [string, Word][] = []
+      let isClosed = false
 
       for (;;) {
         blanks()
@@ -261,6 +276,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
         if (rest.startsWith('<(')) {
           // A file the shell makes of what the calls inside print, themselves among the calls.
           substitution(depth)
+          if (!/[\s;&|()<>]/.test(line[at] ?? ' ')) no()
           words.push({ values: ['/dev/fd/63'], isDigits: false, isGlob: false, isLoose: false })
           continue
         }
@@ -285,10 +301,23 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
         const one = word(depth)
         const raw = line.slice(start, at)
 
+        // {name}> sets that name, and runs a $( ) in its index.
+        if (/^\{.*\}$/s.test(raw) && /[<>]/.test(line[at] ?? '')) no()
+        // The names these set are counted in the line as written.
+        if (words.length === 0 && /^(?:read|for)$/.test(literal(one) ?? '') && raw !== literal(one)) no()
+
         if (words.length === 0) {
           if (REFUSED.has(raw) || /^[A-Za-z_]\w*(?:\[|\+=)/.test(raw)) no()
           if (SKIPPED.has(raw)) {
             if (assigned.length + writes.length + reads.length > 0 && !CLOSES.has(raw)) no()
+            if (raw === 'done') {
+              // Behind a loop that may not have run, or ran in a pipe, its name is empty.
+              const name = loops.pop() ?? ''
+              const value = names.get(name)
+              if (value?.values !== undefined) names.set(name, { ...value, values: [...value.values, ''], isLoose: true })
+            }
+            if (raw === 'while' || raw === 'until') loops.push('')
+            isClosed ||= CLOSES.has(raw)
             blocks += OPENS.has(raw) ? 1 : CLOSES.has(raw) ? -1 : 0
             isBranch ||= blocks > 0
             continue
@@ -311,6 +340,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
 
         if (literal(args[1]) !== 'in' || assigned.length + writes.length + reads.length > 0) no()
         blocks++
+        loops.push(name)
         isBranch = true
         const isKnown = items.every(item => item.values !== undefined && !item.isGlob && !item.isLoose)
         const values = isKnown ? items.flatMap(item => item.values!) : undefined
@@ -345,6 +375,10 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
       const op = /^(?:&&|\|\||\|&?|&|;(?!;)|\n)/.exec(line.slice(at, at + 2))?.[0] ?? no()
 
       at += op.length
+      // The line end behind | or && ends nothing.
+      if (op === '\n' && program === undefined && !isClosed && assigned.length + reads.length + writes.length === 0) continue
+      // What stands before & is set in a shell of its own.
+      if (op === '&') names.forEach((_, name) => names.set(name, UNKNOWN))
       isFed = op === '|' || op === '|&'
       // What follows && or || may not run, to the end of that list.
       isBranch = blocks > 0 || op === '&&' || op === '||' || (isBranch && isFed)
@@ -362,12 +396,13 @@ export const plainCalls = (line: string): Call[] | undefined => {
   if (line.length > MOST_CHARS || /[\0-\x08\x0b-\x1f\x7f]|(?![ \t\n])\s/.test(line)) return undefined
 
   // How often each name may be set. Counted in quotes and comments too: one too many only makes a value unknown.
+  const flat = line.replaceAll('\\\n', '  ')
   const sets = new Map<string, number>()
   const count = (name: string) => sets.set(name, (sets.get(name) ?? 0) + 1)
 
-  for (const [, name] of line.matchAll(/(?<![\w$])([A-Za-z_]\w*)=/g)) count(name!)
-  for (const [, name] of line.matchAll(/\bfor\s+([A-Za-z_]\w*)/g)) count(name!)
-  for (const [, rest] of line.matchAll(/\bread\s([^;&|\n]*)/g)) for (const [name] of rest!.matchAll(/[A-Za-z_]\w*/g)) count(name)
+  for (const [, name] of flat.matchAll(/(?<![\w$])([A-Za-z_]\w*)=/g)) count(name!)
+  for (const [, name] of flat.matchAll(/\bfor\s+([A-Za-z_]\w*)/g)) count(name!)
+  for (const [, rest] of flat.matchAll(/\bread\s([^;&|\n]*)/g)) for (const [name] of rest!.matchAll(/[A-Za-z_]\w*/g)) count(name)
 
   const numeric = new Set([...sets].filter(([, times]) => times > 1).map(([name]) => name))
 
@@ -390,13 +425,15 @@ export const plainCalls = (line: string): Call[] | undefined => {
 }
 
 const INTERPRETER = /^(?:python(?:3(?:\.\d+)?)?|node|bash|sh)$/
-const programOf = (spelled: string) => {
+const baseOf = (spelled: string) => {
   const path = spelled.replace(/\\/g, '/')
-  const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.exe$/i, '')
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  const name = base.replace(/\.exe$/i, '')
 
-  // Any folder's python is an interpreter; a text tool is the system's own only by its bare name or from /bin.
-  return /^python/.test(base) || path === base || /^\/(?:usr\/)?bin\/\w+$/.test(path) ? base : no()
+  // The system's own only by its bare name or from /bin; python also from an environment or by its whole path.
+  return path === base || /^\/(?:usr\/)?bin\/\w+$/.test(path) || (/^python/.test(name) && /^(?:[A-Za-z]:)?\/(?!\/)|(?:^|\/)\.?v?env\w*\/(?:bin|Scripts)\/[\w.]+$/i.test(path)) ? name : undefined
 }
+const programOf = (spelled: string) => baseOf(spelled) ?? no()
 
 const texts = (words: readonly Word[]) => words.flatMap(word => word.values ?? [])
 // Its texts are all there, and none that a wildcard finds can read as an option.
@@ -407,16 +444,20 @@ const only = (pattern: RegExp) => (words: readonly Word[]) => areKnown(words) &&
 const always = () => true
 
 // Sed commands that neither run (e, s///e) nor write (w, s///w): addresses with p, d, q and the like, and s with g, p, I and a count.
-const SED_PATTERN = String.raw`/(?:[^/\\\n]|\\[^\n])*/I?`
+// The delimiter in a [set] ends nothing (s/[/]/g;s/e;/x/p is one s with the flag e), so a set stands whole and without it;
+// one that starts with a ] of its own is left out.
+const SED_PATTERN = String.raw`/(?:[^/\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|[^\][/\\\n])*\])*/I?`
 const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|${SED_PATTERN})`
 const SED_COMMAND = new RegExp(
-  String.raw`^\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:[+~]?\d+|${SED_ADDRESS}))?\s*!?\s*)?(?:[pdq=nNgGhHxDP]|s([/|#,:@!~])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpIi\d]*)\s*(?:[;\n]\s*|$)`,
+  String.raw`^\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:[+~]?\d+|${SED_ADDRESS}))?\s*!?\s*)?(?:[pdq=nNgGhHxDP]|s([/|#,:@!~])(?:(?!\1)[^\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|(?!\1)[^\][\\\n])*\])*\1(?:(?!\1)[^\\\n[]|\\[^\n]|\[(?!\^?\])(?:\[:\w+:\]|(?!\1)[^\][\\\n])*\])*\1[gpIi\d]*)\s*(?:[;\n]\s*|$)`,
 )
 
 const isSedScript = (word: Word) =>
   isKnown(word) &&
   !word.isGlob &&
+  // Long runs of blanks take SED_COMMAND long.
   word.values!.every(value => {
+    if (value.length > 4_000 || /\s{9}/.test(value)) return false
     let rest = value
 
     while (rest !== '') {
@@ -460,12 +501,15 @@ const awkReads = (words: readonly Word[]): boolean => {
   return script !== undefined && !/^-/.test(script) && !/system|getline|[>@]|(?<!\|)\|(?!\|)|\|{3}/.test(script) && none(/^-/)(words.slice(i + 1))
 }
 
+// zsh takes the words of these for arithmetic, and runs a $( ) in an index there.
+const isIndexed = (words: readonly Word[]) => texts(words).some(text => /\[/.test(text) && /\$\(|`/.test(text))
+
 const TESTED = /^(?:=|==|!=|-eq|-ne|-lt|-le|-gt|-ge|-nt|-ot|-ef)$/
 // -v and -R read a name's index, and run a $( ) in it. A word not known is safe only as what an operator written out compares.
 const testReads = (words: readonly Word[]): boolean => {
   const all = words.filter(word => !/^(?:!|\])$/.test(literal(word) ?? ''))
 
-  if (all.some(word => word.isLoose || word.isGlob)) return false
+  if (all.some(word => word.isLoose || word.isGlob) || isIndexed(all)) return false
   if (all.length === 2) return /^-[a-uw-zA-QS-Z]$/.test(literal(all[0]) ?? '')
 
   return (all.length === 3 && TESTED.test(literal(all[1]) ?? '')) || none(/^-[vR]$/)(all)
@@ -473,7 +517,7 @@ const testReads = (words: readonly Word[]): boolean => {
 
 const GIT_READS = new Set(['status', 'log', 'show', 'diff', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'blame', 'merge-base', 'rev-list', 'shortlog', 'describe', 'show-ref', 'for-each-ref', 'check-ignore', 'name-rev'])
 // Options, whole or cut short, that write a file or start a program.
-const GIT_RUNS = /^--(?:ou|op|ext(?!ended)|textc|filters|upload|exec)|^-\w*O/
+const GIT_RUNS = /^--(?:he|ou|op|ext(?!ended)|textc|filters|upload|exec)|^-\w*O/
 
 const gitReads = (words: readonly Word[]): boolean => {
   let i = 0
@@ -482,7 +526,8 @@ const gitReads = (words: readonly Word[]): boolean => {
   const verb = literal(words[i]) ?? ''
   const rest = words.slice(i + 1)
 
-  if (!none(GIT_RUNS)(rest) || (i > 0 && !areKnown(words.slice(0, i)))) return false
+  // A folder that may vanish, or be several, makes the next word the verb.
+  if (!none(GIT_RUNS)(rest) || words.slice(0, i).some(word => literal(word) === undefined)) return false
   if (verb === 'worktree' || verb === 'stash') return literal(rest[0]) === 'list'
   if (verb === 'branch') return only(/^(?:-a|-r|-v|-vv|--show-current|--list|--all|--remotes)$/)(rest)
   if (verb === 'remote') return only(/^-v$/)(rest)
@@ -492,17 +537,20 @@ const gitReads = (words: readonly Word[]): boolean => {
 
 /** The programs that only read and print, each with a check of the words that could make it do more. */
 const READERS = new Map<string, (words: readonly Word[]) => boolean>([
-  ...'grep egrep fgrep cat head tail cut wc tr ls echo basename dirname nl paste comm cmp diff stat du df nproc uname whoami pwd true false : sleep seq column fold rev tac od md5sum sha256sum realpath readlink jq which cd break continue exit wait export read'
+  ...'grep egrep fgrep cat head tail cut wc tr ls echo basename dirname nl paste comm cmp diff stat du df nproc uname whoami pwd true false : sleep seq column fold rev tac od md5sum sha256sum realpath readlink jq which cd export read'
     .split(' ')
     .map(name => [name, always] as const),
-  ['printf', none(/^-v/)],
+  // -v and %n set a name.
+  ['printf', words => none(/^-v|%[-+ #0-9.*'hjlLqtzZ]*n/)(words) && !isIndexed(words)],
+  ['wait', none(/^-\w*p/)],
+  ...['exit', 'break', 'continue'].map(name => [name, only(/^\d*$/)] as const),
   ['test', testReads],
   ['[', testReads],
   ['file', none(/^-\w*[Cf]|^--[cf]/)],
   // -o, -T and a compress program; sort takes options behind its files too.
   ['sort', none(/^-\w*[oT]|^--[octf]/)],
   // Its second file is written.
-  ['uniq', only(/^-(?:[cdiuDz]+|[fsw]\d*)$|^\d+$/)],
+  ['uniq', only(/^-(?:[cdiuDz]+|[fsw]\d+)$/)],
   ['date', only(/^\+|^-u$/)],
   ['sed', sedReads],
   ['awk', awkReads],
@@ -511,59 +559,95 @@ const READERS = new Map<string, (words: readonly Word[]) => boolean>([
   ['xargs', words => xargsReads(words)],
 ])
 
-const GH_READS = /^(?:(?:pr|issue|run|release|workflow|label) list|(?:pr|issue|run|release|repo) view|pr (?:checks|diff|status))$/
-const ghReads = (words: readonly Word[]) => GH_READS.test(`${literal(words[0])} ${literal(words[1])}`) && none(/^-\w*w|^--w/)(words)
+const GH_READS = /^(?:(?:pr|issue|run|release|workflow|label) list|(?:pr|issue|run|release|repo) view|pr (?:checks|diff|status)|search (?:code|commits|issues|prs|repos))$/
+// gh api path: a GET as long as no field, body or method is given. Its own host only.
+const apiReads = (words: readonly Word[]): boolean => {
+  let paths = 0
+
+  for (let i = 0; i < words.length; i++) {
+    const text = literal(words[i])
+
+    if (text === undefined) return false
+    if (/^(?:-i|--include|--paginate|--slurp|--silent)$/.test(text)) continue
+    if (/^(?:-q|--jq)$/.test(text)) {
+      if (/env/i.test(literal(words[++i]) ?? 'env')) return false
+    } else if (/^-|^\/*graphql/i.test(text) || isElsewhere(text) || ++paths > 1) return false
+  }
+
+  return paths === 1
+}
+const ghReads = (words: readonly Word[]) => literal(words[0]) === 'api' ? apiReads(words.slice(1)) : GH_READS.test(`${literal(words[0])} ${literal(words[1])}`) && none(/^-\w*w|^--w/)(words)
 
 // timeout 60 cmd, with -k and -s before the time.
 const unwrapped = (call: Call): Call | undefined => {
   if (call.name !== 'timeout') return call
   let i = 0
 
-  while (/^-[ks]$/.test(literal(call.words[i]) ?? '')) i += 2
+  for (; /^-[ks]$/.test(literal(call.words[i]) ?? ''); i += 2) if (!/^[\w.]+$/.test(literal(call.words[i + 1]) ?? '')) return undefined
   const [limit, program, ...words] = call.words.slice(i)
   const [spelled, empty, ...more] = program?.values ?? []
 
   if (!/^[\d.]+[smh]?$/.test(literal(limit) ?? '') || spelled === undefined || program!.isGlob || more.length > 0) return undefined
-  const name = spelled.replace(/\\/g, '/').replace(/^.*\/|\.exe$/gi, '')
+  const name = baseOf(spelled)
 
-  return INTERPRETER.test(name) ? (empty === undefined || empty === '' ? { ...call, name, words } : undefined) : literal(program) === name && name !== 'timeout' ? { ...call, name, words } : undefined
+  return name !== undefined && INTERPRETER.test(name) ? (empty === undefined || empty === '' ? { ...call, name, words } : undefined) : literal(program) === name && name !== 'timeout' ? { ...call, name, words } : undefined
 }
 
 // A file the script may write settings or history to.
 const SETTINGS = /(?:^|[\\/=:\s])\.[a-z]|settings|~\d|~$/im
-const MODULES = /^(?:pytest|unittest|mypy|ruff|black|compileall)$/
+// python -m: the options each may have. Another may write a file, install or load a module; @file holds more options.
+const MODULES: Record<string, RegExp> = {
+  pytest: /^(?:-[qvxsl]+|-[km]|-r\w+|-n(?:\d+|auto)?|--(?:co|collect-only|lf|last-failed|ff|failed-first|sw|stepwise|no-header|no-summary|strict-markers|(?:tb|maxfail|durations|color|import-mode)(?:=\w+)?))$/,
+  unittest: /^-(?:[vqfb]+|[kstp])$/,
+  mypy: /^--(?:strict|pretty|ignore-missing-imports|no-error-summary|show-error-codes|no-incremental|check-untyped-defs)$/,
+  ruff: /^(?:-q|--(?:quiet|no-cache|diff|statistics|(?:select|ignore|extend-select|output-format|line-length|target-version)(?:=[\w,-]+)?))$/,
+  compileall: /^-[qf]+$/,
+}
+const runsModule = ([module, ...words]: readonly Word[]): boolean => {
+  const name = literal(module) ?? ''
+  const options = Object.hasOwn(MODULES, name) ? MODULES[name] : undefined
+
+  if (options === undefined || !areKnown(words) || (name === 'ruff' && literal(words[0]) !== 'check')) return false
+
+  // -p no:cacheprovider turns a plugin off; any other -p loads one.
+  return words.every((word, i) => word.values!.every(text => (/^[-@]/.test(text) ? options.test(text) || (name === 'pytest' && text === '-p' && /^no:\w+$/.test(literal(words[i + 1]) ?? '')) : !isElsewhere(text))))
+}
+// A file on another machine.
+const isElsewhere = (text: string) => /^[\\/]{2}|:\/\//.test(text)
 const SCRIPT = [/^[^-].*\.py$/, /^[^-].*\.[cm]?js$/, /^[^-].*\.sh$/]
 // An installed tool started by its own file is that tool, not a script of the project: node_modules/npm/bin/npx-cli.js.
 const INSTALLED = /(?:node_modules|(?:site|dist)-packages|corepack|claude-code|\.(?:yarn|pnpm|claude)|[\\/]s?bin)[\\/]|~\d/i
 // Programs a guard has rules for: a script told of one may run it, so its words go to the full parser.
 const TOOLS =
-  /terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip|pip3|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg)\b(?![\\/])(?<!\.sh)/i
+  /terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip|pip3|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|ansible\S*)\b(?![\\/])(?<!\.sh)/i
 // python x.py, node x.mjs, bash x.sh and python -m pytest: no guard reads the script's own file. No -c code, none on its input, and no
 // word that is not known.
 const runsScript = ({ name, words, reads, isFed }: Call): boolean => {
   const kind = name.startsWith('python') ? 0 : name === 'node' ? 1 : 2
   let i = 0
 
-  if (words.some(word => word.values === undefined) || TOOLS.test(texts(words).join(' ')) || SETTINGS.test(texts(words).join('\n'))) return false
+  // A wildcard may find a file named as a tool, but for one of a written ending: *.json.
+  if (words.some(word => word.values === undefined || (word.isGlob && !word.values.every(value => /^[^-*?[{][^*?[{]*\*\.\w+$|^\*\.\w+$/.test(value))))) return false
+  if (TOOLS.test(texts(words).join(' ')) || SETTINGS.test(texts(words).join('\n'))) return false
   while (kind === 1 && /^--(?:no-warnings|disable-warning=\w+|experimental-strip-types|test)$/.test(literal(words[i]) ?? '')) i++
 
-  while (kind === 0 && /^-(?:[BuOsSEIq]+|W)$/.test(literal(words[i]) ?? '')) i += literal(words[i]) === '-W' ? 2 : 1
+  for (; kind === 0 && /^-(?:[BuOsSEIq]+|W)$/.test(literal(words[i]) ?? ''); i++) if (literal(words[i]) === '-W' && literal(words[++i]) === undefined) return false
   const first = words[i]
 
   if (reads.length > 0 || first?.values === undefined || first.isGlob || first.isLoose) return false
-  if (kind === 0 && literal(first) === '-m') return MODULES.test(literal(words[i + 1]) ?? '')
+  if (kind === 0 && literal(first) === '-m') return runsModule(words.slice(i + 1))
 
-  return !isFed && first.values.every(value => SCRIPT[kind]!.test(value) && !INSTALLED.test(value))
+  return !isFed && first.values.every(value => SCRIPT[kind]!.test(value) && !INSTALLED.test(value) && !isElsewhere(value))
 }
 
 // xargs wc -l: the words it adds are not known, so only a program no word can turn.
 const xargsReads = (words: readonly Word[]): boolean => {
   let i = 0
 
-  while (/^-(?:0|r|0r|r0|[nPL]\d*)$/.test(literal(words[i]) ?? '')) i += /^-[nPL]$/.test(literal(words[i])!) ? 2 : 1
+  for (; /^-(?:0|r|0r|r0|[nPL]\d*)$/.test(literal(words[i]) ?? ''); i++) if (/^-[nPL]$/.test(literal(words[i])!) && !/^\d+$/.test(literal(words[++i]) ?? '')) return false
   const program = literal(words[i]) ?? ''
 
-  return READERS.get(program) === always && !/^(?:cd|break|continue|exit|wait|export|read|:)$/.test(program)
+  return READERS.get(program) === always && !/^(?:cd|export|read|:)$/.test(program)
 }
 
 export type Allowed = {
@@ -579,20 +663,22 @@ export type Allowed = {
 // without a hidden or a short (GIT~1) name.
 const HIDDEN = /(?:^|[\\/])\.(?!\.?(?:[\\/]|$))|~\d|[. ](?:[\\/]|$)(?<!(?:^|[\\/])\.\.?[\\/]?)|:/
 const isPath = (text: string) => !HIDDEN.test(text.replace(/^[A-Za-z]:(?=[\\/])/, ''))
-const isOutput = (file: Word, folders: readonly Word[] | undefined) =>
-  folders !== undefined &&
-  texts(folders).every(isPath) &&
+// A folder that Python takes the names of plugins from.
+const isOutput = (file: Word) =>
   !file.isGlob &&
-  file.values?.every(value => isPath(value) && /[^\\/.]\.(?:txt|log|out|csv|tsv|diff|patch)$/i.test(value) && !/(?:requirements|constraints|cmakelists)[^\\/]*$/i.test(value)) === true
+  file.values?.every(value => isPath(value) && /[^\\/.]\.(?:txt|log|out|csv|tsv|diff|patch)$/i.test(value) && !/(?:requirements|constraints|cmakelists|entry_points|top_level|conanfile)[^\\/]*$|-info[\\/]/i.test(value)) === true
 
 /** The calls of a line that only reads and prints, or undefined when that is not proven. */
 export const readsOnly = (line: string, { hasWrites = false, hasScripts = false, hasGitHub = false }: Allowed = {}): Call[] | undefined => {
   const calls = (plainCalls(line) ?? []).map(unwrapped)
+  // Every cd of the line: in a loop, one written later runs before the next round's writes.
+  const folders = calls.filter(call => call?.name === 'cd').flatMap(call => (call!.words.length === 1 ? call!.words : [UNKNOWN]))
+  const isAtHand = folders.every(folder => folder.values?.every(value => isPath(value) && !/^-|^$|-info$/.test(value)) === true && !folder.isGlob && !folder.isLoose)
   const isScripted = calls.some(call => INTERPRETER.test(call?.name ?? ''))
 
   return calls.length > 0 &&
     calls.every(call => {
-      if (call === undefined || (call.writes.length > 0 && (!hasWrites || isScripted || !call.writes.every(file => isOutput(file, call.folders))))) return false
+      if (call === undefined || (call.writes.length > 0 && (!hasWrites || isScripted || !isAtHand || !call.writes.every(isOutput)))) return false
       if (INTERPRETER.test(call.name)) return hasScripts && runsScript(call)
       if (call.name === 'gh') return hasGitHub && ghReads(call.words)
 
