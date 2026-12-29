@@ -700,7 +700,7 @@ const INSTALLED = /(?:node_modules|(?:site|dist)-packages|corepack|claude-code|\
 const TOOL_SCRIPT = /(?:^|[\\/])(?:p?np[mx]|yarn[\w-]*|corepack|rimraf|del|del-cli|trash|trash-cli|shx)(?:[\\/]|\.[cm]?js$)|^[\\/]+(?:usr|opt|snap|nix)[\\/]/i
 // Programs a guard has rules for: a script told of one may run it, so its words go to the full parser.
 const TOOLS =
-  /rm_?(?:rf|tree|sync)|rmdirsync|remove_?(?:tree|sync|dir|entry)|terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|ansible|wipefs|diskpart|fdisk|sgdisk|blkdiscard|clear-disk|[lpv]v(?:remove|reduce)|zpool|vssadmin|wevtutil|mppreference|systemctl|auditctl|iptables|remove-item|dropdb|mysqladmin|sqlite3|sqlcmd|mariadb|easy_install|composer|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip\d*|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|zfs|wmic|chmod|chown|pdm)\b(?![\\/])(?<!\.sh)/i
+  /rm_?(?:rf|tree|sync)|rmdirsync|remove_?(?:tree|sync|dir|entry)|\b(?:fs|fsp|fse|promises|fileutils|shutil|os|directory)\.[a-z]|terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|ansible|wipefs|diskpart|fdisk|sgdisk|blkdiscard|clear-disk|[lpv]v(?:remove|reduce)|zpool|vssadmin|wevtutil|mppreference|systemctl|auditctl|iptables|remove-item|dropdb|mysqladmin|sqlite3|sqlcmd|mariadb|easy_install|composer|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip\d*|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|zfs|wmic|chmod|chown|pdm)\b(?![\\/])(?<!\.sh)/i
 // The same as a whole word: names that also stand in a path or before an ending (a.zip, x.py), and what PowerShell calls its own.
 const NAMED_TOOL =
   /(?:^|\s)(?:python[\w.]*|pypy[\w.]*|ipython|py|node|tsx|ts-node|aws(?:v?2|cli\d?|curl)|samcli|setx|export|unset|nix|dnx|yay|apk|zypper|pacman|dnf|yum|msiexec|mas|netlify|ntl|eas|aria2c|bitsadmin|rclone|iwr|irm|iex|rcim|cp|mv|ln|7z|zip|cipher|(?:add|clear|copy|disable|enable|expand|get|invoke|move|new|register|remove|restart|set|start|stop|unregister|update|write)-\w+)(?=\s|$)/i
@@ -709,9 +709,9 @@ const STARTS = /(?:^|[\\/=\s])etc(?:[\\/]|$)|launch(?:agents|daemons|ctl)|system
 // A variable that may set what a guard or a program does: CLAUDE_CONFIG_DIR, HOME=.
 const VARIABLE = /(?<![\w.-])[A-Z][A-Z\d]*_[A-Z\d_]+(?![\w.])|(?:^|\s)[A-Z]{2,}\+?=/m
 // A script told of a program may run it, and no list holds every one a guard has rules for (format C:, sc delete x): its words are options,
-// numbers, a=b, one letter or files with an ending (fs.unlinkSync has a longer one). Another word goes to the full parser, a
+// numbers, a=1, one letter (W1) or files with an ending (fs.unlinkSync has a longer one). Another word goes to the full parser, a
 // folder too: ./wipe is one or a program. So does ./a.b for a shell script.
-const NO_PROGRAM = /^(?!.*\.(?:exe|com|cmd|bat|ps1|phar|pyz)$)(?:-\S*|[\d.,:]+|\w\d*|\w+=\S*|[^\s.][^\s\\/]*\.[a-z]\w{0,4}|[^\s.]\S*[\\/]\S*\.[a-z]\w*|\.)$/i
+const NO_PROGRAM = /^(?!.*\.(?:exe|com|cmd|bat|ps1|phar|pyz)$)(?:-[^\s=]*|[\d.,:]+|\w\d*|[\w-]+=(?!\d*[a-z_-][\w-]+$)\S*|[^\s.][^\s\\/]*\.[a-z]\w{0,4}|[^\s.]\S*[\\/]\S*\.[a-z]\w*|\.)$/i
 const FILE_HERE = /^\.\.?[\\/]\S*\.(?!(?:exe|com|cmd|bat|ps1|phar|pyz)$)[a-z]\w*$/i
 const CODE = /[();<>|&`$]/
 // python x.py, node x.mjs, bash x.sh and python -m pytest: no guard reads the script's own file. No -c code, none on its input, and no
