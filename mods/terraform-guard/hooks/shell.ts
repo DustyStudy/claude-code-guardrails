@@ -128,7 +128,7 @@ const EACH_NUMBER = new RegExp(String.raw`${NUMBER_MADE}|\$(?:\w+|\{\w+\})(?=,)`
 const SET_NUMBER = new RegExp(String.raw`(?<![\w$.-])([A-Za-z_]\w*)(?:=(?:${NUMBER_MADE}|\d+)(?=[\s;]|$)| in (?:${NUMBER_MADE}|\d+)(?=[ \t]*(?:[;\n]|$)))`, 'g')
 const SETS_NAME = /\b(?:printf|read|readarray|mapfile|declare|typeset|local|export|readonly|unset|getopts|let|wait)\b/
 // A name set without being written out: a program or a name out of a variable, an escape ($'\x6e') or an indirect ${!x}.
-const HIDES_NAME = /(?:^|[;&|({\n]|\b(?:then|do|else|builtin|command|env|sudo)\s)\s*\$|\$'[^'\n]*\\|\$\{!/
+const HIDES_NAME = /(?:^|[;&|({\n]|\b(?:then|do|else|builtin|command|env|sudo)\s)[ \t]*\$|\$'[^'\n]*\\|\$\{!/
 const numbersOf = (text: string): ReadonlySet<string> => {
   const names = new Set([...text.matchAll(SET_NUMBER)].map(([, name = '']) => name))
   const rest = text.replace(SET_NUMBER, ' ').replace(new RegExp(NUMBER_MADE, 'g'), ' ')
@@ -4523,7 +4523,7 @@ const dataPart = (source: string, at: number) => {
 }
 // What tells an interpreter that its program is what it reads, not a file or a word that reads the body as it likes (python y.py <<'E').
 const READS_PROGRAM =
-  /^(?:[ \t]+(?:-[bBdEIOPqsSuv]+|-X[ \t]+utf8|-W[ \t]+\w+|--input-type=\w+|--experimental-[\w-]+|--(?:no|trace)-warnings|\d?>&\d|\d?>>?[ \t]*[^\s;&|]+))*(?:[ \t]+-(?=[ \t]|$).*|[ \t]*)$/
+  /^(?:[ \t]+(?:-[bBdEIOPqsSuv]+|-X[ \t]+utf8|-W[ \t]+\w+|--input-type=\w+|--experimental-[\w-]+|--(?:no|trace)-warnings|\d?>&\d|\d?>>?[ \t]*[^\s;&|<>]+))*(?:[ \t]+-(?=[ \t]|$).*|[ \t]*)$/
 // Where the body goes a second time: a second > takes it in bash (cat > x.md <<'E' > y), and zsh hands it to a pipe too.
 const GOES_ON = />|(?<!\|)\|(?!\|)/
 const NOWHERE = /[\d&]?>>?[ \t]*\/dev\/null(?=[\s;&|)]|$)|\d?>&\d/g
