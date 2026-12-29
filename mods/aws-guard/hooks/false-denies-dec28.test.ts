@@ -22,6 +22,14 @@ const CODE = `python -c "print(d['a']['b'])"`
 
 const DENIED: readonly string[] = [
   `sed -n "$X" f`,
+  `n='1e aws iam delete-role;'; sed -n \${n}p f`,
+  `for n in 1 2; do n=$X; sed -n \${n}p f; done`,
+  `for n in 1 2; do read n; sed -n \${n}p f; done`,
+  `for n in $(cat x); do sed -n \${n}p f; done`,
+  `for n in 1 $X; do sed -n \${n}p f; done`,
+  `for n in 1 2; do sed -n \${n}\${m}p f; done`,
+  `for n in 1 2; do sed -n "$((n+1))"$m f; done`,
+  `sed -n "$((n+1)),$((n+3))p" f; sed -n \${m}p f`,
   `sed $(cat x) f`,
   `sed -n "$((L-2)),$(aws iam delete-role --role-name x)p" f`,
   `sed -n $((aws iam delete-role --role-name x))p f`,

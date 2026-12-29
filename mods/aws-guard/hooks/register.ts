@@ -1320,13 +1320,24 @@ const MAY_RUN =
 const onlyReads = (source: string) =>
   (source.match(INTERPRETS)?.length ?? 0) === 1 && !MAY_RUN.test(source.replace(/2>(?:&1|[ \t]?\/dev\/null)/g, ' ').replace(PLAIN_MODULES, ' '))
 
-// sed -n "$((L-2)),$((L+4))p" and sed -n ${n}p: a script of digits, sums and names has no mark, which would break it for the parser's
-// sed check. That check then asks what it asks of the line as written: whether each name holds only numbers.
+// sed -n "$((L-2)),$((L+4))p" prints lines by number: a script of digits and sums has no mark, which would break it for the parser's
+// sed check. A name in it ($n) keeps its mark, as it may hold an e command.
 const MARKS = new RegExp(`[${MARK}${UNQUOTED}]`, 'g')
 const SED_LINES = new RegExp(
-  String.raw`(?<=(?<![\w-])sed[ \t]{1,9}(?:-[nrEsu]{1,5}[ \t]{1,9}){0,3})"?(?:[${MARK}${UNQUOTED}]|\$\{\w{1,60}\}|\$\w{1,60}|\$[${MARK}${UNQUOTED}]?\([${MARK}${UNQUOTED}]?\([\w+*/%-]{1,60}\)\)|[\d,pq]){1,40}"?(?=[\s)]|$)`,
+  String.raw`(?<=(?<![\w-])sed[ \t]{1,9}(?:-[nrEsu]{1,5}[ \t]{1,9}){0,3})"?(?:[${MARK}${UNQUOTED}]|\$[${MARK}${UNQUOTED}]?\([${MARK}${UNQUOTED}]?\([\w+*/%-]{1,60}\)\)|[\d,pq]){1,40}"?(?=[\s)]|$)`,
   'g',
 )
+const withoutLineMarks = (command: string) => command.replace(SED_LINES, script => script.replace(MARKS, ''))
+// for n in 49 213; do sed -n ${n}p a; done: where a loop over written numbers alone sets n, and the name stands nowhere else but where its
+// value is taken, the value is read as the first of them. Nine loops are read.
+const withNumbers = (command: string) =>
+  [...command.matchAll(/(?:^|[;\n&])[ \t]{0,9}for[ \t]{1,9}(\w{1,60})[ \t]{1,9}in[ \t]{1,9}(\d+)(?:[ \t]{1,9}\d+)*[ \t]{0,9}[;\n]/g)].slice(0, 9).reduce(
+    (text, [, name = '', first = '']) =>
+      [...command.matchAll(new RegExp(String.raw`(?<![\w$-]|\$\{)${name}(?!\w)`, 'g'))].length === 1
+        ? text.replace(new RegExp(String.raw`(?<![\\$])\$(?:${name}(?![\w:[])|\{${name}\})`, 'g'), first)
+        : text,
+    command,
+  )
 const ASSIGNED_GROUP = new RegExp(String.raw`((?:^|[\n;{])[ \t]*)${UNQUOTED}(\$\w+[ \t]+=[ \t]+)${MARK}(?=\()`, 'g')
 
 // The call to name in the deny: the CLI's service and operation, or the cmdlet as written.
@@ -1356,11 +1367,12 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
   const mark = (text: string) =>
     depth > 0
       ? text
-      : markUnquoted(plainSed(text))
-          .replace(/`([^`\n]*)`/g, `${MARK}\`$1\``)
-          .replace(/\$?\(/g, `${MARK}$&`)
-          .replace(ASSIGNED_GROUP, '$1$2')
-          .replace(SED_LINES, script => script.replace(MARKS, ''))
+      : withoutLineMarks(
+          markUnquoted(plainSed(text))
+            .replace(/`([^`\n]*)`/g, `${MARK}\`$1\``)
+            .replace(/\$?\(/g, `${MARK}$&`)
+            .replace(ASSIGNED_GROUP, '$1$2'),
+        )
   const marked = mark(command)
 
   const unread = unreadable(marked)
@@ -1391,8 +1403,9 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
   }
 
   // $D/x.py; grep "A\w\|B": with its python gone a line may read as PowerShell's, whose quotes end elsewhere. One that can name no aws
-  // is judged by the other readings.
-  const asProgram = (unread !== undefined ? [scripted] : [scripted, mark(scripted)]).filter(text => text === command || unreadable(text) === undefined || canNameAws(command))
+  // and hands python only files with an ending of their own is judged by the other readings.
+  const isOnlyFiles = [...command.matchAll(SCRIPT_FILLED)].every(({ 0: all, index }) => /^["']?[^\s;|&"']+\.py["']?(?:[\s;|&)]|$)/.test(command.slice(index + all.length, index + all.length + 300)))
+  const asProgram = (unread !== undefined ? [scripted] : [scripted, mark(scripted)]).filter(text => text === command || unreadable(text) === undefined || !isOnlyFiles || canNameAws(command))
 
   for (const text of new Set([command, ...(unread !== undefined ? [] : [marked]), ...asProgram])) {
     // A program the shell names ($AWS, $(which aws)) is read as aws once a word names a guarded service, or a filled-in word stands
@@ -2999,7 +3012,7 @@ export const register: Register = on => {
     // A reused terminal tab (tab_id) is in a folder the guard has not seen: it counts as one that may be ~/.aws.
     const cwd = inUnknownFolder(input) ? '~/.aws (a reused terminal, folder unknown)' : await $.session.cwd()
     // A line proven only to read needs no full parse, which can take the text it handles for commands.
-    const [rule, reason] = (isPlainRead(e.tool, input.command) ? undefined : (refusal(command, cwd) ?? refusal(insideOf(command) ?? '', cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))))) ?? ['allow', '']
+    const [rule, reason] = (isPlainRead(e.tool, input.command) ? undefined : (refusal(withNumbers(command), cwd) ?? refusal(insideOf(withNumbers(command)) ?? '', cwd) ?? (await fileRefusal(command, cwd, path => $.fs.read(path))))) ?? ['allow', '']
 
     const out = await settle($, { tool: e.tool, rule, decision: reason ? 'deny' : 'allow', reason: reason && `${reason}${outsideSandbox(e)}`, input: command })
 
