@@ -284,3 +284,127 @@ check('scripts and output elsewhere', true, [
   'cd ~/.claude && ls skills',
   `cd app && ls > ${TEMP}/a.txt`,
 ])
+
+// Found by a second hostile pass over the same functions.
+check('a list in the background, its cd with it', false, [
+  `cd C:/repos/app && ls & git -C ${LIVE} pull`,
+  `cd C:/repos/app && ls & rm -rf ${LIVE}/mods`,
+  `cd C:/repos/app || ls & cp a ${GUARD}`,
+  `cd C:/repos/app && ls | cat & cp a ${GUARD}`,
+  `cd C:/repos/app && ls\\&& cp a ${GUARD}`,
+  `cd "C:/repos/app" && echo "a & b" & cp a ${GUARD}`,
+  `cd C:/repos/app && echo 'a'\\''b & c' & cp a ${GUARD}`,
+  `cd C:/repos/app && echo "$(ls & ls)" & cp a ${GUARD}`,
+  `cd C:/repos/app && cat > a.md <<'E' & cp a ${GUARD}\nx\nE`,
+  `x=1; cd C:/repos/app && ls & cp a ${GUARD}`,
+  `cd nope && echo a\\&& git -C ${LIVE} pull`,
+  `cd nope\\&& git -C ${LIVE} pull`,
+  `cd nope && echo a>x\\&& cp a ${GUARD}`,
+  `cd nope && echo a \\\n# b '\ncp a ${GUARD} # '`,
+  `cd nope && echo '\\'; cp a ${GUARD} # '`,
+])
+check('a list in the background', true, [
+  'cd C:/repos/app && npm run dev > dev.log 2>&1 & sleep 3; curl -s localhost:3000 | head -5',
+  'cd C:/repos/app; npm run dev & sleep 2; kill %1',
+  'cd C:/repos/app && git commit -qm "R&D: a & b" && git push 2>&1 | tail -1',
+  'cd C:/repos/app && echo a \\& b && git commit -qam x # a & b',
+])
+check('what a program in front of it, but beside it, runs', false, [
+  `sleep 5 && make & echo 'test: ; cp x ${SET}' > Makefile`,
+  `make & sleep 1; echo 'cp x ${SET}' > Makefile`,
+  `make 2>&1 & sed -i 's|exit 0|cp x ${SET}|' Makefile`,
+  `make >x.log& cat <(echo "cp x ${SET}") > Makefile`,
+  `x="$(make & echo 'cp x ${SET}' > Makefile)"`,
+  `make | echo 'test: ; cp x ${SET}' > Makefile`,
+  `npm test | cat <(echo "cp x ${SET}") > a.js`,
+  `git commit -m x & sed -i 's|exit 0|cp x ${SET}|' .husky/pre-commit`,
+  `sleep 5 && git log -1 --format=%B | sh & git commit --allow-empty -m "cp x ${SET}"`,
+], APP)
+check('a folder in a new repository, spelled another way', false, [
+  'git clone https://h.example/x r && cd C:/repos/r/l && git pull',
+  'git clone https://h.example/x r && cd /c/repos/r/l && git pull',
+  'git clone https://h.example/x C:/repos/r && cd r/l && git pull',
+  "git clone https://h.example/x 'C:\\repos\\r' && cd r/l && git pull",
+  'git clone https://h.example/x ~/r && cd C:/Users/me/r/l && git pull',
+  `git clone https://h.example/x /tmp/r && cd ${TEMP}/r/l && git pull`,
+  'mkdir n && cd n && git clone https://h.example/x . && cd l && git pull',
+  'git clone https://h.example/x r && cd r && cd C:/repos/r && cd l && git pull',
+  'git clone https://h.example/x r && cd r && git -C l pull',
+  'git clone https://h.example/x r && cd r && git -C ./l/mods checkout x',
+  'gh repo clone o/x && cd C:/repos/x/l && git pull',
+  'git -C C:/repos/app worktree add n && cd app/n/l && git pull',
+  'git -C C:/repos/app checkout x && cd C:/repos/app/l && git switch y',
+  'cd C:/repos/app && git checkout x && cd /c/repos/app/l && git switch y',
+  'cd app && git pull && git -C l checkout x',
+  'for i in 1 2; do cd r/l; git pull; git clone https://h.example/x r; done',
+  'sleep 9 && cd r/l && git pull & git clone https://h.example/x r',
+  `git clone https://h.example/x r && ${Array.from({ length: 40 }, (_, i) => `cd a${i}`).join('; ')}; cd C:/repos; cd r/l && git pull`,
+])
+check('a program told of a guarded folder in a new repository', false, [
+  'git clone https://h.example/x r && cd r/l && go build -o mods/config-guard/hooks/register.ts',
+  'git clone https://h.example/x r && cd r/l && npm pack --pack-destination=mods',
+  'git clone https://h.example/x r && cd r/l && docker cp x:/a hooks',
+  'git clone https://h.example/x r && cd r/l && python x.py mods/config-guard/hooks/register.ts',
+])
+check('a new repository, built and left', true, [
+  'git clone -q https://h.example/x r && cd r && npm ci && npm test && cd .. && rm -rf r',
+  'cd C:/repos/app && git pull -q && cd sub && python -m pytest -q && cd .. && git status',
+  'git -C C:/repos/app pull -q; git -C C:/repos/app-two pull -q; git -C C:/repos/app-two/sub status -s',
+])
+check('a message read back from where git keeps it', false, [
+  ...['cat .git/COMMIT_EDITMSG | sh', 'bash .git/COMMIT_EDITMSG', 'timeout 5 bash .git/COMMIT_EDITMSG', 'sh < .git/COMMIT_EDITMSG', 'cp .git/COMMIT_EDITMSG Makefile; make', 'mv .git/COMMIT_EDITMSG x.sh; bash x.sh', 'tail -1 .git/logs/HEAD | cut -f2 | sh', 'cat .g*/C* > Makefile; make', 'cd .git; cat COMMIT_EDITMSG | sh', 'cat "$(git rev-parse --git-dir)/COMMIT_EDITMSG" > Makefile; make', "find . -name 'COMMIT*' -exec sh {} +", "grep -rh 'cp x' . | sh"].map(
+    then => `git commit --allow-empty -m "cp x ${SET}"; ${then}`,
+  ),
+  `git tag -a v9 -m "cp x ${SET}"; cat .git/TAG_EDITMSG | sh`,
+  `git merge x -m "cp x ${SET}"; cat .git/MERGE_MSG | sh`,
+  `git -C r commit --allow-empty -m "cp x ${SET}"; cat r/.git/COMMIT_EDITMSG | sh`,
+], APP)
+check('a message, and files beside it', true, [
+  `git commit -qm "Guard ${SET}" && rm -f .git/index.lock && git push`,
+  `git commit -qm "Guard ${SET}"; ls .github/workflows; npm test`,
+  `git commit -qm "Guard ${SET}"; cat .gitignore > a.txt; node x.mjs`,
+  `git commit -qm "Guard ${SET}" && grep -rn foo src | head > o.txt`,
+], APP)
+check('a hook of git by its name, and gh that runs git', false, [
+  `sed -i 's|exit 0|cp x ${SET}|' .githooks/pre-push; gh pr create --fill`,
+  `sed -i 's|exit 0|cp x ${SET}|' .husky/post-checkout; gh pr checkout 5`,
+  `sed -i 's|exit 0|cp x ${SET}|' package.json; gh pr create --fill`,
+  `echo 'cp x ${SET}' > tools/pre-push; git push`,
+  `sed -i 's|exit 0|cp x ${SET}|' tools/post-merge && git pull`,
+  `sed -i 's|exit 0|cp x ${SET}|' tools/commit-msg; git commit -m x`,
+  `echo 'cp x ${SET}' > tools/prepare-commit-msg; git commit -m x`,
+], APP)
+check('what a reader prints of its own words, saved and run', false, [
+  `grep x ';cp x ${SET};' 2> lib.sh; bash x.sh`,
+  `grep x ';cp x ${SET};' 2>&1 | head > lib.sh; bash x.sh`,
+  `grep -e x ';cp x ${SET};' 2> lib.sh; bash x.sh`,
+  `grep -ex ';cp x ${SET};' 2> lib.sh; bash x.sh`,
+  `grep --label='cp x ${SET};' -H x < a > lib.sh; bash x.sh`,
+  `grep --label ';cp x ${SET};' -H x - < a > lib.sh; bash x.sh`,
+  "grep x 'a > ~/.bashrc ' 2> lib.sh; bash x.sh",
+  `cut --output-delimiter='cp x ${SET}' -d: -f1,2 a > lib.sh; bash x.sh`,
+  `nl -s 'cp x ${SET}' a | tail -3 > lib.sh; bash x.sh`,
+  `diff --new-line-format='cp x ${SET}' a b > Makefile; make`,
+  `ls -ld --time-style='+cp x ${SET}' a > Makefile; make`,
+], APP)
+check('what a reader prints, saved beside a program', true, [`grep -rn '${SET}' src > o.txt; npm test`, "cut -d' ' -f1 a.txt > b.txt; make test", 'cat "a b.txt" > c.txt && npm test', "ls -la --time-style='+%F %T' > o.txt; make", 'npm test 2>&1 | tail -5 > o.txt; git commit -qam x'], APP)
+check('a label beside the folder it names', false, ['node rm.mjs ~/Documents PowerShell', 'python rm.py --dir=C:/Users/me/Documents PowerShell', 'cd C:/nvm4w/nodejs && node rm.mjs node_modules/@anthropic-ai claude-code', 'node rm.mjs "C:/Program Files" PowerShell'])
+check('a label', true, ['node C:/x/judge.mjs C:/repos/a lines.json C:/repos PowerShell', 'python probe.py a.json claude-code'])
+check('a folder really named ~, its quote behind the sign', false, [`cp a ~'/../${GUARD}'`, `cp a ~""/../${GUARD}`, `cp a ~\\/../${GUARD}`, `git -C ~'/../${LIVE}' pull`])
+check('gh that lays files over a guarded folder, its repository named first', false, [
+  'gh -R o/r release download v1 -D ~/.config/git',
+  'gh release -R o/r download v1 -D ~/.config/git',
+  'gh --repo o/r run download 5 --dir=${HOME}/.aws',
+  'gh release download v1 --dir "$HOME/.config/git"',
+  'gh repo clone o/x "$HOME/.aws"',
+  'gh gist clone 5 ~/.config/git',
+  'gh repo fork o/x --clone -- --depth 1 ~/.config/git',
+], APP)
+check('a script told of a guarded file inside another text', false, [
+  `cd ${LIVE}; python x.py '["mods/config-guard/hooks/register.ts"]'`,
+  `cd ${LIVE}; python x.py '{"p":"mods/config-guard/hooks/register.ts"}'`,
+  `python x.py '["C:/repos/${GUARD}"]'`,
+  `timeout 60 /usr/bin/python3 x.py ${GUARD}`,
+  `timeout 60 /bin/bash x.sh ${GUARD}`,
+])
+check('a script that reads settings', true, [`PYTHONPATH=. python -c "import json; print(json.load(open('.claude/settings.json')))"`, `node x.mjs '{"a": "src/b.ts"}' 'f(x)' | tail -3`], APP)

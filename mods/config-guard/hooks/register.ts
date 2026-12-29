@@ -1065,7 +1065,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
 
       // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own.
       const made = cloned(args)
-      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => [...bases, ...gits.filter(([option]) => option === '-C').map(([, dir = '']) => resolve(dir, cwd, home))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
+      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
 
       if (made !== undefined && !isEntered) return placesOf(named, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
 
@@ -1080,12 +1080,14 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
 const layings = (words: readonly string[]) => words.filter(word => clonedBy(['x', word]) !== undefined).map(word => ['clone', 'x', word])
 // gh that runs git checkout or pull in the folder it stands in, or lays files in one it names: read as that git.
 const ghGits = (view: string) =>
-  invocations(view, bin('gh')).flatMap(args => {
+  invocations(view, bin('gh')).flatMap(spelled => {
+    // -R names the repository, before the verb or behind it.
+    const args = spelled.filter((word, i) => !/^(?:-R|--repo)$/.test(word) && !/^(?:-R|--repo)$/.test(spelled[i - 1] ?? '')).map(word => word.replace(/^(-[DO]|--\w+=)?\$(?:HOME(?!\w)|\{HOME\})/, '$1~'))
     const clone = ghClones(args)
 
     if (clone !== undefined) return clonedBy(clone) === undefined ? layings(clone) : [['clone', ...clone]]
     if (/^(?:release|run)$/.test(args[0] ?? '') && args[1] === 'download') {
-      return layings(args.flatMap((word, i) => (/^(?:-[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])))
+      return layings(args.flatMap((word, i) => (/^(?:-\w*[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])))
     }
 
     const isGit = (() => {
@@ -2541,7 +2543,7 @@ const MOST_PLACES = 512
 // Home, or in quotes a folder really named ~: which one was written does not show here.
 const eitherTilde = (word: string) => (/^~/.test(word) ? [word, `./${word}`] : [word])
 const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, session, placed: { home, guarded } }: World, hasWrites = true) => {
-  const isScript = ({ name, words }: Call) => RUNS_FILE.test(name) && (name !== 'timeout' || words.some(({ values = [] }) => values.some(value => /^(?:python|node|bash|sh)/.test(value))))
+  const isScript = ({ name, words }: Call) => RUNS_FILE.test(name) && (name !== 'timeout' || words.some(({ values = [] }) => values.some(value => /(?:^|[\\/])(?:python|node|bash|sh)/i.test(value))))
   const named = [...calls.filter(isScript).flatMap(({ words, reads }) => [...words, ...reads]), ...(hasWrites ? calls.flatMap(({ writes }) => writes) : [])]
   const folders = calls.filter(({ name }) => name === 'cd').map(({ words: [folder, ...more] }) => (more.length > 0 || folder?.isGlob || folder?.isLoose ? undefined : folder?.values))
 
@@ -2556,8 +2558,8 @@ const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, ses
     if (bases.size > MOST_PLACES) return true
   }
 
-  // --out=x, -ox and a,b hold a path too.
-  const words = [...new Set(named.flatMap(({ values }) => values!).flatMap(value => [value, value.replace(/^-\w/, ''), ...value.split(/[=,;:\s]+/)]).filter(Boolean).flatMap(eitherTilde))]
+  // --out=x, -ox, a,b and ["x"] hold a path too.
+  const words = [...new Set(named.flatMap(({ values }) => values!).flatMap(value => [value, value.replace(/^-\w/, ''), ...value.split(/[=,;|@"'()[\]{}\s]+/).flatMap(one => [one, ...one.split(/:(?:\/\/\/)?/)])]).filter(Boolean).flatMap(eitherTilde))]
   const paths = new Map([...bases].flatMap(base => [[base, base] as const, ...words.map(word => [resolve(word, base, home), word] as const)]))
   const isHeld = (path: string) => isGuarded(path, guarded) || isHomeOwn(path, guarded) || AGENT_PATH.test(fold(path)) || guarded.claudeDirs.includes(norm(path))
 
