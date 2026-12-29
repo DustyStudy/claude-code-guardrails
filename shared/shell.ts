@@ -4737,12 +4737,15 @@ const isMixed = (source: string): boolean => {
     ((SHELL.test(body) || definesReader(body) || /"scripts"\s*:|^[ \t]*(?:eval[ \t]|"?\$\{?\w+\}?"?[ \t]*$)/m.test(body)) &&
       (codes.length === 0 || all.length > MOST_FILES || (all[i]?.file !== undefined && !forms.every(form => isOwnCode(form, nameOf(all[i]?.file ?? ''))))))
 
-  if (!runsNothing(own) && bodies.some(isScript)) {
+  if (bodies.some(isScript) && !runsNothing(own)) {
     return true
   }
 
   // Code that is loaded by its name is handed to no interpreter as a file, so no guard would see it behind one.
-  if (all.some(({ file }, i) => file !== undefined && mayStart(bodies[i] ?? '') && forms.some(form => isImported(form, nameOf(file))))) {
+  // The name counts from the line's first interpreter on: before it stands the folder (mkdir d/x; cat > d/x.py).
+  const loaded = forms.map(form => /(?:python|node|bun|deno|tsx|(?<!\w)py(?!\w))[\s\S]*/.exec(form)?.[0] ?? '')
+
+  if (all.some(({ file }, i) => file !== undefined && mayStart(bodies[i] ?? '') && loaded.some(form => isImported(form, nameOf(file))))) {
     return true
   }
 

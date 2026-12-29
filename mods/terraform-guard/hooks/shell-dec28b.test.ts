@@ -93,6 +93,7 @@ for (const command of [
   `${file('x.json', `{"scripts": {"a": "b"}}\n${CODE}`)}cat x.json | head -5`,
   `${file('x.py', `import subprocess\n${CODE}`)}python x.py`,
   `${file('x.py', `def main(): return ' bash '\n${CODE}`)}python x.py; npx tsc --noEmit | head -40`,
+  `mkdir -p d/x && cd d/x && ${file('../x.py', `import subprocess\n${CODE}`)}python --version; python ../x.py`,
   `${file('tests/test_a.py', CODE)}python -m pytest -q`,
   `${file('a/x.py', CODE)}python -m a.x`,
   `${file('x.md', CODE)}ls | while read -r l; do echo "$l"; done`,
