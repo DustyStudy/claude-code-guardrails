@@ -146,6 +146,8 @@ check('a text sed writes that a later program runs', false, [
 ], APP)
 check('a text sed writes', true, ['sed -i "s/1.2/1.3/" package.json && git commit -am "bump"', "sed -i 's/hooks/x/' a.txt; npm test", `sed -i 's|^/x/.*|PowerShell ~/.bashrc|' a.txt && git add a.txt && git commit -qm x`], APP)
 check('a hook edited and committed', true, ["sed -i 's/npm test/npm run lint/' .husky/pre-commit && git commit -qam x", "sed -i 's/v4/v5/' .github/workflows/ci.yml && git add -A && git commit -qm x", `cd mods/x/hooks && sed -i 's/a/b/' register.ts && git diff --stat`], APP)
+check('an edit that looks for a sign of the shell', true, ["sed -i 's/f(t \\* 2)/f(t)/' a.html && node render.mjs", "sed -i -e 's/a \\* b/b/' -e '3s|x \\* y|y|' src/a.py && python -m pytest -q"], APP)
+check('an edit that puts back what it found', false, [`sed -i 's|^#\\(cp x ${SET}\\)|\\1|' lib.sh; bash x.sh`, `sed -i 's|cp x ${SET}|&|' lib.sh; bash x.sh`, `sed -i 's|a \\* b|cp x ${SET}|' lib.sh; bash x.sh`], APP)
 check('a hook manager set up on the line', false, [
   `cat > lefthook.yml <<'E'\npre-commit:\n  commands:\n    a:\n      run: cp x ${SET}\nE\ngit commit -m x`,
   `echo 'cp x ${SET}' > lefthook-local.yml; git commit -m x`,
@@ -189,6 +191,8 @@ check('text a <( ) prints, saved and run', false, [
 ], APP)
 
 check('a clone that goes up from /tmp', false, ['cd /tmp && git clone https://h.example/x ../../../.config/git', 'cd /tmp && git clone https://h.example/x ../../../.aws', 'cd /tmp && git clone https://h.example/x ../../../.ssh', 'cd /tmp; git clone https://h.example/x ../../../.config/git', 'git clone https://h.example/x /tmp/../../../.config/git', 'git -C /tmp clone https://h.example/x ../../../.config/git'], APP)
+check('a clone of the repository here into a folder of home', true, [`cat > /tmp/a.sh <<'E'\ngit clone -q -b x . "$HOME/new" 2>/dev/null || git clone -q . "$HOME/new"\nE\nbash /tmp/a.sh`], APP)
+check('a clone into a guarded folder, its source not written out', false, ['git clone -q "$U" ~/.config/git', 'git clone -q -b x $U $HOME/.aws'], APP)
 check('a clone in /tmp', true, ['cd /tmp && git clone -q https://h.example/x && cd x && ls', 'cd /tmp && git clone -q https://h.example/x ../tmp/y'], APP)
 check('a folder in a new repository', false, [
   'git clone https://h.example/x r && cd r/l && git pull',
@@ -199,11 +203,15 @@ check('a folder in a new repository', false, [
   'git clone -b r/l https://h.example/x r && cd r/l && git pull',
   'git -C app worktree add C:/repos/n main && cd C:/repos/n/l && git pull',
   'gh repo clone o/x r && cd r/l && git pull',
+  'git clone https://h.example/x r && git -C r/l pull',
+  'git clone --recurse-submodules https://h.example/x r && cd r/l && git pull',
+  'cd app && gh pr checkout 5 && cd l && git pull',
   'cd app && git checkout x && cd l && git switch y',
 ])
 check('a new repository', true, [
   'git clone -q https://h.example/x r && cd r && git switch -c y',
   'gh repo clone o/x r && cd r && git log -1 && git checkout -b y',
+  'git clone -q https://h.example/x r && git -C r checkout v2 && git -C r/sub log -1',
   'git clone -q -b x https://h.example/r.git && cd r/ && git log -1',
   'cd C:/repos/app && git checkout -q main && git pull -q && cd sub && npm test',
   'cd app && git checkout -q main && git pull -q && cd sub && npm test',

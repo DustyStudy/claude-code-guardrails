@@ -168,6 +168,9 @@ const HOOKED = /\.git|hooks|lefthook|husky|pre-commit|overcommit|lint-?staged/i
 // Neither runs nor copies a file it is given.
 const LEAVES_AS_IS = /^(?:git (?:add|commit|push|rm|diff)|(?:rm|mkdir|touch) .*)$/
 const PLAIN_EDIT = 's/a/b/'
+// What an edit looks for is not what it writes, unless it puts the text it found back (& or \1).
+const SOUGHT = /^(\s*\d*s([/|#,:@!~]))(?:\\[\s\S]|(?!\2)[^\\])*(?=\2)/
+const writtenBy = (script: string) => (/&|\\\d/.test(script) ? script : script.replace(SOUGHT, '$1'))
 // sed -i 's|/x/.*|y|' file: where the strict reader knows the scripts only edit text, what is left of it is the files.
 const withoutScripts = (call: Cut): Cut => {
   const at = call.words.findIndex(({ values }) => values?.join('\n') === '-i')
@@ -184,7 +187,7 @@ const withoutScripts = (call: Cut): Cut => {
   return {
     ...call,
     words: [call.words[at]!, ...rest.map((word, i) => (isDropped(i) ? { ...word, values: [PLAIN_EDIT], isGlob: false, isLoose: false } : word))],
-    dropped: rest.flatMap((word, i) => (isDropped(i) ? word.values! : [])),
+    dropped: rest.flatMap((word, i) => (isDropped(i) ? word.values!.map(writtenBy) : [])),
   }
 }
 
@@ -213,11 +216,11 @@ const MAKES_NO_LINK = /^(?:cd|mkdir|git|gh|echo|ls|pwd|test|cat|head|tail|grep|w
 // Git that leaves the files of the work tree alone.
 const KEEPS_TREE = /^(?:-C \S+ )?(?:add|branch|commit|fetch|init|push|remote|tag)(?= |$)/
 
-// The folder `git clone url [folder]` makes: undefined where an option may be another than these, or a word is not written out. Read in
-// order, as git does: the -b of clone -o -b url is a remote's name.
+// The url and folder of a `git clone url [folder]`: undefined where an option may be another than these. Read in order, as git does: the
+// -b of clone -o -b url is a remote's name.
 const CLONE_PLAIN = /^(-q|-v|-n|-l|-s|--quiet|--verbose|--progress|--no-checkout|--bare|--mirror|--single-branch|--no-single-branch|--no-tags|--sparse|--local|--no-local|--no-hardlinks|--(depth|branch|filter|origin|shallow-since|jobs)=[\w./:=-]+)$/
 const CLONE_VALUE = /^(-b|--branch|--depth|--filter|-o|--origin|-j|--jobs|--shallow-since)$/
-export const clonedBy = (rest: readonly string[]) => {
+export const cloneWords = (rest: readonly string[]) => {
   const words: string[] = []
 
   for (let i = 0; i < rest.length; i++) {
@@ -225,9 +228,14 @@ export const clonedBy = (rest: readonly string[]) => {
     else if (!CLONE_PLAIN.test(rest[i]!)) words.push(rest[i]!)
   }
 
-  const [url = '', dir = url.replace(/[\\/]+$/, '').replace(/(?:[\\/]?\.git)$/, '').replace(/^.*[\\/:]/, '')] = words
+  return words.length > 2 || words.some(word => word.startsWith('-')) ? undefined : words
+}
+// The folder it makes: undefined where a word is not written out either.
+export const clonedBy = (rest: readonly string[]) => {
+  const words = cloneWords(rest)
+  const [url = '', dir = url.replace(/[\\/]+$/, '').replace(/(?:[\\/]?\.git)$/, '').replace(/^.*[\\/:]/, '')] = words ?? []
 
-  return words.length > 2 || dir === '' || words.some(word => /^-|[*?[\]{}$`"'\0]/.test(word)) ? undefined : dir
+  return dir === '' || words!.some(word => /[*?[\]{}$`"'\0]/.test(word)) ? undefined : dir
 }
 // gh repo clone o/x dir -- --depth 1, as the git clone it runs: -u names a remote.
 export const ghClones = (words: readonly string[]) =>
@@ -253,7 +261,7 @@ const laidIn = ({ name, words }: Call): string | undefined => {
 // A repository may hold a link to any folder. The cds that enter one git may have laid on this line: below a folder it made, or, behind a
 // checkout or pull, further down.
 const IS_ROOTED = /^(?:[a-z]:|[\\/~])/
-const folderOf = ({ words }: Call) => words[0]?.values?.join('\n').replace(/^(?:\.[\\/]+)+|[\\/]+$/g, '').toLowerCase() ?? ''
+const folderOf = ({ name, words }: Call) => words[name === 'cd' ? 0 : 1]?.values?.join('\n').replace(/^(?:\.[\\/]+)+|[\\/]+$/g, '').toLowerCase() ?? ''
 // Programs that build or test the project they stand in, by its own files.
 const BUILDS = /^(?:npm|yarn|pip3?|ruff|mypy|pytest|black|make|cargo|go|docker)$/
 const intoLaid = (calls: readonly Call[]) => {
@@ -261,13 +269,19 @@ const intoLaid = (calls: readonly Call[]) => {
   const entered: string[] = []
   const found: (Word | undefined)[] = []
 
-  for (const call of calls.slice(0, calls.findLastIndex(({ name }) => name === 'cd') + 1)) {
+  // git -C enters a folder for its own call.
+  const enters = (call: Call) => call.name === 'cd' || (call.name === 'git' && call.words[0]?.values?.includes('-C') === true)
+
+  for (const call of calls.slice(0, calls.findLastIndex(enters) + 1)) {
+    const to = folderOf(call)
+
+    if (call.name === 'git' && enters(call) && laid.some(one => one !== '*' && one !== '' && to.startsWith(`${one}/`))) found.push(call.words[1])
+
     const dir = laidIn(call)?.replace(/^(?:\.[\\/]+)+|[\\/]+$/g, '').toLowerCase()
 
     if (dir !== undefined) laid.push(dir)
     if (call.name !== 'cd') continue
 
-    const to = folderOf(call)
     const isDown = !IS_ROOTED.test(to) && !/^\.\.(?:\/\.\.)*$/.test(to)
 
     if (laid.some(one => one === '*' || (one === '' ? isDown || entered.some(from => to.startsWith(`${from}/`)) : to.startsWith(`${one}/`) || (isDown && entered.at(-1) === one)))) found.push(call.words[0])
@@ -384,7 +398,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     const isEdit = name === 'sed' && texts[0] === '-i' && texts.includes(PLAIN_EDIT)
 
     // What it changes there is not known: the full parser takes even the git before it for one that writes where the line stands.
-    if (linked.length > 0 && (writes.length > 0 || (!isRead && !BUILDS.test(name))) && (isLoop || folders.some(folder => linked.includes(folder)))) return undefined
+    if (linked.length > 0 && (writes.length > 0 || (!isRead && !BUILDS.test(name))) && (isLoop || [...folders, words[1]].some(folder => folder !== undefined && linked.includes(folder)))) return undefined
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
     if (outputs.some(file => HOOKED.test(file))) return undefined
     // Husky, lint-staged and the like are set up in package.json too.

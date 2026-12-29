@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { clonedBy, distilled, ghClones, RUNS_FILE, withNamedTilde, withTemp } from './distill'
+import { cloneWords, clonedBy, distilled, ghClones, RUNS_FILE, withNamedTilde, withTemp } from './distill'
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { type Call, isPlainRead, plainCalls } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
@@ -1032,8 +1032,9 @@ const laidBy = (args: readonly string[], cwd: string, home: string) => {
   const at = gitVerbAt(args)
   const isAdding = /^(worktree|submodule)$/.test(args[at] ?? '') && args[at + 1] === 'add'
   const made = cloned(args)
+  const [, dir] = (args[at] === 'clone' && cloneWords(args.slice(at + 1))) || []
   // All of them where its options are not known: which word is one's value, and which the folder, is not either.
-  const words = made !== undefined ? [made] : args[at] === 'clone' || isAdding ? args.slice(at + 1).filter(word => !word.startsWith('-')) : []
+  const words = made !== undefined ? [made] : dir !== undefined ? [dir] : args[at] === 'clone' || isAdding ? args.slice(at + 1).filter(word => !word.startsWith('-')) : []
 
   return words.filter(word => !/^$|[\0`]|\$(?!\{?HOME\b)/.test(word)).flatMap(word => (args[0] === '-C' ? placesOf(args[1] ?? '', cwd, home) : [cwd]).flatMap(from => placesOf(word, from, home)))
 }
@@ -1064,7 +1065,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
 
       // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own.
       const made = cloned(args)
-      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => bases.some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
+      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => [...bases, ...gits.filter(([option]) => option === '-C').map(([, dir = '']) => resolve(dir, cwd, home))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
 
       if (made !== undefined && !isEntered) return placesOf(named, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
 
