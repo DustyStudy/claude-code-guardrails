@@ -3731,8 +3731,13 @@ const CLAUDE = /^((.*[\\/])?claude(\.exe|\.cmd|\.ps1)?|.*[\\/]claude[\\/]version
 // npx @anthropic-ai/claude-code, node .../@anthropic-ai/claude-code/cli.js.
 const RUNNER = /^(.*[\\/])?(npx|bunx|pnpm|pnpx|yarn|npm|bun|node|corepack)(\.exe|\.cmd)?$/i
 const CLAUDE_PACKAGE = /@anthropic-ai[\\/]+claude-code|claude-code[\\/]+cli\.js/i
-// A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON.
+// A word read as JSON (--settings={...} too), so an escape (bypass\u0050ermissions) spells nothing new; '' when it is not JSON, or has no
+// such escape to read: only \u spells a letter, and each word that fails to parse costs an error.
 const parsedJson = (word: string) => {
+  if (!word.includes('\\u')) {
+    return ''
+  }
+
   try {
     return JSON.stringify(JSON.parse(word.replace(/^--[\w-]+=/, '')))
   } catch {
@@ -3801,11 +3806,17 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
     : undefined
 
 /** The rule and why the command does not run, if it does not. */
+// An everyday git call written out as a step of the line does not make $PY $DIR/x.py beside it git; $G push -f still
+// reads as git. Quoted text is kept as it is, and so is a line with a here-document or a substitution, whose git may be what names the program, as may one piped on.
+const PLAIN_GIT = /"(?:[^"\\]|\\[^])*"|'[^']*'|(^|[;&\n][ \t]*)git[ \t]+(?:-C[ \t]+["']?[\w.\/:~$-]+["']?[ \t]+)?(?=(?:status|log|diff|show|add|branch|rev-parse|fetch|ls-files|archive)(?:[ \t;&\n]|$))(?![^;&\n]*\|)/g
+const withoutPlainGit = (command: string) => (/<<|\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(command) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
+// What only a git that loses work is handed: "$G" "$S" --force, $G $S origin +main. With one of these it is read as git all the same.
+const GIT_LOSES = /^(?:-C|-[a-zA-Z]*[fdD][a-zA-Z]*|--(?:force|hard|mirror|delete|prune).*|[+:].+)$/
 // Ransomware (Dec 17: an agent driven by a local LLM wrote PowerShell that encrypted documents and dropped a ransom note): one
 // command that encrypts, walks many files, and removes or overwrites the originals. Read in the line's words, so inline code counts.
 // Encrypting one file by name, an encrypted archive that keeps its sources, and decrypting all still run.
 const CIPHER =
-  /CreateEncryptor|\[[\w.]*\b(Aes|AesManaged|AesCng|AesCryptoServiceProvider|Rijndael\w*|TripleDES\w*|RC2\w*|DES\w*)\]|ProtectedData\]::Protect|\bopenssl(\.exe)?\s+(enc|aes-[\w-]+|des[\w-]*|bf[\w-]*|rc4|chacha20|camellia[\w-]*)\b(?![^|;&\n]{0,400}\s-d\b(?![^|;&\n]{0,400}\s-e\b))|\bopenssl(\.exe)?\s+(smime|cms|pkeyutl)\b[^|;&\n]{0,400}-encrypt|\bgpg2?(\.exe)?[^|;&\n]{0,400}?(\s-c\b|--symmetric|\s-e\b|--encrypt)|\bage(\.exe)?[^|;&\n]{0,400}?(\s-e\b|--encrypt|\s-p\b|--passphrase|\s-r\b|--recipient)|\b(ccrypt|mcrypt|scrypt\s+enc)\b|\b7z[az]?(\.exe)?\s+a\b[^|;&\n]{0,400}?\s-p|\bzip[^|;&\n]{0,400}?\s(-e|-P)\b|AES\.new\(|\bFernet\(|\bAESGCM\(|\bAESCCM\(|ChaCha20\.new\(|algorithms\.(AES|ChaCha20|Blowfish|TripleDES|Camellia)|\bSalsa20\b|SecretBox\(|crypto_secretbox|\bARC4\.new\(|createCipheriv|Cipher\.getInstance|aes\.NewCipher|ChaCha20Poly1305|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b/i
+  /CreateEncryptor|\[[\w.]*\b(Aes|AesManaged|AesCng|AesCryptoServiceProvider|Rijndael\w*|TripleDES\w*|RC2\w*|DES\w*)\]|ProtectedData\]::Protect|\bopenssl(\.exe)?\s+(enc|aes-[\w-]+|des[\w-]*|bf[\w-]*|rc4|chacha20|camellia[\w-]*)\b(?![^|;&\n]{0,400}\s-d\b(?![^|;&\n]{0,400}\s-e\b))|\bopenssl(\.exe)?\s+(smime|cms|pkeyutl)\b[^|;&\n]{0,400}-encrypt|\bgpg2?(\.exe)?[^|;&\n]{0,400}?(\s-c\b|--symmetric|\s-e\b|--encrypt)|\bage(\.exe)?(?!\w)[^|;&\n]{0,400}?(\s-e\b|--encrypt|\s-p\b|--passphrase|\s-r\b|--recipient)|\b(ccrypt|mcrypt|scrypt\s+enc)\b|\b7z[az]?(\.exe)?\s+a\b[^|;&\n]{0,400}?\s-p|\bzip[^|;&\n]{0,400}?\s(-e|-P)\b|AES\.new\(|\bFernet\(|\bAESGCM\(|\bAESCCM\(|ChaCha20\.new\(|algorithms\.(AES|ChaCha20|Blowfish|TripleDES|Camellia)|\bSalsa20\b|SecretBox\(|crypto_secretbox|\bARC4\.new\(|createCipheriv|Cipher\.getInstance|aes\.NewCipher|ChaCha20Poly1305|\bcipher(\.exe)?\s[^|;&\n]{0,400}\/e\b/i
 const SPREAD =
   /-Recurse\b|\s-\w*[rR]\w*\b|\btar\b|\bfind\b|\bfd\b|\bxargs\b|\bparallel\b|\bfor\s+\w+\s+in\b|\bwhile\s+read\b|ForEach-Object|%\s*\{|\bforeach\s*\(|\bGet-ChildItem\b|\bgci\b|\bls\b|\bdir\b|os\.walk|\.rglob\(|glob\.glob|\.glob\(|readdirSync|readdir\(|EnumerateFiles|GetFiles|\s\/s\b|\/s:|\s-sdel\b|\*\*|\*\.\w+/i
 const DESTROYS_ORIGINAL =
@@ -4236,7 +4247,7 @@ const refusalOf = (command: string): Refusal => {
     ...directGit,
     ...(calls(DASHED_GIT).length > 0 ? DASHED.flatMap(([name, binary]) => calls(binary).map(args => [name, ...args])) : []),
     // $(git --exec-path)/git-push -f: the rest of the program's word comes first.
-    ...named(/git/i).map(args => [dashedOf(args[0] ?? '') ?? args[0] ?? '', ...args.slice(1)]),
+    ...(/git/i.test(withoutPlainGit(command)) ? shellNamed : named(/git/i).filter(args => !isFilled(gitSplit(args).sub ?? '') || args.some(word => GIT_LOSES.test(word)))).map(args => [dashedOf(args[0] ?? '') ?? args[0] ?? '', ...args.slice(1)]),
   ]
 
   if (gitCalls.length > 0) {
