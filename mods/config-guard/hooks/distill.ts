@@ -81,9 +81,10 @@ const withoutLabels = (call: Cut): Cut => {
   // Another word may be that folder: node rm.mjs ~/Documents PowerShell. A ../a.txt alone names none.
   if (call.words.slice(1).some(({ values }) => values?.some(value => /documents|\.config/i.test(value) || HOLDS_PROFILES.test(value.replaceAll('..', ''))))) return call
 
+  const script = call.words[call.name === 'node' && call.words[0]?.values?.join('\n') === '--no-warnings' ? 1 : 0]
   const last = call.words.findLastIndex(({ values, isGlob, isLoose }) => isGlob || isLoose || values?.every(value => LABEL.test(value)) !== true)
 
-  return /^(?:python3?|node)$/.test(call.name) && call.words[0]?.values?.every(value => /^[^-].*\.(?:py|[cm]?js)$/.test(value)) === true ? { ...call, words: call.words.map((word, i) => (i > last ? { ...word, values: ['x'] } : word)) } : call
+  return /^(?:python3?|node)$/.test(call.name) && script?.values?.every(value => /^[^-].*\.(?:py|[cm]?js)$/.test(value)) === true ? { ...call, words: call.words.map((word, i) => (i > last ? { ...word, values: ['x'] } : word)) } : call
 }
 
 const baseOf = (path: string) => path.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '').toLowerCase()
@@ -103,6 +104,8 @@ const STARTS_IN = /^\s*(?:\w+=(?:[\w./:@,+-]+|"[\w./:@,+ -]*")[ \t]*(?:;|&&|\n)\
 // A heredoc whose body no shell fills in, taken out of the line: `< ccgdocN` stands for it, and `"$(cat <<'E' ... E )"` is the word
 // "ccgtextN", its quotes kept: in single quotes they are part of the word. isHeld then shows whether a shell reads a heredoc there.
 type Doc = { tag: string; body: string }
+// A line that holds one of these words itself is not cut.
+const OWN_MARK = /ccg(?:doc|text|temp)/
 const DOC = /<<(-?)[ \t]*(?:(['"])(\w+)\2|(\w+))(?=[\s;&|)<>])/
 const TEXT_WORD = /(?<=(?:^|\s)(?:-*\w[\w-]*=)?)"\$\(cat[ \t]*$/
 const withoutDocs = (line: string): { line: string; docs: Doc[] } | undefined => {
@@ -164,7 +167,7 @@ const isHeld = (calls: readonly Call[], line: string, docs: readonly Doc[]) => {
 // shows how a shell reads each: \"x\" is "x" but in single quotes.
 const TEMP_NAME = /\$(?:TE?MP(?!\w)|\{TE?MP\})/g
 export const withTemp = (line: string, temp: string) => {
-  const cut = line.includes('ccg') ? undefined : withoutDocs(line.replace(TEMP_NAME, 'ccgtemp'))
+  const cut = OWN_MARK.test(line) ? undefined : withoutDocs(line.replace(TEMP_NAME, 'ccgtemp'))
   const textsWith = (mark: string) => {
     const calls = plainCalls(cut!.line.replaceAll('ccgtemp', mark))
 
@@ -179,6 +182,13 @@ export const withTemp = (line: string, temp: string) => {
   const isFilled = marked !== undefined && marked.replaceAll('"ccgtemp"', temp) === textsWith(temp)
 
   return isFilled ? line.replace(TEMP_NAME, () => temp) : line
+}
+// $PWD, where a script is told it, is the folder the line stands in there.
+const TOLD_PWD = /(?<=(?:^|[;&|\n])[ \t]*(?:node|python3?)[ \t](?:[^;&|\n]*[ \t])?["']?)\$(?:PWD(?!\w)|\{PWD\})(?=[\s\\/"';|&]|$)/g
+const withPwd = (line: string) => {
+  const read = line.replace(TOLD_PWD, '.')
+
+  return read.includes('PWD') ? line : read
 }
 // A call with a text of its own taken out: a program behind it may still run what it saved, so the line keeps the text for that one.
 type Cut = Call & { dropped?: string[] }
@@ -197,6 +207,9 @@ const withoutProse = (call: Call): Cut => {
   return { ...call, words, dropped: call.words.flatMap((word, i) => (word === words[i] ? [] : word.values!)) }
 }
 
+// The code or a test of a mod, by the folders it lies in. Whether it is one that a session loads is asked where its path is judged.
+const MOD_CODE = /(?:^|[\\/])mods[\\/][\w-]+[\\/]hooks[\\/][\w-][\w.-]*\.[jt]sx?$/
+const IN_GIT = /\.git|husky/i
 const HOOKED = /\.git|hooks|lefthook|husky|overcommit|lint-?staged|(?:pre|post)-(?:push|commit|merge|rebase|checkout|rewrite|applypatch)|(?:commit|applypatch)-msg/i
 // Where git keeps the message it was told, for any program to read: .git/COMMIT_EDITMSG, .git/logs/HEAD.
 const KEEPS_TOLD = /\.(?:git(?![\w-])|\w*[*?[{])|EDITMSG|MERGE_MSG|git~\d|[,}]git[\\/]|(?:^|[\\/])logs[\\/]HEAD/i
@@ -230,7 +243,8 @@ const PRINTS = /^(?:awk|sed|find|sort|uniq|tee)$/
 const PLAIN_EDIT = 's/a/b/'
 // What an edit looks for is not what it writes, unless it puts the text it found back (& or \1).
 const SOUGHT = /^(\s*\d*s([/|#,:@!~]))(?:\\[\s\S]|(?!\2)[^\\])*(?=\2)/
-const writtenBy = (script: string) => (/&|\\\d/.test(script) ? script : script.replace(SOUGHT, '$1'))
+// The text it puts back was in the file: of the pattern only the wildcards go.
+const writtenBy = (script: string) => script.replace(SOUGHT, (all: string, start: string) => (/&|\\\d/.test(script) ? all.replace(/[*?[]/g, '_') : start))
 // sed -i 's|/x/.*|y|' file: where the strict reader knows the scripts only edit text, what is left of it is the files.
 const withoutScripts = (call: Cut): Cut => {
   const at = call.words.findIndex(({ values }) => values?.join('\n') === '-i')
@@ -249,6 +263,156 @@ const withoutScripts = (call: Cut): Cut => {
     words: [call.words[at]!, ...rest.map((word, i) => (isDropped(i) ? { ...word, values: [PLAIN_EDIT], isGlob: false, isLoose: false } : word))],
     dropped: rest.flatMap((word, i) => (isDropped(i) ? word.values!.map(writtenBy) : [])),
   }
+}
+
+// What a grep or a sed looks for names no file: its wildcards and a PowerShell in it are text. The full reader takes each word of a line
+// for a path, so in such a pattern these go, and all else in it stays. Only where a shell surely hands the pattern to that program: a line
+// this cannot follow (a $( ) in quotes, a backtick, a case) or that may give grep another meaning is left as it is.
+const PIECE =
+  /((?<=[ \t])\\\n|\\\n(?=[ \t])|[ \t]+)|(<<-?)(?!<)[ \t]*(?:(['"])(\w+)\3|(\w+))(?=[\s;&|)<>])|(&>>?|<<<|\d*(?:<>|<&|>&|>\||>>|<(?!<)|>)(?!\())|(&&|\|\||\|&?|;(?!;)|[&\n()])|((?:[^\s;&|()<>'"\\`$]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[^]|\$(?!\())*"|\$(?!['"(]))+|\$(?=\())/y
+const MAY_RENAME = /^(?:alias|builtin|case|command|coproc|declare|enable|eval|exec|function|hash|local|select|set|setopt|shopt|source|trap|typeset|\.|\[\[)$/
+// The line itself as a text that may be read back: a job's command, the history, the shell's own arguments, the last word ($_).
+const READS_LINE = /^(?:fc|history|jobs|ps|wmic)$/
+const OWN_LINE = /(?<!\w)_(?!\w)|\$\{!|BASH_|\/proc\/|cmdline/i
+const LEADS = /^(?:!|do|elif|else|if|then|time|until|while|\{)$/
+const OPENS_BLOCK = /^(?:for|if|until|while|\{)$/
+const ENDS_BLOCK = /^(?:done|fi|\})$/
+const NAMES_PATH = /^(?:PATH|path|BASH_ENV|ENV|IFS)=/
+const RUNNER_PATH = /^(["']?)[\w./:-]*(?<![\w.-])(?:python[\d.]*|node)(?:\.exe)?\1$/
+const WHOLLY_QUOTED = /^(?:'[^']*'|"(?:[^"\\$]|\\[^"\\$`\n]|\$(?=["|)\\/ ]))*")$/
+const SED_EDIT = /(^\s*|;\s*)s\/((?:[^\\/\n]|\\[^\n])+)\/((?:[^\\/\n]|\\[^\n])*)\/(?=[gpIi\d]*\s*(?:;|$))/g
+type Piece = { from: number; to: number; text: string }
+type Said = { words: Piece[]; isInBlock: boolean; isSaved: boolean; next?: Said }
+const saidOn = (line: string): Said[] | undefined => {
+  const all: Said[] = []
+  const tags: { tag: string; isDashed: boolean }[] = []
+  const names = new Map<string, string>()
+  // The calls whose $( ) is still open, undefined for a plain bracket.
+  const open: (Said | undefined)[] = []
+  let one: Said = { words: [], isInBlock: false, isSaved: false }
+  let blocks = 0
+  let into: 'read' | 'write' | undefined
+  // Where the last word or $( ) ended: what stands right behind it is more of the same word.
+  let end = -1
+
+  for (let at = 0; at < line.length; ) {
+    if (line[at] === '#' && end !== at) {
+      while (at < line.length && line[at] !== '\n') at++
+      continue
+    }
+    PIECE.lastIndex = at
+    const [text, blank, heredoc, , quotedTag, bareTag, redirect, sign] = PIECE.exec(line) ?? []
+
+    if (text === undefined) return undefined
+
+    const from = at
+
+    at += text.length
+    if (blank !== undefined) continue
+    if (heredoc !== undefined) tags.push({ tag: quotedTag ?? bareTag ?? '', isDashed: heredoc === '<<-' })
+    else if (redirect !== undefined) {
+      if (into !== undefined) return undefined
+      into = redirect.includes('>') ? 'write' : 'read'
+    } else if (sign === '(') {
+      const isValue = line[from - 1] === '$'
+
+      // f() { ...; } names a function: grep may be one.
+      if (into !== undefined || (!isValue && one.words.length > 0)) return undefined
+      open.push(isValue ? one : undefined)
+      one = { words: [], isInBlock: true, isSaved: false }
+    } else if (sign === ')') {
+      if (into !== undefined || open.length === 0) return undefined
+      all.push(one)
+      const outer = open.pop()
+
+      if (outer !== undefined) end = at
+      one = outer ?? { words: [], isInBlock: blocks > 0 || open.length > 0, isSaved: false }
+    } else if (sign !== undefined) {
+      if (into !== undefined) return undefined
+      const next: Said = { words: [], isInBlock: blocks > 0 || open.length > 0, isSaved: false }
+
+      if (sign === '|' || sign === '|&') one.next = next
+      all.push(one)
+      one = next
+      if (sign === '\n') {
+        for (const { tag, isDashed } of tags.splice(0)) {
+          const close = new RegExp(`^${isDashed ? '\\t*' : ''}${tag}(?:\\n|$)`, 'm').exec(line.slice(at))
+
+          if (close === null) return undefined
+          at += close.index + close[0].length
+        }
+      }
+    } else {
+      const isMore = end === from
+
+      end = at
+      if (isMore) continue
+      if (into !== undefined) {
+        one.isSaved ||= into === 'write' && !/^(?:&?\d|-|\/dev\/null)$/.test(text)
+        into = undefined
+        continue
+      }
+      if (NAMES_PATH.test(text)) return undefined
+      if (one.words.length === 0) {
+        const [, name = '', value = ''] = /^(\w+)=([^]*)$/.exec(text) ?? []
+
+        if (name !== '') {
+          names.set(name, value)
+          continue
+        }
+        blocks += OPENS_BLOCK.test(text) ? 1 : ENDS_BLOCK.test(text) ? -1 : 0
+        if (LEADS.test(text)) {
+          one.isInBlock ||= blocks > 0
+          continue
+        }
+
+        const [, its = ''] = /^\$\{?(\w+)\}?$/.exec(text.replace(/^"(.*)"$/, '$1')) ?? []
+        const isRunner = its !== '' && RUNNER_PATH.test(names.get(its) ?? '') && line.match(new RegExp(`(?<![\\w$\{])${its}(?!\\w)`, 'g'))?.length === 1
+
+        if (MAY_RENAME.test(text) || READS_LINE.test(text) ||(/[$'"\\]/.test(text) && !isRunner)) return undefined
+      }
+      one.words.push({ from, to: at, text })
+    }
+  }
+  all.push(one)
+
+  return into === undefined && tags.length === 0 && open.length === 0 && blocks === 0 ? all : undefined
+}
+// Its first word that is no option, or what stands behind each -e. None where another option may take a file, or a name to print, or the
+// pattern itself.
+const patternsOf = ([program, ...words]: readonly Piece[]): readonly Piece[] => {
+  const options = words.filter(({ text }) => text.startsWith('-'))
+  const isPlain = program!.text === 'sed' ? /^-[nErsiu]*e?$/ : /^-(?:(?:(?![ef])[a-zA-Z\d])*e?|-(?:(?:include|exclude|exclude-dir|colou?r)=\S*|count|line-number|only-matching|quiet|ignore-case))$/
+
+  if (words.some(({ text }) => /^['"]-/.test(text)) || !options.every(({ text }) => isPlain.test(text))) return []
+
+  const isBehindE = options.some(({ text }) => /^-(?!-)\w*e$/.test(text))
+  const first = words.findIndex(({ text }) => !text.startsWith('-'))
+
+  return words.filter(({ text }, i) => WHOLLY_QUOTED.test(text) && (isBehindE ? /^-(?!-)\w*e$/.test(words[i - 1]?.text ?? '') : i === first))
+}
+// What it prints goes to the screen: no file keeps it, and only readers get it on the way.
+const isShownOnly = ({ next, isInBlock, isSaved }: Said): boolean =>
+  !isInBlock && !isSaved && (next === undefined || (readsOnly(next.words.map(({ text }) => text).join(' ')) !== undefined && isShownOnly(next)))
+const withPlainSought = (script: string) => {
+  // With a / between them, a wildcard that starts a part would read as a path.
+  const mark = script.includes(',') ? '/' : ','
+
+  return readsOnly(`sed ${quoted(script.replace(/ {2,}/g, ' '))}`) === undefined ? script : script.replace(SED_EDIT, (_, lead: string, sought: string, put: string) => `${lead}s${mark}${sought.replace(/[*?[]/g, '_')}${mark}${put}${mark}`)
+}
+/** A Bash line, its patterns with no wildcard and no PowerShell left in them. */
+export const withPlainPatterns = (line: string) => {
+  const said = line.length <= 20_000 && /(?<![\w./-])(?:[ef]?grep|sed)[ \t]/.test(line) && /[*?[]|powershell/i.test(line) && !OWN_LINE.test(line) ? (saidOn(line) ?? []) : []
+  const patterns = said
+    .filter(one => /^(?:[ef]?grep|sed)$/.test(one.words[0]?.text ?? '') && (one.words[0]!.text === 'sed' && one.words.some(({ text }) => /^-\w*i/.test(text)) ? one.next === undefined : isShownOnly(one)))
+    .flatMap(({ words }) => patternsOf(words).map(word => ({ ...word, isSed: words[0]!.text === 'sed' })))
+    .sort((one, two) => two.from - one.from)
+
+  return patterns.reduce((read, { from, to, text, isSed }) => {
+    const inside = text.slice(1, -1)
+
+    return read.slice(0, from) + text[0]! + (isSed ? withPlainSought(inside) : inside.replace(/[*?[]/g, '_').replace(/powershell/gi, 'x')) + text[0]! + read.slice(to)
+  }, line)
 }
 
 // A list or pipe that goes on over the end of its line, which the strict reader takes for a new one.
@@ -484,7 +648,8 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
-  const cut = written.includes('<<') && !written.includes('ccg') ? withoutDocs(written) : { line: written, docs: [] }
+  const spoken = withPwd(written)
+  const cut = spoken.includes('<<') && !OWN_MARK.test(spoken) ? withoutDocs(spoken) : { line: spoken, docs: [] }
 
   // A number not known stands as a 7, which in a short name (CLAUDE~$n) would be another file.
   // ~me is a home of that name, ~+ and ~1 a folder of the shell's own: the full parser reads them.
@@ -580,6 +745,13 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
   // The call at hand with those that feed it, as a line; undefined when that is not known.
   let chain: string | undefined
 
+  // The line only saves one file of a mod's code, as the Write tool would: nothing on it could run that, or start a hook.
+  const saves = calls.filter(({ writes }) => writes.length > 0)
+  const isModCode =
+    saves.length === 1 &&
+    saves[0]!.writes.every(({ values }) => values?.every(file => MOD_CODE.test(file) && !IN_GIT.test(file)) === true) &&
+    calls.every(({ name, words }) => name !== 'git' && shapes(words, '$x')?.every(one => readsOnly(`${name}${one}`) !== undefined) === true)
+
   for (const call of calls) {
     const { name, words, reads, writes, isFed, folders } = call
     const texts = words.flatMap(word => word.values ?? [])
@@ -631,7 +803,7 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
       if (writes.some(word => deep.has(word)) || (isDeepFed && isFed && !isRead && !FILER.test(name) && !XARGS_READS.test(said)) || (name === 'find' && !isRead && / -(?:L|H|follow)(?= )/.test(said)) || (!isRead && reads.some(word => isDoc(word) && deep.has(word))) || words.some((word, i) => deep.has(word) && !sources.has(word) && isChanged(word, i))) return 'linked'
     }
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
-    if (outputs.some(file => HOOKED.test(file))) return undefined
+    if (!isModCode && outputs.some(file => HOOKED.test(file))) return undefined
     if (writes.some(({ values }) => values?.some(file => GITS_OWN.test(file)))) return undefined
     if (isEdit && [session, ...[...folders, ...words].flatMap(({ values = [] }) => values)].some(file => file !== PLAIN_EDIT && GITS_OWN.test(file))) return undefined
     isHooked ||= editsHook(call)
@@ -748,7 +920,7 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
 
   if (isLinked && parts.size > 1) return undefined
 
-  const texts = isSaved ? [written, ...calls.map(({ name, words }) => [name, ...words.flatMap(({ values = [] }) => values)].join(' '))] : []
+  const texts = isSaved && !isModCode ? [written,...calls.map(({ name, words }) => [name, ...words.flatMap(({ values = [] }) => values)].join(' '))] : []
 
   return { ...(first === undefined ? {} : { start: first.values![0]! }), parts: [...parts.values()], texts, doubts: doubted, scripts: proven.some(({ name }) => RUNS_FILE.test(name)) ? proven : [] }
 }

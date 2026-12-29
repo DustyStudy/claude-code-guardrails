@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, goesInto, RUNS_FILE, withNamedTilde, withTemp } from './distill'
+import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, goesInto, RUNS_FILE, withNamedTilde, withPlainPatterns, withTemp } from './distill'
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { type Call, isPlainRead, plainCalls } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
@@ -1381,6 +1381,32 @@ const basesOf = (command: string, cwd: string, home: string) => {
   return runs.length > MOST_BASES ? Array.from({ length: MOST_REACHED + 1 }, (_, i) => `${cwd}/${i}`) : [...reached, ...runs.flatMap(dir => [...new Set(reached)].map(base => resolve(dir, base, home)))]
 }
 
+// A line that goes to / only to stand there: behind each cd / to its end, or to the end of the bash -c '...' it is in, come only true, pwd
+// and the rm of the folder that the line's first statement made with mktemp -d. Nothing on it may give those names another meaning.
+const TO_ROOT = /(?<![\w-])cd[ \t]+\/(?=[ \t]*(?:[;&\n]|$))/
+const IDLE = /^(?:[ \t]*(?:&&|[;&\n])[ \t]*(?:true|pwd)?(?=[\s;&']|$))*[ \t]*(?:$|')/
+const REMOVES_MADE = /^[ \t]*(?:&&|[;\n])[ \t]*rm[ \t]+-(?:r|rf|fr)[ \t]+"\$(\w+)"\s*$/
+const MADE = /^\s*(\w+)=\$\(mktemp -d\)[ \t]*(?:&&|[;\n])/
+const OTHER_MEANING = /\(\s*\)|`|PATH|(?<![\w-])(?:alias|enable|eval|exec|function|hash|source|trap)(?![\w-])|(?:^|[\s;&|({])\.\s/
+const isIdleAtRoot = (command: string, cwd: string, home: string) => {
+  const parts = command.split(TO_ROOT)
+  const made = MADE.exec(command)?.[1] ?? ''
+  // Every other mention of the name only reads it: a read d, a for d or a printf -vd may set it again.
+  const isMadeOnce = made !== '' && command.replace(MADE, '').match(new RegExp(String.raw`(?<!\w)-\w*${made}(?!\w)|(?<!\w)${made}(?!\w)`, 'g'))?.length === command.split(`"$${made}"`).length - 1
+
+  return (
+    parts.length > 1 &&
+    !OTHER_MEANING.test(command) &&
+    parts.slice(1).every((rest, i) => {
+      const [idle = ''] = IDLE.exec(rest) ?? []
+
+      return idle.endsWith("'") ? /(?:^|[\s;&|])(?:ba)?sh -c '$/.test(parts[i]!) : idle !== '' || rest === '' || (isMadeOnce && REMOVES_MADE.exec(rest)?.[1] === made)
+    }) &&
+    // No other cd goes there.
+    !basesOf(parts.join('cd .'), cwd, home).includes('/')
+  )
+}
+
 // The folder a line starts by changing to for good: cd <written out> && ..., with only plain statements after it, none of which can
 // lead back to the session's folder or name it through these variables. Each is joined by && or |, so none runs where the cd fails:
 // a ; after it would run in the session's folder.
@@ -2528,7 +2554,8 @@ async function judged<T>($: EngineInterface, call: string | { tool: string }, ru
 
 // A line cut from a longer one (distill.ts): the call as it was made, for the log and the person's own rules, the folder it runs in, and
 // whether another part of the same call is still to come, which answers for it.
-type As = { shown?: string; start?: string; isPart?: boolean; isUnsure?: boolean; isLinked?: boolean; world?: World }
+// `asked`: a line judged with its patterns taken plain (withPlainPatterns), as it was asked.
+type As = { shown?: string; asked?: string; start?: string; isPart?: boolean; isUnsure?: boolean; isLinked?: boolean; world?: World }
 // What is looked up on disk for a call, once for all of its parts.
 type World = { env: Env; lookup: Lookup; placed: Awaited<ReturnType<typeof setup>>; session: string; exists: (path: string) => Promise<boolean>; readFile: (path: string) => Promise<string> }
 const worldOf = async ($: EngineInterface): Promise<World> => {
@@ -2602,7 +2629,7 @@ const isApart = async ({ exists, session, placed: { home } }: World, { from, to 
   return true
 }
 // A Bash line judged by its parts that may change something, each from the folders it may run in. undefined when it cannot be cut.
-const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
+const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, asked: string, next: (e: E) => T) => {
   const temp = /\$\{?TE?MP(?!\w)/.test(line) ? tempOf(await $.env.get('TEMP').catch(() => undefined)) : undefined
   const placed = temp === undefined ? line : withTemp(line, temp)
   const cut = distilled(/(?<!\w)TE?MP(?!\w)/.test(placed) ? line : placed, await $.session.cwd())
@@ -2614,7 +2641,7 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
 
   if (world !== undefined && (await actsOnGuarded(line, cut.scripts, world, false))) return undefined
   for (const doubt of cut.doubts) if (world === undefined || !(await isApart(world, doubt))) return undefined
-  if (world === undefined || cut.parts.length === 0) return { out: await judged($, e, 'allow', '', line, () => next(e)) }
+  if (world === undefined || cut.parts.length === 0) return { out: await judged($, e, 'allow', '', asked, () => next(e)) }
 
   const start = cut.start === undefined ? undefined : await enters($, cut.start, world.session)
 
@@ -2625,7 +2652,7 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
     const isPart = i < cut.parts.length - 1
     const end = path.length === 0 ? undefined : await endsIn(world.lookup, path, world.session, world.placed.home)
     const command = [...(end === undefined ? [...lead, ...folders].map(folder => `cd${folder}`) : []), ...calls].join('\n')
-    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start: end ?? start, isPart, isUnsure: hasSaved || (isUnsure && end === undefined), world })
+    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: asked, start: end ?? start, isPart, isUnsure: hasSaved || (isUnsure && end === undefined), world })
 
     if (!isPart || out !== undefined) return { out }
   }
@@ -2636,7 +2663,7 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
 const verdict = async <E extends { tool: string }, T>($: EngineInterface, as: As, e: E, rule: string, reason: string, command: string, run: () => T) => {
   if (as.isUnsure && rule !== 'allow') throw new Unreadable(reason)
 
-  return judged($, e, rule, reason, as.shown ?? command, run)
+  return judged($, e, rule, reason, as.shown ?? as.asked ?? command, run)
 }
 
 // What a shell tool, or a command line another tool is handed, runs: the deny, or what `next` gives.
@@ -3034,7 +3061,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   if (
     landed.some(
-      (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
+      (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && !(reached[i] === '/' && !shells.includes('powershell') && isIdleAtRoot(as.shown ?? as.asked ?? command, cwd, home)) && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
     )
   ) {
     return verdict($, as, e, 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
@@ -3216,10 +3243,12 @@ export const register: Register = on => {
 
       if (proven !== undefined && !(isActing && (await actsOnGuarded(String(command), proven, await worldOf($))))) return await judged($, e, 'allow', '', String(command), () => next(e))
 
+      const asked = String(command ?? '')
+      const line = e.tool === 'Bash' ? withPlainPatterns(asked) : asked
       const cut =
         e.tool !== 'Bash'
           ? undefined
-          : await cutCall($, e, String(command ?? ''), next).catch(error => {
+          : await cutCall($, e, line, asked, next).catch(error => {
               if (next.called || !(error instanceof Unreadable)) throw error
 
               return undefined
@@ -3227,9 +3256,11 @@ export const register: Register = on => {
 
       if (cut !== undefined && 'out' in cut) return cut.out
 
-      const inside = insideOf(String(command ?? ''))
+      const inside = insideOf(line)
+      const as = line === asked ? cut : { ...cut, asked }
 
-      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all), cut)), cut)
+      // What runs is the line as it was asked.
+      return await shellCall($, line === asked ? e : { ...e, command: line }, () => (inside === undefined ? next(e) : shellCall($, { ...e, command: inside }, () => next(e), as)), as)
     } catch (error) {
       // Another reading of the command that the parser could not read: denied with its reason, not as a guard that failed.
       if (next.called || !(error instanceof Unreadable)) throw error
