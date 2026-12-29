@@ -6,6 +6,9 @@ import { isPlainRead } from './plain'
 // takes long, proven or not.
 const upTo = (head: string, piece: string, tail = '') => head + piece.repeat(Math.floor((19_900 - head.length - tail.length) / piece.length)) + tail
 
+// One less than the values a word may stand for.
+const MANY = Array.from({ length: 31 }, (_, i) => (i < 10 ? i : String.fromCharCode(87 + i))).join(' ')
+
 const took = (command: string, times = 1) => {
   const start = performance.now()
   for (let i = 0; i < times; i++) isPlainRead('Bash', command)
@@ -43,6 +46,10 @@ for (const [name, command] of [
   ['a value that doubles under new names', `${Array.from({ length: 60 }, (_, i) => `a${i + 1}="$a${i}$a${i}";`).join('').replace('"$a0$a0"', 'xxxxxxxx')}printf "$a60"`],
   ['a sed script of blanks', upTo("sed '1,2", ' ', "k' f")],
   ['a sed script of blanks in short runs', upTo("sed '", '1        ,', "k' f")],
+  // Each word may stand for 32 values of thousands of characters: what a line stands for in all is limited.
+  ...(['bash x.sh -', 'echo ', 'cat ', 'python x.py -', 'x='] as const).map(head => [`names that multiply a value (${head.trim()})`, `x=${'a'.repeat(1_000)}; y=$x$x$x$x$x; z=$y$y$y; for i in ${MANY}; do ${head}$z$i${' -$z$i'.repeat(400)}; done`] as const),
+  ['names that multiply a value in one word', `x=${'a'.repeat(1_000)}; y=$x$x$x$x$x; z=$y$y$y; for i in ${MANY}; do w=$z$i; echo ${'$w'.repeat(4_000)}; done`],
+  ['a value set anew in a loop', `x=-${'a'.repeat(18)}; y=${'$x'.repeat(10)}; w=${'$y'.repeat(10)}; for i in ${MANY}; do z=$w$w$w$w$w$i; bash x.sh ${'$z '.repeat(1_500)}; done; terra""form destroy -auto-approve`],
   ['many names and substitutions', `${Array.from({ length: 1_700 }, (_, i) => `a${i}=;`).join('')}echo ${'$(:)'.repeat(2_000)}`],
   ['many folders and writes', `${'cd a;'.repeat(1_900)}${'>a.txt;'.repeat(1_400)}`],
   ['a long word like a file of requirements', upTo('ls > ', 'requirements', '.log')],
