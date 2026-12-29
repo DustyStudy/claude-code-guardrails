@@ -54,7 +54,9 @@ terraform-guard, aws-guard, cloud-guard, supply-chain-guard, secret-read-guard, 
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart. `hooks/secrets.ts`, the secret formats a
+fails if the copies drift apart. `hooks/plain.ts` is shared the same way by eight of them: a strict reader that proves
+an everyday Bash line harmless before the full parser is asked. It never denies, and a line it cannot prove is judged in
+full. `hooks/secrets.ts`, the secret formats a
 mod scans a text for, is shared the same way. Every mod but config-pin also carries the same
 `hooks/decisionlog.ts` (the [decision log](admin.md#decision-log)), checked the same
 way: give each deny or warning a new rule id. A guard that carries `hooks/policy.ts` passes a deny to

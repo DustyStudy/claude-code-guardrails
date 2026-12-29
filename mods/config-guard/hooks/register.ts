@@ -1,6 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, goesInto, RUNS_FILE, withNamedTilde, withTemp } from './distill'
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
+import { type Call, isPlainRead, plainCalls } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
 import { persistenceOf, pipelines } from './persist'
 import { newScanState, rescanAfterCall, settingsSecrets } from './settings-secrets'
@@ -1013,9 +1015,33 @@ const removesAbove = (removers: readonly string[][], placers: readonly string[][
     return paths(named.join(' '), cwd, home).some(path => isAbove(path, guarded)) || landsInGithub(named, cwd, home)
   })
 
+const cloned = (args: readonly string[]) => {
+  const at = gitVerbAt(args)
+
+  return args[at] === 'clone' && (at === 0 || (at === 2 && args[0] === '-C')) ? clonedBy(args.slice(at + 1)) : undefined
+}
+// Where a word leads from a folder. Git Bash's /tmp is the user's Temp folder, to git too: ../ goes up from that one.
+const placesOf = (word: string, base: string, home: string) => {
+  const whole = isAbsolute(word) ? word : `${base}/${word}`
+
+  return [resolve(word, base, home), ...(/^(?:[a-z]:)?[\\/]tmp[\\/].*\.\./i.test(whole) ? [clean(whole.replace(/^(?:[a-z]:)?[\\/]tmp/i, () => `${home}/AppData/Local/Temp`))] : [])]
+}
+
+// The paths where git lays a new tree of files: what clone, worktree add and submodule add are handed, or the folder a clone names itself.
+const laidBy = (args: readonly string[], cwd: string, home: string) => {
+  const at = gitVerbAt(args)
+  const isAdding = /^(worktree|submodule)$/.test(args[at] ?? '') && args[at + 1] === 'add'
+  const made = cloned(args)
+  const [, dir] = (args[at] === 'clone' && cloneWords(args.slice(at + 1))) || []
+  // All of them where its options are not known: which word is one's value, and which the folder, is not either.
+  const words = made !== undefined ? [made] : dir !== undefined ? [dir] : args[at] === 'clone' || isAdding ? args.slice(at + 1).filter(word => !word.startsWith('-')) : []
+
+  return words.filter(word => !/^$|[\0`]|\$(?!\{?HOME\b)/.test(word)).flatMap(word => (args[0] === '-C' ? placesOf(args[1] ?? '', cwd, home) : [cwd]).flatMap(from => placesOf(word, from, home)))
+}
+
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
-const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) => {
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string, bases: readonly string[], named: () => readonly string[], isLinked = false) => {
   const environment = gits.length === 0 ? [] : [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
   return gits
@@ -1023,7 +1049,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
     .flatMap(args => {
       // -C dir, and -Cdir as git also takes it.
       const at = args.findIndex(word => /^-C/.test(word))
-      const named = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
+      const from = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
       // -c core.worktree=x names a work tree too, as a bare dotfiles repository's own config does.
       const trees = args.flatMap((word, i) =>
         /^--(git-dir|work-tree)=/.test(word)
@@ -1037,30 +1063,57 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
                 : [],
       )
 
+      // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own,
+      // to go into or to write through (cp a r/link/x). `isLinked`: distill.ts saw a word that does; a line it cannot read may only name one.
+      const made = cloned(args)
+      const folders = made === undefined ? [] : placesOf(from, cwd, home).map(from => norm(resolve(made, from, home)))
+      const isEntered =
+        !args.includes(DOWNLOAD) &&
+        (isLinked || folders.some(folder => named().some(path => goesInto(path, folder, 2)) || [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${folder}/`))))
+
+      if (made !== undefined && !isEntered) return placesOf(from, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
+
       // git init and its folder: init copies a template's hooks into a repository that is there already.
       const inits = gitVerb(args) === 'init' ? args.slice(gitVerbAt(args) + 1).filter(word => !word.startsWith('-')) : []
 
-      return [named, ...trees, ...environment, ...inits].map(dir => ({ dir: resolve(dir, cwd, home), args }))
+      return [from, ...trees, ...environment, ...inits].flatMap(dir => placesOf(dir, cwd, home)).map(dir => ({ dir, args }))
     })
 }
 
-// gh that runs git checkout or pull in the folder it stands in: read as that git.
+// gh that lays files in a folder: each word that may be one is read as a clone's. One not written out is not.
+const layings = (words: readonly string[], from = 'x') => words.filter(word => clonedBy([from, word]) !== undefined).map(word => ['clone', from, word])
+// A release or an artifact, which hold no link.
+const DOWNLOAD = 'gh download'
+// gh that runs git checkout or pull in the folder it stands in, or lays files in one it names: read as that git.
 const ghGits = (view: string) =>
-  invocations(view, bin('gh'))
-    .filter(args => {
+  invocations(view, bin('gh')).flatMap(spelled => {
+    // -R names the repository, before the verb or behind it.
+    const args = spelled.filter((word, i) => !/^(?:-R|--repo)$/.test(word) && !/^(?:-R|--repo)$/.test(spelled[i - 1] ?? '')).map(word => word.replace(/^(-[DO]|--\w+=)?\$(?:HOME(?!\w)|\{HOME\})/, '$1~'))
+    const clone = ghClones(args)
+
+    if (clone !== undefined) return clonedBy(clone) === undefined ? layings(clone) : [['clone', ...clone]]
+    if (/^(?:release|run)$/.test(args[0] ?? '') && args[1] === 'download') {
+      return layings(args.flatMap((word, i) => (/^(?:-\w*[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])), DOWNLOAD)
+    }
+
+    const isGit = (() => {
       const [area, verb, name] = args.filter((word, i) => !word.startsWith('-') && !/^(-R|--repo|-b|--branch|-s|--source)$/.test(args[i - 1] ?? ''))
 
       const isLeft = args.some(word => /^(-[a-z]*d[a-z]*|--delete-branch(=.*)?)$/.test(word))
 
       return area === 'co' || (area === 'pr' && (/^(checkout|co)$/.test(verb ?? '') || (/^(merge|close)$/.test(verb ?? '') && isLeft))) || (area === 'issue' && verb === 'develop' && args.some(word => /^(-[a-z]*c[a-z]*|--checkout(=.*)?)$/.test(word))) || (area === 'repo' && verb === 'sync' && name === undefined)
-    })
+    })()
+
     // A merge or close goes under a name git has no command for, so that it can be told from a checkout.
-    .map(args => [args[0] === 'pr' && /^(merge|close)$/.test(args[1] ?? '') ? 'gh pr' : 'checkout'])
+    return isGit ? [[args[0] === 'pr' && /^(merge|close)$/.test(args[1] ?? '') ? 'gh pr' : 'checkout']] : []
+  })
 
 // git that needs a repository and writes no work tree, on a line that can make none: where no folder up from it is one, it only fails.
 const NEEDS_REPO = /^(add|commit|push|fetch|tag|branch|gh pr)$/
+// A file by its ending that is no part of a repository: not .git, HEAD or config.
+const PLAIN_FILE = /(?<![\w&>])>>?[ \t]*(["']?)[\w./:-]*\w\.(?:md|txt|log|json|ya?ml|csv|tf|py|sh|[cm]?[jt]s|html|css)\1(?=[\s;&|)]|$)/g
 const makesNoRepo = (view: string) => {
-  if (/[`]|\$\(|\bGIT_|CDPATH/.test(view) || writesFile(view) || READER_RUNS(view) || runsUnnamed(view)) return false
+  if (/[`]|\$\(|\bGIT_|CDPATH/.test(view) || writesFile(view.replace(PLAIN_FILE, ' ')) || READER_RUNS(view) || runsUnnamed(view)) return false
   // A cd to a folder not written out may enter a live mod's own worktree.
   if (!invocations(view, CD).every(args => args.length === 1 && /^[\w./\\][\w:./\\ -]*$/.test(args[0] ?? ''))) return false
 
@@ -1372,6 +1425,10 @@ const isGitQuery = (args: readonly string[]) => {
   const [verb, ...rest] = args[0] === '-C' && !/^$|[*?[$@{`"\0]/.test(args[1] ?? '') ? args.slice(2) : args
 
   return (
+    // Not --upload-pack, which names a program to run. A transport that runs one (ext::) is setsRunKey's.
+    (verb === 'ls-remote' && rest.every(word => /^([^-]|(-[bthq]|--(branches|heads|tags|refs|quiet|get-url|symref|exit-code|sort=[\w:-]+))$)/.test(word))) ||
+    // -O opens what it finds in a program, and --textconv runs the repository's own.
+    (verb === 'grep' && !rest.some(word => /^(-\w*O|--op|--textc|--ext-|\0|-\0)/.test(word))) ||
     (verb === 'worktree' && rest[0] === 'list' && rest.slice(1).every(word => /^(--porcelain|--verbose|-v|-z)$/.test(word))) ||
     (verb === 'check-ignore' && rest.every(word => /^([^-]|-[qvn]+$|--(quiet|verbose|non-matching|no-index)?$)/.test(word)))
   )
@@ -2038,10 +2095,10 @@ const otherPaths = (tool: string, value: unknown, key = '', isContent = false, d
 type Lookup = (path: string) => Promise<{ realPath?: string }>
 
 // The same path is looked up once in a call.
-const remembered = (lookup: Lookup): Lookup => {
-  const seen = new Map<string, ReturnType<Lookup>>()
+const remembered = <T>(lookup: (path: string) => Promise<T>) => {
+  const seen = new Map<string, Promise<T>>()
 
-  return path => {
+  return (path: string) => {
     const known = seen.get(path) ?? lookup(path)
 
     seen.set(path, known)
@@ -2105,10 +2162,27 @@ const NOT_READER_OR_GIT = new RegExp(`^(?!${READER.source.slice(1)}|${GIT.source
 const asPaths = (word: string, home: string) =>
   [word, word.replace(/^[\w.-]*=|^-\w+:(?![\\/])/, ''), ...(/^-[a-zA-Z]./.test(word) ? [word.slice(2)] : [])]
     .filter(one => one !== '' && !one.startsWith('-') && one.length < 1024 && !/[\0\n]/.test(one))
-    .map(one => one.replace(HOME_VAR, home))
+    .map(one => one.replace(HOME_VAR, home).replace(/^~\+(?=[\\/])/, '.'))
 const writtenPaths = (view: string, shells: readonly Shell[], program: RegExp, home: string) => [
   ...new Set([...shells.flatMap(shell => readingOf(view, shell).targets), ...new Set(invocations(view, program).flat())].flatMap(word => asPaths(word, home))),
 ]
+// The words of a line that may name a path it changes through a folder it clones: git's own and a plain copy's sources do not, a program
+// that fills a folder puts a file into it, and code on the line itself may write any file it names.
+const CP = bin('cp')
+const NOT_GIT_OR_CP = new RegExp(`^(?!${GIT.source.slice(1)}|${CP.source.slice(1)})`, 'i')
+const FILLS = bin('curl|wget|gh')
+const HOLDS_PATHS = bin(String.raw`node|python[\d.]*|py|ruby|perl|sed|g?awk`)
+const namedPaths = (view: string, shells: readonly Shell[], home: string) =>
+  [
+    ...writtenPaths(view, shells, NOT_GIT_OR_CP, home),
+    ...invocations(view, CP).flatMap(args => {
+      const isCopy = args.every(word => (word.startsWith('-') ? COPIES.test(word) : !/[*?[\]{}$`\0]/.test(word)))
+
+      return (isCopy ? args.filter(word => !word.startsWith('-')).slice(-1) : args).flatMap(word => asPaths(word, home))
+    }),
+    ...invocations(view, FILLS).flatMap(args => args.flatMap(word => asPaths(word.replace(/^-\w+?(?=\w[\\/])/, ''), home)).map(word => `${word}/`)),
+    ...invocations(view, HOLDS_PATHS).flatMap(args => args.flatMap(word => word.split(/[^\w.\\/:*?~$-]+/))),
+  ].filter(word => /[\\/]/.test(word) && !word.includes('://'))
 const SCP = bin('scp')
 // Whether a command may write what a word the shell fills in names: not a reader, git that reads or adds, an assignment, or a copy's source.
 const writesArgument = (by: readonly string[], at: number, word: string) => {
@@ -2369,7 +2443,7 @@ const setup = async (env: Env, lookup: Lookup, read: (path: string) => Promise<s
   const pluginDirs = [...written, ...landed.filter((dir): dir is string => dir !== undefined)]
 
   // The folder itself too: the engine's install folder can be a worktree.
-  const parents = pluginDirs.flatMap(dir => [norm(dir), ...[1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/'))].filter(Boolean))
+  const parents = [...new Set(pluginDirs.flatMap(dir => [norm(dir), ...[1, 2, 3].map(up => norm(dir).split('/').slice(0, -up).join('/'))].filter(Boolean)))]
   const links = await Promise.all(
     parents.map(parent => read(`${parent}/.git`).catch(() => '')),
   )
@@ -2393,28 +2467,25 @@ type List = (path: string) => Promise<readonly { name: string; kind: string; isL
 // shortcut: past 64 folders listed or 4 levels below an entry, a link is not looked for; raise if real skill trees are deeper.
 const MOST_LISTS = 64
 const linksBelow = async (tops: readonly string[], list: List, lookup: Lookup) => {
-  const found: string[] = []
-  const pending = tops.map(dir => ({ dir, depth: 0 }))
+  const links: string[] = []
+  // A level at a time, its folders together: one after another, each waits for the disk.
+  let level = tops.map(dir => ({ dir, depth: 0 }))
 
-  for (let lists = 0; lists < MOST_LISTS && pending.length > 0; lists++) {
-    const { dir, depth } = pending.shift() ?? { dir: '', depth: 0 }
+  for (let left = MOST_LISTS; left > 0 && level.length > 0; ) {
+    const now = level.slice(0, left)
+    const rest = level.slice(left)
 
-    for (const entry of await list(dir).catch(() => [])) {
-      const path = `${dir}/${entry.name}`
+    left -= now.length
+    const entries = await Promise.all(now.map(async ({ dir, depth }) => (await list(dir).catch(() => [])).map(entry => ({ ...entry, path: `${dir}/${entry.name}`, depth }))))
+    const kept = entries.flat().filter(({ name, depth }) => depth > 0 || STEERING.includes(name.toLowerCase()) || /\.md$/i.test(name))
 
-      if (depth === 0 && !STEERING.includes(entry.name.toLowerCase()) && !/\.md$/i.test(entry.name)) continue
-
-      if (entry.isLink) {
-        const real = await lookup(path).then(stat => stat.realPath, () => undefined)
-
-        if (real !== undefined && norm(real) !== norm(path)) found.push(real)
-      } else if (entry.kind === 'dir' && depth < 4) {
-        pending.push({ dir: path, depth: depth + 1 })
-      }
-    }
+    links.push(...kept.filter(({ isLink }) => isLink).map(({ path }) => path))
+    level = [...rest, ...kept.filter(({ isLink, kind, depth }) => !isLink && kind === 'dir' && depth < 4).map(({ path, depth }) => ({ dir: path, depth: depth + 1 }))]
   }
 
-  return found
+  const landed = await Promise.all(links.map(path => lookup(path).then(stat => stat.realPath, () => undefined)))
+
+  return landed.filter((real, i): real is string => real !== undefined && norm(real) !== norm(links[i] ?? ''))
 }
 
 const unplacedBases = (home: string, guarded: Guarded, configDir: string | undefined) => [
@@ -2455,9 +2526,122 @@ async function judged<T>($: EngineInterface, call: string | { tool: string }, ru
   return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
 }
 
-// What a shell tool, or a command line another tool is handed, runs: the deny, or what `next` gives.
-const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, next: (e: E) => T) => {
+// A line cut from a longer one (distill.ts): the call as it was made, for the log and the person's own rules, the folder it runs in, and
+// whether another part of the same call is still to come, which answers for it.
+type As = { shown?: string; start?: string; isPart?: boolean; isUnsure?: boolean; isLinked?: boolean; world?: World }
+// What is looked up on disk for a call, once for all of its parts.
+type World = { env: Env; lookup: Lookup; placed: Awaited<ReturnType<typeof setup>>; session: string; exists: (path: string) => Promise<boolean>; readFile: (path: string) => Promise<string> }
+const worldOf = async ($: EngineInterface): Promise<World> => {
   const env = await envOf($)
+  const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
+  const readFile = remembered(path => $.fs.read(path).then(String))
+
+  return { env, lookup, placed: await setup(env, lookup, readFile, path => $.fs.list(path)), session: await $.session.cwd(), exists: remembered(path => $.fs.exists(path)), readFile }
+}
+// The folder a line starts by changing to, where that cannot fail: it is there, under its own name, and a file in it can be reached.
+const enters = async ($: EngineInterface, dir: string, cwd: string) => {
+  if (ODD_FOLDER.test(dir) || !(/^[a-z]:/i.test(cwd) ? /^([a-z]:\/|\/[a-z]\/)/i : /^\//).test(dir)) return undefined
+
+  const at = clean(dir)
+  const stat = await $.fs.stat(at, { resolve: true }).catch(() => undefined)
+  const [entry] = stat?.kind === 'dir' && stat.realPath !== undefined && norm(stat.realPath) === norm(at) ? await $.fs.list(at).catch(() => []) : []
+
+  return entry !== undefined && (await $.fs.stat(`${at}/${entry.name}`).then(() => true, () => false)) ? at : undefined
+}
+// The folder a chain of cds ends in, each step a plain name: it, or the nearest folder above it that is there yet, is no link.
+const endsIn = async (lookup: Lookup, path: readonly string[], session: string, home: string) => {
+  if (path.some(step => ODD_FOLDER.test(step) || /~|\.\./.test(step))) return undefined
+
+  const end = path.reduce((at, step) => resolve(step, at, home), session)
+
+  for (let at = end; at.includes('/'); at = at.slice(0, at.lastIndexOf('/'))) {
+    const stat = await lookup(at).catch(() => undefined)
+
+    if (stat !== undefined) return stat.kind === 'dir' && stat.realPath !== undefined && norm(stat.realPath) === norm(at) ? end : undefined
+  }
+}
+// Whether a line's scripts are run in, taken from or handed a guarded path, or a file is written to one, from any folder its cds may
+// reach: plain.ts proves such a call by its words alone. What cannot be told counts as one, and the line is read whole.
+const MOST_PLACES = 512
+// Home, or in quotes a folder really named ~: which one was written does not show here.
+const eitherTilde = (word: string) => (/^~/.test(word) ? [word, `./${word}`] : [word])
+const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, session, placed: { home, guarded } }: World, hasWrites = true) => {
+  const isScript = ({ name, words }: Call) => RUNS_FILE.test(name) && (name !== 'timeout' || words.some(({ values = [] }) => values.some(value => /(?:^|[\\/])(?:python[\d.]*|node|bash|sh)(?:\.exe)?$/i.test(value))))
+  const named = [...calls.filter(isScript).flatMap(({ words, reads }) => [...words, ...reads]), ...(hasWrites ? calls.flatMap(({ writes }) => writes) : [])]
+  const folders = calls.filter(({ name }) => name === 'cd').map(({ words: [folder, ...more] }) => (more.length > 0 || folder?.isGlob || folder?.isLoose ? undefined : folder?.values))
+
+  if (named.length === 0) return false
+  if (named.some(({ values }) => values === undefined) || folders.includes(undefined)) return true
+
+  // Each cd may have failed, and in a loop one further on comes before the call the next time.
+  const bases = new Set([clean(session)])
+
+  for (const folder of /(?<!\w)done(?!\w)/.test(line) ? [...folders, ...folders] : folders) {
+    for (const base of [...bases]) folder!.flatMap(eitherTilde).forEach(value => bases.add(resolve(value, base, home)))
+    if (bases.size > MOST_PLACES) return true
+  }
+
+  // --out=x, -ox, a,b and ["x"] hold a path too, but .* is a pattern's.
+  const words = [...new Set(named.flatMap(({ values }) => values!).flatMap(value => [value, value.replace(/^-\w/, ''), ...value.split(/[=,;:\s]+/), ...value.split(/[^\w.\\/:*?~$+-]+/).flatMap(one => [one, one.replace(/^\\+/, ''), ...one.split(/:(?:\/\/\/)?/)]).filter(one => !/^\.?[*?+]/.test(one))]).filter(Boolean).flatMap(eitherTilde))]
+  const paths = new Map([...bases].flatMap(base => [[base, base] as const, ...words.map(word => [resolve(word, base, home), word] as const)]))
+  const isHeld = (path: string) => isGuarded(path, guarded) || isHomeOwn(path, guarded) || AGENT_PATH.test(fold(path)) || guarded.claudeDirs.includes(norm(path))
+
+  return paths.size > MOST_PLACES || [...paths.keys()].some(isHeld) || (await Promise.all([...paths].map(async ([path, word]) => (await landsGuarded(lookup, word, path, guarded)) || isHeld((await landing(lookup, path))?.path ?? '')))).some(Boolean)
+}
+// The user's temp folder as a line's $TEMP, where nothing on the line but its use names it.
+const tempOf = (value = '') => (/^(?:[a-z]:)?(?:[\\/][\w.-]+)*[\\/](?:temp|tmp|T)[\\/]?$/i.test(value) && !/[\\/]\./.test(value) ? value.replace(/\\/g, '/').replace(/\/$/, '') : undefined)
+// Whether `to` is outside of the repository that `from` stands in, the nearest folder up with a .git; with none there is none.
+// shortcut: distill.ts tells folders in small letters, so with no drive none is found, and the line is judged whole.
+const isApart = async ({ exists, session, placed: { home } }: World, { from, to }: Doubt) => {
+  if (!/^[a-z]:/i.test(session)) return false
+
+  for (let top = resolve(from, session, home); top.includes('/'); top = top.slice(0, top.lastIndexOf('/'))) {
+    if (await exists(`${top}/.git`).catch(() => true)) return !`${fold(resolve(to, session, home))}/`.startsWith(`${fold(top)}/`)
+  }
+
+  return true
+}
+// A Bash line judged by its parts that may change something, each from the folders it may run in. undefined when it cannot be cut.
+const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
+  const temp = /\$\{?TE?MP(?!\w)/.test(line) ? tempOf(await $.env.get('TEMP').catch(() => undefined)) : undefined
+  const placed = temp === undefined ? line : withTemp(line, temp)
+  const cut = distilled(/(?<!\w)TE?MP(?!\w)/.test(placed) ? line : placed, await $.session.cwd())
+
+  if (cut === 'linked') return { isLinked: true }
+  // A file that sets one (.env) is judged with the whole line.
+  if (cut === undefined || cut.texts.some(text => setsSetting(text) || setsPersistently(text, line))) return undefined
+  const world = cut.parts.length + cut.scripts.length === 0 ? undefined : await worldOf($)
+
+  if (world !== undefined && (await actsOnGuarded(line, cut.scripts, world, false))) return undefined
+  for (const doubt of cut.doubts) if (world === undefined || !(await isApart(world, doubt))) return undefined
+  if (world === undefined || cut.parts.length === 0) return { out: await judged($, e, 'allow', '', line, () => next(e)) }
+
+  const start = cut.start === undefined ? undefined : await enters($, cut.start, world.session)
+
+  const isUnsure = cut.start !== undefined && start === undefined
+  const lead = isUnsure ? [` ${cut.start?.includes("'") ? `"${cut.start}"` : `'${cut.start}'`}`] : []
+
+  for (const [i, { folders, calls, hasSaved, path = [] }] of cut.parts.entries()) {
+    const isPart = i < cut.parts.length - 1
+    const end = path.length === 0 ? undefined : await endsIn(world.lookup, path, world.session, world.placed.home)
+    const command = [...(end === undefined ? [...lead, ...folders].map(folder => `cd${folder}`) : []), ...calls].join('\n')
+    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start: end ?? start, isPart, isUnsure: hasSaved || (isUnsure && end === undefined), world })
+
+    if (!isPart || out !== undefined) return { out }
+  }
+}
+
+// The log gets the line as it was asked. A deny of a part whose first folder is not sure to be there, or that may not run what
+// the line saves, is left to the whole line.
+const verdict = async <E extends { tool: string }, T>($: EngineInterface, as: As, e: E, rule: string, reason: string, command: string, run: () => T) => {
+  if (as.isUnsure && rule !== 'allow') throw new Unreadable(reason)
+
+  return judged($, e, rule, reason, as.shown ?? command, run)
+}
+
+// What a shell tool, or a command line another tool is handed, runs: the deny, or what `next` gives.
+const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, next: (e: E) => T, as: As = {}) => {
+  const { env, lookup, placed: { home, guarded }, session, exists, readFile } = as.world ?? (await worldOf($))
   // A launch configuration's command is read like a shell line; a url alone runs nothing. One that cannot be read throws: denied.
   const launch = PREVIEW_TOOLS.includes(String(e.tool))
     ? launchCommandOf(e as { name?: unknown }, await $.fs.read(`${await $.session.cwd()}/.claude/launch.json`).then(String, () => undefined))
@@ -2483,13 +2667,17 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   // Each folder a cd reaches and each variable filled in rereads the line, so a line with very many is not read: denied.
   // shortcut: past 16 folders or 64 assignments a line is denied unread; raise the limits if real work needs more.
   if ((command.match(ASSIGNMENT) ?? []).length > MOST_ASSIGNMENTS) {
-    return judged($, e, 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return verdict($, as, e, 'unreadable', `this command sets more than ${MOST_ASSIGNMENTS} variables, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
   // Too long or too nested to read: denied with the parser's reason, not as a guard that failed.
   const why = unreadable(command)
-  const refused = (reason: string) =>
-    judged($, e, 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  const refused = (reason: string) => {
+    // A part that cannot be read: the whole line is asked about, as if it had not been cut.
+    if (as.shown !== undefined) throw new Unreadable(reason)
+
+    return verdict($, as, e, 'unreadable', `${reason}, so it is not run unread. Give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+  }
 
   if (why !== undefined) {
     return refused(why)
@@ -2509,9 +2697,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   const handed = inline.filter(line => unreadable(line) === undefined)
   const encodedShells: Shell[] = isText ? ['bash', 'powershell'] : ['powershell']
-  const lookup = remembered(path => $.fs.stat(path, { resolve: true }))
-  const { home, guarded } = await setup(env, lookup, path => $.fs.read(path).then(String), path => $.fs.list(path))
-  const cwd = await $.session.cwd()
+  const cwd = as.start ?? session
   // shortcut: NODE_OPTIONS set in a shell profile the tool sources is not seen; the profile itself is guarded.
   const preloads = /NODE_OPTIONS/i.test(command) || Boolean((await $.env.get('NODE_OPTIONS').catch(() => undefined))?.trim())
 
@@ -2525,15 +2711,15 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     ((CLAUDE_NAMED.test(command) || globsClaude(command) || filtersClaude(command)) && namedByShell(command).some(isConfigChange)) ||
     invocations(command, CLAUDE, true).some(args => addsOption(args, FEEDS.test(command)))
   ) {
-    return judged($, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'claude-config', `this changes Claude Code's plugins, MCP servers or config, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
   if ((/claude/i.test(flatten(command).replace(/\\/g, '')) ? [command, expandVariables(command), ...encoded, ...handed] : encoded).some(runsOldClaude)) {
-    return judged($, e, 'claude-config', `this installs or runs a Claude Code too old to load these guards, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'claude-config', `this installs or runs a Claude Code too old to load these guards, ${DENY}`, command, () => next(e))
   }
 
   if (([command, ...handed].some(text => claudeRuns(text).length > 0) || CLAUDE_SCRIPT.test(command) || CLAUDE_NAMED.test(command)) && [...unmessaged, ...encoded, ...handed].some(text => movesHome(text) || emptiesEnv(text))) {
-    return judged($, e, 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'moved-home', `this runs Claude Code with its home folder moved, so it starts without the person's settings, ${DENY}`, command, () => next(e))
   }
 
   // Filling variables in is slow on a long line, so only one that names such a CLI is read that way.
@@ -2548,7 +2734,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const unprompted = unmessaged.map(one => prompts.reduce((text, word) => text.replaceAll(word, ''), one))
 
   if (agents.some(isUnhook) || (agents.length > 0 && (/\s--disable[=\s]+["']?[$`]|\benv\s+(-i|-|--ignore-environment)\s/.test(command) || unprompted.some(text => movesHome(text) || emptiesEnv(text))))) {
-    return judged($, e, 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'agent-hooks', `this turns off the hooks another coding agent runs the guards from, or runs it without them, ${DENY}`, command, () => next(e))
   }
 
   const asWritten = [...unmessaged.flatMap(text => [text, joinedOf(text), expandVariables(text)]), ...encoded.flatMap(text => [text, expandVariables(text)]), ...handed]
@@ -2584,13 +2770,13 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   ]
 
   if (lines.some(setsSetting) || lines.some(text => setsPersistently(text, command)) || lines.some(text => setsByWildcard(text, shells.includes('powershell') || /pwsh|powershell/i.test(command)))) {
-    return judged($, e, 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'guard-setting', `this sets ${lines.map(text => SETTING.exec(text)?.[1]).find(Boolean) ?? 'a guard setting'}, a setting that turns mods off or opens what they guard, ${DENY}`, command, () => next(e))
   }
 
   const persists = persistsAsWritten ?? lines.filter(text => !asWritten.includes(text)).map(persistenceOf).find(found => found !== undefined)
 
   if (persists !== undefined) {
-    return judged($, e, 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
+    return verdict($, as, e, 'persistence', `this ${persists}, ${PERSIST}`, command, () => next(e))
   }
 
   // Bash expands .claude/settings{,.local}.json to both words, and drops a backslash before a letter (~/.ba\shrc is ~/.bashrc); a C:\ path keeps its own.
@@ -2600,13 +2786,15 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const unescaped = command.replace(/\S+/g, word => (/^[a-z]:/i.test(word) ? word : word.replace(/\\(?=[A-Za-z])/g, '')))
   // The command as written, each of those ways, and with its variables filled in: a path is guarded however it is spelled.
   // A path a program joins from pieces ('.cla' + "ude/x", ['.cla', 'ude/x'].join('')), or decodes from base64, is that path too.
-  const joined = codesOf(command).flatMap(code => [joinedText(code, true)].filter(text => text !== code).map(text => `python3 - <<'JOINED'\n${text}\nJOINED`))
+  const codes = codesOf(command).flatMap(code => [joinedText(code, true)].filter(text => text !== code))
+  // One that stands whole at the end of another, behind its call's other words, is read there.
+  const joined = codes.filter(text => !codes.some(other => other.length > text.length && other.endsWith(` ${text}`))).map(text => `python3 - <<'JOINED'\n${text}\nJOINED`)
   const views = [
-    ...new Set([command, joinedOf(command), ...(shells.includes('powershell') ? [joinedText(command, false)] : []), withPaths(command), expandVariables(command), expanded, unescaped, ...encoded, ...plain, printed(command), expandVariables(printed(command)),...joined, ...handed]),
+    ...new Set([command, joinedOf(command), ...(shells.includes('powershell') ? [joinedText(command, false)] : []), withPaths(command), expandVariables(command), expanded, unescaped, ...(shells.includes('bash') ? [withNamedTilde(command)] : []), ...encoded, ...plain, printed(command), expandVariables(printed(command)),...joined, ...handed]),
   ]
 
   const tooManyFolders = () =>
-    judged($, e, 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    verdict($, as, e, 'unreadable', `this command changes folder more than ${MOST_BASES} times, too many to follow, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
 
   // Counted in the text, as the parser reads a repeated call once.
   if (views.some(view => (view.match(CD_WORD) ?? []).length > MOST_BASES)) {
@@ -2647,15 +2835,15 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
     unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
     gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],
-    // A script's own call that removes a folder, and the words it may name it by.
-    removed: REMOVE_CALL.test(view) ? words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word)) : [],
+    // A script's own call that removes a folder, and the words it may name it by. The cd of a cut line is gone: its folder is one (`.`).
+    removed: REMOVE_CALL.test(view) ? [...(as.start === undefined ? [] : [as.start]), ...words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word))] : [],
     homeWrites: homeWrites(view, shells, home),
     programs: programWrites(view, shells, home),
     mounts: mountsOf(view),
     setsAwsProgram: /credential_process/i.test(view) && invocations(view, bin('aws')).some(args => args.includes('configure') && args.includes('set') && args.some(word => /(^|\.)credential_process$/i.test(word))),
     written: writtenPaths(view, shells, NOT_READER, home),
     // From a folder a cd reaches; git add and git rm of an agent file write none.
-    placed: bases.some(base => base !== cwd) ? writtenPaths(view, shells, NOT_READER_OR_GIT, home) : [],
+    placed: bases.some(base => base !== session) ? writtenPaths(view, shells, NOT_READER_OR_GIT, home) : [],
   })
   const read = [...views].reverse().flatMap(view => (plain.includes(view) || unreadable(view) === undefined ? [readView(view)] : [])).reverse()
 
@@ -2668,7 +2856,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     read.some(({ view, bases, isReadOnly, removers, placers, unpacks }) =>
       folders(bases).some(
         base =>
-          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== cwd && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
+          (!isReadOnly && (mentions(view, base, home, guarded, preloads) || (base !== session && SHORT_NAME.test(base)) || guarded.claudeDirs.includes(norm(base)))) ||
           (!isReadOnly && unpacks && isAbove(base, guarded)) ||
           removesAbove(removers, placers, base, home, guarded),
       ),
@@ -2708,6 +2896,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
         bases.some(base => mounts.map(from => resolve(from, base, home)).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || AGENT_FOLDER.test(path))) ||
         bases.some(base => paths.some(word => NAMES_HOME_FILE.test(fold(word)) && isHomeFile(resolve(word, base, home), guarded)) || ((view === command || view !== unescaped) && gits.some(args => setsRunKey(args, one => isHomeFile(resolve(one, base, home), guarded))))) ||
         (!isReadOnly && removed.some(word => isAbove(resolve(word, cwd, home), guarded))) ||
+        // A clone into ~/.config/git brings a config of its own.
+        bases.some(base => gits.some(args => laidBy(args, base, home).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || [...guarded.homeFiles, ...guarded.programs].some(file => isAt(file, fold(path)) || isAt(fold(path), file))))) ||
         setsAwsProgram,
     ) ||
     read.some(({ view, isReadOnly, unpacks: isUnpacked }) => {
@@ -2724,12 +2914,16 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     unplaced &&
     (changesFrom(() => unplacedBases(home, guarded, env.configDir)) || read.some(({ gits }) => gits.some(args => !isGitRead(args))))
   ) {
-    return judged($, e, 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
+    return verdict($, as, e, 'unplaced-terminal', `this runs in a terminal tab whose folder is not known here, and in a guarded folder it would change it. Run it with cwd set to the folder it is meant for.`, command, () => next(e))
   }
 
   // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
-  const exists = (path: string) => $.fs.exists(path)
-  const spelledGits = read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home)))
+  const spelledGits = read.flatMap(({ view, bases, gits }) => {
+    let found: string[] | undefined
+    const named = () => (found ??= namedPaths(view, shells, home).flatMap(word => bases.map(base => `${norm(resolve(word, base, home))}${/[\\/]$/.test(word) ? '/' : ''}`)))
+
+    return bases.flatMap(base => gitDirs(view, gits, base, home, bases, named, as.isLinked))
+  })
   // Where a link or short name leads too (git -C C:/repos/GUARDS~1 pull).
   const landedGits = await Promise.all(
     spelledGits.map(async ({ dir, args }) => {
@@ -2739,9 +2933,24 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     }),
   )
   const gits = [...spelledGits, ...landedGits.flat()]
-  const readFile = (path: string) => $.fs.read(path).then(String)
   const live = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
   const isRepoless = gits.length > 0 && read.every(({ view }) => makesNoRepo(view))
+  // git worktree remove of a folder written out whole that holds nothing guarded, wherever it really is: git looks a shorter one up
+  // among the names of all. prune only forgets folders that are gone.
+  const leavesLive = async (args: readonly string[]) => {
+    const at = gitVerbAt(args)
+    const [verb, ...rest] = args.slice(at + 1)
+    const [path = '', ...more] = rest.filter(word => !/^(-f|--force)$/.test(word))
+
+    if (args[at] !== 'worktree' || (at !== 0 && !(at === 2 && args[0] === '-C'))) return false
+    if (verb === 'prune') return rest.length === 0
+    if (verb !== 'remove' || more.length > 0 || !/^(?:[a-z]:)?[\\/][\w.\\/ -]+$/i.test(path) || /^[\\/]{2}|\.\./.test(path)) return false
+
+    const spelled = resolve(path, session, home)
+    const real = (await landing(lookup, spelled))?.path ?? spelled
+
+    return [spelled, real].every(one => !isGuarded(one, guarded) && !isAbove(one, guarded) && !guarded.plugins.some(plugin => isAt(plugin, norm(one)) || isAt(norm(one), plugin)))
+  }
   // Any change in the live worktree; in another worktree of its repository, only a change to what they share.
   const isLiveGit = async ({ dir, args }: { dir: string; args: readonly string[] }) => {
     const repo = await repoOf(exists, dir, readFile)
@@ -2749,7 +2958,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return (
       (guarded.plugins.some(plugin => isAt(plugin, norm(dir))) && !(repo === undefined && isRepoless && NEEDS_REPO.test(args[0] ?? '') && !(await isBare(exists, dir)))) ||
       repo === TOO_DEEP ||
-      (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
+      (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args)))) && !(guarded.plugins.every(plugin => !isAt(plugin, norm(dir))) && live.every(at => at?.tree !== repo?.tree) && (await leavesLive(args)))
     )
   }
   // git that writes a work tree holding a user-level folder, or a repository kept in home itself (a dotfiles one: its own
@@ -2767,12 +2976,12 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
       bases.some(base => written.some(word => isProgram(resolve(word, base, home), guarded)) || copied.some(word => /\/versions(\/|$)/i.test(resolve(word, base, home)) && isProgram(resolve(word, base, home), guarded))),
     )
   ) {
-    return judged($, e, 'claude-program', `this replaces the installed Claude Code, or copies a version it keeps, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'claude-program', `this replaces the installed Claude Code, or copies a version it keeps, ${DENY}`, command, () => next(e))
   }
 
   // First: a user-level agent or skill is denied to the Write tool too, so that is not offered.
   if (changes || changesLive) {
-    return judged($, e, 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file, a place the system starts programs from, or a git, ssh or AWS CLI config, which can name a program to run, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'guarded-command', `this command changes Claude Code settings, user-level instructions, skills, agents or commands, hook or mod code, another coding agent's hooks, a shell startup file, a place the system starts programs from, or a git, ssh or AWS CLI config, which can name a program to run, ${DENY}`, command, () => next(e))
   }
 
   // A relative path is one of those from a folder a cd reaches too: cd .claude && cp ../x.md agents/x.md.
@@ -2780,18 +2989,21 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     ({ view, bases, isReadOnly, gits, placed }) =>
       !isReadOnly &&
       ((AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length) ||
-        placed.some(word => bases.some(base => base !== cwd && AGENT_PATH.test(fold(resolve(word, base, home)))))),
+        placed.some(word => bases.some(base => base !== session && AGENT_PATH.test(fold(resolve(word, base, home))))) ||
+        (!AGENT_PATH.test(fold(session)) && bases.some(base => gits.some(args => laidBy(args, base, home).some(path => AGENT_PATH.test(fold(path))))))),
   )
 
   if (placesAgent) {
-    return judged($, e, 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
+    return verdict($, as, e, 'agent-write', `this command writes an agent, skill or command, which can turn permission checks or hooks off. Write it with the Write or Edit tool, where its content is checked.`, command, () => next(e))
   }
 
   // The whole line is one encoded script handed to a shell, and it only reads.
   const isDecodedRead = DECODED_LINE.test(command) && encoded.length > 0 && encoded.every(text => read.some(({ view, isReadOnly }) => view === text && isReadOnly))
 
   if (isDecodedRead || read.every(({ view, isReadOnly }) => isReadOnly || !(view === command || plain.includes(view)))) {
-    return judged($, e, 'allow', '', command, () => next(e))
+    if (as.isPart) return next(e)
+
+    return verdict($, as, e, 'allow', '', command, () => next(e))
   }
 
   // A command that writes: its paths are looked up where they land, through a link or short name.
@@ -2799,7 +3011,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const all = [...new Set(read.flatMap(({ view, isReadOnly }) => plain.includes(view) && view !== command && isReadOnly ? [] : words(plain.includes(view) && view !== command ? withoutMessages(withoutDataHeredocs(view, cwd, home, guarded, preloads)) : view, home)))]
   const written = all.slice(0, MOST_LOOKUPS)
 
-  const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== cwd).slice(0, 3 * MOST_BASES)
+  const reached = [...new Set(read.flatMap(({ bases }) => bases))].filter(base => base !== session).slice(0, 3 * MOST_BASES)
   // The files the command writes and the arguments of its programs, from every folder a cd reaches, wherever they stand in the line.
   const changed = [...new Set(read.flatMap(({ isReadOnly, written: paths }) => (isReadOnly ? [] : paths)))]
   // A cd to the session's own folder, spelled another way, is not a second one.
@@ -2807,25 +3019,25 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const writes = [...new Set(changed.flatMap(word => (isAbsolute(word) ? [cwd] : from).map(base => `${word}\0${base}`)))].map(pair => pair.split('\0') as [string, string])
 
   if (writes.length > MOST_WRITTEN) {
-    return judged($, e, 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return verdict($, as, e, 'unreadable', `this command changes or names more than ${MOST_WRITTEN} files, too many to look up, so it is not run unread. Split it, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
   // HEAD~1 is a git revision, not a short name: past the cap a short name needs a folder or an extension.
   if (all.slice(MOST_LOOKUPS).some(word => SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-    return judged($, e, 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return verdict($, as, e, 'unreadable', `this command writes through an 8.3 short name past the first ${MOST_LOOKUPS} words, too far to look up, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
   if (read.some(({ bases }) => bases.some(base => base !== cwd)) && all.some(word => !isAbsolute(word) && SHORT_NAME.test(word) && /[\\/]|~\d+\.\w/.test(word))) {
-    return judged($, e, 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
+    return verdict($, as, e, 'unreadable', `this command writes through an 8.3 short name after changing folder, which is not looked up from there, so it is not run unread. Spell the path out, or give the user the exact command to run themselves with the \`!\` prefix.`, command, () => next(e))
   }
 
-  const landed = await Promise.all(reached.map(base => lookup(base).then(stat => stat.realPath, () => undefined)))
+  const landed = await Promise.all(reached.map(base => lookup(/^[a-z]:$/i.test(base) ? `${base}/` : base).then(stat => stat.realPath, () => undefined)))
 
   if (
     landed.some(
       (real, i) => real !== undefined && norm(real) !== norm(reached[i] ?? '') && (isGuarded(clean(real), guarded) || isAbove(clean(real), guarded) || guarded.claudeDirs.includes(norm(real))),
     )
   ) {
-    return judged($, e, 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
+    return verdict($, as, e, 'linked-folder', `this command changes folder through a link into a guarded folder and writes there, ${DENY}`, command, () => next(e))
   }
 
   const linked = await Promise.all([...writes, ...written.map(word => [word, cwd] as const)].map(([word, base]) => landsGuarded(lookup, word, resolve(word, base, home), guarded)))
@@ -2840,8 +3052,11 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   const leads = linked.some(Boolean) || homeLinked.some(Boolean) || above.some(Boolean)
 
-  return judged(
+  if (!leads && as.isPart) return next(e)
+
+  return verdict(
     $,
+    as,
     e,
     leads ?'linked-path' : 'allow',
     leads
@@ -2992,10 +3207,29 @@ export const register: Register = on => {
 
   // What a construct holds is then read on its own too: if ($true) { $s = Get-Service WinDefend; $s.Stop() }.
   on('tool.call', { tool: [...SHELL_TOOLS, ...PREVIEW_TOOLS] }, async ($, e, next) => {
-    try {
-      const inside = insideOf(String((e as { command?: unknown }).command ?? ''))
+    const { command } = e as { command?: unknown }
 
-      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all))))
+    try {
+      // A line proven only to read needs no full parse, which can take the text it handles for commands.
+      const proven = isPlainRead(e.tool, command) ? (plainCalls(String(command)) ?? []) : undefined
+      const isActing = proven?.some(({ name, writes }) => writes.length > 0 || RUNS_FILE.test(name)) === true
+
+      if (proven !== undefined && !(isActing && (await actsOnGuarded(String(command), proven, await worldOf($))))) return await judged($, e, 'allow', '', String(command), () => next(e))
+
+      const cut =
+        e.tool !== 'Bash'
+          ? undefined
+          : await cutCall($, e, String(command ?? ''), next).catch(error => {
+              if (next.called || !(error instanceof Unreadable)) throw error
+
+              return undefined
+            })
+
+      if (cut !== undefined && 'out' in cut) return cut.out
+
+      const inside = insideOf(String(command ?? ''))
+
+      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all), cut)), cut)
     } catch (error) {
       // Another reading of the command that the parser could not read: denied with its reason, not as a guard that failed.
       if (next.called || !(error instanceof Unreadable)) throw error

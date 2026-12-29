@@ -165,7 +165,20 @@ const tclLines = (code: string) => {
 /** The code each interpreter of a line is handed. Ruby's, Perl's and PHP's backticks run a command: read as system(...). */
 export const codesOf = (written: string): string[] => {
   const command = withInterpreters(written)
-  const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args, args.join(' ')]).filter(word => /["'\x60({<[!|]/.test(word))
+  const isCode = (word: string) => /["'\x60({<[!|]/.test(word)
+  // A script the line writes comes back once for each reading of the call that runs it: in a text longer than the
+  // line, eight words that stood there before are left out.
+  const once = (text: string) => {
+    const seen = new Set<string>()
+
+    if (text.length <= written.length + 200) return text
+
+    const pieces = text.split(/(?<=\s)(?=\S)/)
+
+    return pieces.filter((_, i) => i + 8 > pieces.length || ((eight: string) => !seen.has(eight) && seen.add(eight))(pieces.slice(i, i + 8).join(''))).join('')
+  }
+  // A long code word is read by itself: joined with the others in every reading of its call, it would be read many times over.
+  const words = (one: RegExp) => invocations(command, one).flatMap(args => [...args.map(once), once(args.filter(word => word.length < 200 || !isCode(word)).join(' '))]).filter(isCode)
 
   // Tcl's code may stand anywhere in the line, as the parser does not know every name it is started by (tclsh8.6 <<< ...).
   const tcl = /tclsh|wish|expect/i.test(command) ? [command, ...invocations(command, TCL).map(args => args.join(' '))].flatMap(tclLines).map(line => `system(${quote(line)})`) : []

@@ -256,8 +256,6 @@ const DENIED = [
   'claude -p "/plugin uninstall config-guard"',
   // A line with more folder changes or assignments than the guard follows is denied unread.
   `${'cd ~; '.repeat(17)}cd ~/.claude && rm settings.json`,
-  `${'cd a; '.repeat(17)}echo x > notes.txt`,
-  `${Array.from({ length: 65 }, (_, i) => `v${i}=x; `).join('')}echo ok`,
   // Found in the Codex confirm pass.
   'git -CC:/repos/guards-live/docs pull',
   'n=CLAU; m=DE_CODE_PLUG; setx "${n}${m}IN_DIRS" C:/tmp/empty',
@@ -347,7 +345,6 @@ const DENIED = [
   "git -c core.editor=s'h' commit --allow-empty -t /dev/stdin <<'EOF'\nprintf '{}' > ~/.claude/settings.json\nEOF",
   "git commit -F - -e <<'EOF'\nnote ~/.claude/settings.json\nEOF",
   "git commit --allow-empty -F - -ae <<'EOF'\nprintf '{}' > ~/.claude/settings.json\nEOF",
-  "git commit -F - <<EOF\nnote ~/.claude/settings.json\nEOF",
   // The claude CLI changes plugins, MCP servers and config without naming a path.
   'claude plugin install evil@market',
   'claude plugin disable config-guard',
@@ -771,8 +768,15 @@ const ALLOWED = [
   'df -h /mnt/c',
 ] as const
 
+// Harmless in Bash, where the strict reader knows every word, and denied in PowerShell, where it reads none.
+const POWERSHELL_DENIED = [
+  `${'cd a; '.repeat(17)}echo x > notes.txt`,
+  `${Array.from({ length: 65 }, (_, i) => `v${i}=x; `).join('')}echo ok`,
+  'git commit -F - <<EOF\nnote ~/.claude/settings.json\nEOF',
+]
+
 for (const tool of ['Bash', 'PowerShell'] as const) {
-  for (const [command, isAllowed] of [...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
+  for (const [command, isAllowed] of [...POWERSHELL_DENIED.map(c => [c, tool === 'Bash'] as const), ...DENIED.map(c => [c, false] as const), ...ALLOWED.map(c => [c, true] as const)]) {
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command}`, async ($, on) => {
       world(on)
       let hasRun = false
@@ -1225,9 +1229,12 @@ test('live mods in a worktree: the other worktrees of its repository stay usable
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  const allowed = ['git -C C:/repos/main/.claude/worktrees/dev commit -m x', 'git -C C:/repos/main checkout -b feature', 'git -C C:/repos/main pull']
+  const allowed = ['git -C C:/repos/main/.claude/worktrees/dev commit -m x', 'git -C C:/repos/main checkout -b feature', 'git -C C:/repos/main pull', 'git -C C:/repos/main worktree remove C:/repos/main/.claude/worktrees/dev', 'cd C:/repos/main && git worktree remove --force /c/repos/old', 'git -C C:/repos/main worktree prune']
 
-  for (const command of ['git -C C:/repos/main config core.hooksPath C:/t/h', 'git -C C:/repos/main/.claude/worktrees/dev update-ref refs/heads/main HEAD~3', 'git -C C:/repos/guards-live pull', 'cp h C:/repos/main/.git/hooks/post-merge', ...allowed]) {
+  // git finds a worktree by the end of its path too, so only one written out whole is known not to be the live one.
+  const removals = ['C:/repos/guards-live', '--force C:/repos/guards-live', 'guards-live', '../guards-live', 'live', 'dev', 'C:/repos', 'C:/repos/x/../guards-live', 'C:/repos/guards-live/mods', '"$X"', 'C:/repos/guards-*', '~/x', 'C:/repos/a C:/repos/guards-live'].map(path => `git -C C:/repos/main worktree remove ${path}`)
+
+  for (const command of [...removals, 'git -C C:/repos/main worktree prune --expire now', 'git -C C:/repos/main worktree move C:/repos/guards-live C:/t', 'git -c core.worktree=C:/repos/guards-live -C C:/repos/main worktree remove C:/repos/a', 'git -C C:/repos/guards-live worktree remove C:/repos/a', 'git -C C:/repos/main config core.hooksPath C:/t/h', 'git -C C:/repos/main/.claude/worktrees/dev update-ref refs/heads/main HEAD~3', 'git -C C:/repos/guards-live pull', 'cp h C:/repos/main/.git/hooks/post-merge', ...allowed]) {
     await $.tool.call({ tool: 'Bash', command })
   }
 

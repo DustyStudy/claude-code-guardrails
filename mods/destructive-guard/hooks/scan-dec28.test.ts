@@ -1,0 +1,83 @@
+import { expect, test } from 'claude-code/testing'
+
+// Dec 28 replay of everyday commands: a variable's program beside a written-out git call was read as git, and a name that starts with
+// AGE as the age program. Each stays read as before where it may be one.
+const ALLOWED = [
+  'cd $N; timeout 100 $PY $N/pocs/a.py > /tmp/a.txt 2>&1 & git status',
+  'cd $N; $PY $N/pocs/a.py > /tmp/a.txt 2>&1 &\nwait; git status --short',
+  'D=/tmp/x; $D/pr.sh $D && git log --oneline -3',
+  '$PY $N/a.py; git -C $W diff --stat',
+  '$V/python $S/a.py && $V/ruff check src; $V/mypy src 2>&1 | tail -5; git diff --stat',
+  'mkdir -p $S/old && git archive 93f538a -o $S/old.tar && tar -xf $S/old.tar -C $S/old; $V/node $S/judge.mjs',
+  'F=/tmp/f; rm -rf $F; AGENT_MODE=1 python -m pytest -p no:cacheprovider; find $F -type f',
+  'rm -rf /tmp/f; python -m pytest agenda -p no:cacheprovider',
+]
+const DENIED = [
+  // The program is git, or may be.
+  'git status; $G push -f',
+  'git status; $G reset --hard',
+  'G=git; git status; $G push --force origin main',
+  'G=git; git status; $G ${A}sh -f',
+  'G=git; git status; $G $A/x',
+  'git status && GIT=git && $GIT reset --hard',
+  'git status; $GIT $A/x',
+  'a=(git push -f); git status; "${a[@]}"',
+  'git status; $(which git) $A/x',
+  'git status; $(git --exec-path)/git-push -f',
+  'git status; set -- git push -f; $1 $2 $3',
+  'git status; read g <<< git; $g $A/x',
+  'cat <<E > f\ngit status\nE\nread g x < f; $g $A/x',
+  'git --version | { read g x; $g $A/x; }',
+  'git log --format=%an | { read g; $g $A/x; }',
+  'git log | head -1 | while read g; do $g $A/x; done',
+  'git status && git log |& { read g; $g $A/x; }',
+  'echo git | { read g; $g $A/x; }',
+  'X="x; git status"; git status; ${X:3:3} $A/x',
+  'for g in git; do git status; $g $A/x; done',
+  'git add git; $G $A/x',
+  'git log --format=git; $G $A/x',
+  'git status; git $A/x',
+  'git status; bash -c "git $A/x"',
+  // Both names are the shell's, and what they are handed is what a git that loses work gets.
+  'git fetch -q; "$G" "$S" --force',
+  'git fetch -q; $G -C a $S --force',
+  'git fetch -q; $G "$S" -f origin +main',
+  'git fetch -q; "$G" "$S" origin +main',
+  'git fetch -q; "$G" "$S" --hard HEAD~3',
+  'git status; timeout 5 $G $S -f',
+  'git status; $G $X/push -f',
+  'git status; command $G $S -fdx',
+  // age, however it is written.
+  'for f in *; do age -p $f > $f.age; rm $f; done',
+  'for f in *; do age.exe -p $f > $f.age; rm $f; done',
+  'for f in *; do /usr/bin/age --passphrase $f > $f.age; rm $f; done',
+  'for f in *; do "age" -r k $f > $f.age; rm $f; done',
+  'for f in *; do age\t-e -i k $f > $f.age; rm $f; done',
+  'AGENT_MODE=1; for f in *; do age -p $f > $f.age; rm $f; done',
+]
+const DENIED_POWERSHELL = ["$g = 'git'; git status; & $g $a/x", 'git status; & (gcm git) $a/x', "$g = 'git'; git status; & $g push -f"]
+
+for (const [name, tool, commands, isAllowed] of [
+  ['runs', 'Bash', ALLOWED, true],
+  ['is denied', 'Bash', DENIED, false],
+  ['is denied', 'PowerShell', DENIED_POWERSHELL, false],
+] as const) {
+  for (const command of commands) {
+    test(`${tool} ${name}: ${command}`, async ($, on) => {
+      on('session.cwd', () => ({ value: '/home/me/code/app' }))
+      on('env.get', () => ({ value: undefined }))
+      let hasRun = false
+
+      on('tool.call', { tool: [tool] }, () => {
+        hasRun = true
+
+        return { result: { stdout: '', stderr: '', interrupted: false } }
+      })
+
+      const answer = JSON.stringify(await $.tool.call({ tool, command }))
+
+      expect(hasRun).toBe(isAllowed)
+      expect(answer).not.toContain('guard failed')
+    })
+  }
+}

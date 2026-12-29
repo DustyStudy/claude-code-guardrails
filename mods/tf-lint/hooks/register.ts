@@ -209,11 +209,23 @@ const secretAcross = (file: string, old: string, added: string, isAll: boolean, 
 const SECRET_NAMED = /secret[_.-]?(?:access[_.-]?)?key|(?<![A-Za-z0-9])aws[_.-]?secret(?![A-Za-z0-9])|\.aws[\\/]+(?:credentials|config)\b|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE/i
 const SECRET_BODY = String.raw`(?=[A-Za-z0-9/+]{0,39}[A-Z])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}\d)(?!(?:${SAMPLE_BODIES})(?![A-Za-z0-9+]))[A-Za-z0-9/+]{40}`
 const BARE_SECRET = new RegExp(String.raw`(?<![A-Za-z0-9+])${SECRET_BODY}(?![A-Za-z0-9+])`, 'g')
+const KEY_AT_START = new RegExp(String.raw`^${SECRET_BODY}(?![A-Za-z0-9+])`)
 const KEY_CHAR = /[A-Za-z0-9/+]/
 // A path starts at /, ~/, ./, ../, $VAR/, %VAR%\, a drive (C:/, C:\) or a plain first folder (modules/), then holds only path
 // characters; a \ before a / is sed's escape, not a separator.
 const WINDOWS_PATH = /^(?:[A-Za-z]:\\|%\w+%\\|\.{1,2}\\|\$\{?\w+\}?\\|\\\\)/
 const PATH_WORD = /^(?:~?\/|\.{1,2}[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/]|[A-Za-z]:[\\/]|\w[\w-]*\/)(?:[\w.~$+%/-]|\\(?!\/))*$/
+// A folder's name as people write them (AppData, claude, 389225990851). The pieces a real key falls into at its slashes are not all so.
+const PLAIN_WORD = /^(?:[A-Z]?[a-z]*|[A-Z][a-z]+[A-Z][a-z]+|\d+)$/
+const isPlainRun = (run: string) => run.split('/').every(part => PLAIN_WORD.test(part))
+// A run of plain words that a key starts in: a folder's path, then a key whose first piece is a plain word (a/b/Ab/...). The search for
+// runs has passed the key's start by then, so each / in the run is tried.
+const holdsKey = (plain: string, from: number, run: string) =>
+  [...run.matchAll(/\//g)].some(({ index }) => {
+    const [key] = KEY_AT_START.exec(plain.slice(from + index + 1, from + index + 42)) ?? []
+
+    return key !== undefined && !isPlainRun(key)
+  })
 // A word that starts as a sed or perl s command: an optional attached -e, an address or two (3, $, 1~2, /re/ or \%re% with
 // the I and M flags, ,+N), ! and {, then s and its delimiter. Anchored, so each word is read once and a path with /src or
 // .ssh in it is not a script.
@@ -265,7 +277,7 @@ const bareSecret = (command: string) =>
       tail--
     }
 
-    return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
+    return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/') && (!isPlainRun(run) || holdsKey(plain, index ?? 0, run))))
   })
 // A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
 // base64decode() argument, a bare tool field), decoded whole and read again.

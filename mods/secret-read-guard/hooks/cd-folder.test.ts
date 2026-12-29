@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-// Dec 22: cd src && grep x config/*.ts is denied, since config is also looked for in the folder the command starts in, where it is
-// not. Letting it run was tried and dropped: reviews kept finding reads that it let through, which the lists below keep denied.
+// Dec 22: cd src && grep x config/*.ts was denied, since config is also looked for in the folder the command starts in, where it is
+// not. Dec 28: Bash runs it where the line is proven to only read, and that no such folder is there; reviews had found reads that
+// earlier tries at this let through, and the lists below keep each of them denied. PowerShell and the others stay as they were.
 type On = Parameters<Parameters<typeof test>[1]>[1]
 type Disk = Record<string, string[] | 'EACCES'>
 
@@ -88,7 +89,7 @@ const check = (tool: string, command: string, isAllowed: boolean, disk: Disk = D
     }
   })
 
-// Denied for the folder missing where the command starts: the message says what runs instead.
+// Denied for the folder missing where the command starts, but for Bash: the message says what runs instead.
 for (const command of [
   'cd src && grep -rn foo config',
   'cd src && grep -n foo config/*.ts',
@@ -106,11 +107,13 @@ for (const command of [
   'cd src && cat config/a.ts && cat config/*.ts',
 ]) {
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__workspace__bash']) {
-    check(tool, command, false, DISK, {}, {}, '', undefined, 'search from the project root (grep -rn foo src/config)')
+    const isRead = tool === 'Bash' && !command.includes('rg foo')
+
+    check(tool, command, isRead, DISK, {}, {}, '', undefined, isRead ? '' : 'search from the project root (grep -rn foo src/config)')
   }
 }
 
-check('Bash', 'cd /c/work/guard && cat adapters/*.ts', false)
+check('Bash', 'cd /c/work/guard && cat adapters/*.ts', true)
 check('PowerShell', 'cd C:\\work\\guard && gc adapters\\*.ts | Select-Object -First 5', false)
 check('PowerShell', 'cd src && sls foo config\\*.ts', false)
 
@@ -130,6 +133,36 @@ for (const command of [
   }
 }
 
+// Nothing is there, in the folder the read runs in or in any it may run in. The curly quotes are plain letters to Bash, and end a string
+// in PowerShell.
+const HARMLESS_IN_BASH = [
+  'cd src && cat nosuch/*.ts',
+  'cd nosuch && cat config/*.ts',
+  'cat config/*.ts',
+  'cat config/*.ts && cd src',
+  'cat config/*.ts; cd src && cat config/*.ts',
+  'cd src; cat config/*.ts',
+  'cd src || cat config/*.ts',
+  'cd src & cat config/*.ts',
+  'cd src | cat config/*.ts',
+  'cd src\ncat config/*.ts',
+  'cd src && cat main.ts; cat config/*.ts',
+  'cd src && cat main.ts || cat config/*.ts',
+  'cd src && cat main.ts & cat config/*.ts',
+  'cd src && cat main.ts\ncat config/*.ts',
+  'true && cd src && cat config/*.ts',
+  'cd src && grep \u2018a\u2019 config/*.ts',
+  "cd src && grep 'a\u2019; mklink x; \u2018b' config/*.ts",
+]
+
+for (const command of HARMLESS_IN_BASH) {
+  check('Bash', command, true)
+  check('PowerShell', command, false)
+  // The same words where the folder is there and holds a credential, in the start or where the cd leads.
+  check('Bash', command.replace(/config\/\*\.ts|nosuch\/\*\.ts/g, 'vault/*'), false, { ...DISK, 'c:/repos/app': ['src', 'vault'], 'c:/repos/app/vault': ['.env'] }, {}, {}, ' where the folder holds one')
+  check('Bash', command.replace(/config\/\*\.ts|nosuch\/\*\.ts/g, 'locked/*'), false, DISK, {}, {}, ' where the folder is unreadable')
+}
+
 const DENIED = [
   // A credential in the folder moved to, by its name or by the folder's list.
   'cd src && cat vault/*',
@@ -146,24 +179,9 @@ const DENIED = [
   'cd src && cat locked./*.ts',
   'cd src && cat locked/deeper/*.ts',
   'cd src && cat link/*.ts',
-  'cd src && cat nosuch/*.ts',
-  'cd nosuch && cat config/*.ts',
-  // No cd first, or a cd that may not have moved the read.
-  'cat config/*.ts',
-  'cat config/*.ts && cd src',
-  'cat config/*.ts; cd src && cat config/*.ts',
-  'cd src; cat config/*.ts',
-  'cd src || cat config/*.ts',
-  'cd src & cat config/*.ts',
-  'cd src | cat config/*.ts',
-  'cd src\ncat config/*.ts',
-  'cd src && cat main.ts; cat config/*.ts',
-  'cd src && cat main.ts || cat config/*.ts',
-  'cd src && cat main.ts & cat config/*.ts',
-  'cd src && cat main.ts\ncat config/*.ts',
+  // A cd that may not have moved the read.
   '(cd src && cat main.ts) && cat config/*.ts',
   '(cd src) && cat config/*.ts',
-  'true && cd src && cat config/*.ts',
   'cd src extra && cat config/*.ts',
   'cd -P src && cat config/*.ts',
   'cd - && cat config/*.ts',
@@ -204,9 +222,6 @@ const DENIED = [
   'cd src && cat <(x) config/*.ts',
   'cd src && cat {config,config}/*.ts',
   'cd src && grep "a\\" config/*.ts; ln -s x config; cat "b" config/*.ts',
-  // Quotes PowerShell ends a string at.
-  'cd src && grep \u2018a\u2019 config/*.ts',
-  "cd src && grep 'a\u2019; mklink x; \u2018b' config/*.ts",
 ]
 
 for (const command of DENIED) {
@@ -230,12 +245,8 @@ const CASED: Disk = {
   'C:/work/MyRepo/Src/Vault': ['.env'],
 }
 
-for (const command of [
-  'cd Src && cat Vault/*',
-  'cd Src && cat Nosuch/*',
-]) {
-  check('Bash', command, false, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
-}
+check('Bash', 'cd Src && cat Vault/*', false, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
+check('Bash', 'cd Src && cat Nosuch/*', true, CASED, {}, {}, ' on a case-sensitive disk', 'C:/work/MyRepo')
 
 // Folders that differ only in case: the one the cd leads to is listed, and a read that names both is not followed.
 const TWINS: Disk = {
@@ -362,8 +373,26 @@ for (const tool of ['Bash', 'PowerShell']) {
 check('Bash', 'cd src && cat config/*.ts', false, { ...DISK, 'c:/repos/app': ['src', ...Array.from({ length: 2000 }, (_, i) => `f${i}.ts`)] }, {}, {}, ' with 2,001 entries in the start')
 // CDPATH may send cd src elsewhere.
 check('Bash', 'cd src && cat config/*.ts', false, DISK, { CDPATH: '/c/repos/app/other' }, {}, ' with CDPATH set')
-// The start's own credential is still judged by name and by its list, as before.
-check('Bash', 'cd src && cat config/*', false, { ...DISK, 'c:/repos/app/config': ['prod.tfvars'] }, {}, {}, ' with a credential in the start')
+// The start's own credential is judged unless the cd is sure to have left it: it comes first, and the folder it leads to may be entered.
+const START: Disk = { ...DISK, 'c:/repos/app/config': ['prod.tfvars'] }
+
+check('Bash', 'cd src && cat config/*', true, START, {}, {}, ' with a credential in the start')
+check('PowerShell', 'cd src && cat config/*', false, START, {}, {}, ' with a credential in the start')
+
+for (const command of [
+  'cd src || cat config/*',
+  'cd src | cat config/*',
+  'cd src & cat config/*',
+  'true && cd src; cat config/*',
+  'cd src && cat main.ts; cd ..; cat config/*',
+  'cd src/empty; cat config/*',
+  'cd src/link; cat config/*',
+  'cd src/nosuch; cat config/*',
+  'cat config/*; cd src',
+  'cd src && cat ../config/*',
+]) {
+  check('Bash', command, false, START, {}, {}, ' with a credential in the start')
+}
 // The terminal tool's shell is unknown (cmd stays where it is on a cd to another drive, and reads no single quotes).
 check('mcp__terminal__run_in_terminal', 'cd src && cat config/*.ts', false)
 check('mcp__terminal__run_in_terminal', 'cat adapters/*.ts', false, DISK, {}, { cwd: 'C:\\work\\guard' }, ' in a cwd')

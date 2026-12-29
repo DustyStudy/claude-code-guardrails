@@ -54,7 +54,7 @@ const BODIES = new RegExp(`${BODY}(\\d+)${BODY}`, 'g')
 const CAST = new RegExp(`^(?:\\[[A-Za-z][\\w.]*\\])+(?=${FROM})`)
 const MARK = new RegExp(`${FROM}([^${FROM}${TO}]*)${TO}`, 'g')
 // PowerShell's $( ) is an expression; bash runs what it prints.
-const spell = (marked: string, shell: Shell, name = marked.replace(/%$/, '')) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? `\${${name}}` : `$${name}`)
+const spell = (marked: string, shell: Shell, name = marked.replace(/%$/, '')) => (name === '' ? (shell === 'bash' ? '$SUBSTITUTION' : '$EXPRESSION') : /^\w/.test(name) && !/^null$/i.test(name) ? '${' + name + '}' : `$${name}`)
 
 const ansi = (text: string) =>
   (text

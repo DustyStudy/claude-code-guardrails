@@ -3,7 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import { unreadable } from './shell'
 
 // Code handed to an interpreter by a quoted heredoc: an index as a call's first argument (print(r['a'])) reads as a wildcard in a
-// program's name, so it is refused, and the deny says to give the value a name first.
+// program's name, so it is refused, and the deny says to give the value a name first. In a program that is the whole line, a print of it
+// alone on its line runs.
 const heredoc = (program: string, body: string) => `${program} <<'EOF'\n${body}\nEOF`
 
 const RUNS: readonly string[] = [
@@ -12,7 +13,7 @@ const RUNS: readonly string[] = [
   heredoc('node -', "const x = r['a']\nconsole.log(x)"),
 ]
 
-const INDEXED: readonly string[] = [
+const PRINTED: readonly string[] = [
   heredoc('python3 -', 'print(rows[0])'),
   heredoc('python3 -', "print(r['a'])"),
   heredoc('python3 -', 'print(r["a"])'),
@@ -25,12 +26,25 @@ const INDEXED: readonly string[] = [
   heredoc('python3 -', "print(r['a'],r['b'])"),
   heredoc('python3 -', 'print(rows[0])  # the first'),
   "python3 - 2>&1 <<'EOF'\nprint(rows[0])\nEOF",
+  "cd web && python3 - <<'EOF' | head -5\nprint(rows[0])\nEOF",
   heredoc('node -', "console.log(r['a'])"),
   heredoc('node -', "console.log(r['a']);"),
   heredoc('node -', "for (const r of rows) {\n  console.log(r['a']);\n}"),
 ]
 
+// Beside another command, or where the program does more than print it.
+const INDEXED: readonly string[] = [
+  'ls; ' + heredoc('python3 -', 'print(rows[0])'),
+  heredoc('python3 -', 'print(rows[0])') + '\nls',
+  heredoc('python3 -', 'x = 1; print(rows[0])'),
+  heredoc('python3 -', 'import os\nprint(rows[0])'),
+  heredoc('python3 -', "rows = open('.en' + 'v').readlines()\nprint(rows[0])"),
+  heredoc('python3 -', "from pathlib import Path\nrows = Path(p).read_text()\nprint(rows[0])"),
+  heredoc('node -', "const r = require('child_process')\nconsole.log(r['a'])"),
+]
+
 const DENIED: readonly string[] = [
+  heredoc('python3 -', "from os import environ as e\nprint(e['API_TOKEN'])"),
   // Any call but a print may run what the index names, or what a later argument holds.
   heredoc('python3 -', 'import os\nc = ["cat .env"]\nos.system(c[0])'),
   heredoc('python3 -', 'import os\nc = ["printenv"]\nos.system(c[0])'),
@@ -134,7 +148,7 @@ for (const command of INDEXED) {
   check('Bash', command, false, 'give the value a name first')
 }
 
-for (const command of RUNS) {
+for (const command of [...RUNS, ...PRINTED]) {
   check('Bash', command, true)
 }
 
@@ -148,5 +162,6 @@ for (const [name, command] of UNREAD) {
     unreadable(heredoc('python3 -', command))
     expect(unreadable(command)).toBeDefined()
   })
-  check('Bash', heredoc('python3 -', command), false)
+  check('Bash', heredoc('sh -s', command), false)
+  check('Bash', heredoc('python3 -', command) + '\nls', false)
 }

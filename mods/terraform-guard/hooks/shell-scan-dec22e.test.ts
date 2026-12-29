@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-// Dec 22 scan, shared parser, fifth round: more lines a shell reads one way and the parser read another. true: the guard must let it run.
-const CASES: readonly (readonly [string, boolean])[] = [
+// Dec 22 scan, shared parser, fifth round: more lines a shell reads one way and the parser read another. true: the guard must let it run. 'Bash': Bash only echoes it or stops at it, PowerShell runs it.
+const CASES: readonly (readonly [string, boolean | 'Bash'])[] = [
   // A function body with braces nested deeper.
   ["tf() { r=${REGION:-${DEFAULT}}; terraform \"$@\"; }; tf destroy -auto-approve", false],
   ["tf() { { { echo x; }; }; terraform \"$@\"; }; tf destroy -auto-approve", false],
@@ -306,7 +306,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
-  for (const [command, isAllowed] of CASES) {
+  for (const [command, runs] of CASES) {
+    const isAllowed = runs === 'Bash' ? tool === 'Bash' : runs
+
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       on('env.get', () => ({ value: undefined }))

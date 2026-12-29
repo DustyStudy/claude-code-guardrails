@@ -491,6 +491,18 @@ when it would be worth lifting.
   transcript without it is read from the last prompt the person typed, so a
   reminder the session injects as a user message can cut the turn short.
 
+## Limits noted in the Dec 28 review
+
+- **config-guard, a new clone.** Paths two or more steps below a folder cloned on the same line are denied, as a link in the clone may lead
+  into a guarded folder. A file directly in the clone (`cp a r/x`) runs, though it may be a link too, and so does a build in a folder below
+  it. Python code read from a heredoc beside the clone is not read for such paths.
+- **config-guard, a script made in one folder and run in another.** The text is judged where it is written out as one word. One put together
+  through a variable or by a later edit is not always followed.
+- **All mods with the shared parser.** A text built in code from names in many steps, or a file that `import()` or `require()` loads and
+  that starts a program, is not always followed.
+- **secret-read-guard.** Inline Python or Node code that prints an indexed value runs only when it names no other way to a file or a program.
+  Those ways are a list, so one off it is not seen.
+
 ## Limits noted in the Dec 22 review
 
 What the guards still do not see, by mod, and harmless commands they now deny.
@@ -525,7 +537,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
   credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere,
   nor through a program's error text. PowerShell strings piped to a block kept in a variable (`'.env' | % $b`) are not read.
-  *Harmless but denied:* a value printed by its index in Python or JavaScript fed by a heredoc (`print(rows[0])`: give it a name first), `ls *.md | xargs -I{} sh -c 'head -1 {}'` (run `head -1 *.md`), `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
+  *Harmless but denied:* a value printed by its index in Python or JavaScript fed by a heredoc, where the line runs something else too or the program imports `os` (`print(rows[0])`: give it a name first), `ls *.md | xargs -I{} sh -c 'head -1 {}'` (run `head -1 *.md`), `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
   `tar` with `--exclude` after the folder (put it first), listing all of `HKCU:`, and a PowerShell regular expression with a
   `*` in double quotes, after `-replace` or on a property (`$_.Name -match 'a.*'`), which is read as a wildcard for files.
 - **destructive-guard.** A `cd` that fails before a `;` is taken to have worked: join with `&&`. A delete whose list comes from
