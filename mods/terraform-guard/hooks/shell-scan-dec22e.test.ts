@@ -118,7 +118,7 @@ const CASES: readonly (readonly [string, boolean | 'Bash'])[] = [
   ["return terraform destroy -auto-approve", false],
   ["& { return terraform destroy -auto-approve }", false],
   ["throw terraform destroy -auto-approve", false],
-  ["exit terraform destroy -auto-approve", 'Bash'],
+  ["exit terraform destroy -auto-approve", false],
   ["exit (terraform destroy -auto-approve)", false],
   ["return (terraform destroy -auto-approve)", false],
   ["return & terraform destroy -auto-approve", false],

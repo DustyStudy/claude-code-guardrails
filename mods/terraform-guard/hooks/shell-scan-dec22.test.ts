@@ -29,7 +29,7 @@ const CASES: readonly (readonly [string, boolean | 'Bash'])[] = [
   ["cd x; $h['k'] = $h['j'] = terraform destroy -auto-approve", false],
   ['return terraform destroy -auto-approve', false],
   ['throw terraform destroy -auto-approve', false],
-  ['exit terraform destroy -auto-approve', 'Bash'],
+  ['exit terraform destroy -auto-approve', false],
   ['[string] $x = terraform plan', true],
   ['$h[0] = terraform output -json', true],
   ['$a, $b = 1, 2; terraform plan', true],
