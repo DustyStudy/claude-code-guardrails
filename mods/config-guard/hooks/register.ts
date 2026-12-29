@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { cloneWords, clonedBy, distilled, ghClones, RUNS_FILE, withNamedTilde, withTemp } from './distill'
+import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, RUNS_FILE, withNamedTilde, withTemp } from './distill'
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { type Call, isPlainRead, plainCalls } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
@@ -1041,7 +1041,7 @@ const laidBy = (args: readonly string[], cwd: string, home: string) => {
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
-const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string, bases: readonly string[]) => {
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string, bases: readonly string[], changed: () => readonly string[]) => {
   const environment = gits.length === 0 ? [] : [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
   return gits
@@ -1063,9 +1063,11 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
                 : [],
       )
 
-      // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own.
+      // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own,
+      // to go into or to write through (cp a r/link/x).
       const made = cloned(args)
-      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
+      const goesThrough = (dir: string) => bases.some(base => changed().some(word => norm(resolve(word, base, home)).startsWith(`${dir}/`) && norm(resolve(word, base, home)).slice(dir.length + 1).includes('/')))
+      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => goesThrough(norm(resolve(made, from, home))) || [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
 
       if (made !== undefined && !isEntered) return placesOf(named, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
 
@@ -2160,6 +2162,18 @@ const asPaths = (word: string, home: string) =>
 const writtenPaths = (view: string, shells: readonly Shell[], program: RegExp, home: string) => [
   ...new Set([...shells.flatMap(shell => readingOf(view, shell).targets), ...new Set(invocations(view, program).flat())].flatMap(word => asPaths(word, home))),
 ]
+// The words of a line that may name a file it changes, but for a plain copy's sources and what a script or a build is told.
+const CP = bin('cp')
+const NOT_CHANGER = new RegExp(`^(?!${READER.source.slice(1)}|${GIT.source.slice(1)}|${CP.source.slice(1)}|${bin(String.raw`gh|node|python[\d.]*|py|bash|sh|npm|npx|pnpm|yarn|bun|uvx?|pip3?|pytest|mypy|make|cargo`).source.slice(1)})`, 'i')
+const changedPaths = (view: string, shells: readonly Shell[], home: string) => [
+  ...invocations(view, CP).flatMap(args => {
+    const named = args.filter(word => !word.startsWith('-'))
+    const isCopy = args.every(word => (word.startsWith('-') ? COPIES.test(word) : !/[*?[\]{}$`\0]/.test(word)))
+
+    return (isCopy ? named.slice(-1) : args).flatMap(word => asPaths(word, home))
+  }),
+  ...writtenPaths(view, shells, NOT_CHANGER, home),
+]
 const SCP = bin('scp')
 // Whether a command may write what a word the shell fills in names: not a reader, git that reads or adds, an assignment, or a copy's source.
 const writesArgument = (by: readonly string[], at: number, word: string) => {
@@ -2567,6 +2581,17 @@ const actsOnGuarded = async (line: string, calls: readonly Call[], { lookup, ses
 }
 // The user's temp folder as a line's $TEMP, where nothing on the line but its use names it.
 const tempOf = (value = '') => (/^(?:[a-z]:)?(?:[\\/][\w.-]+)*[\\/](?:temp|tmp|T)[\\/]?$/i.test(value) && !/[\\/]\./.test(value) ? value.replace(/\\/g, '/').replace(/\/$/, '') : undefined)
+// Whether `to` is outside of the repository that `from` stands in, the nearest folder up with a .git; with none there is none.
+// shortcut: distill.ts tells folders in small letters, so with no drive none is found, and the line is judged whole.
+const isApart = async ({ exists, session, placed: { home } }: World, { from, to }: Doubt) => {
+  if (!/^[a-z]:/i.test(session)) return false
+
+  for (let top = resolve(from, session, home); top.includes('/'); top = top.slice(0, top.lastIndexOf('/'))) {
+    if (await exists(`${top}/.git`).catch(() => true)) return !`${fold(resolve(to, session, home))}/`.startsWith(`${fold(top)}/`)
+  }
+
+  return true
+}
 // A Bash line judged by its parts that may change something, each from the folders it may run in. undefined when it cannot be cut.
 const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
   const temp = /\$\{?TE?MP(?!\w)/.test(line) ? tempOf(await $.env.get('TEMP').catch(() => undefined)) : undefined
@@ -2578,6 +2603,7 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
   const world = cut.parts.length + cut.scripts.length === 0 ? undefined : await worldOf($)
 
   if (world !== undefined && (await actsOnGuarded(line, cut.scripts, world, false))) return undefined
+  for (const doubt of cut.doubts) if (world === undefined || !(await isApart(world, doubt))) return undefined
   if (world === undefined || cut.parts.length === 0) return { out: await judged($, e, 'allow', '', line, () => next(e)) }
 
   const start = cut.start === undefined ? undefined : await enters($, cut.start, world.session)
@@ -2882,7 +2908,12 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   }
 
   // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
-  const spelledGits = read.flatMap(({ view, bases, gits }) => bases.flatMap(base => gitDirs(view, gits, base, home, bases)))
+  const spelledGits = read.flatMap(({ view, bases, gits }) => {
+    let found: string[] | undefined
+    const changed = () => (found ??= changedPaths(view, shells, home))
+
+    return bases.flatMap(base => gitDirs(view, gits, base, home, bases, changed))
+  })
   // Where a link or short name leads too (git -C C:/repos/GUARDS~1 pull).
   const landedGits = await Promise.all(
     spelledGits.map(async ({ dir, args }) => {
