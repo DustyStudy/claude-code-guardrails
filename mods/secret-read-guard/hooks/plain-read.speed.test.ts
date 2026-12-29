@@ -10,6 +10,18 @@ const LINES: readonly (readonly [string, string])[] = [
   ['a long sed set', `sed -n 's/${'[a/'.repeat(4000)}]/x/p' a.ts`],
   ['a long sum', `echo $((${'A_'.repeat(6000)}))`],
   ['many /proc words', 'cat /proc/$(a)/x '.repeat(1200)],
+  // The forms of the Dec 28 hostile review, opened and never closed.
+  ['open brackets', '('.repeat(60_000)],
+  ['open sums', '$(('.repeat(20_000)],
+  ['open tests', '[[ a '.repeat(12_000)],
+  ['open subscripts', '${a[A_'.repeat(9_000)],
+  ['many lets', 'let a b c d e f '.repeat(4_000)],
+  ['many declares', `declare -i ${'x=A_1+'.repeat(9_000)}`],
+  ['many time zones', 'TZ="a '.repeat(9_000)],
+  ['many quotes that do not pair', `echo $((1)) ${'"a$'.repeat(15_000)}`],
+  ['many jq filters', `gh pr list ${"-q '.a' ".repeat(7_000)}`],
+  ['many joined awk strings', `awk '{print ${'"a" '.repeat(15_000)}}' a`],
+  ['many base64 strings', `python - <<'E'\n${"open(b64decode('YWJjZGVmZ2hpams='))\n".repeat(500)}E`],
 ]
 
 for (const [name, command] of LINES) {
