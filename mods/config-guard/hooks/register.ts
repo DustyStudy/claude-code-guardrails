@@ -2515,7 +2515,8 @@ const endsIn = async (lookup: Lookup, path: readonly string[], session: string, 
 const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
   const cut = distilled(line, await $.session.cwd())
 
-  if (cut === undefined) return undefined
+  // A file that sets one (.env) is judged with the whole line.
+  if (cut === undefined || cut.texts.some(text => setsSetting(text) || setsPersistently(text, line))) return undefined
   if (cut.parts.length === 0) return { out: await judged($, e, 'allow', '', line, () => next(e)) }
 
   const world = await worldOf($)

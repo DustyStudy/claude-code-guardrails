@@ -163,8 +163,11 @@ const MAKES_NO_LINK = /^(?:cd|mkdir|git|gh|echo|ls|pwd|test|cat|head|tail|grep|w
  */
 export type Part = { folders: string[]; calls: string[]; isWhole: boolean; path?: string[] }
 
-/** What a Bash line may change, run in the folder `session`. No part when nothing; undefined when that is not known. */
-export const distilled = (written: string, session = '~'): { start?: string; parts: Part[] } | undefined => {
+/**
+ * What a Bash line may change, run in the folder `session`. No part when nothing; undefined when that is not known. `texts`: where it
+ * saves a text (echo x > .env), which no part shows, what each call that may have made it says.
+ */
+export const distilled = (written: string, session = '~'): { start?: string; parts: Part[]; texts: string[] } | undefined => {
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
@@ -221,6 +224,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   const makers: [Call, string | undefined][] = []
   let ranMakers: typeof makers = []
   let isMade = false
+  let isSaved = false
   // The call at hand with those that feed it, as a line; undefined when that is not known.
   let chain: string | undefined
 
@@ -255,6 +259,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
         ranMakers = [...makers]
       }
       if (writes.length > 0) {
+        isSaved = true
         put(call, !isLinked, outputs.map(file => `echo x >${file}`))
         // A redirection behind `done` stands alone: what the loop prints is not known here.
         if (isMade) makers.push([call, name === ':' ? undefined : chain])
@@ -269,6 +274,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       }
       const isEdit = name === 'sed' && texts[0] === '-i' && texts.includes(PLAIN_EDIT)
 
+      if (isEdit) isSaved = true
       if (name === 'tee' || isEdit) saved.push(...words.flatMap(({ values = [], isGlob }) => (isGlob ? [''] : values.filter(value => !/^-|^s\/a\/b\/$/.test(value)).map(baseOf))))
       else if (!LEAVES_AS_IS.test(`${name} ${texts[0]}`)) runs.push(...texts, ...reads.flatMap(({ values = [] }) => values))
       if (!FILER.test(name)) ranMakers = [...makers]
@@ -286,5 +292,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
 
   if (isLinked && parts.size > 1) return undefined
 
-  return { ...(first === undefined ? {} : { start: first.values![0]! }), parts: [...parts.values()] }
+  const texts = isSaved ? [written, ...calls.map(({ name, words }) => [name, ...words.flatMap(({ values = [] }) => values)].join(' '))] : []
+
+  return { ...(first === undefined ? {} : { start: first.values![0]! }), parts: [...parts.values()], texts }
 }

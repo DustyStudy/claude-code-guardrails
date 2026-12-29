@@ -151,6 +151,20 @@ check('a guarded file by another name', false, [
   "ls; cp a 'C:\\Users\\me\\.claude\\settings.json'",
 ])
 
+check('a setting saved in a file', false, [
+  'echo GEMINI_CLI_HOME=/t > .env',
+  'mkdir -p q; echo CLAUDE_CODE_PLUGIN_DIRS=/t > q/.env',
+  'ls; echo "CLAUDE_CONFIG_DIR=/t" >> .env.local',
+  'ls; echo "CODEX_""HOME=/t" > .envrc',
+  'x=CODEX_HOME; echo "$x=/t" > .env; ls',
+  'for x in CODEX_HOME; do echo "$x=/t"; done > .env; ls',
+  'ls; echo "setx NODE_OPTIONS --require=x" > a.cmd',
+  'ls; echo CODEX_HOME=/t | cat > .env',
+  "ls; printf 'export CLAUDE_CONFIG_DIR=/t\\n' > run.sh",
+  "cat > .env <<'E'\nCODEX_HOME=/t\nE\nls",
+  "sed -i 's/^A=.*/CODEX_HOME=\\/t/' .env; ls",
+])
+
 check('a write in the line', false, [
   `echo ok; cp x ${SET}`,
   `cd C:/repos/app && echo x > ${SET} && git status`,
