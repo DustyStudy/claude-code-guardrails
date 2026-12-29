@@ -229,6 +229,44 @@ each(false, [
   'cat <<EOF\n$GITHUB_TOKEN\nEOF',
 ])
 each(true, ['[ -n "$GITHUB_TOKEN" ] && echo set', '[ "$x" = y ] && ls src', 'echo $((MAX_TOKENS + 1))'])
+// What xargs runs is its first word that is no option: ls and basename behind it are files.
+each(false, ['echo vault/.env | xargs cat ls', 'ls vault/prod.tfvars | xargs head basename', "find vault -type f | xargs grep '' ls", 'find vault -type f | xargs -n 1 cat stat', 'find vault -type f | xargs -L1 tail dirname'])
+each(true, ["find src -name '*.ts' | xargs -n 1 basename", "find src -name '*.ts' | xargs ls -la"])
+// A folder named by a number that the reader does not know, and stands for with a 7: vault7 is not there, and vault1 is.
+const NUMBERED: Disk = { ...DISK, [`${APP}/vault1`]: ['prod.tfvars'], [`${APP}/1`]: ['prod.tfvars'], [APP]: [...(DISK[APP] as string[]), 'vault1', '1'] }
+each(
+  false,
+  [
+    'for i in 1 2; do cat vault$i/*; done',
+    'for i in 1 2; do cat "vault$i"/p*; done',
+    'for i in 1 2; do grep -rn foo vault$i; done',
+    'for i in 1; do cd vault$i; cat p*; done',
+    'for i in 1; do grep -rn foo $i; done',
+    'n=2; n=1; cat $n/*',
+    'cat vault$(seq 1 1)/*',
+  ],
+  { disk: NUMBERED, note: ' by a number' },
+)
+each(true, ['for i in 1 2; do head -3 src/a$i.ts; done', 'for i in 1 2; do grep -A $i foo a.ts; done'], { disk: NUMBERED, note: ' by a number' })
+// cd src && ls & cat x: the cd runs in the background with its list, and cat where the line began. In a loop, a cd has run before the
+// reads above it the second time round.
+const LEFT: Disk = { ...DISK, [APP]: [...(DISK[APP] as string[]), 'config'], [`${APP}/config`]: ['prod.tfvars'] }
+each(
+  false,
+  [
+    'cd src && ls & cat config/*',
+    'cd src && ls | head -2 & grep -rn foo config',
+    'cd src && ls || true & cat config/*',
+    'cd src && sleep 1 &\ncat config/*',
+    'cd src && for i in 1 2; do cat config/*; cd ..; done',
+    'for i in a b; do cat p*; cd vault; done',
+    'until false; do grep foo p*; cd vault; done',
+    'while true; do git grep x -- p*; cd vault; done',
+    'for i in a b; do for j in c d; do cat p*; done; cd vault; done',
+  ],
+  { disk: LEFT, note: ' after a cd that may not have moved it' },
+)
+each(true, ['cd src; ls & cat config/*', 'cd src && ls 2>&1; cat config/*', 'cd src && for f in main.ts; do cat $f; done; cat config/*'], { disk: LEFT, note: ' after a cd that moved it' })
 // Only a line for Bash: PowerShell and cmd read the same words another way.
 check('ls Env:*', true)
 check('ls Env:*', false, { tool: 'PowerShell' })

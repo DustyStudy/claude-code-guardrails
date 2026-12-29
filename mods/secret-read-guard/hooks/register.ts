@@ -6369,7 +6369,7 @@ const openedBy = ({ name, words, reads }: Call): Opened | undefined => {
     return undefined
   }
   // An error of file -m, file -f and date -f prints lines of the file it names. What xargs adds may be an option too, and these have none that reads a file.
-  if (name === 'xargs' ? options.some(option => /^(?:ls|stat|basename|dirname)$/.test(option)) : NAMERS.has(name) && !(/^(?:file|date)$/.test(name) && options.some(option => /^-\w*[fm]|^--[fm]/.test(option)))) {
+  if (name === 'xargs' ? /^(?:ls|stat|basename|dirname)$/.test(options.find(option => !/^-|^\d+$/.test(option)) ?? '') : NAMERS.has(name) && !(/^(?:file|date)$/.test(name) && options.some(option => /^-\w*[fm]|^--[fm]/.test(option)))) {
     return { files: read }
   }
 
@@ -6545,7 +6545,10 @@ const isCleanBelow = async ($: EngineInterface, folders: Iterable<string>, world
   return true
 }
 const MAX_FOLDERS = 8
-const FIRST_CD = /^\s*cd[ \t]+(?:'[^']*'|"[^"]*"|[^\s;&|<>()"'\\]+)[ \t]*(?:&&|;|\n)/
+// cd src && ls & cat x: the list before the & runs in a shell of its own, the cd with it, and cat runs where the line began.
+const FIRST_CD = /^\s*cd[ \t]+(?:'[^']*'|"[^"]*"|[^\s;&|<>()"'\\]+)[ \t]*(?:&&(?![\s\S]*(?<![&>])&(?![&>]))|;|\n)/
+// The strict reader writes 7 for a number it does not know: vault$i/* is vault7/* to it, a folder that is not there.
+const HAS_NUMBER = /\$[\w({?]/
 
 /** Whether the line is proven to print no credential. */
 const isPlainlyClean = async ($: EngineInterface, line: string, given: World): Promise<boolean> => {
@@ -6561,14 +6564,18 @@ const isPlainlyClean = async ($: EngineInterface, line: string, given: World): P
   }
 
   const opens = opened as Opened[]
-  const words = [...opens.flatMap(({ files, folders = [], included = [], under = [] }) => [...files, ...folders, ...included, ...under]), ...calls.flatMap(({ folders = [] }) => folders.flatMap(({ values = [] }) => values))].map(word =>
-    word.replace(MAYBE, ''),
-  )
+  const entered = [...opens.flatMap(({ folders = [], under = [] }) => [...folders, ...under]), ...calls.flatMap(({ folders = [] }) => folders.flatMap(({ values = [] }) => values))].map(word => word.replace(MAYBE, ''))
+  const named = opens.flatMap(({ files, included = [] }) => [...files, ...included])
+  const words = [...named, ...entered]
 
   if (
+    // A number alone may be a folder, and is no credential file.
+    (HAS_NUMBER.test(line) && (entered.some(word => word.includes('7')) || named.some(word => word.includes('7') && !/^-?7+$/.test(word)))) ||
     UNSURE_PATH.test(norm(given.cwd)) ||
     words.some(word => UNSURE_PATH.test(word) || braced(word).some(one => UNSURE_PATH.test(one))) ||
     (KEPT_LOGIN.test(line) && opens.some(({ folders = [] }) => folders.length > 0)) ||
+    // A cd in a loop has run before the reads above it the second time round, and starts from where it led.
+    (/(?<![\w-])(?:for|while|until)(?![\w-])/.test(line) && calls.slice(/^\s*cd\s/.test(line) ? 1 : 0).some(({ name }) => name === 'cd')) ||
     // CDPATH may send a cd elsewhere.
     (calls.some(({ name }) => name === 'cd') && ((await $.env.get('CDPATH')) ?? '') !== '')
   ) {
