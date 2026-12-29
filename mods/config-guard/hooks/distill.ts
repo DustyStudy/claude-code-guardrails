@@ -171,7 +171,8 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   const cut = written.includes('<<') && !written.includes('ccg') ? withoutDocs(written) : { line: written, docs: [] }
 
   // A number not known stands as a 7, which in a short name (CLAUDE~$n) would be another file.
-  if (cut === undefined || /~["']*\$/.test(cut.line) || GOES_ON.test(cut.line) || WINDOWS_PATH.test(cut.line.replace(/'[^']*'|"[^"]*"/g, ''))) return undefined
+  // ~me is a home of that name, ~+ and ~1 a folder of the shell's own: the full parser reads them.
+  if (cut === undefined || /~["']*\$|(?<![\w./\\~-])~[\w+.-]/.test(cut.line) || GOES_ON.test(cut.line) || WINDOWS_PATH.test(cut.line.replace(/'[^']*'|"[^"]*"/g, ''))) return undefined
 
   const { line, docs } = cut
   const calls = plainCalls(line)?.map(call => withoutScripts([session, ...(call.folders ?? [{}]).map(({ values }) => values?.[0] ?? '~')].some(folder => HOLDS_PROFILES.test(folder)) ? withoutProse(call) : withoutLabels(withoutProse(call))))

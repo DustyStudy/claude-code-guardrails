@@ -120,6 +120,36 @@ check('words that name no path to change', true, [
   'cd C:/repos/app && cp a b && rm b',
   `cd ~/.claude; for d in skills agents; do find $d -name '*.md' -exec wc -lc {} +; done`,
 ])
+check('more than the full parser follows, with a write', false, [
+  `${'cd a; '.repeat(17)}echo x > ${SET}`,
+  `${Array.from({ length: 65 }, (_, i) => `v${i}=x; `).join('')}echo ok > ${SET}`,
+  `v0=${SET}; ${Array.from({ length: 65 }, (_, i) => `v${i + 1}=x; `).join('')}echo ok > $v0`,
+  `git commit -F - <<EOF\n$(cp x ${SET})\nEOF`,
+  `git commit -F - <<EOF | sh\ncp x ${SET}\nEOF`,
+  `git -c core.editor=x commit -F - <<EOF; cp x ${SET}\nnote\nEOF`,
+], 'C:\\repos\\app')
+check('a guarded file by another name', false, [
+  'echo x > ~me/.claude/CLAUDE.md',
+  'ls; cp a ~me/.claude/CLAUDE.md',
+  'cd ~me && echo x > .claude/settings.json',
+  'cd ~me/.claude; echo x > settings.json',
+  'x=~me; echo y > $x/.claude/settings.json',
+  'x=~me/.claude; cp a "$x/settings.json"',
+  'cp a {b,~me/.claude/settings.json}',
+  'cd ~/.claude; cd /tmp; echo x > ~-/settings.json',
+  'cd ~/.claude; echo x > ~+/settings.json',
+  'ls; echo x > //?/C:/Users/me/.claude/settings.json',
+  'ls; echo x > //localhost/c$/Users/me/.claude/settings.json',
+  "ls; echo x > '//localhost/c$/Users/me/.claude/settings.json'",
+  'ls; echo x > /proc/self/root/c/Users/me/.claude/settings.json',
+  'ls; echo x > /cygdrive/c/Users/me/.claude/settings.json',
+  'ls; echo x > /mnt/c/Users/me/.claude/settings.json',
+  'ls; echo x > C:/Users/ME~1/CLAUDE~1/settings.json',
+  'ls; echo x > C:/Users/*/.claude/settings.json',
+  'ls; cp a /c/users/ME/.CLAUDE/Settings.JSON',
+  'ls; cp a C:/Users/me/./x/../.claude//settings.json',
+  "ls; cp a 'C:\\Users\\me\\.claude\\settings.json'",
+])
 
 check('a write in the line', false, [
   `echo ok; cp x ${SET}`,
