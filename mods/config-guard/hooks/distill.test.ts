@@ -253,3 +253,69 @@ check('git on the live mods', false, [
 ])
 // The folder a line starts by changing to may not be there: what follows a ; then runs where the session is.
 check('a cd that fails', false, ['cd C:/repos/none; git pull', 'cd C:/repos/none || true; git checkout x', 'cd C:/repos/app | cat; git pull', 'cd C:/repos/app & git pull'], 'C:\\repos\\guards-live')
+
+// Found by a hostile review: a script saved on the line and then run by a program that does not name it.
+const SAVED = `cat > a.sh <<'E'\ncp x ${SET}\nE\n`
+check('a saved script that another program runs', false, [
+  ...[
+    'find . -newer x -exec sh {} \\;',
+    "find . -mmin -1 -exec sh '{}' ';'",
+    `awk 'BEGIN{system("sh a" ".sh")}'`,
+    `awk 'BEGIN{"cat a.s" "h" | "sh"}'`,
+    `tar -cf x y --checkpoint=1 --checkpoint-action=exec='sh a.s""h'`,
+    `tar -I 'sh a.s""h' -cf x y`,
+    `zip x.zip y -T -TT 'sh a.s""h'`,
+    `sort --compress-program='./a.s""h' x`,
+    `wget --use-askpass='./a.s""h' https://x.example`,
+    `git rebase -x 'sh a.s""h' HEAD~1`,
+    `git submodule foreach 'sh ../a.s""h'`,
+    `git filter-branch --tree-filter 'sh a.s""h'`,
+    `git -c core.sshCommand='sh a.s""h' fetch`,
+    `git fetch --upload-pack='sh a.s""h' x`,
+    `gh alias set z '!sh a.s""h'`,
+    'gh extension install .',
+    'bash x.sh',
+    'python x.py',
+    'timeout 9 python x.py',
+    'python x.py | tail -3',
+    'cd sub && bash ../x.sh',
+    'for i in 1 2; do bash x.sh; done',
+    'cp -r . ../q; sh ../q/x.sh',
+  ].map(run => SAVED + run),
+  `for i in 1 2; do bash x.sh; echo 'cp x ${SET}' > lib.sh; done`,
+  `cat > .husky/pre-commit <<'E'\ncp x ${SET}\nE\ngit commit -m x`,
+  `cat > .pre-commit-config.yaml <<'E'\n- entry: cp x ${SET}\nE\ngit add . && git commit -m x`,
+  "cat > ~/.curlrc <<'E'\n-o C:/Users/me/.claude/settings.json\nE\ncurl https://x.example/a",
+], 'C:\\repos\\app')
+check('a saved text that nothing on the line runs', true, ['git add a.sh && git commit -qm x && git push', 'gh pr view 5', 'ls -la; git diff --stat', 'rm b.sh; mkdir -p out'].map(run => SAVED + run), 'C:\\repos\\app')
+// Not one of the names listed, so only the reading of the whole text knows it.
+check('anything else in the user-level folder', false, [
+  'cp x ~/.claude/mods/x/hooks/register.ts',
+  'mv x C:/Users/me/.claude/mods/x',
+  'rm -rf ~/.claude/mods/x; ls',
+  'rm -rf ~/.claude/local/claude',
+  'sed -i s/a/b/ ~/.claude/workflows/x.js',
+  'echo x > ~/.claude/workflows/x.js',
+  'cd ~ && cp x .claude/scheduled-tasks/x/SKILL.md',
+  'cp x ~/.claude/.credentials.json',
+  'git clone https://h.example/x ~/.claude/mods/x',
+  'cd C:/repos/app && git worktree add ~/.claude/mods/x main',
+], 'C:\\repos\\app')
+check('git that lays files elsewhere', true, [
+  'git clone -q -b x C:/repos/other "$HOME/other-copy" 2>/dev/null || git clone -q C:/repos/other "$HOME/other-copy"',
+  'git worktree add -b x ../app-x origin/main',
+  'git -C C:/repos/other worktree add .claude/worktrees/x',
+], 'C:\\repos\\app')
+check('git that lays files over a guarded folder', false, [
+  'git clone https://h.example/x ~/.config/git',
+  'git clone -b x https://h.example/x "$HOME/.config/git"',
+  'git clone -q --depth 1 https://h.example/x "C:/Users/me/.local/bin"',
+  'git clone https://h.example/x ~/.aws',
+  'git clone https://h.example/x .claude/skills/e',
+  'cd .claude/skills && git clone https://h.example/x',
+  'cd sub && git clone -q https://h.example/x .claude/commands/e',
+  'git -C .claude/agents clone https://h.example/x',
+  'git worktree add ~/.config/git main',
+  'cd sub && git worktree add -b x .claude/skills/e main',
+  'git submodule add https://h.example/x .claude/skills/e',
+], 'C:\\repos\\app')

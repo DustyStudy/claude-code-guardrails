@@ -1029,6 +1029,17 @@ const cloned = (args: readonly string[]) => {
   return words.length > 2 || dir === '' || words.some(word => /^-|[*?[\]{}$`"'\0]/.test(word)) ? undefined : dir
 }
 
+// The paths where git lays a new tree of files: what clone, worktree add and submodule add are handed, or the folder a clone names itself.
+const laidBy = (args: readonly string[], cwd: string, home: string) => {
+  const at = gitVerbAt(args)
+  const isAdding = /^(worktree|submodule)$/.test(args[at] ?? '') && args[at + 1] === 'add'
+  const made = cloned(args)
+  // The first word is what a clone reads, and the add of the others.
+  const words = made !== undefined ? [made] : args[at] === 'clone' || isAdding ? args.slice(at + 1).filter((word, i, all) => !word.startsWith('-') && !CLONE_VALUE.test(all[i - 1] ?? '')).slice(1) : []
+
+  return words.filter(word => !/^$|[\0`]|\$(?!\{?HOME\b)/.test(word)).map(word => resolve(word, args[0] === '-C' ? resolve(args[1] ?? '', cwd, home) : cwd, home))
+}
+
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
 const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string) => {
@@ -2477,9 +2488,9 @@ async function judged<T>($: EngineInterface, call: string | { tool: string }, ru
   return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : run()
 }
 
-// A line cut from a longer one (distill.ts): the call as it was made, for the log and the person's own rules, the folder it runs in, whether
-// each word is a path whole, and whether another part of the same call is still to come, which answers for it.
-type As = { shown?: string; start?: string; isWhole?: boolean; isPart?: boolean; isUnsure?: boolean; world?: World }
+// A line cut from a longer one (distill.ts): the call as it was made, for the log and the person's own rules, the folder it runs in, and
+// whether another part of the same call is still to come, which answers for it.
+type As = { shown?: string; start?: string; isPart?: boolean; isUnsure?: boolean; world?: World }
 // What is looked up on disk for a call, once for all of its parts.
 type World = { env: Env; lookup: Lookup; placed: Awaited<ReturnType<typeof setup>>; session: string; exists: (path: string) => Promise<boolean>; readFile: (path: string) => Promise<string> }
 const worldOf = async ($: EngineInterface): Promise<World> => {
@@ -2525,17 +2536,18 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
   const isUnsure = cut.start !== undefined && start === undefined
   const lead = isUnsure ? [` ${cut.start?.includes("'") ? `"${cut.start}"` : `'${cut.start}'`}`] : []
 
-  for (const [i, { folders, calls, isWhole, path = [] }] of cut.parts.entries()) {
+  for (const [i, { folders, calls, hasSaved, path = [] }] of cut.parts.entries()) {
     const isPart = i < cut.parts.length - 1
     const end = path.length === 0 ? undefined : await endsIn(world.lookup, path, world.session, world.placed.home)
     const command = [...(end === undefined ? [...lead, ...folders].map(folder => `cd${folder}`) : []), ...calls].join('\n')
-    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start: end ?? start, isWhole, isPart, isUnsure: isUnsure && end === undefined, world })
+    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start: end ?? start, isPart, isUnsure: hasSaved || (isUnsure && end === undefined), world })
 
     if (!isPart || out !== undefined) return { out }
   }
 }
 
-// The log gets the line as it was asked. A deny of a part whose first folder is not sure to be there is left to the whole line.
+// The log gets the line as it was asked. A deny of a part whose first folder is not sure to be there, or that may not run what
+// the line saves, is left to the whole line.
 const verdict = async <E extends { tool: string }, T>($: EngineInterface, as: As, e: E, rule: string, reason: string, command: string, run: () => T) => {
   if (as.isUnsure && rule !== 'allow') throw new Unreadable(reason)
 
@@ -2799,14 +2811,15 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
         bases.some(base => mounts.map(from => resolve(from, base, home)).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || AGENT_FOLDER.test(path))) ||
         bases.some(base => paths.some(word => NAMES_HOME_FILE.test(fold(word)) && isHomeFile(resolve(word, base, home), guarded)) || ((view === command || view !== unescaped) && gits.some(args => setsRunKey(args, one => isHomeFile(resolve(one, base, home), guarded))))) ||
         (!isReadOnly && removed.some(word => isAbove(resolve(word, cwd, home), guarded))) ||
+        // A clone into ~/.config/git brings a config of its own.
+        bases.some(base => gits.some(args => laidBy(args, base, home).some(path => isGuarded(path, guarded) || isAbove(path, guarded) || [...guarded.homeFiles, ...guarded.programs].some(file => isAt(file, fold(path)) || isAt(fold(path), file))))) ||
         setsAwsProgram,
     ) ||
     read.some(({ view, isReadOnly, unpacks: isUnpacked }) => {
       const unpacks = isUnpacked && !unpacksAside
       const text = flatten(withoutDataHeredocs(withoutMessages(view), cwd, home, guarded, preloads))
 
-      // Of whole paths none is put together at run time: each is looked at where it stands, above.
-      return !isReadOnly && ((as.isWhole !== true && writesSteering(text, namesHome(text))) || (unpacks && namesHome(text)) || (isUnpacked && invocations(view, MANAGES_HOME).length > 0))
+      return !isReadOnly && (writesSteering(text, namesHome(text)) || (unpacks && namesHome(text)) || (isUnpacked && invocations(view, MANAGES_HOME).length > 0))
     })
 
   // A reused terminal tab may be in any folder: a command that would change a guarded path from one, or any git that writes, is
@@ -2870,7 +2883,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     ({ view, bases, isReadOnly, gits, placed }) =>
       !isReadOnly &&
       ((AGENT_DIR.test(withoutMessages(view).replace(/\\/g, '/')) && invocations(view, /./).length > gits.length) ||
-        placed.some(word => bases.some(base => base !== session && AGENT_PATH.test(fold(resolve(word, base, home)))))),
+        placed.some(word => bases.some(base => base !== session && AGENT_PATH.test(fold(resolve(word, base, home))))) ||
+        (!AGENT_PATH.test(fold(session)) && bases.some(base => gits.some(args => laidBy(args, base, home).some(path => AGENT_PATH.test(fold(path))))))),
   )
 
   if (placesAgent) {
@@ -2934,8 +2948,9 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
 
   if (!leads && as.isPart) return next(e)
 
-  return judged(
+  return verdict(
     $,
+    as,
     e,
     leads ?'linked-path' : 'allow',
     leads

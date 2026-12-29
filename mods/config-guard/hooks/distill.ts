@@ -12,6 +12,17 @@ const FILER = new RegExp(`^(?:${FILERS})$`)
 const KEPT = new RegExp(
   String.raw`^(?:${FILERS}|python(?:3(?:\.\d+)?)?|node|npm|npx|pnpm|yarn|bun|uv|uvx|pip3?|ruff|mypy|pytest|black|make|cargo|go|terraform|tofu|docker|podman|aws|xargs|bash|sh|timeout|nice|nohup|ffmpeg|ffprobe|actionlint|shellcheck|zizmor|claude|codex|patch|rsync)$`,
 )
+// Of the FILERS, those that may start a program or read settings from a file that their words do not name: find -exec, awk's system(),
+// tar -I, zip -TT, sort --compress-program, .curlrc. Git and gh by the verbs that start none, and no option that names a program.
+const STARTERS = /^(?:awk|curl|wget|sort|tar|zip|find)$/
+const GIT_STARTS_NONE = /^(?:-C \S+ )?(?:add|am|apply|archive|branch|checkout|cherry-pick|clean|clone|commit|diff|fetch|init|log|merge|mv|pull|push|remote|reset|restore|revert|rm|show|stash|status|switch|tag|worktree)(?= |$)/
+const GIT_NAMES_PROGRAM = /^(?:-[cxu]|--(?:ex|up|rec|conf|temp|textc).*)$/
+const GH_STARTS_NONE = /^(?:api|auth|issue|label|pr|release|repo|run|search|workflow)(?= |$)/
+const mayStart = (name: string, texts: readonly string[]) =>
+  !FILER.test(name) ||
+  STARTERS.test(name) ||
+  (name === 'git' && (!GIT_STARTS_NONE.test(texts.join(' ')) || texts.some(text => GIT_NAMES_PROGRAM.test(text)))) ||
+  (name === 'gh' && !GH_STARTS_NONE.test(texts.join(' ')))
 // Each word of these is a path whole, or none: no two of them make one together, as curl's --output-dir and -o do.
 const WHOLE_PATHS = /^(?:git|cp|mv|mkdir|rmdir|touch|rm|ln|chmod)$/
 const RUNS_FILE = /^(?:python(?:3(?:\.\d+)?)?|node|bash|sh|timeout)$/
@@ -160,8 +171,9 @@ const MAKES_NO_LINK = /^(?:cd|mkdir|git|gh|echo|ls|pwd|test|cat|head|tail|grep|w
 /**
  * Some of a line's calls, a line each. `folders`: every `cd` that may stand before them, in order, but `start`, the folder the line
  * changes to first of all. `isWhole`: each word is a path whole, or none. `path`: where every cd before them surely went, a step each.
+ * `hasSaved`: texts the line saves stand before a program that may run them; a deny of it is a guess, so the whole line is asked.
  */
-export type Part = { folders: string[]; calls: string[]; isWhole: boolean; path?: string[] }
+export type Part = { folders: string[]; calls: string[]; isWhole: boolean; hasSaved: boolean; path?: string[] }
 
 /**
  * What a Bash line may change, run in the folder `session`. No part when nothing; undefined when that is not known. `texts`: where it
@@ -204,14 +216,14 @@ export const distilled = (written: string, session = '~'): { start?: string; par
 
   const isSure = isAllAnd(line) && calls.slice(0, calls.findLastIndex(({ name }) => name === 'cd') + 1).every(({ name }) => MAKES_NO_LINK.test(name))
   const first = calls[0]?.name === 'cd' && STARTS_IN.test(line) ? calls[0].words[0] : undefined
-  const put = (call: Call, isWhole: boolean, lines: readonly string[]) => {
+  const put = (call: Call, isWhole: boolean, lines: readonly string[], hasSaved = false) => {
     // In a loop a cd behind the call comes before it the next time.
     const folders = isLoop ? cds.map(cd => cd![0]!) : call.folders!.map(folder => shapes([folder])![0]!)
-    const keyOf = (whole: boolean) => `${whole}${folders.join('\n')}`
+    const keyOf = (whole: boolean) => `${whole}${hasSaved}${folders.join('\n')}`
     const key = keyOf(isWhole)
-    const part = parts.get(key) ?? { folders: first === undefined ? folders : folders.slice(1), calls: [], isWhole, ...(isSure ? { path: call.folders!.map(({ values }) => values![0]!) } : {}) }
+    const part = parts.get(key) ?? { folders: first === undefined ? folders : folders.slice(1), calls: [], isWhole, hasSaved, ...(isSure ? { path: call.folders!.map(({ values }) => values![0]!) } : {}) }
 
-    part.calls.push(...lines.map(one => withDocs(one.trim())))
+    part.calls.push(...lines.map(one => withDocs(one.trim())).filter(one => !part.calls.includes(one)))
     parts.set(key, part)
     // What may have written a repository before git reads it (gh run download -D .git) is judged with it.
     if (isWhole && call.name === 'git' && (isLoop || parts.has(keyOf(false)))) put(call, false, lines)
@@ -220,9 +232,10 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   const saved: string[] = []
   const runs: string[] = []
   const copied: string[] = []
-  // What makes a text and saves it: a program behind it may run that file without naming it (make, npm test).
-  const makers: [Call, string | undefined][] = []
-  let ranMakers: typeof makers = []
+  // What makes a text and saves it: a program behind it may run that file without naming it (make, npm test), so each such program
+  // is judged with the texts saved before it, from its own folder.
+  const makers: (string | undefined)[] = []
+  const starters: { call: Call; lines: string[]; ran: number }[] = []
   let isMade = false
   let isSaved = false
   // The call at hand with those that feed it, as a line; undefined when that is not known.
@@ -245,8 +258,8 @@ export const distilled = (written: string, session = '~'): { start?: string; par
 
     // `wait -p NAME` sets NAME.
     if (name === 'wait' && texts.some(text => text.startsWith('-'))) return undefined
-    // git starts a hook by itself.
-    if (outputs.some(file => /\.git\b|hooks/i.test(file))) return undefined
+    // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
+    if (outputs.some(file => /\.git|hooks|husky|pre-commit|overcommit/i.test(file))) return undefined
 
     if (isRead) {
       // What a loop is given, any call in it may read, and a file made of another holds the same.
@@ -256,13 +269,14 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       }
       if (RUNS_FILE.test(name)) {
         runs.push(...texts)
-        ranMakers = [...makers]
+        if (all === undefined) return undefined
+        starters.push({ call, lines: all.map(one => `${name}${one}`), ran: makers.length })
       }
       if (writes.length > 0) {
         isSaved = true
         put(call, !isLinked, outputs.map(file => `echo x >${file}`))
         // A redirection behind `done` stands alone: what the loop prints is not known here.
-        if (isMade) makers.push([call, name === ':' ? undefined : chain])
+        if (isMade) makers.push(name === ':' ? undefined : chain)
       }
     } else {
       // /dev/fd/63 is what a <( ) prints: bash <(echo ...).
@@ -277,7 +291,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       if (isEdit) isSaved = true
       if (name === 'tee' || isEdit) saved.push(...words.flatMap(({ values = [], isGlob }) => (isGlob ? [''] : values.filter(value => !/^-|^s\/a\/b\/$/.test(value)).map(baseOf))))
       else if (!LEAVES_AS_IS.test(`${name} ${texts[0]}`)) runs.push(...texts, ...reads.flatMap(({ values = [] }) => values))
-      if (!FILER.test(name)) ranMakers = [...makers]
+      if (mayStart(name, texts)) starters.push({ call, lines: isFed ? [chain!] : all.map(one => `${name}${one}`), ran: makers.length })
       put(call, (WHOLE_PATHS.test(name) || isEdit) && !isFed && !isLinked, all.flatMap(one => inputs.flatMap(from => outputs.map(file => `${name}${one}${input}${from}${writes.length > 0 ? ` >${file}` : ''}`))))
     }
   }
@@ -286,9 +300,13 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   const namesSaved = (word: string) => saved.some(file => word.toLowerCase().includes(file))
 
   if (saved.length > 0 && (runs.some(word => /[*?[]/.test(word) || namesSaved(word)) || copied.some(namesSaved))) return undefined
-  if (isLoop) ranMakers = makers
-  if (ranMakers.some(([, made]) => made === undefined)) return undefined
-  ranMakers.forEach(([call, made]) => put(call, false, [made!]))
+
+  for (const { call, lines, ran } of starters) {
+    const made = isLoop ? makers : makers.slice(0, ran)
+
+    if (made.includes(undefined)) return undefined
+    if (made.length > 0) put(call, false, [...(made as string[]), ...lines], true)
+  }
 
   if (isLinked && parts.size > 1) return undefined
 
