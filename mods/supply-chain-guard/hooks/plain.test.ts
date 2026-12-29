@@ -21,7 +21,7 @@ const PROVEN = [
   'ls &&\\\ncat a', 'ls 2>&1 | \\\n  cat', 'x=1; read -r y < a.txt; echo "$x$y"', '[ "$n" -gt 3 ]', 'n=3; [ $n -gt 2 ]', "printf '%d of %d%%\\n' 3 4", "printf '%-20s|%5.2s\\n' a b", 'TZ=UTC date +%H', "find . -name a -not -path '/proc/*'", "grep -rn '|/proc/self' src", 'cat docs/process.md', "awk '{print $1}' inet.txt",
   'echo "$?: $x, exit $?"', 'n=5; echo "$n%"', 'git grep --only-matching a', 'git log --oneline --objects', "awk '{print $1}' /a/b*.txt", 'cat a | while read -r l; do n=$(seq 1 3); echo $((n)); done',
   // Only the /proc of the machine, not a folder of that name.
-  'cat src/proc/a.c', 'wc -l src/proc/*.c', 'grep -rn foo src/proc', 'cat C:/repos/a/src/proc/a.c', 'cat /c/repos/a/proc/a.c', 'cat ~/a/proc/a.c', 'cd web && cat src/proc/a.c', 'git show HEAD:src/proc/a.c', 'ls src/proc',
+  'cat src/proc/a.c', 'wc -l src/proc/*.c', 'grep -rn foo src/proc', 'cat C:/repos/a/src/proc/a.c', 'cat /c/repos/a/proc/a.c', 'cat ~/a/proc/a.c', 'cd web && cat src/proc/a.c', 'git show HEAD:src/proc/a.c', 'ls src/proc', 'ls /proc/1',
   'git status', 'git status --short; git log --oneline -5', 'git -C ../x diff', 'git --no-pager show HEAD', 'git branch', 'git branch --show-current', 'git remote -v', 'git stash list', 'git worktree list', 'git ls-files | wc -l', 'git grep -n foo', 'git log --extended-regexp --grep=x',
 ]
 const PROVEN_IF_ALLOWED: [Allowed, string[]][] = [
@@ -73,6 +73,7 @@ const RAN = [
   'TZ="<$API_TOKEN>0" date +%Z', 'TZ=$X ls', 'LC_ALL=$X ls', 'TZ="<$API_TOKEN>0"; date +%Z', "TZ=$X; printf '%(%Z)T' 1", 'TZ=UTC; date', 'read TZ < f; date',
   // What a process was started with, and the registry.
   'cat /proc/self/environ', 'cat ../../proc/self/environ', 'head /proc/registry64/a', 'cd / && cat proc/registry/a', 'cat //a/proc/b', 'ls | xargs cat /proc/self/environ',
+  'ls -d /proc/self/environ | xargs cat', 'ls -d /proc/self/environ | while read -r f; do cat "$f"; done', 'cat "$(ls -d /proc/self/environ)"', 'ls /proc/1; cat a',
   'cat proc/self/environ', 'cat ./proc/1/environ', 'cat /./proc/self/environ', 'cat ///proc/self/environ', 'cat /a/../proc/self/environ', 'cat src/../../../proc/self/environ', 'cat src/proc/../../../../proc/self/environ', 'cat src/proc/{.,}./{.,}./{.,}./proc/self/environ', 'cat src/proc/.*/.*/.*/proc/self/environ', 'cd src; cat ../../../proc/self/environ', 'grep -f/proc/self/environ a', 'jq --rawfile=/proc/self/environ .', 'cat {src/a,/proc/self/environ}', 'cat /host/proc/1/environ', 'cat C:/proc/../../proc/self/environ',
 ]
 const RAN_WITH = [

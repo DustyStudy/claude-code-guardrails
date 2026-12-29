@@ -787,8 +787,8 @@ export const readsOnly = (line: string, { hasWrites = false, hasScripts = false,
   return calls.length > 0 &&
     calls.every(call => {
       if (call === undefined || (call.writes.length > 0 && (!hasWrites || isScripted || !isAtHand || !call.writes.every(isOutput)))) return false
-      // find prints names alone, and is told of /proc to leave it out.
-      if (call.name !== 'find' && texts(call.words).some(text => PROC.test(text) && !OWN_PROC.test(text))) return false
+      // find prints names alone, and is told of /proc to leave it out; ls does too, but another call may open what it names.
+      if (call.name !== 'find' && !(call.name === 'ls' && calls.length === 1) && texts(call.words).some(text => PROC.test(text) && !OWN_PROC.test(text))) return false
       if (INTERPRETER.test(call.name)) return hasScripts && isAtHand && !isInstalled && !isRead && runsScript(call)
       if (call.name === 'gh') return hasGitHub && ghReads(call.words)
 
