@@ -1502,7 +1502,7 @@ const placed = (command: string) => {
   // if (...) { git commit -m "feat(api): x" }: PowerShell's block is commands of its own, not what the mark is called with.
   return text.replace(BLOCK_TEST, '$1;')
 }
-const TEXT_TOOL = /^\s*(?:(?:sed|grep|cut|head|tail|wc|cat|echo|ls|cd|sort|uniq|diff)(?:[ \t][^'"]*)?)?$/
+const TEXT_TOOL = /^\s*(?:(?:sed|grep|cut|head|tail|wc|cat|echo|ls|cd|sort|uniq|diff)(?:[ \t][^'"]*)?|node(?:[ \t]+--no-warnings)?(?:[ \t]+[\w.:\/][\w.:\/-]*)+[ \t]*)?$/
 // if (!OK.test(name)) no(): the test of code's one-line if is not a program that is called with what stands behind it. Bash and PowerShell
 // refuse a word there; if $(echo npm) i x is a call, and has its $.
 const CODE_TEST = /(?<![\w$.-])((?:if|while)[ \t]{0,9})\([^()]*\)(?=[ \t]{1,9}[A-Za-z_])/g

@@ -2089,6 +2089,8 @@ const ARN = /\barn:aws[\w-]{0,20}:[\w-]+:[\w-]*:\d*:/g
 const ANY_CMDLET = new RegExp([CMDLET_IN_TEXT.source, ...CMDLET_WITH.map(([name]) => String.raw`(?<![\w-])(?:${name})(?![\w-])`)].join('|'), 'i')
 // A wildcard, a name or text the shell fills in, an escape, a \uXXXX, or PowerShell's encoded command.
 const HIDES_NAME = /[*?[\]{}$`^%\\]|\s[-\/]e/i
+// One word alone names no operation of a service, unless a shell makes more of it. {x[0]} of an f-string is one value.
+const canHideCall = (text: string) => /\S\s+\S|[$`]|\{[^{}]*,/.test(text) && HIDES_NAME.test(text.replace(/\{[^{},]*\}/g, hole => (hole.includes('..') ? hole : 'x')))
 const cliInCode = (command: string): string | undefined => {
   const call = callInCode(codeOf(command))
 
@@ -2160,7 +2162,7 @@ const cliInCode = (command: string): string | undefined => {
     const all = [...strings, ...lists, ...items].flatMap(text => jsonStrings(text))
     // Of more than are read, where none names aws, a guarded service or operation or a cmdlet, only those with a sign that can hide one.
     const isNamed = all.length > MOST && all.some(text => canNameAws(text.replace(ARN, ' ')) || ANY_CMDLET.test(text.replace(/["'\\^`]/g, '')))
-    const lines = all.length > MOST ? all.filter(text => HIDES_NAME.test(text)) : all
+    const lines = all.length > MOST ? all.filter(canHideCall) : all
 
     if (isNamed || lines.length > MOST) {
       return `a remote command ${TOO_LONG}`
