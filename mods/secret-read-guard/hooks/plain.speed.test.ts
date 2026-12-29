@@ -46,6 +46,11 @@ for (const [name, command] of [
   ['many names and substitutions', `${Array.from({ length: 1_700 }, (_, i) => `a${i}=;`).join('')}echo ${'$(:)'.repeat(2_000)}`],
   ['many folders and writes', `${'cd a;'.repeat(1_900)}${'>a.txt;'.repeat(1_400)}`],
   ['a long word like a file of requirements', upTo('ls > ', 'requirements', '.log')],
+  ...(['requirements', 'top_level', 'entry_points'] as const).map(name => [`a loop that writes below ${name}, many times over`, `for f in ${Array.from({ length: 31 }, (_, i) => `v${i}`).join(' ')}; do ls > ${name.repeat(1_400)}/$f.txt; done`] as const),
+  ['a script told one tool many times', upTo('python x.py ', 'ansible', '/')],
+  ['a script told a long path of dots', upTo('bash x.sh ', 'a.b', '/')],
+  ['a printf format of many signs', upTo("printf '", '%0', "' 1")],
+  ['many numbers tested', upTo('[ ', '1 -eq 1 -a ', '1 ]')],
 ] as const) {
   test(`${name} (${command.length} characters)`, () => expect(took(command)).toBeLessThan(1_000))
 }
