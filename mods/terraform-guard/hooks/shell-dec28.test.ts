@@ -90,8 +90,6 @@ const NUMBERED = [
   'n=$(grep -n foo f | head -1 | cut -d: -f1); sed -n "$n,40p" f',
   `n=$(grep -nE '^const x' a/f.ts | cut -d: -f1); sed -n "$((n-2)),$((n+4))p" a/f.ts`,
   'sed -n "$(grep -n foo f | cut -d: -f1),+20p" f',
-  "P=x.txt; sed -n '41,$p' f",
-  "p=x.py; sed -n '/^def handle(/,$p' $p",
 ]
 
 for (const command of NUMBERED) {

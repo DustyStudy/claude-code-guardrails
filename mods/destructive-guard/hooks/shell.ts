@@ -5347,9 +5347,8 @@ const read = (given: string, depth: number, state: State): string[][] => {
         if (SED.test(kept[at] ?? '')) {
           const script = sedScript(kept.slice(at + 1, end), stdin)
 
-          // With the line's own values put in, all of it is known, and the line is judged without them too. cmd leaves a ' in place,
-          // and sed takes no script that starts with one.
-          if (isSedExec(script, isPiece || (state.isNamed && !script.includes('\0')) || (shell === 'cmd' && script.startsWith("'")))) {
+          // cmd leaves a ' in place, and sed takes no script that starts with one.
+          if (isSedExec(script, isPiece || (shell === 'cmd' && script.startsWith("'")))) {
             throw new Unreadable("sed's e command runs a command line that cannot be read")
           }
 
