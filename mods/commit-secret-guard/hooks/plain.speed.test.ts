@@ -64,3 +64,8 @@ for (const [name, command] of [
 ] as const) {
   test(`${name} (${command.length} characters)`, () => expect(took(command)).toBeLessThan(1_000))
 }
+
+// A path of many folders took 370 ms once its last sign was wrong, in each of eight guards.
+for (const piece of ['a/', '/a', './', '/.', '.a/']) {
+  test(`a script told a long path of ${piece}`, () => expect(took(upTo('python x.py a', piece, '!'), 10)).toBeLessThan(1_000))
+}

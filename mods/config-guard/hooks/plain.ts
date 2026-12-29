@@ -714,7 +714,7 @@ const VARIABLE = /(?<![\w.-])[A-Z][A-Z\d]*_[A-Z\d_]+(?![\w.])|(?:^|\s)[A-Z]{2,}\
 // A script told of a program may run it, and no list holds every one a guard has rules for (format C:, sc delete x): its words are options,
 // numbers, a=1, one letter (W1) or files with an ending (fs.unlinkSync has a longer one). Another word goes to the full parser, a
 // folder too: ./wipe is one or a program. So does ./a.b for a shell script.
-const NO_PROGRAM = /^(?:-[^\s=]*|[\d.,:]+|\w\d*|[a-z\d-]+=(?:[\d.,:]*|\w\d*|[^\s=,]*\.[a-z]\w*)|[^\s.=][^\s\\/=]*\.[a-z]\w{0,4}|[^\s.=][^\s=]*[\\/][^\s=]*\.[a-z]\w*|\.)$/i
+const NO_PROGRAM = /^(?:-[^\s=]*|[\d.,:]+|\w\d*|[a-z\d-]+=(?:[\d.,:]*|\w\d*|[^\s=,]*\.[a-z]\w*)|[^\s.=][^\s\\/=]*\.[a-z]\w{0,4}|(?=\S*[\\/])[^\s.=][^\s=]*\.[a-z]\w*|\.)$/i
 const FILE_HERE = /^\.\.?[\\/]\S*\.[a-z]\w*$/i
 // Code, or a file from elsewhere, which a later call may run.
 const CODE = /[();<>|&`$]|:\/\//
