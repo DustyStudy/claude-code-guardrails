@@ -123,7 +123,7 @@ const SUM_PART = String.raw`(?:\d+|\$[A-Za-z]\w*|\$\{[A-Za-z]\w*\})`
 const NUMBER_MADE = String.raw`\$\((?:\((?:(?![^()]*[A-Za-z_]\w*-[A-Za-z_])\w+(?:[-+*/%]\w+)+|[ \t]*${SUM_PART}(?:[ \t]*[-+*/%][ \t]*${SUM_PART})+[ \t]*)\)|grep[ \t]+-[EFPiw]*n[EFPiw]*(?:[ \t]*-?m[ \t]*\d+)?[ \t]+(?:'[^'\n-][^'\n]*'|"[^"$\x60\\\n-][^"$\x60\\\n]*"|\w+)[ \t]+(?:[\w./~][\w./:~-]*|"(?:\$\w+/)?[\w./~][\w ./:~-]*")(?:[ \t]*\|[ \t]*(?:head|tail)[ \t]+(?:-n[ \t]*)?-?\d+)?[ \t]*\|[ \t]*cut[ \t]+-d[ \t]?(?::|':'|":")[ \t]+-f[ \t]?1(?:[ \t]*\|[ \t]*(?:head|tail)[ \t]+(?:-n[ \t]*)?-?\d+)?[ \t]*)\)`
 const LINE = String.raw`(?:${NUMBER_MADE}|\d+|\\?\$(?:\w+|\{\w+\})?|/[^/"'\n\\\x60$]*/)`
 const NUMBERED = new RegExp(String.raw`(?<![\w.-])sed(?:[ \t]{1,9}-[nEru]{1,9}){0,4}[ \t]{1,9}(?:-e[ \t]{0,9})?"?${LINE}(?:,[+~]?${LINE})?(?=[ \t]*[pdq=])`, 'g')
-const EACH_NUMBER = new RegExp(String.raw`${NUMBER_MADE}|\$(?:\w+|\{\w+\})(?=,)`, 'g')
+const EACH_NUMBER = new RegExp(String.raw`${NUMBER_MADE}|\$(?:\w+|\{\w+\})(?=,)|\$\{\w+\}(?=[ \t]*[pdq=]|$)`, 'g')
 // The names the line sets to nothing but such numbers: every other mention is a use.
 const SET_NUMBER = new RegExp(String.raw`(?<![\w$.-])([A-Za-z_]\w*)(?:=(?:${NUMBER_MADE}|\d+)(?=[\s;]|$)| in (?:${NUMBER_MADE}|\d+)(?=[ \t]*(?:[;\n]|$)))`, 'g')
 const SETS_NAME = /\b(?:printf|read|readarray|mapfile|declare|typeset|local|export|readonly|unset|getopts|let|wait)\b/
@@ -235,7 +235,9 @@ const isSedExec = (script: string, isLenient = false) => {
         return false
       }
 
-      if (address()) {
+      // A guard may ask with a name it does not know left out (,9p for $a,9p): sed refuses that, and what follows is read as before.
+      // Only at the script's start: behind ${n} a comma is what is left of an address nobody read.
+      if (address() || (at === 0 && peek() === ',')) {
         skip(/[ \t]/)
 
         if (peek() === ',') {
@@ -246,7 +248,7 @@ const isSedExec = (script: string, isLenient = false) => {
             at++
             skip(/[ \t]/)
             skip(/\d/)
-          } else if (!address()) {
+          } else if (!address() && !/[pdq=]/.test(peek())) {
             fail()
           }
         }
@@ -463,6 +465,8 @@ const OPENER_EXACT = /<(?:\\\n)*<(?!(?:\\\n)*<)(?:\\\n)*(-?)(?:[ \t]|\\\n)*((?:\
 // their flags, at the line's start or after ; | & ( ) or the first { of a run (case x in x) source, f() { source, coproc JOB { source). Matched against the line as
 // written and with its quotes and backslashes gone, as the shell drops them from a name (sou""rce, b\ash).
 const SHELL = /(^|[\s;|&(\\/"'])(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|pwsh|powershell|cmd|nu)(\.exe)?(?=[\s;|&)"']|$)/i
+// The shell's own names for one ($SHELL x, ${BASH:-bash} x).
+const OWN_SHELL = /\$\{?(?:SHELL|BASH)\b/i
 const MAKE_STDIN = /(^|[\s;|&(\\/"'])[bgp]?make(\.exe)?\s[^;|&\n]{0,200}?(-[a-z]*f\s*|--(make)?file(=|\s+))["']?(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)["']?(?=[\s;|&)]|$)/i
 // make -f <(printf 'x:\n\tprog verb'), its words up to the bare <.
 const MAKE_FILE = /(^|[\s\\/])(?:[bgp]?make|just)(\.exe)?\s(?:[^\n]*\s)?(-[a-z]*f|--(make|just)?file=?)\s*<?$/i
@@ -476,7 +480,7 @@ const SOURCE_LINE = new RegExp(
 // gone and $(shell ...) taken as $(...).
 const MAKES = /(^|[\s;&|(\\/"'])([bgp]?make|just)(\.exe)?(?=[\s;&|)"']|$)/i
 const asRecipes = (text: string) => text.replace(/\\\r?\n[ \t]*/g, '').replace(/^([ \t]*)>?[@+-]*/gm, '$1').replace(/\$\(shell[ \t]/g, '$(').replace(/^\s*shell\s+/, '')
-const readsHeredoc = (line: string) => [line, line.replace(/\$?["']|\\/g, '')].some(one => SHELL.test(one) || SOURCE_LINE.test(one) || MAKE_STDIN.test(one))
+const readsHeredoc = (line: string) => [line, line.replace(/\$?["']|\\/g, '')].some(one => SHELL.test(one) || OWN_SHELL.test(one) || SOURCE_LINE.test(one) || MAKE_STDIN.test(one))
 // A function or alias defined anywhere in the command (f() { source /dev/stdin; }, function f { . x; }, alias s='bash') whose
 // call can read its input as a script: then every heredoc, here-string and pipe in the command is read as one. A guess toward
 // reading: any definition and any source, ., eval, read, xargs or shell word anywhere count, as the body is not matched to the call.
@@ -571,6 +575,7 @@ const isCodeOnly = (source: string, name: string) =>
   CODE_FILE.test(name) &&
   !SHELL.test(source) &&
   !NAMED_SHELL.test(source) &&
+  !OWN_SHELL.test(source) &&
   // A file whose text is a command ($(cat x.py)).
   !isEvaluatedFile(source, name) &&
   !HANDS_ON.test(source) &&
@@ -583,15 +588,17 @@ const RUNS_FOUND =
 // A file whose text the shell runs as a command: eval "$(cat x)", $(cat x) or $(<x) where a command starts, and a loop that reads
 // x and runs each line (while read -r l; do $l; done < x). Matched in the line as written names are, its quotes gone.
 // shortcut: `cat x` where a command starts is not told from cat x; $(...) is.
-const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command|if|elif|while|until|time|!)[ \t]+){0,3}`
+const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command|if|elif|while|until|time|!|env|sudo|doas|nohup|nice|exec|trap|set[ \t]+--|timeout[ \t]+[\d.]+[smhd]?|-[a-z]+|\w+=[^\s;&|()<>$\x60]*)[ \t]+){0,4}`
+// What prints a file's text, or a part of it.
+const PRINTS_FILE = String.raw`(?:cat|head|tail|sed|tac|tr|grep|awk|cut|sort|paste|nl|uniq|fold|fmt|xargs)`
 const isEvaluatedFile = (source: string, name: string) => {
   const file = String.raw`(?<![\w.-])${name.replace(/[^\w]/g, '\\$&')}(?![\w-]|\.\w)`
 
-  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|(?:\$\(|\x60)[ \t]*(?:<|(?:cat|head|tail|sed|tac|tr|grep|awk|cut|sort)\s)[^;&\n()]{0,400}?)${file}`).test(source)) {
+  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?)${file}`).test(source)) {
     return true
   }
 
-  const filled = [...source.matchAll(new RegExp(String.raw`(?<![\w$])([a-z_]\w*)=(?:\$\(|\x60)[ \t]*(?:<|cat\s)[^;&\n()]{0,400}?${file}`, 'g'))].map(([, name = '']) => name)
+  const filled = [...source.matchAll(new RegExp(String.raw`(?<![\w$])([a-z_]\w*)=(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?${file}`, 'g'))].map(([, name = '']) => name)
 
   if (filled.length === 0 && !new RegExp(String.raw`<[ \t]*(?:[^\s;&|()<>]*[\\/])?${file}`).test(source)) {
     return false
@@ -605,7 +612,7 @@ const isEvaluatedFile = (source: string, name: string) => {
 const isRun = (source: string, name: string, globs: readonly string[]) =>
   (isRunAgain(source, name) && isEvaluatedFile(source, name)) ||
   (MAKEFILE.test(name) && /(^|[\s;&|(])(g?make|just)(\.exe)?(?=[\s;&|)]|$)/i.test(source)) ||
-  ((isRunAgain(source, name) || standsFor(globs, name)) && (SCRIPTISH.test(name) || SHELL.test(source) || NAMED_SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
+  ((isRunAgain(source, name) || standsFor(globs, name)) && (SCRIPTISH.test(name) || SHELL.test(source) || NAMED_SHELL.test(source) || OWN_SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
 // The file names with a wildcard in a command (bash x*.sh runs the xy.sh it wrote), or undefined where every written file counts as
 // run: a wildcard with no name in it handed to a shell, looped over or run (bash *, for f in *, ./*), or more than can be checked.
 // shortcut: a brace list's names (bash {xy,z}.sh) are not matched.
@@ -1423,6 +1430,8 @@ const DECODING =
 const WRITTEN_OUT = /\\(?:x|u00)[2-7][\da-f]|\bprintf[ \t]+['"]?\\{1,2}x?0?\$/i
 // Code in another language that runs a command line or more code.
 const RUNS_CODE = /\b(?:system|popen\d?|exec\w*|spawn\w*|subprocess|child_process|qx|eval)\b/i
+// A string of Python or JavaScript; an escape outside one is passed over.
+const CODE_STRING = /\\[\s\S]|('''|"""|['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g
 const CODE_NAME = /\b(python[\d.]*|node|perl|ruby|php|deno|bun)\b/
 const decodedBytes = (base64: string): string => {
   const text = base64.replace(/\s/g, '')
@@ -2674,6 +2683,15 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
 
         if (isRead) {
           nested(body)
+
+          // What a program prints into the shell stands in its strings (python - <<'E' | bash, print(''' ... ''')).
+          if (CODE_NAME.test(opening) && (/>/.test(opening.replace(NOWHERE, ' ')) || readsHeredoc(opening) || readsHeredoc(pipedTo))) {
+            for (const [, , inner = ''] of body.matchAll(CODE_STRING)) {
+              if (/\s/.test(inner)) {
+                nested(inner.replace(/\\n/g, '\n').replace(/\\(.)/g, '$1'))
+              }
+            }
+          }
         }
 
         if (!quote) {
@@ -4504,7 +4522,7 @@ const DATA_PART = new RegExp(
     NAMED_VALUE,
     String.raw`\$\(\([\w $+*/%-]*\)\)`,
     SIMPLE_MADE,
-    String.raw`(?<=^|[\s;])#[^\n'"\x60<\\\u2018-\u201E]*`,
+    String.raw`(?<=^|[\s;])#[^\n'"\x60<\\\u2018-\u201E]*(?=\n|$)`,
     String.raw`[^\s'"\x60\\$#<>()&;|\u2018-\u201E]+`,
     String.raw`\$(?![({'"\[])`,
     String.raw`(?<=[^\s;&|(<])#`,
@@ -4640,6 +4658,11 @@ const cutOut = (source: string, bodies: readonly { from: number; to: number }[])
 // would take: a module or builtin that does, or one that finds another by name.
 const STARTS_PROGRAM =
   /system|popen|exec|spawn|process|eval|startfile|attr(?!ib)|__(?!file__|name__|init__|doc__|all__|future__|str__|repr__|eq__|hash__)|importlib|runpy|ctypes|cffi|\bpty\b|pexpect|\bsh\b|import[ \t]*\(|Function|globals|locals|vars[ \t]*\(|(?<!re\.)compile|cluster|worker|\bvm\b|fork|binding|constructor|pickle|marshal|\bdll\b|require(?![ \t]*\([ \t]*['"](?:node:)?(?:fs|path|os|url|util|crypto|assert|buffer|readline|zlib)(?:\/promises)?['"][ \t]*\))|\bcode\b|\bpdb\b|\bsite\b|fromlist|\\[xuN0-7]/
+// The same by a longer way: a module that runs text or finds a function by a name, a table of names (vars, globalThis, module[...]) and a
+// call of what a computed name found (x['sys' + 'tem'](...)). Words of everyday code too, so not asked where a file only names a shell.
+const FINDS_PROGRAM =
+  /webbrowser|pydoc|timeit|[pP]rofile|\btrace\b|\bbdb\b|doctest|pkgutil|getmembers|\bvars\b|\bdir[ \t]*\(|logging\.config|_importer|createRequire|\bglobal(?:This)?\b|Reflect|(?:\bthis|\bmodule)[ \t]*(?:\?\.)?\[|methodcaller|mailcap|\bimp\b|shelve|zipimport|zipapp|tkinter|\bgc\b|parse_and_bind|load_extension|c2py|Formatter|\][ \t]*(?:\?\.)?\(/
+const mayStart = (code: string) => STARTS_PROGRAM.test(code) || FINDS_PROGRAM.test(code)
 // Whether a file named in such a body and in the line's own text may be written by the one and run by the other: then the two are
 // asked about as one text. A name that is no script's (c, log) counts where a call that may run it has it among its words, where it
 // stands behind a folder and where a variable is set to it; a script's counts anywhere.
@@ -4666,17 +4689,23 @@ const isMixed = (source: string): boolean => {
     return names === undefined || names.some(name => globs === undefined || (/\w/.test(name) && !isCode(name) && (SCRIPTISH.test(name) || standsFor(globs, name) || isHanded(name)) && isRun(`:>${name}\n${text}`, name, globs)))
   }
 
+  // Two kinds of body on one line: a document beside code. The code may rename, copy, decode or print the other one without a name
+  // that stands on the line, so nothing here tells what is run.
+  if (new Set(all.map(({ file }) => (file === undefined ? 'code' : CODE_FILE.test(nameOf(file)) ? 'file' : 'document'))).size > 1) {
+    return true
+  }
+
   // Code in a file that names a shell, a library's shell too (from sh import bash).
   if (all.some(({ file }, i) => file !== undefined && STARTS_PROGRAM.test(bodies[i] ?? '') && NAMES_SHELL.test(bodies[i] ?? ''))) {
     return true
   }
 
   // Code that starts a program may hand it what another heredoc feeds (python y.py <<'E'), or a file another one wrote, by any name.
-  if (bodies.some(body => STARTS_PROGRAM.test(body)) && (own.split('<<').length - 1 > all.length || (all.length > 1 && all.some(({ file }) => file !== undefined)))) {
+  if (bodies.some(mayStart) && (own.split('<<').length - 1 > all.length || (all.length > 1 && all.some(({ file }) => file !== undefined)))) {
     return true
   }
 
-  return runs(bodies.join('\n'), own) || bodies.some((body, i) => (!isDataFile(all[i]?.file) || STARTS_PROGRAM.test(body)) && runs(own, body))
+  return runs(bodies.join('\n'), own) || bodies.some((body, i) => (!isDataFile(all[i]?.file) || mayStart(body)) && runs(own, body))
 }
 
 // Whether every place the line's own text names such a file is one where no shell reads it: where it is written, an interpreter that
@@ -4686,11 +4715,66 @@ const IN_CALL = String.raw`(?:[^\s;&|()<>\x60*?[\]]+[ \t]+)*?`
 const COMMAND_START = String.raw`(?<=^|[;&|(\n]|[;&|\n\s](?:do|then|else)[ \t])[ \t]*(?:\w+=[^\s;&|()<>\x60]*[ \t]+)*(?:timeout[ \t]+[\d.]+[smh]?[ \t]+)?`
 // A python or node of the line's own making.
 const OWN_PROGRAM =
-  /(?<!\w)(?:path=|hash\s|enable\s|exec\s|trap\s|eval\s|bash_env|shellopts|(?:unalias|alias|set-alias|new-alias|sal|nal)\s)|(?<![\w.-])(?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?[ \t]*\(|function\s+(?:\w+:)?(?:python|py|node|cat|tee|timeout|ruff|mypy|rm)|(?:function|alias):|(?:cp|mv|ln|install|copy|move|copy-item|>)[ \t][^;&|\n]*[ \t\\/](?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?(?=[\s;&|)]|$)/
+  /(?<!\w)(?:path\+?=|hash\s|enable\s|exec\s|trap\s|eval\s|bash_env|shellopts|(?:unalias|alias|set-alias|new-alias|sal|nal)\s)|(?<![\w.-])(?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?[ \t]*\(|function\s+(?:\w+:)?(?:python|py|node|cat|tee|timeout|ruff|mypy|rm)|(?:function|alias):|(?:cp|mv|ln|install|copy|move|copy-item|>)[ \t][^;&|\n]*[ \t\\/](?:python[\d.]*|py|node|cat|tee|timeout|ruff|mypy|rm)(?:\.exe)?(?=[\s;&|)]|$)/
+// PATH as a name the line may set (read PATH, printf -v PATH, for PATH in, ${PATH:=x}), not as a value ($PATH).
+const SETS_PATH = /(?<![\w$.-]|\$\{)PATH(?!\w)|\$\{PATH:?=/
 // A shell beside the code may run what the code writes or prints (python x.py; bash y.sh).
 const STARTS_SHELL = /(?<![\w.-])(?:(?:ba|z|da|k|a|c|tc|fi|mk|rba|ya)?sh|pwsh|powershell|cmd|eval|source|iex|invoke-expression)(?:\.exe)?(?![\w.-])|(?:^|[;&|({\n])[ \t]*\.[ \t]/
 const NAMES_SHELL = /(?<![\w.-])(?:(?:ba|z|da|k)?sh|zx|execa)(?![\w.-])/
 const COPIES = /(?<![\w.-])(?:cp|mv|ln|install|rsync|dd|rename|copy|move|mklink|copy-item|move-item|rename-item|cpi|mi|rni|ren)(?:\.exe)?[ \t]/
+// Whether every command of the line's own text is one that runs no file by itself, so that what an interpreter's body writes or prints
+// stays text. Anything else, and anything not written out here, may run it (./y, $SHELL y, npm test, git commit with its hooks).
+const ONE_VALUE = String.raw`\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*`
+const QUIET_GIT = String.raw`git(?:[ \t]+-C[ \t]+(?:"[^"]*"|[^\s"']+))?[ \t]+(?:status|diff|log|show|add|branch|rev-parse|ls-files|blame|grep|fetch)`
+const QUIET = String.raw`cd|pushd|popd|pwd|echo|[ef]?grep|rg|head|tail|sed|cat|ls|wc|cut|sort|uniq|tr|jq|diff|cmp|mkdir|rm|touch|test|true|false|:|sleep|wait|exit|date|stat|file|basename|dirname|tee|export|for|\[{1,2}|py|(?:[^\s*?"']*/(?:bin|scripts)/)?(?:python[\d.]*|node|ruff|mypy)|${QUIET_GIT}|gh[ \t]+(?:pr|issue|run|api|repo|release|workflow|search)`
+const RUNS_NOTHING = new RegExp(String.raw`^(?:(?:do|then|else|elif|if|while|until|!|time|timeout[ \t]+\d+|${ONE_VALUE})[ \t]+)*(?:(?:${QUIET})(?:\.exe)?(?=[ \t]|$)|(?:${ONE_VALUE}|do|then|else|done|fi)$)`, 'i')
+// What such a program runs after all: a setting or an option that names one, and code of its own that starts one (python -c).
+const NAMES_PROGRAM = /\b(?:GIT_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|LD_\w+)\+?=|\s--(?:comp\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O/
+const INLINE_CODE = /(?<![\w.-])(?:python[\d.]*|py|node)(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?-(?:c|e|p|pe|-eval|-print)\b/i
+const SUBSTITUTION = /\$\((?!\()((?:[^()'"]|'[^']*'|"[^"]*")*)\)/g
+const runsNothing = (own: string): boolean => {
+  // A python in a folder may be a copy that another body on the line made.
+  if (own.split('<<').length > 2 && /[\\/](?:python[\d.]*|py|node)(?:\.exe)?["']?\s/i.test(own)) {
+    return false
+  }
+
+  // $P/python with P=.venv/bin on the line, set once.
+  const folders = new Map<string, string>()
+
+  for (const [, name = '', value = ''] of own.matchAll(/(?<![\w$])([a-z_]\w*)(?:=([^\s;&|()<>]*)|[ \t]+in\b)/gi)) {
+    folders.set(name, !folders.has(name) && /^[\w./:-]*\/(?:bin|scripts)$/i.test(value) ? value : '')
+  }
+
+  const text = own
+    .replace(/<<[ \t]*(['"])([\w-]+)\1([^\n]*)\n\n?\2(?=\n|$)/g, '$3')
+    .replace(/[\d&]?>&?\d?/g, ' ')
+    .replace(/\$([a-z_]\w*)(?=\/)/gi, (all, name: string) => folders.get(name) || all)
+  const commands = ['']
+
+  if (NAMES_PROGRAM.test(text) || (INLINE_CODE.test(text) && mayStart(text))) {
+    return false
+  }
+
+  for (let at = 0; at < text.length; ) {
+    const part = dataPart(text, at)
+    // What a substitution runs is a line of its own.
+    const made = [...part.matchAll(SUBSTITUTION)].map(([, inner = '']) => inner)
+
+    if (part === '' || made.length !== part.split(/\$\((?!\()/).length - 1 || !made.every(runsNothing)) {
+      return false
+    }
+
+    at += part.length
+
+    if (/^[;&|()\n]$/.test(part)) {
+      commands.push('')
+    } else if (!part.startsWith('#')) {
+      commands[commands.length - 1] += part.replace(SUBSTITUTION, '$$x')
+    }
+  }
+
+  return commands.every(command => command.trim() === '' || RUNS_NOTHING.test(command.trim()))
+}
 const isOwnCode = (own: string, name: string): boolean => {
   if (/(?:^|[\s\\/])[*?[\].]*[*?][*?[\].]*(?=[\s;&|)]|$)/.test(own) || standsFor(wildNames(own) ?? [], name)) {
     return false
@@ -6048,10 +6132,14 @@ const commandsOf = (source: string): string[][] => {
       const runsFound = RUNS_FOUND.test(plain) || globs.includes(undefined)
       const written = lists.includes(undefined) ? undefined : [...new Set(lists.flatMap(names => names ?? []))].filter(name => runsFound || forms.some((form, at) => isRun(form, name, globs[at] ?? [])))
       const defines = definesReader(own)
-      const isFollowed = hasData && own !== source && !runsFound && written !== undefined && !source.includes(MARK) && !forms.some(form => OWN_PROGRAM.test(form))
+      const isFollowed = hasData && own !== source && !runsFound && written !== undefined && !source.includes(MARK) && !forms.some(form => OWN_PROGRAM.test(form)) && !SETS_PATH.test(own.replace(/["'\\]/g, ''))
       // The bodies no shell reads. One that is run as code and may hold encoded text is left in place, as that text is looked for in the line.
       const isReader = defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name)))
-      const apart = (isFollowed ? dataBodies(source) : []).filter(({ from, to, file }) => {
+      const all = isFollowed ? dataBodies(source) : []
+      const isCodeRun = (file: string | undefined) => file === undefined || written?.includes(nameOf(file)) === true
+      // Code may write, print or rename what the line then runs under a name nobody wrote: beside such a line no body is set apart.
+      const isQuiet = !all.some(({ file }) => isCodeRun(file)) || runsNothing(own)
+      const apart = (isQuiet ? all : []).filter(({ from, to, file }) => {
         const name = file === undefined ? undefined : nameOf(file)
 
         // Where the line runs a file it writes, that one may hold or run the body of another by a name nobody wrote (cat *.md > y; ./y).
@@ -6059,17 +6147,17 @@ const commandsOf = (source: string): string[][] => {
           return false
         }
 
-        const isRunAsCode = name === undefined || written?.includes(name) === true
+        const isRunAsCode = isCodeRun(file)
 
         const body = source.slice(from, to)
 
         // Code may be run by a name that is not the file's (python -m x, pytest).
-        if (STARTS_PROGRAM.test(body) && (DECODING.test(body) || WRITTEN_OUT.test(body))) {
+        if (mayStart(body) && (DECODING.test(body) || WRITTEN_OUT.test(body))) {
           return false
         }
 
         // One that is copied may be run under its other name.
-        return (!isRunAsCode && !forms.some(form => COPIES.test(form) && form.split(name).length > 2)) || ((name === undefined || forms.every(form => isOwnCode(form, name) && !STARTS_SHELL.test(form))) && isDataFile(file))
+        return (!isRunAsCode && !forms.some(form => COPIES.test(form) && form.split(name).length > 2)) || ((name === undefined || forms.every(form => isOwnCode(form, name) && !STARTS_SHELL.test(form) && !OWN_SHELL.test(form))) && isDataFile(file))
       })
 
       const numbers = !source.includes('sed') || RENAMES.test(source) || RENAMES.test(plain) ? undefined : numbersOf(source)

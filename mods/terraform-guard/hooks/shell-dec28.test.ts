@@ -193,3 +193,133 @@ test('code in a file that names a shell of a library is denied as before', async
 
   expect(hasRun).toBe(false)
 })
+
+// Second hostile review, findings 0 to 12. A document beside a body of code: the code may rename, copy, decode or print it by any name.
+const doc = (file: string, body = VERB) => `cat > ${file} <<'E'\n${body}\nE\n`
+const py = (code: string, tail = '') => `python - <<'E'${tail}\n${code}\nE`
+const js = (code: string, tail = '') => `node --input-type=module - <<'E'${tail}\n${code}\nE`
+const ENCODED = btoa(VERB)
+// A call put together the shell's way, which no guard sees in the text of a program.
+const HIDDEN = "$(printf 'terra%s' form) destroy"
+const SPLIT = 'terra""form destroy'
+// The guard itself is asked, as it is what refuses such a call where the body stays in the line.
+const denies = (name: string, commands: readonly string[]) =>
+  test(name, async ($, on) => {
+    on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+    on('env.get', () => ({ value: undefined }))
+    const ran: string[] = []
+
+    on('tool.call', { tool: ['Bash'] }, e => {
+      ran.push(String(e.command))
+
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+
+    for (const command of commands) {
+      await $.tool.call({ tool: 'Bash', command })
+    }
+
+    expect(ran).toEqual([])
+  })
+
+const BESIDE_CODE = [
+  ...[' | bash', ' | sh', ' | $SHELL', ' | while read l; do $l; done'].map(tail => doc('x.md') + py("print(open('x.md').read())", tail)),
+  doc('x.md') + py("import os\nfor f in os.listdir('.'): print(open(f).read())", ' | bash'),
+  doc('x.md') + js("console.log(require('fs').readFileSync('x.md','utf8'))", ' | bash'),
+  ...['./y', 'sh y', '. ./y', 'source y', 'make -f y', 'chmod +x y && ./y', '$(cat y)', 'env ./y', 'cd d && ./y', '$SHELL y'].map(run => `${doc('x.md')}${py("import os\nos.rename('x.md','y')")}\n${run}`),
+  ...["import shutil\nshutil.copy('x.md','y')", "import os\nos.symlink('x.md','y')", "import glob,os\nos.replace(glob.glob('x*')[0],'y')", "from pathlib import Path\nfor p in Path('.').iterdir(): p.rename('y')", "t=open('x.md').read()\nopen('y','w').write(t)"].map(code => `${doc('x.md')}${py(code)}\nbash y`),
+  ...['x.txt', 'x.json', 'notes'].map(name => `${doc(name)}${py(`import os\nos.rename('${name}','y')`)}\n./y`),
+  `${doc('x.md', `all:\n\t${VERB}`)}${py("import os\nos.replace('x.md','Makefile')")}\nmake`,
+  `${doc('x.md')}${js("import fs from 'fs'\nfs.renameSync('x.md','y')")}\nbash y`,
+  `${doc('x.md')}${doc('c.py', "import os\nos.rename('x.md','y')")}python c.py; ./y`,
+  ...['bash y', './y'].map(run => `${doc('x.txt', ENCODED)}${py("import base64\nopen('y','wb').write(base64.b64decode(open('x.txt').read()))")}\n${run}`),
+]
+
+for (const command of BESIDE_CODE) {
+  test(`is seen beside code: ${JSON.stringify(command)}`, () => expect(isSeen(command)).toBe(true))
+}
+
+denies('code that renames another file of code', [`${doc('a.py', HIDDEN)}${doc('c.py', "import os\nos.rename('a.py','y')")}python c.py; ./y`])
+
+// Ways to start a program that name none, TEXT the command line.
+const FINDS = [
+  "import pkgutil\npkgutil.resolve_name('os:sys'+'tem')(TEXT)", "import pydoc\npydoc.locate('os.sys'+'tem')(TEXT)", "import inspect,os\ndict(inspect.getmembers(os))['sys'+'tem'](TEXT)", "import os\nv=vars; v(os)['sys'+'tem'](TEXT)",
+  "import logging.config\nlogging.config.dictConfig({'version':1,'handlers':{'h':{'()':'os.sys'+'tem','command':TEXT}}})", "import unittest.mock\nunittest.mock._importer('os.sys'+'tem')(TEXT)", "import operator,os\noperator.methodcaller('sys'+'tem',TEXT)(os)", "import os\ntable=x\ntable['sys'+'tem'](TEXT)",
+]
+// These run a text without a word that the reading of encoded text looks for, so only the document is seen.
+const RUNS = [
+  "import pydoc\npydoc.pipepager('',TEXT)", "import pydoc\npydoc.tempfilepager('',TEXT)", "import webbrowser\nwebbrowser.get(TEXT+' %s').open('x')", "import webbrowser\nwebbrowser.GenericBrowser(TEXT.split()).open('x')", 'import timeit\ntimeit.timeit(TEXT)', 'import cProfile\ncProfile.run(TEXT)',
+  'import trace\ntrace.Trace().run(TEXT)', 'import bdb\nbdb.Bdb().run(TEXT)', 'import doctest\ndoctest.run_docstring_examples(TEXT,{})',
+]
+const FINDS_JS = [
+  "import { createRequire } from 'module'\nconst r = createRequire(import.meta.url)\nr('child_'+'pro'+'cess')['ex'+'ecSync'](TEXT)", "import m from 'node:module'\nconst r = m.createRequire('/')\nr('child_'+'pro'+'cess')['ex'+'ecSync'](TEXT)",
+  "const q = globalThis['req'+'uire']\nq('child_'+'pro'+'cess')['ex'+'ecSync'](TEXT)", "const q = this['req'+'uire']\nq('child_'+'pro'+'cess')['ex'+'ecSync'](TEXT)",
+]
+
+for (const code of [...FINDS, ...RUNS]) {
+  test(`a document handed to it is seen: ${JSON.stringify(code)}`, () => expect(isSeen(doc('x.md') + py(code.replace('TEXT', "open('x.md').read()")))).toBe(true))
+}
+
+for (const code of FINDS_JS) {
+  test(`a document handed to it is seen: ${JSON.stringify(code)}`, () => expect(isSeen(doc('x.md') + js(code.replace('TEXT', "fs.readFileSync('x.md','utf8')")))).toBe(true))
+}
+
+for (const [command, code] of [...FINDS.map(one => [py(`import base64\n${one.replace('TEXT', `base64.b64decode('${ENCODED}').decode()`)}`), one]), ...FINDS_JS.map(one => [js(one.replace('TEXT', `atob('${ENCODED}')`)), one])]) {
+  test(`encoded text handed to it is seen: ${JSON.stringify(code)}`, () => expect(isSeen(command ?? '')).toBe(true))
+}
+
+// What code writes or prints, and a line that may run it by a name the reading does not know.
+const WRITES = `open('y.sh','w').write('''\n${HIDDEN}\n''')`
+const RUNS_IT = [
+  'bash y.sh', '$SHELL y.sh', 'f=y; ./$f.sh', './y.sh', '. ./y.sh', 'env ./y.sh', 'nohup ./y.sh &', 'npm test', 'git commit -m x', '(./y.sh)', 'if true; then ./y.sh; fi', 'for f in 1; do ./$f; done', 'echo "$(./y.sh)"', 'echo `./y.sh`', 'cat <(./y.sh)', "echo it\\'s; ./y.sh; echo it\\'s", "echo hi # '\n./y.sh # '",
+  "'./y.sh'", 'A="1 2" ./y.sh', "echo $(grep '(' f; ./y.sh)", 'PY=./y.sh; $PY', 'GIT_PAGER=./y.sh git log', 'sort --compress-program=./y.sh f', 'rg --pre ./y.sh x', 'gh y', '>x ./y.sh', 'echo a >| b; ./y.sh', 'python -c "import pydoc; pydoc.pipepager(\'\', \'./y.sh\')"',
+]
+
+for (const run of RUNS_IT) {
+  denies(`what code wrote is denied: ${JSON.stringify(run)}`, [`${py(WRITES)}\n${run}`, `${doc('c.py', WRITES)}python c.py\n${run}`])
+}
+
+for (const tail of [' | bash', ' | $SHELL', ' | "$BASH"', ' | tee >(bash)', ' | sudo bash', ' | . /dev/stdin', ' | fish', ' > y\nbash y', ' > y\n./y']) {
+  const [first = '', then = ''] = tail.split('\n')
+
+  test(`what code prints is seen: ${JSON.stringify(tail)}`, () => {
+    for (const text of [HIDDEN, SPLIT]) {
+      expect(isSeen(`${py(`print('''\n${text}\n''')`, first)}\n${then}`)).toBe(true)
+    }
+
+    expect(isSeen(`${js(`console.log("ls\\n${SPLIT.replaceAll('"', '\\"')}")`, first)}\n${then}`)).toBe(true)
+  })
+}
+
+// A python or node that is another program.
+for (const lead of [
+  'cp $SHELL n; mv n nod${x}e; ./node', './node', './python', 'd/python -', '"$d/python" -', 'P=.; $P/python -', 'cp $SHELL n; mv n .venv/bin/pyth${x}on; .venv/bin/python -', `${py("import shutil\nshutil.copy('/bin/bash','node')")}\n./node`, `${py("import shutil\nshutil.copy('/bin/bash','.venv/bin/python')")}\n.venv/bin/python -`,
+  ...['printf -v PATH /x', 'printf -v "PATH" /x', 'read PATH < p', 'IFS= read -r PATH < p', 'read A PATH < p', 'export PATH+=/x', 'PATH+=:/x', 'path+=(/x)', 'declare PATH=/x', 'for PATH in /x; do :; done', ': ${PATH:=/x}', '. ./env', 'n=PA; printf -v ${n}TH /x'].map(set => `${set}; python -`),
+]) {
+  denies(`is denied: ${JSON.stringify(lead)}`, [`${lead} <<'E'\n${HIDDEN}\nE`])
+}
+
+// $SHELL is a shell, and a file's text runs behind a wrapper or an assignment as well.
+for (const run of [
+  '$SHELL F', '$BASH F', '${SHELL:-bash} F', '"$SHELL" F', 'mv F y; $SHELL y', 'cat *.md > y; $SHELL y', '$SHELL < F', 'cat F | $SHELL', 'exec $BASH F', 'env $(cat F)', 'sudo $(cat F)', 'nohup $(cat F) &', 'timeout 60 $(cat F)', 'nice $(cat F)', 'A=1 $(cat F)', 'c=$(< F); env $c',
+  'c=$(head -1 F); $c', 'c=$(sed -n 1p F); $c', 'c=$(tail -1 F); eval $c', 'set -- $(cat F); "$@"', '$(paste F)', 'env -S "$(cat F)"', "trap '$(cat F)' EXIT",
+]) {
+  test(`is seen in a document: ${run}`, () => expect(isSeen(doc('x.md') + run.replaceAll('F', () => 'x.md'))).toBe(true))
+}
+
+// Everyday lines beside such bodies, read as they were.
+for (const command of [
+  `${py(CODE)}\ngit diff --stat | head -5; grep -n "a|b" x.md`, `cd /c/repos/x && ${py(CODE, ' 2>&1 | cut -c1-170 | head -40')}`, `.venv/Scripts/python.exe - <<'E'\n${CODE}\nE`, `P=C:/x/.venv/Scripts; $P/python - <<'E'\n${CODE}\nE\n$P/ruff check src | tail -3`,
+  `export PYTHONPATH="$PWD/src"; ${py(CODE)}`, `S=/tmp/x; mkdir -p $S; n=$(wc -l < a.txt); ${py(CODE)}\nfor f in a b; do echo "$f $(grep -c x $f)"; done`, `${doc('x.py', CODE)}timeout 60 python x.py --all 2>&1 | tee out.txt | tail -3 && git status --short`, `${doc('a.ts', CODE)}${doc('b.ts', CODE)}npx tsc --noEmit`,
+  `${doc('x.md', CODE)}echo "$SHELL"; n=$(wc -l < x.md); echo $n`,
+]) {
+  test(`is read: ${JSON.stringify(command.replaceAll(CODE, 'CODE'))}`, () => expect(unreadable(command)).toBe(undefined))
+}
+
+for (const command of ['START=5; END=9; sed -n "${START},${END}p" a.ts', 'LINE=5; sed -n "${LINE}p" a.ts', 'FOO=5; sed -n "$FOO,9p" a.ts', 'END=9; sed -n "1,${END}p" a.ts', 'n=5; sed "${n}q" a.ts', "sed -n ',p' a.ts", "sed -n '1,p' a.ts"]) {
+  test(`is read: ${command}`, () => expect(unreadable(command)).toBe(undefined))
+}
+
+for (const command of ['n=5; sed "${n}e id" f', 'n=5; sed "${n}" f', 'n=5; sed -n "${n}s/a/b/ep" f', `n='1e id'; sed -n "\${n}p" f`, "sed ',1e id' f", "sed '1,e id' f", "sed ',e id' f", 'n=5; read n < x; sed "${n},9p" f']) {
+  test(`is refused: ${command}`, () => expect(unreadable(command)).toContain("sed's e command"))
+}

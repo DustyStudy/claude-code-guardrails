@@ -20,6 +20,14 @@ const LINES: Record<string, string> = {
   'files that are run': fill(i => `cat > f${i}.py <<'E'\nx = 1\nE\npython f${i}.py\n`, 20_000),
   'names in a body': `cat > x.py <<'E'\n${fill(i => `> a${i} `)}\nE\nbash y; python x.py`,
   'heredocs never closed': fill(() => `cat > x.py <<'E'\n`),
+  'a string of code never closed': `python - <<'E' | bash\n"${'a '.repeat(30_000)}\nE`,
+  'escaped quotes in code': `python - <<'E' | bash\n"${'\\"'.repeat(28_000)}\nE`,
+  'strings of code': `python - <<'E' | bash\n${'print("a b")\n'.repeat(4_000)}\nE`,
+  'folders out of a name beside code': `python - <<'E'\nx\nE\n${'$P/x '.repeat(11_000)}P=y`,
+  'folders set beside code': `python - <<'E'\nx\nE\n${'P=a/bin; $P/x '.repeat(4_000)}`,
+  'assignments beside code': `python - <<'E'\nx\nE\n${'A="b" '.repeat(9_000)}y`,
+  'substitutions beside code': `python - <<'E'\nx\nE\n${`echo $(ls "a" 'b') `.repeat(1_000)}`,
+  'wrappers around a written name': `cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
 }
 
 for (const [name, line] of Object.entries(LINES)) {
