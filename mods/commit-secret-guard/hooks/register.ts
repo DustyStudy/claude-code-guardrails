@@ -5,7 +5,7 @@ import { isPlainRead } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { secretsIn } from './secrets'
 import { isPii, piiIn } from './pii'
-import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell } from './shell'
+import { commandOf, DYNAMIC, inUnknownFolder, invocations, launchCommandOf, namedByShell, Unreadable } from './shell'
 import { filledXargs } from './xargs'
 
 // Every tool that hands a command line to a shell.
@@ -1582,6 +1582,11 @@ type Denial = [rule: string, why: string]
 const refused = (error: unknown): Denial => {
   if (error instanceof Refusal) {
     return ['check-failed', `could not check the commit for secrets: ${error.message}.`]
+  }
+
+  // Under the rule of a guard that failed, which observe mode does not let run.
+  if (error instanceof Unreadable) {
+    return ['guard-failed', `${error.message}, so it is not run unread. Write it more simply, or give the user the exact command to run themselves with the \`!\` prefix.`]
   }
 
   throw error
