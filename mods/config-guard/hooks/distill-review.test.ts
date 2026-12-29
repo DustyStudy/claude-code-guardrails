@@ -145,6 +145,7 @@ check('a text sed writes that a later program runs', false, [
   `sed -i 's|"\\*": .*|"*": "cp x ${SET}"|' package.json; git commit -am x`,
 ], APP)
 check('a text sed writes', true, ['sed -i "s/1.2/1.3/" package.json && git commit -am "bump"', "sed -i 's/hooks/x/' a.txt; npm test", `sed -i 's|^/x/.*|PowerShell ~/.bashrc|' a.txt && git add a.txt && git commit -qm x`], APP)
+check('a hook edited and committed', true, ["sed -i 's/npm test/npm run lint/' .husky/pre-commit && git commit -qam x", "sed -i 's/v4/v5/' .github/workflows/ci.yml && git add -A && git commit -qm x", `cd mods/x/hooks && sed -i 's/a/b/' register.ts && git diff --stat`], APP)
 check('a hook manager set up on the line', false, [
   `cat > lefthook.yml <<'E'\npre-commit:\n  commands:\n    a:\n      run: cp x ${SET}\nE\ngit commit -m x`,
   `echo 'cp x ${SET}' > lefthook-local.yml; git commit -m x`,
@@ -171,6 +172,8 @@ check('a message read back and run', false, [
   `for i in 1 2; do bash x.sh; git log -1 --format=%B > lib.sh; git commit --allow-empty -m "cp x ${SET}"; done`,
 ], APP)
 check('a message', true, [
+  `gh -R o/r issue create --title x --body "mentions ${SET}"`,
+  `cd C:/repos/app; for d in a b; do echo "$d $(git -C $d remote get-url origin) $(git -C $d ls-tree -r HEAD | grep -c '.claude/skills')"; done`,
   `git commit -m "Say where ${SET} wins" && git push && git log -1 --oneline`,
   `git commit -qm "Say where ${SET} wins"; git push 2>&1 | tail -1; git log -1 --oneline | cat`,
   `git commit -qm "Say where ${SET} wins" && python x.py`,
@@ -203,6 +206,9 @@ check('a new repository', true, [
   'gh repo clone o/x r && cd r && git log -1 && git checkout -b y',
   'git clone -q -b x https://h.example/r.git && cd r/ && git log -1',
   'cd C:/repos/app && git checkout -q main && git pull -q && cd sub && npm test',
+  'cd app && git checkout -q main && git pull -q && cd sub && npm test',
+  `git clone -q https://h.example/x ${TEMP}/r && cd ${TEMP}/r/sub && ls && npm ci`,
+  'cd C:/repos/app && git stash && cd C:/repos/app-two && git pull',
   'cd C:/repos/app && git fetch -q && git worktree add -b x ../n origin/main && cd ../n && git status',
 ])
 
@@ -228,6 +234,7 @@ check('gh that lays files over a guarded folder', false, [
   'gh release download v1 -p config -O ~/.aws/config',
   'gh run download 5 -D ~/.config/git',
 ], APP)
+check('gh that lays files elsewhere, from the folder above the live mods', true, ['gh release download v1 -R o/r -p a.txt -O - | head -3', 'gh repo clone o/x "$S/x"', 'gh run download 5 -R o/r -D "$S/logs"', 'gh repo clone o/x app/x -- --recurse-submodules'])
 check('gh that lays files elsewhere', true, ['gh repo clone o/x', 'gh repo clone o/x ../x -- --depth 1 && ls ../x', 'gh release download v1 -D out && ls out', `gh run download 5 --dir ${TEMP}/logs`], APP)
 
 check('a note saved and staged where no repository is', true, ["cat > x.md <<'E'\n# Notes\nE\ngit add x.md", 'echo a > notes.txt && git add notes.txt'])

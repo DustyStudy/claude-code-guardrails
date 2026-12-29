@@ -1075,14 +1075,16 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
     })
 }
 
+// gh that lays files in a folder: each word that may be one is read as a clone's. One not written out is not.
+const layings = (words: readonly string[]) => words.filter(word => clonedBy(['x', word]) !== undefined).map(word => ['clone', 'x', word])
 // gh that runs git checkout or pull in the folder it stands in, or lays files in one it names: read as that git.
 const ghGits = (view: string) =>
   invocations(view, bin('gh')).flatMap(args => {
     const clone = ghClones(args)
 
-    if (clone !== undefined) return [['clone', ...clone]]
+    if (clone !== undefined) return clonedBy(clone) === undefined ? layings(clone) : [['clone', ...clone]]
     if (/^(?:release|run)$/.test(args[0] ?? '') && args[1] === 'download') {
-      return args.flatMap((word, i) => (/^(?:-[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])).map(dir => ['clone', 'x', dir])
+      return layings(args.flatMap((word, i) => (/^(?:-[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])))
     }
 
     const isGit = (() => {
