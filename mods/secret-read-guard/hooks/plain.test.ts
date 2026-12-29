@@ -203,6 +203,9 @@ test('a value the line itself made is told from one it did not', () => {
   expect(made('r=$(ls); r=$x; echo $r')).toEqual([false])
   expect(made('r=$(ls) & echo $r')).toEqual([false])
 })
+test('a line with a quote of PowerShell alone is left to the full parser', () => {
+  for (const quote of ['\u2018', '\u2019', '\u201b', '\u201c', '\u201d', '\u201e']) expect(isPlainRead('Bash', `echo 'x${quote}; rm a; ${quote}'`)).toBe(false)
+})
 test('only a Bash call is a plain read', () => {
   expect(isPlainRead('Bash', 'ls > a.txt; gh pr list')).toBe(true)
   for (const tool of ['PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__workspace__bash', 'Read']) expect(isPlainRead(tool, 'ls')).toBe(false)

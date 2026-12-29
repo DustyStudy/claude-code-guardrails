@@ -753,4 +753,5 @@ export const readsOnly = (line: string, { hasWrites = false, hasScripts = false,
 
 /** A Bash call proven to only read, print and run the project's own scripts: nothing in it for a guard of changes to judge. */
 export const isPlainRead = (tool: string, command: unknown) =>
-  tool === 'Bash' && readsOnly(String(command ?? ''), { hasWrites: true, hasScripts: true, hasGitHub: true }) !== undefined
+  // \u2018 and \u201c are quotes to PowerShell: what they hide from Bash the full parser judges.
+  tool === 'Bash' && !/[\u2018-\u201e]/.test(String(command)) && readsOnly(String(command ?? ''), { hasWrites: true, hasScripts: true, hasGitHub: true }) !== undefined
