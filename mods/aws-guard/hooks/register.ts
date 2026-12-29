@@ -1320,6 +1320,13 @@ const MAY_RUN =
 const onlyReads = (source: string) =>
   (source.match(INTERPRETS)?.length ?? 0) === 1 && !MAY_RUN.test(source.replace(/2>(?:&1|[ \t]?\/dev\/null)/g, ' ').replace(PLAIN_MODULES, ' '))
 
+// sed -n "$((L-2)),$((L+4))p" and sed -n ${n}p: a script of digits, sums and names has no mark, which would break it for the parser's
+// sed check. That check then asks what it asks of the line as written: whether each name holds only numbers.
+const MARKS = new RegExp(`[${MARK}${UNQUOTED}]`, 'g')
+const SED_LINES = new RegExp(
+  String.raw`(?<=(?<![\w-])sed[ \t]{1,9}(?:-[nrEsu]{1,5}[ \t]{1,9}){0,3})"?(?:[${MARK}${UNQUOTED}]|\$\{\w{1,60}\}|\$\w{1,60}|\$[${MARK}${UNQUOTED}]?\([${MARK}${UNQUOTED}]?\([\w+*/%-]{1,60}\)\)|[\d,pq]){1,40}"?(?=[\s)]|$)`,
+  'g',
+)
 const ASSIGNED_GROUP = new RegExp(String.raw`((?:^|[\n;{])[ \t]*)${UNQUOTED}(\$\w+[ \t]+=[ \t]+)${MARK}(?=\()`, 'g')
 
 // The call to name in the deny: the CLI's service and operation, or the cmdlet as written.
@@ -1353,6 +1360,7 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
           .replace(/`([^`\n]*)`/g, `${MARK}\`$1\``)
           .replace(/\$?\(/g, `${MARK}$&`)
           .replace(ASSIGNED_GROUP, '$1$2')
+          .replace(SED_LINES, script => script.replace(MARKS, ''))
   const marked = mark(command)
 
   const unread = unreadable(marked)
@@ -1371,13 +1379,22 @@ const denied = (written: string, depth = 0, isPrintOnly = onlyReads(written)): s
     return undefined
   }
 
+  // A type of .NET ([Math]::Min) in PowerShell's text handed over as a line of its own (cliInCode) is no wildcard.
+  if (unread !== undefined && !isNamed && /\[[A-Za-z][\w.]{0,60}\]::/.test(command) && unreadable(command) !== undefined) {
+    return denied(command.replace(/\[[A-Za-z][\w.]{0,60}\]::/g, ''))
+  }
+
   if (isNamed) {
     return unread.includes('give the value a name')
       ? 'a command with an index the guard cannot read (in code, give the value a name first: x = rows[0], then print(x))'
       : 'a command with more substitutions than the guard reads'
   }
 
-  for (const text of new Set(unread !== undefined ? [command, scripted] : [command, marked, scripted, mark(scripted)])) {
+  // $D/x.py; grep "A\w\|B": with its python gone a line may read as PowerShell's, whose quotes end elsewhere. One that can name no aws
+  // is judged by the other readings.
+  const asProgram = (unread !== undefined ? [scripted] : [scripted, mark(scripted)]).filter(text => text === command || unreadable(text) === undefined || canNameAws(command))
+
+  for (const text of new Set([command, ...(unread !== undefined ? [] : [marked]), ...asProgram])) {
     // A program the shell names ($AWS, $(which aws)) is read as aws once a word names a guarded service, or a filled-in word stands
     // before a denied operation ($AWS $SVC delete-role); other programs ($EDITOR "$FILE") pass. PowerShell's array is one word: & $a @('iam','delete-role').
     const named = namedByShell(text)
@@ -1981,19 +1998,25 @@ const callIn = (codes: readonly string[]): string | undefined => {
         continue
       }
 
+      const after = (match.index ?? 0) + match[0].length
+      // The partition of an ARN (arn:aws:iam::1:role/x) starts no call, whatever length of code stands behind it. The same text comes
+      // here many times over, in each code made of it.
+      const isArn = /\barn:$/.test(code.slice(Math.max(0, (match.index ?? 0) - 5), match.index)) && /^:[\w-]+:[\w-]*:\d*:/.test(code.slice(after, after + 80))
+
       // Each reads a bounded slice, and more than are read is denied, not read on: the work stays linear.
-      if (++seen > MOST) {
+      seen += isArn ? 1 / 8 : 1
+
+      if (seen > MOST) {
         return `inline code ${TOO_LONG}`
       }
 
       // Numbers and signs before the call's first word are passed over whole: each match stops at the next word, so once.
-      const after = (match.index ?? 0) + match[0].length
       const from = firstWord(code, after)
       const words = code.slice(from, from + 4096).match(CODE_WORD) ?? []
       const start = words.findIndex(word => !CODE_GLUE.test(word))
       const slices = [0, 1, 2].map(skip => (start < 0 ? [] : words.slice(start + skip, start + skip + MOST)))
       // A call cut off before its service and operation (flags or blanks in front of them) is denied unread.
-      const isCut = code.length > from + 4096 || words.length > start + MOST
+      const isCut = !isArn && (code.length > from + 4096 || words.length > start + MOST)
       const isOperationRead = (slice: readonly string[]) =>
         slice.filter((word, i) => !word.startsWith('-') && (!(slice[i - 1] ?? '').startsWith('-') || NO_VALUE.test(slice[i - 1] ?? ''))).length > 1
       // A service and its operation written first, so what is cut off is an argument (a long --user-data or --payload).
@@ -2044,6 +2067,8 @@ const ONE_GLOB = /^(?=.*[*?[])(?!\*\*|\*?(?:$|[a?[]|ws?(?:[*?[.]|$)|s(?:[*?[.]|$
 const GREP_PATTERN_NEXT = /[;|&\n(]\s*(?:git\s+)?(?:[ef]?grep|rg)(?:\s+[\w./-]+)*\s+$/i
 const PATTERN_NEXT = /\s(?:-(?:[ci]?(?:not)?(?:like|match)|i?name|filter|include|exclude)\s+|--(?:include|exclude|glob)=)$/i
 
+const ARN = /\barn:aws[\w-]{0,20}:[\w-]+:[\w-]*:\d*:/g
+const ANY_CMDLET = new RegExp([CMDLET_IN_TEXT.source, ...CMDLET_WITH.map(([name]) => String.raw`(?<![\w-])(?:${name})(?![\w-])`)].join('|'), 'i')
 const cliInCode = (command: string): string | undefined => {
   const call = callInCode(codeOf(command))
 
@@ -2115,6 +2140,11 @@ const cliInCode = (command: string): string | undefined => {
     const lines = [...strings, ...lists, ...items].flatMap(text => jsonStrings(text))
 
     if (lines.length > MOST) {
+      // None names aws, a guarded service or operation, or a cmdlet: no call can be in them.
+      if (!lines.some(text => canNameAws(text.replace(ARN, ' ')) || ANY_CMDLET.test(text.replace(/["'\\^`]/g, '')))) {
+        return undefined
+      }
+
       return `a remote command ${TOO_LONG}`
     }
 

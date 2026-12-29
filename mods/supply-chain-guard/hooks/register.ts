@@ -3961,7 +3961,7 @@ const withWrittenPrograms = (command: string) => {
 }
 // timeout 60 node a.mjs $DIR $OUT is node a.mjs $DIR $OUT: behind a wrapper the parser reads every word as a program, as it knows no
 // wrapper's own arguments, and $DIR would be one the shell names. Only the words written out here, in the Bash tool, at a call's start.
-const CALL_START = String.raw`(?:^|[\n;&|(]|(?<![\w./-])(?:do|then|else))[ \t]{0,20}(?:\w{1,60}=[\w./:-]{0,300}[ \t]{1,9}){0,9}`
+const CALL_START = String.raw`(?:^|[\n;&|(]|(?<![\w./-])(?:do|then|else))[ \t]{0,20}(?:\w{1,60}=(?:[\w./:-]{0,300}|"[\w./:;-]{0,300}")[ \t]{1,9}){0,9}`
 const TIMEOUT = new RegExp(String.raw`timeout(?<=${CALL_START}timeout)[ \t]{1,9}(?:-[ks][ \t]{1,9}\w{1,9}[ \t]{1,9}){0,2}[\d.]{1,9}[smhd]?[ \t]{1,9}(?=["'$\w./~])`, 'g')
 // bash $S/run.sh $a $b is $S/run.sh $a $b, whose words are its own: only where no package tool and no verb of one stands in the command.
 const SCRIPT_RUN = new RegExp(String.raw`(?:bash|sh)(?<=${CALL_START}(?:bash|sh))[ \t]{1,9}(?=["']?[\w.:/~{}$-]{1,300}\.(?:sh|bash)["']?[ \t])`, 'g')
@@ -3970,7 +3970,8 @@ const withoutWrappers = (command: string) => {
   // A function, an alias or a hashed path makes them another program.
   if (!isBashTool || /(?<![\w-])(?:timeout|bash|sh)[ \t]*\(\)|(?<![\w-])(?:function|alias|hash|enable)(?![\w-])/.test(command)) return command
 
-  const bare = command.replace(TIMEOUT, '')
+  // X=1 timeout 5 $S install evil keeps its timeout: behind an assignment alone a program the shell names is not read as one.
+  const bare = command.replace(TIMEOUT, (all, at: number) => (/^["']?\$/.test(command.slice(at + all.length, at + all.length + 2)) && /=\S*[ \t]{1,9}$/.test(command.slice(Math.max(0, at - 320), at)) ? all : ''))
 
   return views(command).some(text => INSTALLS.test(text)) ? bare : bare.replace(SCRIPT_RUN, '')
 }
@@ -4210,7 +4211,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 // name empty ($PY npm install x is then npm install x), is judged too. undefined where the line proves none of this.
 // shortcut: a value the name already had in the environment, when the assignment is skipped, is not seen.
 const SETS_PROGRAM =
-  /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=[\w./:-]{0,300}[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
+  /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=(?:[\w./:-]{0,300}|"[\w./:;-]{0,300}")[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
 const SETS_ANY_NAME = /(?<![\w./-])(?:eval|source|vared|declare|typeset|local|readonly|integer|float|let|getopts|mapfile|readarray|zparseopts|select|coproc|alias|trap|enable|builtin|command|emulate|zmodload)(?![\w./-])|print(?:f|)[ \t]+["']?[-$]|IFS|\$'|\$\{[!(]|<<<|(?:^|[;\n&|(){}!]|(?<![\w./-])(?:then|else|elif|do|if|while|until|time)[ \t]|(?:=|[<>][ \t]{0,20})[^\s;&|]{0,300}[ \t])\s*\.[ \t]|(?<![\w./-])set[ \t]+[-+]A|(?<![\w./-])wait[ \t][^;\n]*-\w*p|export[^;\n]*[{*?`]|(?<![\w./-])(?:read|unset)(?![\w./-])[^;\n]*[{*?`$]/
 // $PY $X install evil: X can be -m pip, so the program stays one the shell names. So does $PY install evil, which no python takes.
 const TAKES_WORDS = /^["']?[ \t]+(?:["']?\$\{?\w+\}?["']?[ \t][^;&|\n]*\b)?(?:install|download|wheel|pip|add|run|sync|tool|upgrade|update)(?![\w./-])/
@@ -4258,7 +4259,7 @@ const usesOf = (command: string, name: string, from: number) => {
 }
 
 const withSetPrograms = (command: string): string[] | undefined => {
-  if (!isBashTool || SETS_ANY_NAME.test(command) || SETS_ANY_NAME.test(command.replace(/["'\\]/g, '')) || setsDynamicName(command)) {
+  if (!isBashTool || SETS_ANY_NAME.test(command) || SETS_ANY_NAME.test(command.replace(/="[\w./:;-]{0,300}"/g, '=x').replace(/["'\\]/g, '')) || SETS_ANY_NAME.test(withoutQuoted(command)) || setsDynamicName(command)) {
     return undefined
   }
 

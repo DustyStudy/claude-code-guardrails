@@ -972,6 +972,19 @@ const INTERPRETER = bin(`${CODE_NAMES}|pwsh|powershell`)
 const NET_API =
   /(\.(?:upload_file(?:obj)?|put_object|upload_from_(?:filename|file|string)|upload_blob)\s*\(|PutObjectCommand|requests\.|urlopen|urllib|http\.client|httpx|aiohttp|popen|posix_spawn|process\.binding|\bBun\.(connect|udpSocket)|socket|fetch\s*\(|['"](node:)?https?['"]|['"](node:)?(net|dgram|dns|tls|http2)['"]|asyncio\.(open|create)_\w*connection|imaplib|poplib|nntplib|telnetlib|xmlrpc|pycurl|paramiko|undici|\/inet[46]?\/|https?\.(request|get)|XMLHttpRequest|axios|smtplib|ftplib|Net::HTTP|LWP::|IO::Socket|curl_exec|fsockopen|child_process|subprocess|os\.(system|popen|exec)|\bspawn|\bexec\w*\s*\(|\bsystem\s*\(|`)/i
 const DOTNET_API = /\b(WebClient|Upload(String|File|Data)|HttpClient|Net\.Sockets|TcpClient|UdpClient|SmtpClient|WebRequest\]::Create|Net\.Dns\b|Dns\]::|Process\]::Start|ComObject|XMLHTTP|WinHttp|InternetExplorer\.Application|WebSockets|ClientWebSocket|NetworkInformation\.Ping|Ping\]::new|GetTypeFrom|DOMDocument|ServerXMLHTTP|XMLDOM|BindToMoniker|New-Object\s+-Com\w*|Win32_PingStatus|wmisearcher|ManagementObjectSearcher|\.Load\s*\(\s*['"]https?:)/i
+// A backtick runs a program in Perl, Ruby and PHP, and puts a word together in a shell. In a JavaScript or Python text that a quoted
+// here-document writes to a file of that kind, or hands to node or python, it only quotes. Read so where no such language stands in the
+// command, and where the text reaches nothing by a name put together at run time, takes no module but node's own for files or a file,
+// and starts no interpreter with code of its own.
+const CODE_WRITTEN =
+  /((?:^|[\n;&(])[ \t]{0,20}(?:cat[ \t]{0,9}>>?[ \t]{0,9}["']?[\w.:/~$-]{1,300}\.(?:[cm]?[jt]s|py|md|txt)["']?|(?:[\w.:/~$-]{0,300}\/)?(?:node|python[\d.]{0,5})(?:\.exe)?(?:[ \t]{1,9}[\w.:/~$-]{1,300}){0,6})[ \t]{0,9}<<[ \t]?(["'])(\w{1,40})\2[^\S\n]{0,9}\n)([^]*?)(?=\n\3(?:\r?\n|$))/g
+const RUNS_BACKTICKS = /\b(?:perl|ruby|jruby|irb|php|tclsh|osascript|groovy|julia|pwsh|powershell|bun|deno|zx)\b/i
+const PLAIN_MODULE = /(?:\bfrom|\brequire[ \t]{0,9}\(|\bimport)[ \t]{0,9}(["'])(?:(?:node:)?(?:assert|crypto|fs(?:\/promises)?|os|path|perf_hooks|readline|url|util)|(?:\.{0,2}\/|[A-Za-z]:\/)[\w./:@-]{1,300})\1/g
+const HIDES_CALL =
+  /\bfrom[ \t]*["']|\bimport\s*["'(]|\brequire\b|\b(?:eval|Function|constructor|globalThis|global(?=\s*[.[?])|window|self(?=\s*\[)|Reflect|Proxy|atob|b64decode|fromCharCode|fromCodePoint|fromhex|Buffer|binding|dlopen|getBuiltinModule|createRequire|mainModule|_load|vm|WebAssembly|Worker|WebSocket|EventSource|fork|cluster|getattr|importlib|ctypes|compile|globals|locals|vars|builtins|pty|__(?:import|builtins|dict|getattribute|subclasses|class|globals)__)\b|\]\s*(?:\(|\?\.)|\\(?:x|u|N)|\$`|\b(?:node|python[\d.]*|py|tsx?|sh|bash|zsh|dash|ksh)(?:\.exe)?["']?\s+-/
+const withoutQuotingTicks = (command: string) =>
+  // Each here-document reads on to its end, so a line with more than are read is taken as written: the work stays linear.
+  RUNS_BACKTICKS.test(command) || command.split('<<').length > 64 ? command : command.replace(CODE_WRITTEN, (all, head: string, _: string, _end: string, text: string) => (HIDES_CALL.test(text.replace(PLAIN_MODULE, '')) ? all : head + text.replaceAll('`', ' ')))
 // Inline code read for its own words: a URL, code it builds and runs (eval of base64), or a language's own URL reader.
 const NET_CODE =
   /(:\/\/|\beval\b|__import__|importlib\.import_module|\bFunction\s*\(|\bimport\s*\(|\brequire\s*\([^)]*\+|\bfrom\s+(http|urllib|socket|ftplib|smtplib)\b|\bimport\s+(http|urllib|socket)\b|do shell script|file_get_contents|\bfopen\s*\(|open-uri|download\.file)/i
@@ -2629,7 +2642,7 @@ const scanLine = (command: string, tool: string, seen: Set<string>): Scan => {
   const code = [...inline.flat(), ...(inline.length > 0 && command.includes('<<') ? [command] : [])].join(' ')
 
   // .NET's network classes in any shell but bash: the terminal tool types into the user's shell, which may be PowerShell.
-  if ((tool !== 'Bash' && DOTNET_API.test(command)) || (interpreted.length > 0 && (NET_API.test(command) || DOTNET_API.test(command) || sendsToCloud(command))) || NET_CODE.test(code) || LANGUAGE_RUNS.some(([program, runs]) => runs.test(command) && invocations(command, program, true).some(args => runs.test(args.join(' ')) || (command.includes('<<') && args.some(arg => arg.startsWith('-')))))) {
+  if ((tool !== 'Bash' && DOTNET_API.test(command)) || (interpreted.length > 0 && (NET_API.test(tool === 'Bash' ? withoutQuotingTicks(command) : command) || DOTNET_API.test(command) || sendsToCloud(command))) || NET_CODE.test(code) || LANGUAGE_RUNS.some(([program, runs]) => runs.test(command) && invocations(command, program, true).some(args => runs.test(args.join(' ')) || (command.includes('<<') && args.some(arg => arg.startsWith('-')))))) {
     result.sinks.push({ what: 'code that opens a network connection', reads: true })
   }
 
