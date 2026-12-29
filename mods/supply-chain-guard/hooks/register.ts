@@ -1050,8 +1050,10 @@ const volta: Check = (args, depth) => voltaInstall(args) || voltaRun(args, depth
 // cli, and corepack ships dist/npm.js, npx.js, pnpm.js, pnpx.js and yarn.js.
 // The launcher on the PATH is a node script too: node /usr/bin/npm install x.
 const PM_SCRIPT = /(^|[\\/])((npm|npx)-cli\.js|npm[\\/]index\.js|(npm|npx|pnpm|pnpx|corepack)\.[cm]?js|yarn[-\w.]*\.[cm]?js)$|[\\/](npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i
+// node "$(which npm)" install x is read as node npm install x.
+const PM_NAME = /^(npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i
 const pmScript: Check = (args, depth = 0) => {
-  const at = args.findIndex(arg => PM_SCRIPT.test(arg))
+  const at = args.findIndex((arg, i) => PM_SCRIPT.test(arg) || (PM_NAME.test(arg) && args.slice(0, i).every(one => one.startsWith('-'))))
 
   return at >= 0 && handsTo(args[at] ?? '', args.slice(at + 1), depth)
 }
@@ -4172,7 +4174,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 // shortcut: a value the name already had in the environment, when the assignment is skipped, is not seen.
 const SETS_PROGRAM =
   /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=[\w./:-]{0,300}[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
-const SETS_ANY_NAME = /(?<![\w./-])(?:eval|source|vared|declare|typeset|local|readonly|integer|float|let|getopts|mapfile|readarray|zparseopts|select|coproc|alias|trap|enable|builtin|command|emulate|zmodload)(?![\w./-])|print(?:f|)[ \t]+["']?[-$]|IFS|\$'|\$\{[!(]|<<<|(?:^|[;\n&|(){}])\s*\.[ \t]|export[^;\n]*[{*?`]|(?<![\w./-])(?:read|unset)(?![\w./-])[^;\n]*[{*?`$]/
+const SETS_ANY_NAME = /(?<![\w./-])(?:eval|source|vared|declare|typeset|local|readonly|integer|float|let|getopts|mapfile|readarray|zparseopts|select|coproc|alias|trap|enable|builtin|command|emulate|zmodload)(?![\w./-])|print(?:f|)[ \t]+["']?[-$]|IFS|\$'|\$\{[!(]|<<<|(?:^|[;\n&|(){}!]|(?<![\w./-])(?:then|else|elif|do|if|while|until|time)[ \t]|(?:=|[<>][ \t]{0,20})[^\s;&|]{0,300}[ \t])\s*\.[ \t]|(?<![\w./-])set[ \t]+[-+]A|(?<![\w./-])wait[ \t][^;\n]*-\w*p|export[^;\n]*[{*?`]|(?<![\w./-])(?:read|unset)(?![\w./-])[^;\n]*[{*?`$]/
 // $PY $X install evil: X can be -m pip, so the program stays one the shell names. So does $PY install evil, which no python takes.
 const TAKES_WORDS = /^["']?[ \t]+(?:["']?\$\{?\w+\}?["']?[ \t][^;&|\n]*\b)?(?:install|download|wheel|pip|add|run|sync|tool|upgrade|update)(?![\w./-])/
 const CONDITIONAL = /(?:&&|\|\|)[^;\n]*$|(?<![\w./-])(?:then|else|elif|do|exit|return|break|continue|exec|if|while|until)(?![\w./-])/
