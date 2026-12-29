@@ -29,7 +29,7 @@ const ran = async ($: any, on: any, tool: string, commands: readonly string[]) =
 const denies = (name: string, commands: readonly string[], tool = 'Bash') => test(`is denied (${tool}): ${name}`, async ($, on) => expect(await ran($, on, tool, commands)).toEqual([]))
 const allows = (name: string, commands: readonly string[], tool = 'Bash') => test(`runs (${tool}): ${name}`, async ($, on) => expect(await ran($, on, tool, commands)).toEqual([...commands]))
 
-const FOLDER = ['/opt/app*/bin/lint --check a.md', './node_modules/*/bin/lint a.md', "bash -c './tools/*/lint a.md'", '$t = $a.Substring(0,[Math]::Min(80,$a.Length)); $t']
+const FOLDER = ['/opt/app*/bin/lint --check a.md', './node_modules/*/bin/lint a.md', "bash -c './tools/*/lint a.md'", '(cd a; ls); ./tools/*/lint a.md']
 
 allows('a wildcard that can name no program', FOLDER)
 allows('a wildcard that can name no program', FOLDER, 'PowerShell')
@@ -41,6 +41,12 @@ denies('a wildcard that may name a program', [
   `${file('d/x.sh', VERB)}./d/*.sh`,
   `bash -c '/usr/bin/terr* destroy -auto-approve'`,
 ])
+
+// zsh may take what a ( ) holds for qualifiers of a wildcard, which add a program's name before the match or run code.
+denies('a wildcard beside or in a ( )', [
+  "print(Pbterraform[0], 'b') destroy", 'print(P^terraform^[0])', 'print(Pxterraform[0]/bx)', 'print(r[0]:s/print/terraform/)', `/usr/b*/lint(e:'${VERB}':)`, `./*/lint(e'${VERB}')`, 'x(a; /opt/a*/lint)',
+])
+denies('a wildcard of zsh with a ^ or a , in the name', ['setopt extendedglob; /usr/bin/^zz* destroy', '/usr/bin/terr*, destroy', '/usr/bin/terr*: destroy'])
 
 const WORD = ['node tools/run.mjs sed 80', 'S=/tmp/s; node "$S/run.mjs" sed 80','node tools/run.mjs sed Ab', 'echo sed line']
 

@@ -1737,7 +1737,8 @@ type State = {
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
-// isCalled: PowerShell's & or . calls its first ( ).
+// isCalled: PowerShell's & or . calls its first ( ). isInParens: it stands in a ( ), before one or after one, where zsh may take its
+// words for a part of a wildcard: qualifiers that add a program's name or run code (print(Pbcat[0], 'b'), x*(e'...')).
 // glued: the words a substitution is glued to with no blank between (aw$(x), $(x)s); joins: each glued word that goes on in the
 // next one, both pieces of one word (a$(x)w).
 // targets: each bare redirection whose target is one of those unread words (< $(x), > %OUT%), not the word after it.
@@ -1750,6 +1751,7 @@ type Command = {
   isGroup: boolean
   isClosing: boolean
   isCalled: boolean
+  isInParens: boolean
   glued: number[]
   joins: number[]
   targets: number[]
@@ -2993,7 +2995,9 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
   // A cmd for loop's body is a command of its own: for %i in (x) do prog reads as for %i in (x) & prog.
   const text = shell === 'cmd' ? source.replace(/(\)[\s,;=]*)\^?d\^?o(?=[\s,;=^]|$)/gi, '$1&') : source
   const forVariables = hasForVariable(text)
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [], targets: [] })
+  // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
+  let parens = 0
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, isInParens: parens > 0, glued: [], joins: [], targets: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
@@ -3001,8 +3005,6 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
   let isOpen = false
   // Whether the last NUL was glued to text before it: a NUL right after it is too (a$(x)$(y)w).
   let isAfterText = false
-  // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
-  let parens = 0
   let at = 0
   let hasTextBrace = false
   const around: Command[] = []
@@ -3189,7 +3191,9 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
         }
       } else if (splitsParens) {
         command.isGroup ||= char === '(' && command.raw.length === 0
+        command.isInParens = true
         endCommand(false)
+        command.isInParens = true
         command.isClosing = char === ')' && parens > 0
         parens = Math.max(0, parens + (char === '(' ? 1 : -1))
       } else if (char === '(') {
@@ -3392,24 +3396,25 @@ const DEFAULT_PATH = /^\$\{\w+:?-(?:\$\w+|\$\{\w+\})[\\/][\w.][^\s{}$]*\}[\\/][^
 const isGlob = (word?: string) => word !== undefined && isGlobWord(word)
 const isGlobWord = remembered(word => {
   const bare = /^(-|\[\[?$|\[\[[\w.]+\]::|\?$|(\[[\w.]+(\[[\w.,\s]*\])?\])+(::|@|\$|\(|['"]|$))|[$\0]/.test(word) ? '' : word.replace(/'[^']*'|"[^"]*"|\\[\s\S]/g, '')
-  const open = bare.indexOf('[')
 
   // A name needs written text besides the pattern (terr*, /bin/b?sh): a bare [...] is a list or an index in code (['aws','s3']),
-  // one with = is an assignment in code (sys.argv=['aws']), /* is the root's first folder, as at a comment's start (/** ... */),
-  // and no path of a program holds a line break.
-  if (!(/[*?]/.test(bare) || (open >= 0 && bare.indexOf(']', open + 1) > open)) || !/[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) || bare.includes('=') || /^\/\*+$|(?<!\\)\n/.test(word)) {
-    return false
+  // and one with = is an assignment in code (sys.argv=['aws']).
+  return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
+})
+// Whether a wildcard can name no program: /* is the root's first folder, as at a comment's start (/** ... */), no path of a program
+// holds a line break, and only the last part of a path names it, so one written out is read as it stands (/usr/b*/prog). ( and { may
+// start a list of paths. A \ is read both ways: as bash's escape and as PowerShell's folder.
+const namesNone = remembered(word => {
+  if (/^\/\*+$|(?<!\\)\n/.test(word)) {
+    return true
   }
 
-  // Only the last part of a path names the program. One written out is read as it stands (/usr/b*/prog), and one with a character that
-  // no program a guard knows has in its name (a regular expression's ^ or <) finds none of them. ( and { may start a list of paths.
-  // A \ is read both ways: as bash's escape and as PowerShell's folder, whose paths hold no <, > or second : anywhere.
-  const text = word.replace(/["']/g, '').replace(/^[A-Za-z]:/, '')
+  const text = word.replace(/["']/g, '')
   const list = text.indexOf('[')
+  // A / in [ ] ends no folder.
   const path = list >= 0 && text.lastIndexOf(']') > list ? `${text.slice(0, list)}[]${text.slice(text.lastIndexOf(']') + 1)}` : text
-  const mayName = (name: string) => /[*?]|\[\]/.test(name) && !/[\t<>^;&,!:]/.test(name)
 
-  return /[({]/.test(bare) || mayName(path.replace(/\\(?=[^\\])/g, '').replace(/^[\s\S]*\//, '')) || (path.includes('\\') && !/[<>:]/.test(path) && mayName(path.replace(/^[\s\S]*[\\/]/, '')))
+  return !/[({]/.test(word) && [path.replace(/\\(?=[^\\])/g, '').replace(/^[\s\S]*\//, ''), path.replace(/^[\s\S]*[\\/]/, '')].every(name => !/[*?]|\[\]/.test(name))
 })
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 // Also an array's item under a key of its own (m=([x]='prog verb')).
@@ -5665,7 +5670,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
       // package with its extras (uvx fastapi[standard]). In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
-      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))
+      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')) && (commands[i]?.isInParens === true || !namesNone(word ?? '')))
 
       // (cat a.json | ConvertFrom-Json).items[0].name is PowerShell's: bash takes no word glued to a ), but after a case pattern.
       if (wild !== undefined && !isMember(source, wild, state)) {
