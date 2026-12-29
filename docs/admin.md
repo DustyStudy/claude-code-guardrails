@@ -407,5 +407,6 @@ Datadog (OCSF pipeline) ingest the file as JSON lines.
 
 Exit codes: 0 when all is exported; 1 when a file's hash chain is broken or some of its lines carry no hash; 2 when a line or a
 file could not be exported. The reason is on stderr. With 1 the file is still exported, and each of its events is marked
-`unmapped.log_chain: unverified`. A file whose first lines are gone (rotated away twice, or removed) is named on stderr and
-marked `unmapped.log_chain: incomplete`; that alone does not change the exit code. A scheduled job should alert on both.
+`unmapped.log_chain: unverified`. A scheduled job should alert on 1 and 2. A file that does not start its chain, and whose
+earlier lines are not in the rotated `.1.jsonl` beside it, is named on stderr and its events are marked
+`unmapped.log_chain: incomplete`; that alone does not change the exit code.

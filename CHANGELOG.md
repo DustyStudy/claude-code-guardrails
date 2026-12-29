@@ -19,6 +19,7 @@
 - commit-secret-guard: a `cd` to a folder the shell fills in no longer denies a commit that ran before it. It asks git its questions side by side and each alias once.
 - terraform-guard: text that Bash only prints, or that stands behind `exit`, is no longer denied there. PowerShell is judged as before.
 - tf-lint: a folder path of plain words and numbers beside `~/.aws/credentials` is no longer taken for a secret key.
+- docs: README.md, docs/rules.md, docs/known-limits.md, docs/admin.md, docs/development.md and adapters/ci/README.md match the code again (issue #197): denies and untrusted sources the rules left out, the `incomplete` mark of the OCSF export, the pinned Claude Code release, the shared files, and the flags guardrails-check refuses.
 - destructive-guard: its tests of where a `\\?\C:\` path leads pass on Windows too. The guard itself is unchanged.
 - config-guard: denies a reader with an option that writes (`find`, `fd`, `rg`, `tree`, `less`, git) that is handed what another command prints beside a guarded path, as that may be the option. After `--`, as the value of an option such as `-name`, and for git's own commit and branch names it runs.
 - config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.

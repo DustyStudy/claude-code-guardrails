@@ -94,7 +94,7 @@ exceptions.
 | | [cloud-guard](docs/rules.md#cloud-guard) | The same for Azure, Google Cloud, Kubernetes, Helm, Pulumi and AWS CDK |
 | **Secrets** | [secret-read-guard](docs/rules.md#secret-read-guard) | Reading, printing or sending credential files |
 | | [tf-lint](docs/rules.md#tf-lint) | Writing secrets into files; also flags risky Terraform and workflow settings |
-| | [commit-secret-guard](docs/rules.md#commit-secret-guard) | A `git commit`, or a pull request, issue, release or gist sent by `gh` or `glab`, that holds a secret; a commit with an SSN or a payment card number |
+| | [commit-secret-guard](docs/rules.md#commit-secret-guard) | A `git commit`, or PR, issue, release or gist text, that holds a secret, an SSN or a payment card number |
 | | [prompt-secret-guard](docs/rules.md#prompt-secret-guard) | A prompt holding a live credential, before the model sees it |
 | **Your machine and code** | [destructive-guard](docs/rules.md#destructive-guard) | Irreversible git, file, disk and SQL commands |
 | | [supply-chain-guard](docs/rules.md#supply-chain-guard) | Package installs without a lockfile or hash pins |

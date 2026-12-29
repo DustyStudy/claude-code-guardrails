@@ -540,7 +540,8 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   a dry run.
 - **aws-guard.** A definition file that cannot be read, that the same command changes, or that a variable or another program
   supplies is not checked for task, job, build and state machine definitions: review those, and hold the role to least
-  privilege. An S3 access logging status read from a file runs. In SDK code a value held in a variable is not read. AWS's own
+  privilege. An S3 access logging status read from a file runs, and so does a security group rule whose `--cidr` is held in a
+  variable or that is read from a `file://`, even one that opens SSH or RDP to the internet. In SDK code a value held in a variable is not read. AWS's own
   SSM documents that install or configure run, and so does a package install through a batch of State Manager associations
   or a maintenance window. An alias file already on disk, or reached through a link, is not read. On an
   MCP server without `aws` in its name, a delete tool for a service off the list runs: deny such a tool by name. *Harmless

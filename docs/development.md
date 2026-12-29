@@ -54,9 +54,8 @@ terraform-guard, aws-guard, cloud-guard, supply-chain-guard, secret-read-guard, 
 `hooks/shell.ts`, which finds where a command line really runs a program
 (through `bash -c`, `env`, `xargs`, subshells, substitutions and PowerShell
 script blocks). Mods load folder by folder, so each keeps its own copy; CI
-fails if the copies drift apart. `hooks/xargs.ts` (what `xargs` builds from a pipe) and `hooks/tr.ts` (text spelled
-through `tr`) are shared the same way by the guards that need them, and so is `hooks/plain.ts`, a strict reader that proves
-an everyday Bash line harmless before the full parser is asked: it never denies, and a line it cannot prove is judged in
+fails if the copies drift apart. `hooks/plain.ts` is shared the same way by eight of them: a strict reader that proves
+an everyday Bash line harmless before the full parser is asked. It never denies, and a line it cannot prove is judged in
 full. `hooks/secrets.ts`, the secret formats a
 mod scans a text for, is shared the same way. Every mod but config-pin also carries the same
 `hooks/decisionlog.ts` (the [decision log](admin.md#decision-log)), checked the same
@@ -66,13 +65,15 @@ warning, or a deny in any other mod, calls `logDecision` with the same fields. `
 [organization policy](admin.md#organization-policy)) is in approve and every guard that reads the policy,
 `hooks/inject.ts` (injection-guard's scanner) in
 injection-guard and config-pin, `hooks/pii.ts` (SSN and card numbers) in
-commit-secret-guard and prompt-secret-guard, and `hooks/settings-secrets.ts` (the settings-secret scan) in
-config-guard and secret-allow-guard; CI checks those copies too.
+commit-secret-guard and prompt-secret-guard, `hooks/settings-secrets.ts` (the settings-secret scan) in
+config-guard and secret-allow-guard, `hooks/xargs.ts` (the commands `xargs` and `parallel` build) in
+commit-secret-guard, destructive-guard, secret-read-guard and supply-chain-guard, and `hooks/tr.ts` (text a `tr`, `sed` or
+`rev` changes on its way to a shell) in destructive-guard and supply-chain-guard; CI checks those copies too.
 
 ## Latest test results (v0.17.0)
 
 The figures below are for v0.17.0 (main 0f4194e; the release edits touch only documents and one check in `scripts/test-all.mjs`), Windows 11, Node 24.22.1, Claude Code
-2.1.341 (the pinned dev release), `npm test`: 16 mods, 54,578 tests, all pass; every copy of a `shared/` file matches; the engine, adapter,
+2.1.341 (the dev release pinned then), `npm test`: 16 mods, 54,578 tests, all pass; every copy of a `shared/` file matches; the engine, adapter,
 console and red-team suites pass. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
