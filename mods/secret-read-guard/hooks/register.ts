@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { followCopies } from './copies'
 import { logDecision } from './decisionlog'
-import { type Call, readsOnly } from './plain'
+import { type Call, plainCalls, readsOnly } from './plain'
 import { outsideSandbox, settle } from './policy'
 import { commandOf, DYNAMIC, insideOf, inUnknownFolder, invocations as callsIn, launchCommandOf, namedByShell, unreadable, Unreadable } from './shell'
 import { filledXargs } from './xargs'
@@ -4395,11 +4395,30 @@ const NAMED_DUMP = /(?:^|[\s;&|({])\$?(\w+)[ \t]*=[ \t]*["']?(env|printenv|expor
 // .NET's ProcessStartInfo holds a copy of the environment: read whole, not one set or read by name.
 const STARTS_WITH_ENV =
   /(?:startinfo\b[^\n]{0,200}?\.environment|(?:\)|\$\w+)(?:\.\w+){0,4}\.environmentvariables)(?![\w:]|\s*(?:\[|\.(?:add|set|remove|contains|item|tryget)))/i
+// git commit -m 'fix (add|set) x': the message of a commit is text, where the line runs nothing that could take it for a command.
+const COMMIT_ONLY = /^\s*git(?:[ \t]+-C[ \t]+[\w./:-]+)?[ \t]+commit(?:[ \t]+-[aqsn]+)*[ \t]+(?:-a?m)[ \t]+(?:'[^'\u2018-\u201b]*'|"[^"$\x60\\\u201c-\u201e]*")\s*$/
+const TAKES_NO_TEXT = /^(?:cd|echo|ls|cat|head|tail|wc|pwd|true|sleep)$/
+const withoutMessage = (line: string, tool: string): string => {
+  if (!/(?<![\w-])commit(?![\w-])/.test(line)) return line
+  if (COMMIT_ONLY.test(line)) return 'git commit'
+
+  const calls = tool === 'Bash' && !/\$_|\$\{_/.test(line) ? plainCalls(line) : undefined
+  const textAt = ({ words }: Call, i: number) => (words[i]?.values?.length === 1 && !words[i]!.isGlob && !words[i]!.isLoose ? words[i]!.values![0]! : undefined)
+  const verbOf = (call: Call) => textAt(call, textAt(call, 0) === '-C' ? 2 : 0) ?? ''
+
+  if (calls === undefined || !calls.every(call => TAKES_NO_TEXT.test(call.name) || (call.name === 'git' && /^(?:add|commit|status|log|diff|push|fetch)$/.test(verbOf(call))))) return line
+
+  return calls
+    .filter(call => call.name === 'git' && verbOf(call) === 'commit')
+    .flatMap(call => call.words.flatMap((_, i) => (/^-a?m$/.test(textAt(call, i - 1) ?? '') ? [textAt(call, i) ?? ''] : [])))
+    // Written once, in the quotes it stands in: the same text elsewhere is another word.
+    .reduce((all, text) => [`'${text}'`, `"${text}"`].reduce((one, quoted) => (/\s/.test(text) && line.split(text).length === 2 ? one.replace(quoted, () => 'x') : one), all), line)
+}
 // Every environment variable printed: env, printenv, gci env:, os.environ.
 const DUMPS = new Map<string, boolean>()
 const dumpsAll = (written: string, tool: string) =>
   memo(DUMPS, `${tool}\n${written}`, () => {
-    const command = envLists(written, tool)
+    const command = envLists(withoutMessage(written, tool), tool)
     // PowerShell prints a string that stands alone as a statement: if ($env:TOKEN) { "set" }, switch labels ("env" { 1 }) and
     // Write-Host "done"; "set" start no program. Only where nothing could take that output and run it: no pipe, &, dot-source,
     // redirection, assignment or parentheses but an if's or switch's own (`"env" | iex`, `& "env"`, `$x = if (1) { "env" }`,
@@ -5885,6 +5904,21 @@ const findSpelled = (text: string) => {
     return runLast(spellings(lexeme, room)).filter(Boolean).join(' ')
   })
 }
+// print(rows[0]) in a program that is the whole line (python - <<'E'): no shell reads it, so an index in a print that stands on a line of
+// its own is no wildcard. Its words stay, without the brackets. Not where the program may start another, print to something else, read the
+// environment or a file its name is put together for.
+const WHOLE_PROGRAM = /^\s*(?:cd[ \t]+[\w./:~-]+[ \t]*&&[ \t]*)?(?:python(?:3(?:\.\d+)?)?|node)(?:[ \t]+-)?(?:[ \t]+2>&1)?[ \t]*<<[ \t]*(['"])(\w+)\1(?:[ \t]*2>&1)?(?:[ \t]*\|[ \t]*(?:head|tail)(?:[ \t]+-n?[ \t]?\d+)?)?[ \t]*\n([\s\S]*)\n\2\s*$/
+const PRINT_ITEM = String.raw`(?:[A-Za-z_]\w*(?:\[(?:-?\d{1,9}|'[\w -]{0,99}'|"[\w -]{0,99}")\]){0,9}|'[\w :=,-]{0,99}'|"[\w :=,-]{0,99}"|\d{1,9}|(?:sep|end)=(?:'[\w ,-]{0,9}'|"[\w ,-]{0,9}"))`
+const PRINTS_INDEX = new RegExp(String.raw`^([ \t]*(?:print|console\.log)\()(${PRINT_ITEM}(?:,[ \t]*${PRINT_ITEM}){0,19})(\);?[ \t]*(?:(?:#|//)[ \t][\w ]{0,200})?)$`, 'gm')
+const DOES_MORE =
+  /system|popen|exec|spawn|process|eval|glob|match|import[ \t]*[(*]|__|\bsh\b|\\[xuNUdD0-7]|environ|getenv|\benv\b|\bos\b|std(?:out|err)|file[ \t]*=|\bglobals|\blocals|\bvars\b|attr|Function|require|fetch|urlopen|input|(?<!\w)(?:print|console)(?![\w(.])|console\.(?!log\()|console\.log(?!\()|(?:def|as|function|class|lambda)[ \t]+(?:print|console)|read(?!\(\))|open\((?!(?:'[\w./-]{1,200}'|"[\w./-]{1,200}")[,)])|\bPath\b/i
+const unindexed = (text: string) => {
+  const [, , tag = '', body = ''] = WHOLE_PROGRAM.exec(text) ?? []
+
+  return body === '' || DOES_MORE.test(body) || body.split('\n').includes(tag)
+    ? text
+    : text.replace(body, () => body.replace(PRINTS_INDEX, (_, call: string, items: string, end: string) => call + items.replace(/\[([^\]]*)\]/g, ' $1') + end))
+}
 // The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
 const HANDED_BUDGET = 2048
 const COUNTS_STRING = /((?:^|[;&|\n(]|(?<![\w-])(?:if|then|do|else|while|!))[ \t]*(?:wc|\w{1,9}sum)[ \t][^\n;|&<>$\x60(){}]{0,200})<<<[ \t]*(?:"\$(?:\w+|\{\w+\})"|\$(?:\w+|\{\w+\}))(?=$|[\s;|&)])/g
@@ -5908,7 +5942,7 @@ const denial = (tool: string, given: string, world: World, depth = 0, budget = {
   // wc -c <<< "$TOKEN" is handed no operand that its error would name: a program with its own name first reads the string as input.
   const unfolded = (text: string) => text.replace(COUNTS_STRING, '$1').replace(/<<</g, ' ').replace(/(?<!<)<<-?[ \t]*[^\s|;&()<>]*/g, ' ')
 
-  also(unfolded)
+  also(text => unfolded(tool === 'PowerShell' ? text : unindexed(text)))
   also(text => (/<</.test(text) && /(?<![\w-])(xargs|parallel)(?![\w-])/.test(text) ? unfolded(text).replace(/\n/g, ' ') : text))
 
   // Bash drops a backslash outside quotes (cat .e\nv and cat id\_rsa name .env and id_rsa); only PowerShell is known not to.
@@ -6350,6 +6384,11 @@ const openedBy = ({ name, words, reads }: Call): Opened | undefined => {
     const shape = words.map(({ values }) => (values === undefined ? '?' : values.length === 1 && /^(?:!|=|==|!=|-[nzfderwxsL]|\])$/.test(values[0]!) ? values[0] : 'x')).join(' ')
 
     return words.every(({ values }) => values !== undefined) || /^(?:! )?(?:-\w \?|[x?] (?:=|==|!=) [x?])(?: \])?$/.test(shape) ? { files: read } : undefined
+  }
+  // r=$(gh run list ...); echo $r; gh run view $r: what a call of this line printed is judged with that call, so to print it again shows
+  // nothing more.
+  if ((name === 'echo' || name === 'gh') && words.some(({ isMade }) => isMade) && words.every(({ values, isMade, isGlob }) => isMade === true || (values !== undefined && !isGlob))) {
+    return { files: read }
   }
   // A word that is not known may be a variable that holds a token: echo prints it, and so does another program's error.
   // {-f.env,x} becomes an option.

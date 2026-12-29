@@ -2522,9 +2522,13 @@ const endsIn = async (lookup: Lookup, path: readonly string[], session: string, 
     if (stat !== undefined) return stat.kind === 'dir' && stat.realPath !== undefined && norm(stat.realPath) === norm(at) ? end : undefined
   }
 }
+// The user's temp folder as a line's $TEMP, where nothing on the line but its use names it.
+const tempOf = (value = '') => (/^(?:[a-z]:)?(?:[\\/][\w.-]+)*[\\/](?:temp|tmp|T)[\\/]?$/i.test(value) && !/[\\/]\./.test(value) ? value.replace(/\\/g, '/').replace(/\/$/, '') : undefined)
 // A Bash line judged by its parts that may change something, each from the folders it may run in. undefined when it cannot be cut.
 const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
-  const cut = distilled(line, await $.session.cwd())
+  const temp = /\$\{?TE?MP(?!\w)/.test(line) ? tempOf(await $.env.get('TEMP').catch(() => undefined)) : undefined
+  const placed = temp === undefined ? line : line.replace(/\$(?:TE?MP(?!\w)|\{TE?MP\})/g, () => temp)
+  const cut = distilled(/(?<!\w)TE?MP(?!\w)/.test(placed) ? line : placed, await $.session.cwd())
 
   // A file that sets one (.env) is judged with the whole line.
   if (cut === undefined || cut.texts.some(text => setsSetting(text) || setsPersistently(text, line))) return undefined
@@ -2845,6 +2849,22 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   const gits = [...spelledGits, ...landedGits.flat()]
   const live = gits.length === 0 ? [] : await Promise.all(guarded.plugins.map(plugin => repoOf(exists, plugin, readFile)))
   const isRepoless = gits.length > 0 && read.every(({ view }) => makesNoRepo(view))
+  // git worktree remove of a folder written out whole that holds nothing guarded, wherever it really is: git looks a shorter one up
+  // among the names of all. prune only forgets folders that are gone.
+  const leavesLive = async (args: readonly string[]) => {
+    const at = gitVerbAt(args)
+    const [verb, ...rest] = args.slice(at + 1)
+    const [path = '', ...more] = rest.filter(word => !/^(-f|--force)$/.test(word))
+
+    if (args[at] !== 'worktree' || (at !== 0 && !(at === 2 && args[0] === '-C'))) return false
+    if (verb === 'prune') return rest.length === 0
+    if (verb !== 'remove' || more.length > 0 || !/^(?:[a-z]:)?[\\/][\w.\\/ -]+$/i.test(path) || /^[\\/]{2}|\.\./.test(path)) return false
+
+    const spelled = resolve(path, session, home)
+    const real = (await landing(lookup, spelled))?.path ?? spelled
+
+    return [spelled, real].every(one => !isGuarded(one, guarded) && !isAbove(one, guarded) && !guarded.plugins.some(plugin => isAt(plugin, norm(one)) || isAt(norm(one), plugin)))
+  }
   // Any change in the live worktree; in another worktree of its repository, only a change to what they share.
   const isLiveGit = async ({ dir, args }: { dir: string; args: readonly string[] }) => {
     const repo = await repoOf(exists, dir, readFile)
@@ -2852,7 +2872,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     return (
       (guarded.plugins.some(plugin => isAt(plugin, norm(dir))) && !(repo === undefined && isRepoless && NEEDS_REPO.test(args[0] ?? '') && !(await isBare(exists, dir)))) ||
       repo === TOO_DEEP ||
-      (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args))))
+      (repo !== undefined && live.some(at => at?.tree === repo.tree || (at?.common === repo.common && changesShared(args)))) && !(guarded.plugins.every(plugin => !isAt(plugin, norm(dir))) && live.every(at => at?.tree !== repo?.tree) && (await leavesLive(args)))
     )
   }
   // git that writes a work tree holding a user-level folder, or a repository kept in home itself (a dotfiles one: its own

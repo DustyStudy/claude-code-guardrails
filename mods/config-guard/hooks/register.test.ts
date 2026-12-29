@@ -1229,9 +1229,12 @@ test('live mods in a worktree: the other worktrees of its repository stay usable
     return { result: { stdout: '', stderr: '', interrupted: false } }
   })
 
-  const allowed = ['git -C C:/repos/main/.claude/worktrees/dev commit -m x', 'git -C C:/repos/main checkout -b feature', 'git -C C:/repos/main pull']
+  const allowed = ['git -C C:/repos/main/.claude/worktrees/dev commit -m x', 'git -C C:/repos/main checkout -b feature', 'git -C C:/repos/main pull', 'git -C C:/repos/main worktree remove C:/repos/main/.claude/worktrees/dev', 'cd C:/repos/main && git worktree remove --force /c/repos/old', 'git -C C:/repos/main worktree prune']
 
-  for (const command of ['git -C C:/repos/main config core.hooksPath C:/t/h', 'git -C C:/repos/main/.claude/worktrees/dev update-ref refs/heads/main HEAD~3', 'git -C C:/repos/guards-live pull', 'cp h C:/repos/main/.git/hooks/post-merge', ...allowed]) {
+  // git finds a worktree by the end of its path too, so only one written out whole is known not to be the live one.
+  const removals = ['C:/repos/guards-live', '--force C:/repos/guards-live', 'guards-live', '../guards-live', 'live', 'dev', 'C:/repos', 'C:/repos/x/../guards-live', 'C:/repos/guards-live/mods', '"$X"', 'C:/repos/guards-*', '~/x', 'C:/repos/a C:/repos/guards-live'].map(path => `git -C C:/repos/main worktree remove ${path}`)
+
+  for (const command of [...removals, 'git -C C:/repos/main worktree prune --expire now', 'git -C C:/repos/main worktree move C:/repos/guards-live C:/t', 'git -c core.worktree=C:/repos/guards-live -C C:/repos/main worktree remove C:/repos/a', 'git -C C:/repos/guards-live worktree remove C:/repos/a', 'git -C C:/repos/main config core.hooksPath C:/t/h', 'git -C C:/repos/main/.claude/worktrees/dev update-ref refs/heads/main HEAD~3', 'git -C C:/repos/guards-live pull', 'cp h C:/repos/main/.git/hooks/post-merge', ...allowed]) {
     await $.tool.call({ tool: 'Bash', command })
   }
 

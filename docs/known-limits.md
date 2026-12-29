@@ -525,7 +525,7 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   container's or a function's environment. A listing of ordinary file names that is piped to a reader follows a link to a
   credential file. A secret kept in one variable, then copied to a second one or through a file, is not followed everywhere,
   nor through a program's error text. PowerShell strings piped to a block kept in a variable (`'.env' | % $b`) are not read.
-  *Harmless but denied:* a value printed by its index in Python or JavaScript fed by a heredoc (`print(rows[0])`: give it a name first), `ls *.md | xargs -I{} sh -c 'head -1 {}'` (run `head -1 *.md`), `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
+  *Harmless but denied:* a value printed by its index in Python or JavaScript fed by a heredoc, where the line runs something else too or the program imports `os` (`print(rows[0])`: give it a name first), `ls *.md | xargs -I{} sh -c 'head -1 {}'` (run `head -1 *.md`), `git ls-files -co --exclude-standard | xargs grep x` in a folder that holds `.env`,
   `tar` with `--exclude` after the folder (put it first), listing all of `HKCU:`, and a PowerShell regular expression with a
   `*` in double quotes, after `-replace` or on a property (`$_.Name -match 'a.*'`), which is read as a wildcard for files.
 - **destructive-guard.** A `cd` that fails before a `;` is taken to have worked: join with `&&`. A delete whose list comes from

@@ -13,6 +13,8 @@ export type Word = {
   isGlob: boolean
   /** It may vanish or split in several words. */
   isLoose: boolean
+  /** Not known, but made only of written text and of what calls of this same line print. */
+  isMade?: boolean
 }
 
 export type Call = {
@@ -55,6 +57,7 @@ const no = (): never => {
 }
 
 const UNKNOWN: Word = { isDigits: false, isGlob: false, isLoose: true }
+const MADE: Word = { ...UNKNOWN, isMade: true }
 // What prints a number may print nothing, so -o may stand alone in "${n}-o".
 const NUMBER: Word = { values: ['7', ''], isDigits: true, isGlob: false, isLoose: true }
 const SURE_NUMBER: Word = { ...NUMBER, values: ['7'], isLoose: false }
@@ -104,7 +107,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
       names.set(name, numeric.has(name) ? NUMBER : UNKNOWN)
     }
     // Set on one way through the line only, it may be empty instead.
-    else names.set(name, isSure || value.values === undefined ? { ...value, isLoose: !isSure } : { ...value, values: [...value.values, ''], isLoose: true })
+    else names.set(name, isSure || value.values === undefined ? { ...value, isLoose: !isSure, isMade: isSure && value.isMade } : { ...value, values: [...value.values, ''], isLoose: true })
   }
 
   const named = (): Word => {
@@ -147,7 +150,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     outside.forEach(([name, value]) => names.set(name, value))
     folders = outsideFolders
 
-    return printsNumbers(calls.slice(from)) ? NUMBER : UNKNOWN
+    return printsNumbers(calls.slice(from)) ? NUMBER : MADE
   }
 
   const word = (depth: number): Word => {
@@ -157,6 +160,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     let isGlob = false
     let isLoose = false
     let isWritten = false
+    let isMade = true
     const add = (text: string, isQuoted = true) => {
       values = joined(values, [text])
       isDigits &&= /^\d*$/.test(text)
@@ -169,6 +173,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
       isLoose ||= !isQuoted && (one.isLoose || isSplit || (one.values?.includes('') ?? false))
       values = isSplit ? undefined : joined(values, one.values)
       isDigits &&= one.isDigits
+      isMade &&= one.values !== undefined || one.isMade === true
     }
 
     while (at < line.length && !/[\s;&|()<>]/.test(line[at]!)) {
@@ -219,7 +224,7 @@ const read = (line: string, sets: ReadonlyMap<string, number>, numeric: Readonly
     isGlob &&= line.slice(from, at) !== '['
 
     // A word with a written letter in it does not vanish; one of numbers alone that splits is numbers still.
-    return { values, isDigits, isGlob, isLoose: isLoose && !(isWritten && values !== undefined) }
+    return { values, isDigits, isGlob, isLoose: isLoose && !(isWritten && values !== undefined), ...(values === undefined && isMade ? { isMade } : {}) }
   }
 
   const blanks = () => {
@@ -576,7 +581,8 @@ const apiReads = (words: readonly Word[]): boolean => {
 
   return paths === 1
 }
-const ghReads = (words: readonly Word[]) => literal(words[0]) === 'api' ? apiReads(words.slice(1)) : GH_READS.test(`${literal(words[0])} ${literal(words[1])}`) && none(/^-\w*w|^--w/)(words)
+// A word not known (gh run view $r) is at worst --web, which opens the page.
+const ghReads = (words: readonly Word[]) => literal(words[0]) === 'api' ? apiReads(words.slice(1)) : GH_READS.test(`${literal(words[0])} ${literal(words[1])}`) && !texts(words).some(text => /^-\w*w|^--web/.test(text))
 
 // timeout 60 cmd, with -k and -s before the time.
 const unwrapped = (call: Call): Call | undefined => {

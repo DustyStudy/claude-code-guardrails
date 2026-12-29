@@ -15,7 +15,7 @@ const KEPT = new RegExp(
 // Of the FILERS, those that may start a program or read settings from a file that their words do not name: find -exec, awk's system(),
 // tar -I, zip -TT, sort --compress-program, .curlrc. Git and gh by the verbs that start none, and no option that names a program.
 const STARTERS = /^(?:awk|curl|wget|sort|tar|zip|find)$/
-const GIT_STARTS_NONE = /^(?:-C \S+ )?(?:add|am|apply|archive|branch|checkout|cherry-pick|clean|clone|commit|diff|fetch|init|log|merge|mv|pull|push|remote|reset|restore|revert|rm|show|stash|status|switch|tag|worktree)(?= |$)/
+const GIT_STARTS_NONE = /^(?:-C \S+ )?(?:add|am|apply|archive|branch|checkout|cherry-pick|clean|clone|commit|diff|fetch|init|log|merge(?:-file)?|mv|pull|push|remote|reset|restore|revert|rm|show|stash|status|switch|tag|worktree)(?= |$)/
 const GIT_NAMES_PROGRAM = /^(?:-[cxu]|--(?:ex|up|rec|conf|temp|textc).*)$/
 const GH_STARTS_NONE = /^(?:api|auth|issue|label|pr|release|repo|run|search|workflow)(?= |$)/
 const mayStart = (name: string, texts: readonly string[]) =>
@@ -290,6 +290,8 @@ export const distilled = (written: string, session = '~'): { start?: string; par
 
       if (isEdit) isSaved = true
       if (name === 'tee' || isEdit) saved.push(...words.flatMap(({ values = [], isGlob }) => (isGlob ? [''] : values.filter(value => !/^-|^s\/a\/b\/$/.test(value)).map(baseOf))))
+      // It writes what the second and third file hold into the first.
+      else if (name === 'git' && texts[0] === 'merge-file') saved.push(...texts.slice(1).map(baseOf))
       else if (!LEAVES_AS_IS.test(`${name} ${texts[0]}`)) runs.push(...texts, ...reads.flatMap(({ values = [] }) => values))
       if (mayStart(name, texts)) starters.push({ call, lines: isFed ? [chain!] : all.map(one => `${name}${one}`), ran: makers.length })
       put(call, (WHOLE_PATHS.test(name) || isEdit) && !isFed && !isLinked, all.flatMap(one => inputs.flatMap(from => outputs.map(file => `${name}${one}${input}${from}${writes.length > 0 ? ` >${file}` : ''}`))))

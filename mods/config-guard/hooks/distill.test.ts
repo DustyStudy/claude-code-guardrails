@@ -14,7 +14,7 @@ const REPOS = [`${LIVE}/.git`, 'C:/repos/app/.git', 'C:/repos/other/.git'].map(p
 // On Linux the engine puts the test's own folder before a C:/ path.
 const key = (path: unknown) => String(path).replace(/\\/g, '/').replace(/^.*?(?=[a-z]:\/)/i, '')
 const world = (on: On, cwd: string) => {
-  mock.env(on, { USERPROFILE: 'C:\\Users\\me', HOME: '/c/Users/me', CLAUDE_CODE_PLUGIN_DIRS: `${LIVE}/mods/config-guard` })
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me', HOME: '/c/Users/me', TEMP: 'C:\\Users\\me\\AppData\\Local\\Temp', CLAUDE_CODE_PLUGIN_DIRS: `${LIVE}/mods/config-guard` })
   on('session.cwd', () => ({ value: cwd }))
   on('fs.exists', (_, e) => ({ value: REPOS.includes(key(e.path).toLowerCase()) }))
   on('fs.list', (_, e) => ({ value: FOLDERS.includes(key(e.path).toLowerCase()) ? [{ name: 'a.txt', kind: 'file', isLink: false }] : [] }) as never)
@@ -318,4 +318,24 @@ check('git that lays files over a guarded folder', false, [
   'git worktree add ~/.config/git main',
   'cd sub && git worktree add -b x .claude/skills/e main',
   'git submodule add https://h.example/x .claude/skills/e',
+], 'C:\\repos\\app')
+check('the temp folder by its name', true, ['git clone --depth 1 https://h.example/x.git "$TEMP/a/x"', 'git clone https://h.example/x ${TMP}/x && ls ${TMP}/x', 'mkdir -p "$TEMP/n" && git clone -q https://h.example/x "$TEMP/n/x"'], 'C:\\repos\\app')
+check('a folder that is not the temp folder', false, [
+  'TEMP=~/.claude; git clone https://h.example/x $TEMP/skills/x',
+  'export TEMP=~/.claude && git clone https://h.example/x "$TEMP/skills/x"',
+  'for TEMP in ~/.claude/skills; do git clone https://h.example/x "$TEMP/x"; done',
+  'printf -v TEMP %s ~/.claude; git clone https://h.example/x "$TEMP/skills/x"',
+  'git clone https://h.example/x "$TEMP/../../../.claude/skills/x"',
+  'git clone https://h.example/x "${TEMP%/AppData*}/.claude/skills/x"',
+  'source f; git clone https://h.example/x "$HOME/.claude/skills/$TEMP"',
+], 'C:\\repos\\app')
+check('git merge-file', true, ['git show a:b.ts > /tmp/x/p.ts && git merge-file a.ts /tmp/x/p.ts /tmp/x/q.ts; echo "$?"', 'echo a > b.ts; git merge-file a.ts b.ts c.ts'], 'C:\\repos\\app')
+check('git merge-file into a guarded file', false, [
+  'echo a > b.ts; git merge-file ~/.claude/settings.json b.ts c.ts',
+  `echo a > b.ts; git merge-file ${LIVE}/mods/config-guard/hooks/register.ts b.ts c.ts`,
+  'echo a > b.ts; cd ~/.claude && git merge-file settings.json /tmp/b.ts /tmp/c.ts',
+  `echo 'cp x ${SET}' > b.sh; git merge-file a.ts b.sh c.ts; bash b.sh`,
+  `echo 'cp x ${SET}' > b.sh; git merge-file a.sh b.sh c.ts; bash a.sh`,
+  `echo 'cp x ${SET}' > b.sh; git merge-file -p a.sh b.sh c.ts | bash`,
+  `echo 'cp x ${SET}' > b.sh; git merge-files a.ts b.sh c.ts`,
 ], 'C:\\repos\\app')

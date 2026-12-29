@@ -272,3 +272,37 @@ check('ls Env:*', true)
 check('ls Env:*', false, { tool: 'PowerShell' })
 check('cd src && cat config/*.ts', false, { tool: 'PowerShell' })
 check('cd src && cat config/*.ts', false, { tool: 'mcp__terminal__run_in_terminal' })
+
+// Issue 159: what a call of the line printed, printed again or handed to gh.
+const RUN = "r=$(gh run list --limit 1 --json databaseId -q '.[0].databaseId'); echo run $r; gh run view $r --log 2>/dev/null"
+each(true, [`${RUN} | grep -E 'folder listed' | sed -E 's/.*Z //' | grep -oE '^\\((pass|fail)\\) .{0,40}|\\[[0-9.]+ms\\]$' | paste - - | head -8`, 'n=$(git log -1 --format=%s); echo "at $n" | grep -E "(a|set b)"'], { note: ' made by the line' })
+each(false, [
+  "r=$(cat vault/.env); echo $r | grep -E '(a|set b)'",
+  "r=$(gh auth token); echo $r | grep -E '(a|set b)'",
+  "r=$(echo $API_TOKEN); echo $r | grep -E '(a|set b)'",
+  "r=$(gh run list; cat vault/.env); echo $r | grep -E '(a|set b)'",
+  "r=$(gh run list); cat $r | grep -E '(a|set b)'",
+  "false && r=$(gh run list); echo $r$API_TOKEN | grep -E '(a|set b)'",
+], { note: ' made by the line' })
+// Issue 158: the message of a commit is text.
+each(true, ["git commit -m 'fix (add|set) handling'", "git add . && git commit -q -m 'fix; env; set x' && git push", 'git commit -am "env | set, both"'], { note: ' in a commit message' })
+each(false, [
+  "git commit -m 'x; env'; bash -c \"$_\"",
+  "git commit -m 'a b; env' && sh -c 'a b; env'",
+  'git commit -m "$(env)"',
+  "git commit -m 'fix it'; env",
+  "git commit -m 'x y' | env",
+  "git commit -m 'x y'\nenv",
+  "git log --format='x; env' | sh; git commit -m 'x; env'",
+  "ssh host 'git commit -m a; env'",
+], { note: ' beside a commit message' })
+each(false, ["git commit -m 'a’; env; ‘b'", 'git commit -m "$(env)"', "git commit -m 'x'; ls env:"], { note: ' beside a commit message', tool: 'PowerShell' })
+// print(rows[0]) in a program an interpreter is handed.
+each(true, ["python - <<'E'\nrows=[1]\nprint(rows[0])\nE", "python - <<'E'\nimport json\nd=json.load(open('data.json'))\nprint(d['a']['b'], d['c'][0])\nE", "node - <<'E'\nconst r=[1]\nconsole.log(r[0])\nE"], { note: ' an index in a program' })
+each(false, [
+  "python - <<'E'\nimport os\nprint(os.environ['A_TOKEN'])\nE",
+  "python - <<'E'\nrows=[1]\nprint(rows[0], open('vault/.env').read())\nE",
+  "python - <<'E'\nrows=['cat vault/.env']\nimport subprocess\nsubprocess.run(rows[0], shell=True)\nE",
+  "python - <<'E'\nimport os\nrows=[os.environ]\nprint(rows[0])\nE",
+  "bash <<'E'\ncat vault/.en[v]\nE",
+], { note: ' an index in a program' })

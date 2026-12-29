@@ -21,7 +21,7 @@ const PROVEN = [
 const PROVEN_IF_ALLOWED: [Allowed, string[]][] = [
   [{ hasWrites: true }, ['ls > out.txt', 'cat a >> logs/a.log', 'ls 2> err.log', 'ls &> all.txt', 'cd web && ls > a.txt', 'git diff > /tmp/a.diff', 'ls > C:/tmp/a.txt', 'ls > ../out.csv']],
   [{ hasScripts: true }, ['python x.py', 'python3 -B x.py --n 3', 'python -m pytest -q', 'python -m pytest tests -k "a and b" --tb=short -p no:cacheprovider', 'python -m unittest discover -s tests', 'python -m ruff check src', 'python -m mypy --strict x.py', 'python x.py *.json', 'C:/Python312/python.exe x.py', '.venv/bin/python x.py', 'timeout 60 venv/Scripts/python x.py', 'node x.mjs a', 'node --test x.js', 'bash x.sh', 'sh ./x.sh a', 'PYTHONPATH=src python x.py', 'export PYTHONUTF8=1; python x.py', 'PY=venv/bin/python; $PY x.py', 'timeout 60 python x.py']],
-  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list', 'gh search code foo', "gh api repos/a/b/pulls --jq '.[].number'", 'gh api --paginate "repos/a/b/pulls?state=all&q=a:b"']],
+  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list', 'gh run view $r --log', "r=$(gh run list --json databaseId -q '.[0].databaseId'); gh run view $r | grep -E '\\((a|b)\\) ' | paste - -", 'gh search code foo', "gh api repos/a/b/pulls --jq '.[].number'", 'gh api --paginate "repos/a/b/pulls?state=all&q=a:b"']],
 ]
 
 // Each of these ran a program or wrote a file in a real shell while an earlier draft took it for a plain read.
@@ -104,7 +104,7 @@ const NOT_PROVEN_WITH: [Allowed, string[]][] = [
     'bash', 'bash -c ls', 'bash -x x.sh', 'bash -s', 'bash < x.sh', 'cat x.sh | bash', 'bash x', 'bash <(ls)', 'sh -c ls', 'bash x.sh | sh', 'bash "$X"', './x.sh', 'x.sh', 'zsh x.sh', 'dash x.sh', '/tmp/bash x.sh', './node x.js', '/tmp/node x.js',
     ...['terraform destroy', 'tofu', 'cdk deploy', 'pulumi up', 'aws s3 rb a', 'gcloud', 'kubectl', 'helm', 'npm i a', 'npx a', 'pnpm', 'yarn', 'pip install a', 'uv', 'docker', 'git push', 'gh api', 'rm -rf a', 'dd', 'shred', 'sudo', 'curl a', 'wget a', 'ssh a', 'claude', 'bash', 'eval', 'exec', 'powershell', 'cmd', 'crontab'].map(words => `python x.py ${words}`), 'python x.py "a; rm b"', 'bash x.sh --run=curl', 'timeout 60 python -c 1', 'timeout 60 python x.py rm',
     // gh: what changes, sends or opens a browser, and a call to the API.
-    'gh', 'gh api', 'gh pr create', 'gh pr merge 3', 'gh pr checkout 3', 'gh pr close 3', 'gh pr comment 3', 'gh issue create', 'gh release create a', 'gh release download a', 'gh repo clone a', 'gh repo delete a', 'gh run rerun 3', 'gh run download 3', 'gh workflow run a', 'gh secret list', 'gh auth token', 'gh pr view 3 --web', 'gh pr view 3 -w', 'gh pr view 3 -cw', 'gh pr view $X', 'gh $X list', 'gh pr $X', 'gh -R a/b pr list', 'gh alias set a b', 'gh extension list', 'gh a',
+    'gh', 'gh api', 'gh pr create', 'gh pr merge 3', 'gh pr checkout 3', 'gh pr close 3', 'gh pr comment 3', 'gh issue create', 'gh release create a', 'gh release download a', 'gh repo clone a', 'gh repo delete a', 'gh run rerun 3', 'gh run download 3', 'gh workflow run a', 'gh secret list', 'gh auth token', 'gh pr view 3 --web', 'gh pr view 3 -w', 'gh pr view 3 -cw', 'gh $X list', 'gh pr $X', 'gh -R a/b pr list', 'gh alias set a b', 'gh extension list', 'gh a',
   ]],
   // Each is allowed only by its own option.
   [{ hasWrites: true, hasGitHub: true }, ['python x.py', 'node x.js', 'bash x.sh']],
@@ -156,6 +156,17 @@ test('every value a name can hold is given, and none for one not known', () => {
   expect(readsOnly('ls && f=a; cat "$f"')![1]!.words[0]!.values).toEqual(['a', ''])
   expect(readsOnly('cat "$f"')![0]!.words[0]!.values).toBe(undefined)
   expect(readsOnly('f=a; cat $f; f=b; cat $f')![0]!.words[0]!.values).toBe(undefined)
+})
+test('a value the line itself made is told from one it did not', () => {
+  const made = (line: string) => readsOnly(line, { hasGitHub: true })!.at(-1)!.words.map(word => word.isMade === true)
+
+  expect(made('r=$(ls); echo $r "x$r" $(ls)')).toEqual([true, true, true])
+  expect(made('r=$(ls); echo $TOKEN "$r$TOKEN" a $x')).toEqual([false, false, false, false])
+  // It may not have run, or be another value by then.
+  expect(made('false && r=$(ls); echo $r')).toEqual([false])
+  expect(made('if ls; then r=$(ls); fi; echo $r')).toEqual([false])
+  expect(made('r=$(ls); r=$x; echo $r')).toEqual([false])
+  expect(made('r=$(ls) & echo $r')).toEqual([false])
 })
 test('only a Bash call is a plain read', () => {
   expect(isPlainRead('Bash', 'ls > a.txt; gh pr list')).toBe(true)
