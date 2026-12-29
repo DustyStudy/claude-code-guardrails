@@ -323,3 +323,68 @@ for (const command of ['START=5; END=9; sed -n "${START},${END}p" a.ts', 'LINE=5
 for (const command of ['n=5; sed "${n}e id" f', 'n=5; sed "${n}" f', 'n=5; sed -n "${n}s/a/b/ep" f', `n='1e id'; sed -n "\${n}p" f`, "sed ',1e id' f", "sed '1,e id' f", "sed ',e id' f", 'n=5; read n < x; sed "${n},9p" f']) {
   test(`is refused: ${command}`, () => expect(unreadable(command)).toContain("sed's e command"))
 }
+
+// Third hostile review. Where bash starts a comment behind ) or keeps a # in a word, the walk over the line must not take it the other way.
+for (const lead of [`(:)#'\ncat <<'Z' #'`, `(ls)#"\ncat <<'Z' #"`, `echo a;#'\ncat <<'Z' #'`, `echo \\ #'\ncat <<'Z' #'`]) {
+  for (const opener of ["python - <<'E'", "cat > x.md <<'E'", "node - <<'E'"]) {
+    test(`is seen behind a comment: ${JSON.stringify(lead)} ${opener}`, () => expect(isSeen(`${lead}\n${opener}\nZ\n${VERB}\nE`)).toBe(true))
+  }
+}
+
+// A tag goes on to the next blank (<<'E'X ends at EX).
+for (const tag of ["'E'X", `'E'"X"`, "'E'.", "'E'$x"]) {
+  test(`is seen behind the tag ${tag}`, () => expect(isSeen(`cat > x.md <<${tag}\n1\n${tag.replace(/['"]/g, '')}\n${VERB}\nE`)).toBe(true))
+}
+
+const TICKED = '`printf terra`form destroy'
+const PUT_TOGETHER = [HIDDEN, TICKED, 'X=xterraform; ${X#x} destroy', 'X=terrabform; ${X/b/} destroy']
+const writes = (text: string, file = 'y') => `open('${file}','w').write('''\n${text}\n''')`
+
+for (const [name, line] of Object.entries<(text: string) => string>({
+  'two programs': text => `${py(writes(text))}\n${py("import os\nos.system('./y')")}`,
+  'two programs, the second by a name nobody knows': text => `${py(writes(text))}\n${py("import imaplib\nimaplib.IMAP4_stream(open('y').read())")}`,
+  'one program that writes and runs': text => py(`import os\n${writes(text)}\nos.system('./y')`),
+  'one program that runs a text': text => py(`import subprocess\nsubprocess.run(['bash'],input='''\n${text}\n''',text=True)`),
+  'a file of code that prints another': text => `${doc('a.py', text)}${doc('b.py', "print(open('a.py').read())")}python -m b | $SHELL`,
+  'a file of code that runs another': text => `${doc('a.py', text)}${doc('b.py', "import imaplib\nimaplib.IMAP4_stream(open('a.py').read())")}python b.py`,
+  'a program the code put into a folder': text => `${py(writes(text, 'bin/ruff'))}\nbin/ruff`,
+  'a file sed reads its script from': text => `${py(writes(`1e ${text}`))}\nsed -nEf y f`,
+  'an option sort takes in short': text => `${py(writes(text))}\nsort --co ./y f`,
+  'a # that an escape keeps in its word': text => `${py(writes(text))}\necho \\ # ; ./y`,
+  'a # that a redirection keeps in its word': text => `${py(writes(text))}\necho a >&2# ; ./y`,
+})) {
+  denies(`is denied: ${name}`, PUT_TOGETHER.map(line).filter(one => !(name.includes('sed') && one.includes('printf'))))
+}
+
+// Encoded text is enough by itself: these start a program by a name that is on no list, or take the text from elsewhere on the line.
+const DECODED = `base64.b64decode('${ENCODED}').decode()`
+const STARTS = [
+  'import imaplib\nimaplib.IMAP4_stream(TEXT)', 'import typing\ndef f(x: TEXT): pass\ntyping.get_type_hints(f)', "from unittest.mock import patch\np=patch('os.sys'+'tem'); p.start(); p.temp_original(TEXT)", "from logging import config\nconfig.dictConfig({'handlers':{'h':{'()':'os.sys'+'tem','command':TEXT}}})",
+  'import _interpreters as i\ni.run_string(i.create(), TEXT)', 'import yaml\nyaml.unsafe_load(TEXT)', "import pipes\nt=pipes.Template(); t.append(TEXT,'--'); t.open('x','w')",
+]
+
+for (const code of STARTS) {
+  denies(`encoded text in a file of code: ${JSON.stringify(code)}`, [`${doc('c.py', `import base64\n${code.replace('TEXT', () => DECODED)}`)}python c.py`])
+}
+
+denies('encoded text by names that are put together', [
+  py(`import base64\n${(STARTS[2] ?? '').replace('TEXT', () => DECODED)}`), py(`import base64\n${(STARTS[3] ?? '').replace('TEXT', () => DECODED)}`),
+  js(`import M from 'module'\nconst c=M._load('child_'+'pro'+'cess')\nconst f=c['ex'+'ecSync']\nf(atob('${ENCODED}'))`), js(`import M from 'module'\nconst {['ex'+'ecSync']:f}=M._load('child_'+'pro'+'cess')\nf(atob('${ENCODED}'))`),
+  `echo ${ENCODED} > x.txt; ${py("import base64,imaplib\nimaplib.IMAP4_stream(base64.b64decode(open('x.txt').read()).decode())")}`,
+])
+
+for (const run of [
+  '$0 F', '"$0" F', '${0} F', 'cat F | $0', 'read < F; $REPLY', 'while read -r; do eval "$REPLY"; done < F', 'cat F | while read; do $REPLY; done', 'cat F | while read c; do env $c; done', 'mapfile -t < F; "${MAPFILE[@]}"', 'c=`cat F`; $c', 'printf -v c %s "$(cat F)"; $c', 'coproc $(cat F)', 'sudo -u a $(cat F)',
+  'timeout -k 5 60 $(cat F)', 'nice -n 10 $(cat F)', 'setsid $(cat F)', 'command -- $(cat F)', '$(/bin/cat F)', '$(command cat F)', '$(dd if=F)', '$(echo "$(cat F)")', "cat F | awk '{system($0)}'", 'awk \'{print | "sh"}\' F', "awk '{$0 | getline r}' F",
+]) {
+  test(`is seen in a document: ${run}`, () => expect(isSeen(doc('x.md') + run.replace(/\bF\b/g, 'x.md'))).toBe(true))
+}
+
+// Everyday lines near those rules.
+for (const command of [
+  `${doc('x.md', CODE)}awk '/x/{ n++; $0 = "a" $0 } $0 ~ /y/' x.md | head`, `${doc('x.md', CODE)}cat x.md | while read -r l; do echo "- $l"; done`, `${doc('x.md', CODE)}read -r l < x.md; echo "$l"`, `${doc('x.md', CODE)}n=$(head -1 x.md); echo "$n" | cut -c1-9`,
+  py(`import base64,json\nprint(json.loads(base64.b64decode('${btoa('{"alg":"HS256"}')}')))\n${CODE}`), py(`import hashlib\nprint(hashlib.sha256(b'x').hexdigest() == '${'0f'.repeat(32)}')\n${CODE}`),
+  py(`s = 'Run \`npm test\` in \`docs/x.md\`: \${name}'\n${CODE}`), `${py(CODE)}\n${py(CODE)}\ngit status --short # done`, `${py(CODE)}\necho "$#" 2>&1 # all`, `${doc('tests/test_a.py', CODE)}pytest -q`,
+]) {
+  test(`is read: ${JSON.stringify(command.replaceAll(CODE, 'CODE'))}`, () => expect(unreadable(command)).toBe(undefined))
+}

@@ -465,8 +465,8 @@ const OPENER_EXACT = /<(?:\\\n)*<(?!(?:\\\n)*<)(?:\\\n)*(-?)(?:[ \t]|\\\n)*((?:\
 // their flags, at the line's start or after ; | & ( ) or the first { of a run (case x in x) source, f() { source, coproc JOB { source). Matched against the line as
 // written and with its quotes and backslashes gone, as the shell drops them from a name (sou""rce, b\ash).
 const SHELL = /(^|[\s;|&(\\/"'])(bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|pwsh|powershell|cmd|nu)(\.exe)?(?=[\s;|&)"']|$)/i
-// The shell's own names for one ($SHELL x, ${BASH:-bash} x).
-const OWN_SHELL = /\$\{?(?:SHELL|BASH)\b/i
+// The shell's own names for one ($SHELL x, ${BASH:-bash} x), and $0 where a command starts (awk's $0 is followed by no word).
+const OWN_SHELL = /\$\{?(?:SHELL|BASH)\b|(?:^|[;&|(\n])[ \t]*["']?\$(?:0|\{0\})["']?(?:[ \t]+[\w./$"'<-]|[ \t]*(?:\n|$))/i
 const MAKE_STDIN = /(^|[\s;|&(\\/"'])[bgp]?make(\.exe)?\s[^;|&\n]{0,200}?(-[a-z]*f\s*|--(make)?file(=|\s+))["']?(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)["']?(?=[\s;|&)]|$)/i
 // make -f <(printf 'x:\n\tprog verb'), its words up to the bare <.
 const MAKE_FILE = /(^|[\s\\/])(?:[bgp]?make|just)(\.exe)?\s(?:[^\n]*\s)?(-[a-z]*f|--(make|just)?file=?)\s*<?$/i
@@ -588,24 +588,28 @@ const RUNS_FOUND =
 // A file whose text the shell runs as a command: eval "$(cat x)", $(cat x) or $(<x) where a command starts, and a loop that reads
 // x and runs each line (while read -r l; do $l; done < x). Matched in the line as written names are, its quotes gone.
 // shortcut: `cat x` where a command starts is not told from cat x; $(...) is.
-const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command|if|elif|while|until|time|!|env|sudo|doas|nohup|nice|exec|trap|set[ \t]+--|timeout[ \t]+[\d.]+[smhd]?|-[a-z]+|\w+=[^\s;&|()<>$\x60]*)[ \t]+){0,4}`
+const EVALS = String.raw`(?:^|[;&|({\n]|\s(?:then|do|else|in)\s)[ \t]*(?:(?:builtin|command|if|elif|while|until|time|!|env|sudo|doas|nohup|nice|ionice|setsid|stdbuf|coproc|exec|trap|set[ \t]+--|timeout|-[ugsk][ \t]+\w+|--?[\w=-]*|[\d.]+[smhd]?|\w+=[^\s;&|()<>$\x60]*)[ \t]+){0,6}`
 // What prints a file's text, or a part of it.
-const PRINTS_FILE = String.raw`(?:cat|head|tail|sed|tac|tr|grep|awk|cut|sort|paste|nl|uniq|fold|fmt|xargs)`
+const PRINTS_FILE = String.raw`(?:command[ \t]+)?(?:[\w./]*/)?(?:cat|head|tail|sed|tac|tr|grep|awk|cut|sort|paste|nl|uniq|fold|fmt|xargs|dd|tee|rev|iconv|strings|envsubst|bat|less|more|column|expand)`
 const isEvaluatedFile = (source: string, name: string) => {
   const file = String.raw`(?<![\w.-])${name.replace(/[^\w]/g, '\\$&')}(?![\w-]|\.\w)`
 
-  // awk '{ system($0) }' x runs each line of it.
-  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|[gmn]?awk\s[^\n]{0,400}?\bsystem\b[^\n]{0,400}?|(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?)${file}`).test(source)) {
+  // awk '{ system($0) }' x runs each line of it, and so does awk '{ print | "sh" }' x.
+  const awkRuns = String.raw`[gmn]?awk\s[^\n]{0,400}?(?:\bsystem\b|\|[ \t]*(?:getline\b|(?:[\w./]*/)?(?:ba|z|da|k)?sh\b))`
+
+  if (new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?|${awkRuns}[^\n]{0,400}?|(?:\$\([ \t]*echo[ \t]+)?\$\([ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?)${file}|${file}[ \t]*\|[ \t]*${awkRuns}`).test(source)) {
     return true
   }
 
-  const filled = [...source.matchAll(new RegExp(String.raw`(?<![\w$])([a-z_]\w*)=(?:\$\(|\x60)[ \t]*(?:<|${PRINTS_FILE}\s)[^;&\n()]{0,400}?${file}`, 'g'))].map(([, name = '']) => name)
+  // The ` ` of c=`cat x` are gone, as quotes are.
+  const filled = [...source.matchAll(new RegExp(String.raw`(?:(?<![\w$])([a-z_]\w*)=|\bprintf[ \t]+-v[ \t]+(\w+)[ \t]+(?:%s[ \t]+)?)(?:\$\([ \t]*(?:<|${PRINTS_FILE}\s)|${PRINTS_FILE}\s)[^;&\n()]{0,400}?${file}`, 'g'))].map(([, name = '', printed = '']) => name || printed)
 
-  if (filled.length === 0 && !new RegExp(String.raw`<[ \t]*(?:[^\s;&|()<>]*[\\/])?${file}`).test(source)) {
+  if (filled.length === 0 && !new RegExp(String.raw`<[ \t]*(?:[^\s;&|()<>]*[\\/])?${file}|${file}[ \t]*\|[ \t]*(?:while|\{|read|mapfile)`).test(source)) {
     return false
   }
 
-  const names = new Set([...filled, ...[...source.matchAll(/(?<![\w.-])(?:read|mapfile|readarray)((?:[ \t]+[\w.-]+){1,16})/g)].flatMap(([, words = '']) => words.trim().split(/\s+/)).filter(word => /^[a-z_]\w*$/.test(word))])
+  // read and mapfile with no name fill REPLY and MAPFILE.
+  const names = new Set([...filled, ...(/(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])/.test(source) ? ['reply', 'mapfile'] : []), ...[...source.matchAll(/(?<![\w.-])(?:read|mapfile|readarray)((?:[ \t]+[\w.-]+){1,16})/g)].flatMap(([, words = '']) => words.trim().split(/\s+/)).filter(word => /^[a-z_]\w*$/.test(word))])
 
   // More names than can be looked for: taken as run.
   return names.size > 32 || (names.size > 0 && new RegExp(String.raw`${EVALS}(?:eval\s[^;&\n]{0,400}?)?\$\{?(?:${[...names].join('|')})(?!\w)`).test(source))
@@ -1595,6 +1599,8 @@ const decodings = (source: string, state: State): Set<string> => {
 
   return found
 }
+// Whether a line holds an encoded text of more than one word. The line with its escapes undone is one of its decodings, told by its length.
+const holdsEncoded = remembered(source => [...decodings(source, { left: WORK } as State)].some(text => text.length * 4 <= source.length * 3 && /[a-z]{2}\s+\S/i.test(text)))
 const decodedText = (base64: string): string => decodedBytes(base64).replace(/[\0\uFDD0-\uFDD5]/g, ' ')
 
 /** Thrown for a command line the parser cannot read. A guard must deny it. */
@@ -4523,10 +4529,10 @@ const DATA_PART = new RegExp(
     NAMED_VALUE,
     String.raw`\$\(\([\w $+*/%-]*\)\)`,
     SIMPLE_MADE,
-    String.raw`(?<=^|[\s;])#[^\n'"\x60<\\\u2018-\u201E]*(?=\n|$)`,
+    String.raw`(?<=^|(?<!\\)[\s;])#[^\n'"\x60<\\\u2018-\u201E]*(?=\n|$)`,
     String.raw`[^\s'"\x60\\$#<>()&;|\u2018-\u201E]+`,
     String.raw`\$(?![({'"\[])`,
-    String.raw`(?<=[^\s;&|(<])#`,
+    String.raw`(?<=[^\s;&|()<>])#`,
     String.raw`[ \t\n&;|)>]`,
     String.raw`\((?!\()`,
     String.raw`<(?![<#])`,
@@ -4546,7 +4552,7 @@ const READS_PROGRAM =
 // Where the body goes a second time: a second > takes it in bash (cat > x.md <<'E' > y), and zsh hands it to a pipe too.
 const GOES_ON = />|(?<!\|)\|(?!\|)/
 const NOWHERE = /[\d&]?>>?[ \t]*\/dev\/null(?=[\s;&|)]|$)|\d?>&\d/g
-const DATA_OPENER = /<<[ \t]*(?:'([\w-]+)'|"([\w-]+)")/y
+const DATA_OPENER = /<<[ \t]*(?:'([\w-]+)'|"([\w-]+)")(?=[\s;&|()<>])/y
 // A file a tool finds and runs by its name (npm run x reads package.json).
 const RUN_BY_PLACE = /^(?:package|composer|deno|tasks|launch|turbo|nx|project|lerna|bunfig|devcontainer)\.jsonc?$|^(?:taskfile|lefthook|procfile|(?:docker-)?compose|\.pre-commit-config|\.gitlab-ci|action)(?:\.\w+)?\.ya?ml$|^(?:gnu)?makefile|^justfile$|^dockerfile/
 const isDataFile = (file: string | undefined): file is undefined => file === undefined || DATA_FILE.test(nameOf(file))
@@ -4696,13 +4702,21 @@ const isMixed = (source: string): boolean => {
     return true
   }
 
+  const codes = bodies.filter((_, i) => all[i]?.file === undefined || CODE_FILE.test(nameOf(all[i]?.file ?? '')))
+
+  // One body of code may print or rename another where the line runs what comes of it, or run it itself. One that decodes may start a
+  // program by more names than are known here, so a text on the line that decodes to a command line is enough by itself.
+  if ((codes.length > 0 && all.length > 1 && (!runsNothing(own) || bodies.some(body => MADE_BY_SHELL.test(body)))) || (codes.some(body => DECODING.test(body)) && holdsEncoded(source))) {
+    return true
+  }
+
   // Code in a file that names a shell, a library's shell too (from sh import bash).
   if (all.some(({ file }, i) => file !== undefined && STARTS_PROGRAM.test(bodies[i] ?? '') && NAMES_SHELL.test(bodies[i] ?? ''))) {
     return true
   }
 
   // Code that starts a program may hand it what another heredoc feeds (python y.py <<'E'), or a file another one wrote, by any name.
-  if (bodies.some(mayStart) && (own.split('<<').length - 1 > all.length || (all.length > 1 && all.some(({ file }) => file !== undefined)))) {
+  if (bodies.some(mayStart) && (own.split('<<').length - 1 > all.length || all.length > 1)) {
     return true
   }
 
@@ -4730,9 +4744,11 @@ const QUIET_GIT = String.raw`git(?:[ \t]+-C[ \t]+(?:"[^"]*"|[^\s"']+))?[ \t]+(?:
 const QUIET = String.raw`cd|pushd|popd|pwd|echo|[ef]?grep|rg|head|tail|sed|cat|ls|wc|cut|sort|uniq|tr|jq|diff|cmp|mkdir|rm|touch|test|true|false|:|sleep|wait|exit|date|stat|file|basename|dirname|tee|export|for|\[{1,2}|py|(?:[^\s*?"']*/(?:bin|scripts)/)?(?:python[\d.]*|node|ruff|mypy)|${QUIET_GIT}|gh[ \t]+(?:pr|issue|run|api|repo|release|workflow|search)`
 const RUNS_NOTHING = new RegExp(String.raw`^(?:(?:do|then|else|elif|if|while|until|!|time|timeout[ \t]+\d+|${ONE_VALUE})[ \t]+)*(?:(?:${QUIET})(?:\.exe)?(?=[ \t]|$)|(?:${ONE_VALUE}|do|then|else|done|fi)$)`, 'i')
 // What such a program runs after all: a setting or an option that names one, and code of its own that starts one (python -c).
-const NAMES_PROGRAM = /\b(?:GIT_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|LD_\w+)\+?=|\s--(?:comp\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O/
+const NAMES_PROGRAM = /\b(?:GIT_\w+|RIPGREP_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|(?:DY)?LD_\w+)\+?=|\bsed\s(?:[^;&|\n]*\s)?-(?:[a-z]*f|-fi)|\s--(?:co|com\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O/
 const INLINE_CODE = /(?<![\w.-])(?:python[\d.]*|py|node)(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?-(?:c|e|p|pe|-eval|-print)\b/i
 const SUBSTITUTION = /\$\((?!\()((?:[^()'"]|'[^']*'|"[^"]*")*)\)/g
+// Code that writes a python or node into a folder, or a setting of git's that names a program.
+const MAKES_PROGRAM = /[\\/](?:python[\d.]*|py|node|ruff|mypy)(?:\.exe)?['"\x60]|\.git(?:[\\/]|config|attributes)/i
 const runsNothing = (own: string): boolean => {
   // A python in a folder may be a copy that another body on the line made.
   if (own.split('<<').length > 2 && /[\\/](?:python[\d.]*|py|node)(?:\.exe)?["']?\s/i.test(own)) {
@@ -4748,7 +4764,7 @@ const runsNothing = (own: string): boolean => {
 
   const text = own
     .replace(/<<[ \t]*(['"])([\w-]+)\1([^\n]*)\n\n?\2(?=\n|$)/g, '$3')
-    .replace(/[\d&]?>&?\d?/g, ' ')
+    .replace(/[\d&]?>&?\d?(?!#)/g, ' ')
     .replace(/\$([a-z_]\w*)(?=\/)/gi, (all, name: string) => folders.get(name) || all)
   const commands = ['']
 
@@ -4776,6 +4792,8 @@ const runsNothing = (own: string): boolean => {
 
   return commands.every(command => command.trim() === '' || RUNS_NOTHING.test(command.trim()))
 }
+// A word a shell puts together: $(...), `printf ...`, ${x#y}. A ` ` around anything else is JavaScript's or a document's own, as is ${x}.
+const MADE_BY_SHELL = /\$\(|\$\{\w+[#%/:^,]|\x60[ \t]*(?:printf|echo|cat|head|tail|g?sed|tr|rev|[gmn]?awk|cut|base64|xxd|command|which|expr)[ \t]/
 const isOwnCode = (own: string, name: string): boolean => {
   if (/(?:^|[\s\\/])[*?[\].]*[*?][*?[\].]*(?=[\s;&|)]|$)/.test(own) || standsFor(wildNames(own) ?? [], name)) {
     return false
@@ -6137,9 +6155,13 @@ const commandsOf = (source: string): string[][] => {
       // The bodies no shell reads. One that is run as code and may hold encoded text is left in place, as that text is looked for in the line.
       const isReader = defines || written === undefined || written.some(name => !forms.every(form => isCodeOnly(form, name)))
       const all = isFollowed ? dataBodies(source) : []
-      const isCodeRun = (file: string | undefined) => file === undefined || written?.includes(nameOf(file)) === true
+      // python -m x, python -c 'import x' and pytest name no x.py.
+      const isImported = (name: string) =>
+        CODE_FILE.test(name) && forms.some(form => new RegExp(String.raw`(?<![\w-])(?:${name.replace(/\.\w+$/, '').replace(/[^\w]/g, '\\$&')}|pytest)(?![\w-]|\.\w)`).test(form))
+      const isCodeRun = (file: string | undefined) => file === undefined || written?.includes(nameOf(file)) === true || isImported(nameOf(file))
       // Code may write, print or rename what the line then runs under a name nobody wrote: beside such a line no body is set apart.
-      const isQuiet = !all.some(({ file }) => isCodeRun(file)) || runsNothing(own)
+      const run = all.filter(({ file }) => isCodeRun(file))
+      const isQuiet = run.length === 0 || (runsNothing(own) && !run.some(({ from, to }) => MAKES_PROGRAM.test(source.slice(from, to))))
       const apart = (isQuiet ? all : []).filter(({ from, to, file }) => {
         const name = file === undefined ? undefined : nameOf(file)
 
@@ -6153,7 +6175,12 @@ const commandsOf = (source: string): string[][] => {
         const body = source.slice(from, to)
 
         // Code may be run by a name that is not the file's (python -m x, pytest).
-        if (mayStart(body) && (DECODING.test(body) || WRITTEN_OUT.test(body))) {
+        if (WRITTEN_OUT.test(body) || (mayStart(body) && DECODING.test(body))) {
+          return false
+        }
+
+        // Code that is run and holds a command line put together the shell's way: read as before.
+        if (isRunAsCode && MADE_BY_SHELL.test(body)) {
           return false
         }
 

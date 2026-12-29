@@ -27,6 +27,14 @@ const LINES: Record<string, string> = {
   'folders set beside code': `python - <<'E'\nx\nE\n${'P=a/bin; $P/x '.repeat(4_000)}`,
   'assignments beside code': `python - <<'E'\nx\nE\n${'A="b" '.repeat(9_000)}y`,
   'substitutions beside code': `python - <<'E'\nx\nE\n${`echo $(ls "a" 'b') `.repeat(1_000)}`,
+  'awk after awk beside a written name': `cat > x.md <<'E'\nx\nE\n${'; awk system | sh '.repeat(3_300)}\nx.md`,
+  'a written name piped to awk': `cat > x.md <<'E'\nx\nE\n${'x.md | awk system '.repeat(3_300)}`,
+  'folders behind an assignment': `cat > x.md <<'E'\nx\nE\nA=${'a/'.repeat(28_000)} x.md`,
+  'options of a wrapper': `cat > x.md <<'E'\nx\nE\n${'; sudo -u a -u b -- -k 5 '.repeat(2_200)}x.md`,
+  'encoded words beside code that decodes': `python - <<'E'\nimport base64\n${fill(i => `a('${btoa(`some words ${i}`)}')\n`, 50_000)}\nE`,
+  'code files that may be imported': `${fill(i => `cat > f${i}.py <<'E'\nx\nE\n`, 40_000)}python -m z`,
+  'words a shell puts together': `python - <<'E'\n${'${a `'.repeat(12_000)}\nE`,
+  'options of sed beside code': `python - <<'E'\nx\nE\nsed ${'-n '.repeat(18_000)}f`,
   'wrappers around a written name': `cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
 }
 
