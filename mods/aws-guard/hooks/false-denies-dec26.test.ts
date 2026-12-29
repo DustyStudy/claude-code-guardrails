@@ -40,6 +40,16 @@ const DENIED: readonly string[] = [
   `. ./a.ps1; sed '$d'`,
 ]
 
+// Of those, the ones Bash only prints or searches for: no shell reads the text again.
+const TEXT_IN_BASH: ReadonlySet<string> = new Set([
+  `echo Win32_Process '/usr/bin/aws iam delete-role --role-name x'`,
+  `echo Win32_Process '/usr/bin/aw* iam delete-role --role-name x'`,
+  `echo Win32_Process 'aw* iam delete-role --role-name x'`,
+  `echo Win32_Process '/usr/bin/aw*'`,
+  `grep 'send-command|/usr/bin/aw* iam delete-role' f`,
+  `echo Win32_Process -like '*ws' iam delete-role`,
+])
+
 const DENIED_BASH: readonly string[] = [
   // A quote inside a heredoc whose << is split over two lines pairs with nothing.
   "p=$(cat ops); cat <\\\n<E\n'\nE\naws --profile '; sed -n '$p' ' s3 ls'",
@@ -114,7 +124,7 @@ const judged = (tool: string, command: string, isDenied: boolean) =>
   })
 
 for (const tool of ['Bash', 'PowerShell']) {
-  DENIED.forEach(command => judged(tool, command, true))
+  DENIED.forEach(command => judged(tool, command, tool !== 'Bash' || !TEXT_IN_BASH.has(command)))
   ALLOWED.forEach(command => judged(tool, command, false))
 }
 

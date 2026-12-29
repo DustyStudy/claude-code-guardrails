@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-// Dec 22 scan, shared parser, third round: more lines a shell reads one way and the parser read another. true: the guard must let it run.
-const CASES: readonly (readonly [string, boolean])[] = [
+// Dec 22 scan, shared parser, third round: more lines a shell reads one way and the parser read another. true: the guard must let it run. 'Bash': Bash only echoes it or stops at it, PowerShell runs it.
+const CASES: readonly (readonly [string, boolean | 'Bash'])[] = [
   // A heredoc body line that goes on in the next one.
   ["cat <<EOF\nfoo\\\nEOF\n'\nEOF\nterraform destroy -auto-approve # '", false],
   ['cat <<EOF\nfoo\\\\\nEOF\nterraform destroy -auto-approve', false],
@@ -12,7 +12,7 @@ const CASES: readonly (readonly [string, boolean])[] = [
   // A # after a ) that closes no $( ).
   ["case x in x)# '\nterraform destroy -auto-approve;; esac # '", false],
   ["(:)# '\nterraform destroy -auto-approve # '", false],
-  ["echo $(echo b)# '\nterraform destroy -auto-approve # '", false],
+  ["echo $(echo b)# '\nterraform destroy -auto-approve # '", 'Bash'],
   ["case $1 in plan)# don't apply\nterraform plan;; esac", true],
   ['echo $(date)#x; terraform plan', true],
   ['echo $(date)#; terraform destroy -auto-approve', false],
@@ -250,7 +250,9 @@ const CASES: readonly (readonly [string, boolean])[] = [
 ]
 
 for (const tool of ['Bash', 'PowerShell']) {
-  for (const [command, isAllowed] of CASES) {
+  for (const [command, runs] of CASES) {
+    const isAllowed = runs === 'Bash' ? tool === 'Bash' : runs
+
     test(`${tool} ${isAllowed ? 'runs' : 'is denied'}: ${command.slice(0, 160)}`, async ($, on) => {
       on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
       on('env.get', () => ({ value: undefined }))
