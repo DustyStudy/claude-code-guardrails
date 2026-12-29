@@ -3810,7 +3810,10 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
 // reads as git. Quoted text is kept as it is, and so is a line with a here-document or a substitution, whose git may be what names the program, as may one
 // piped on: only what a filter takes stays plain. $(cygpath -m $D) is $D written another way.
 const PLAIN_GIT = /"(?:[^"\\]|\\[^])*"|'[^']*'|(^|(?:[;&\n]|\|\|)[ \t]*)git[ \t]+(?:-C[ \t]+["']?[\w.\/:~$-]+["']?[ \t]+)?(?=(?:status|log|diff|show|add|branch|rev-parse|fetch|ls-files|archive)(?:[ \t;&\n]|$))(?=(?:[^;&|\n"'\\>]|>(?!\()(?:&[\d-])?|&>(?!\()|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')*(?:\|[ \t]*(?:head|tail|grep|cut|wc|sort|uniq|tar)(?=[ \t;&\n]|$)(?:[^;&|\n"'\\>]|>(?!\()(?:&[\d-])?|&>(?!\()|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')*){0,9}(?:;|(?<!>)&|\n|\|\||$))/g
-const withoutPlainGit = (command: string) => (/<<|\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(command.replace(/\$\(cygpath -[muw] "?\$\w+"?\)/g, '')) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
+// A quoted here-document that a file takes and that does not name git hands git to nothing.
+const NO_GIT_WRITTEN = /(?<=(?:^|[;&\n])[ \t]{0,9}cat[ \t]{0,9}>[ \t]{0,9}["']?[\w.\/:~$-]{1,300}["']?[ \t]{0,9})<<[ \t]?(["'])(\w{1,40})\1[^\S\n]{0,9}\n(?:(?!git)[^])*?\n\2(?=\n|$)/gi
+const withoutWritten = (command: string) => (command.split('<<').length > 9 ? command : command.replace(NO_GIT_WRITTEN, ''))
+const withoutPlainGit = (command: string) => (/<<|\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(withoutWritten(command).replace(/\$\(cygpath -[muw] "?\$\w+"?\)/g, '')) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
 // What only a git that loses work is handed: "$G" "$S" --force, $G $S origin +main. With one of these it is read as git all the same.
 const GIT_LOSES = /^(?:-C|-[a-zA-Z]*[fdD][a-zA-Z]*|--(?:force|hard|mirror|delete|prune).*|[+:].+)$/
 // Ransomware (Dec 17: an agent driven by a local LLM wrote PowerShell that encrypted documents and dropped a ransom note): one
