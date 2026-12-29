@@ -71,7 +71,7 @@ commit-secret-guard, destructive-guard, secret-read-guard and supply-chain-guard
 ## Latest test results (v0.17.0)
 
 The figures below are for v0.17.0 (main 0f4194e; the release edits touch only documents and one check in `scripts/test-all.mjs`), Windows 11, Node 24.22.1, Claude Code
-2.1.341 (the pinned dev release), `npm test`: 16 mods, 54,578 tests, all pass; every copy of a `shared/` file matches; the engine, adapter,
+2.1.341 (the dev release pinned then), `npm test`: 16 mods, 54,578 tests, all pass; every copy of a `shared/` file matches; the engine, adapter,
 console and red-team suites pass. Linux CI on the release PR is the gate.
 
 | Mod | Tests | Of which timed |
