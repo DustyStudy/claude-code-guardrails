@@ -95,6 +95,10 @@ denies('a script that sources a file or feeds xargs, beside a runner that is on 
   ['crontab F', 'systemd-run F', 'tmux -f F new', 'direnv allow F'].map(run => file('x.yml', body) + run.replaceAll('F', () => 'x.yml')),
 ))
 
+denies('a script that is put where git or a shell runs it later', ['.git/hooks/pre-push', '.husky/pre-commit', '.envrc'].flatMap(place =>
+  [`cat x.txt > ${place}`, `cat x.txt >> "${place}"`, `tee ${place} < x.txt`].flatMap(run => [SCRIPT, MAIN].map(body => file('x.txt', body) + run)),
+))
+
 test('a line E) does not end a body that stands in no $( ), <( ) or >( )', () => {
   for (const line of [`cat > x.md <<'E'\nfoo\nE)\n${VERB}\nE`, `{ cat > x.md <<'E'\nfoo\nE)\n${VERB}\nE\n}`, `cat > x.md <<'E'\n$(cat <<'F'\nE)\n${VERB}\nE\ngit status`]) {
     expect(invocations(line, /^terraform$/)).toEqual([])

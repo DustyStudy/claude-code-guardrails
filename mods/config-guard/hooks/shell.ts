@@ -4695,6 +4695,8 @@ const HANDS_MADE = new RegExp(
   String.raw`${SOME_SHELL}[^;\n]{0,400}${MADE_WORD}|${MADE_WORD}[^;\n]{0,400}${SOME_SHELL}|(?<![\w.-])(?:cp|mv|ln)[ \t][^;&|\n]{0,400}\{[^{}\s]{0,400},|[!:]["']?(?:ba|z|da|k)?sh[ \t]|=["']?(?:\.|source)["']?(?=[\s;]|$)`,
   'i',
 )
+// A file written where git or a shell runs it later by itself.
+const RUN_LATER = /(?:>|(?<![\w.-])tee[ \t])[ \t]*[^\s;&|<>]*(?:\.git[\\/]|\.husky[\\/]|\.envrc|\.(?:bash|zsh|ksh|csh|tcsh|fish)rc|\.\w*profile|\.\w*login|\.zshenv)/
 // Inline code, or code that loads more.
 const LOADS = /(?<![\w-])(?:require|import|fork|worker|exec|eval|run_path|open|readfile\w*)(?![\w-])|\s-(?:c|e|p|pe|-eval|-print)(?![\w-])/
 // A file of code loaded by its name without the extension (node -e "require('./x')", python -m x).
@@ -4753,7 +4755,7 @@ const isMixed = (source: string): boolean => {
     ((SHELL.test(body) || definesReader(body) || /"scripts"\s*:|^[ \t]*(?:eval[ \t]|(?:source|\.)[ \t]+\S*[./~$]|"?\$\{?\w+\}?"?[ \t]*$)|\|[ \t]*(?:g?xargs|parallel)[ \t]/m.test(body)) &&
       (codes.length === 0 || all.length > MOST_FILES || (all[i]?.file !== undefined && !forms.every(form => isOwnCode(form, nameOf(all[i]?.file ?? ''))))))
 
-  if (bodies.some(isScript) && !runsNothing(own)) {
+  if (bodies.some(isScript) && (!runsNothing(own) || forms.some(form => RUN_LATER.test(form)))) {
     return true
   }
 
