@@ -3240,6 +3240,9 @@ const PRINTS_OPERANDS = /^(?:basename|dirname|realpath|readlink|date|seq|cal|exp
 const NAMING = /(?<![\w-])(?:\[\[?(?=\s)|(?:ls|dir|cat|tac|head|tail|less|more|stat|file|du|df|tree|cd|chdir|pushd|find|rm|rmdir|cp|mv|ln|ch\w+|g[ci]|gci|get-\w+|type|sl|\w+-location|resolve-path|rvpa|ri|\w+-item|test\S*|factor|numfmt|wc|sort|uniq|cut|nl|od|xxd|hexdump|strings|rev|column|paste|comm|diff|cmp|fold|fmt|expand|split|shred|truncate|cksum|\w+sum|base64|\S*sleep|kill|which|whereis|hash|alias|exit|return|shift|wait|umask|let|source|\w*sh|export|unset|declare|typeset|readonly|local|\w*grep|rg|\w*awk|g?sed|git|gh|node|python[\d.]*|mkdir|touch|basename|dirname|realpath|readlink|date|seq|cal|expr)(?![\w-]))|(?:^|[\s;&|({])\.[ \t]|(?<!<)<[ \t]*["']?\$/i
 // What may stand before the program: a keyword, a setting, a wrapper with its options, and xargs.
 const BEFORE_PROGRAM = /^(?:!|if|then|else|elif|do|while|until|\w+=[\s\S]*|-\S*|\d[\w.]*|xargs)$/
+// What uncounted() writes before a name that is known to be text.
+const IS_TEXT = 'text__'
+const TEXT_NAMES = new RegExp(String.raw`\$\{?${IS_TEXT}\w+`, 'g')
 const isNamedBy = (words: readonly string[], isErrorShown: boolean, isShown: boolean): boolean => {
   let at = 0
 
@@ -3294,7 +3297,7 @@ const isNamedBy = (words: readonly string[], isErrorShown: boolean, isShown: boo
   // no pull requests found for branch "ghp_x", invalid argument "ghp_x" for "-L". These take a credential as they should, and so does a
   // field (gh workflow run x -f token="$TOKEN").
   if (name === 'gh') {
-    return !/^(?:secret|variable|auth|api|alias|config|ssh-key|gpg-key|extension)$/.test(args[0] ?? '') && args.some(word => !/^["']?\w+=/.test(word) && has(word))
+    return !/^(?:secret|variable|auth|api|alias|config|ssh-key|gpg-key|extension)$/.test(args[0] ?? '') && args.some(word => !/^["']?\w+=/.test(word) && has(word.replace(TEXT_NAMES, '')))
   }
 
   // [ "$TOKEN" -eq 1 ] says it is no number, and [ a "$TOKEN" b ] no operator; the tests of strings print nothing.
@@ -3474,9 +3477,9 @@ const countsSecret = (written: string) => {
   )
 }
 // TZ="<$X_TOKEN>0" date +%Z prints the time zone's name, and a locale that is not there is named in the error. So are these settings of
-// ls, bash's time and git, and a format given to find, git log and the like is printed as it is; date's own --date is a time it reads.
-// A value may be quoted in parts.
-const SETS_SHOWN = String.raw`(?:(?<![\w$-])(?:TZ|LANG(?:UAGE)?|LC_[A-Z]+|TIME_STYLE|TIMEFORMAT|QUOTING_STYLE|COLUMNS|TABSIZE|LS_COLORS|(?:LS_|DF_|DU_)?BLOCK_SIZE|GIT_PREFIX|GIT_DIR)=|\s-printf[ \t]+|\s--(?:format|pretty)[= \t][ \t]*|(?<!(?:^|[;&|({\n\x60])[ \t]*date(?:[ \t]+[\w+%:./-]{1,40}){0,4})\s--date[= \t][ \t]*)(?:'[^'\n]{0,1000}'|"[^"\n]{0,1000}"|\\.|[^\s;|&"'\\]){0,200}?(?:"[^"\n]{0,1000}?)?`
+// ls, bash's time and git, and a format given to find, git log and the like is printed as it is; --date is one to git, and a time to
+// date and all others. A value may be quoted in parts.
+const SETS_SHOWN = String.raw`(?:(?<![\w$-])(?:TZ|LANG(?:UAGE)?|LC_[A-Z]+|TIME_STYLE|TIMEFORMAT|QUOTING_STYLE|COLUMNS|TABSIZE|LS_COLORS|(?:LS_|DF_|DU_)?BLOCK_SIZE|GIT_PREFIX|GIT_DIR)=|\s-printf[ \t]+|\s--(?:format|pretty)[= \t][ \t]*|\s--date(?<=(?<![\w-])git(?:\.exe)?[ \t](?!(?:-C[ \t]+\S{1,200}[ \t]+)?commit[ \t])(?:'[^'\n]{0,200}'|"[^"\n]{0,200}"|\\[\s\S]|[^\n;|&'"\\]){0,400})[= \t][ \t]*)(?:'[^'\n]{0,1000}'|"[^"\n]{0,1000}"|\\.|[^\s;|&"'\\]){0,200}?(?:"[^"\n]{0,1000}?)?`
 const FILLS_SHOWN = new RegExp(String.raw`${SETS_SHOWN}\$`)
 const SHOWS_IN_SETTING = new RegExp(`${SETS_SHOWN}(?:${SECRET_VAR.source})`, 'i')
 const printsSecretVar = (given: string, tool: string) =>
@@ -3509,7 +3512,7 @@ const printsSecretVar = (given: string, tool: string) =>
       invocations(command, bin('julia')).some(args => args.some(arg => NAMED_IN_JULIA.test(arg))) ||
       invocations(command, CODE_RUNNER).some(args => args.some(arg => CODE_PRINTS_ARG.test(arg)) && args.some(arg => !CODE_PRINTS_ARG.test(arg) && SECRET_VAR.test(arg))) ||
       (invocations(command, CODE_RUNNER).length > 0 && [shown, ...shownScripts].some(text => (text.match(QUOTED) ?? []).some(part => part.startsWith('"') && CODE_PRINTS_VAR.test(part)))) ||
-      (tool !== 'PowerShell' && [shown, ...shownScripts].some(text => countsSecret(text) || SHOWS_IN_SETTING.test(text))) ||
+      (tool !== 'PowerShell' && [shown, ...shownScripts].some(text => countsSecret(text) || SHOWS_IN_SETTING.test(text.replace(TEXT_NAMES, '')))) ||
       printsHanded(shown, false) ||
       shownScripts.some(script => printsHanded(script, true)) ||
       shownStatements.some(stages => stages.some(stage => isTraced(unwrapped(stage)))) ||
@@ -4553,8 +4556,9 @@ const STARTS_WITH_ENV =
 // git commit -m 'fix (add|set) x': the message of a commit is text, where the line runs nothing that could take it for a command.
 const COMMIT_ONLY = /^\s*git(?:[ \t]+-C[ \t]+[\w./:-]+)?[ \t]+commit(?:[ \t]+-[aqsn]+)*[ \t]+(?:-a?m)[ \t]+(?:'[^'\u2018-\u201b]*'|"[^"$\x60\\\u201c-\u201e]*")\s*$/
 const TAKES_NO_TEXT = /^(?:cd|echo|ls|cat|head|tail|wc|pwd|true|sleep)$/
-// Git options that write a file or name a program to run, as short as git takes them: --output, --upload-pack, --receive-pack, --exec.
-const GIT_HANDS_ON = /^--(?:ou|up|rec|ex)/
+// Git options that write a file or name a program to run, as short as git takes them: --output, --upload-pack, --receive-pack, --exec;
+// and an address that is a program, ext::sh.
+const GIT_HANDS_ON = /^--(?:o(?:u|=|$)|up|rec|e(?:x|=|$))|^ext::/
 const textAt = ({ words }: Call, i: number) => (words[i]?.values?.length === 1 && !words[i]!.isGlob && !words[i]!.isLoose ? words[i]!.values![0]! : undefined)
 const verbOf = (call: Call) => textAt(call, textAt(call, 0) === '-C' ? 2 : 0) ?? ''
 // Whether nothing on the line can run a text of it: git log --format=%B > .git/hooks/post-commit is a hook the next commit runs.
@@ -6079,7 +6083,7 @@ const WHOLE_PROGRAM = /^\s*(?:cd[ \t]+[\w./:~-]+[ \t]*&&[ \t]*)?(?:python(?:3(?:
 const PRINT_ITEM = String.raw`(?:[A-Za-z_]\w*(?:\[(?:-?\d{1,9}|'[\w -]{0,99}'|"[\w -]{0,99}")\]){0,9}|'[\w :=,-]{0,99}'|"[\w :=,-]{0,99}"|\d{1,9}|(?:sep|end)=(?:'[\w ,-]{0,9}'|"[\w ,-]{0,9}"))`
 const PRINTS_INDEX = new RegExp(String.raw`^([ \t]*(?:print|console\.log)\()(${PRINT_ITEM}(?:,[ \t]*${PRINT_ITEM}){0,19})(\);?[ \t]*(?:(?:#|//)[ \t][\w ]{0,200})?)$`, 'gm')
 const DOES_MORE =
-  /system|popen|exec|spawn|process|eval|glob|match|import[ \t]*[(*]|__|\bsh\b|\\[xuNUdD0-7]|environ|getenv|\benv\b|\bos\b|std(?:out|err)|file[ \t]*=|\bglobals|\blocals|\bvars\b|attr|Function|require|fetch|urlopen|input|(?<!\w)(?:print|console)(?![\w(.])|console\.(?!log\()|console\.log(?!\()|(?:def|as|function|class|lambda)[ \t]+(?:print|console)|read(?!\(\))(?<!\bcsv\.(?:dict)?read(?=er\())|open\((?!(?:'[\w./-]{1,200}'|"[\w./-]{1,200}")[,)])|(?<!["'])\bopen(?![\w(])|\bPath\b/i
+  /system|popen|exec|spawn|process|eval|glob|match|import[ \t]*[(*]|__|\bsh\b|\\[xuNUdD0-7]|environ|getenv|\benv\b|\bos\b|std(?:out|err)|file[ \t]*=|\bglobals|\blocals|\bvars\b|attr|Function|require|fetch|urlopen|input|(?<!\w)(?:print|console)(?![\w(.])|console\.(?!log\()|console\.log(?!\()|(?:def|as|function|class|lambda)[ \t]+(?:print|console)|read(?!\(\))(?<!\bcsv\.(?:dict)?read(?=er\())|open\((?!(?:'[\w./-]{1,200}'|"[\w./-]{1,200}")[,)])|(?<!["'])\bopen(?!\()|\bPath\b|\b(?:fs|vm|v8|net|tls|http2?|https|sqlite|repl|inspector)\.|\b(?:fs|global(?:This)?|modules?|this|_os|license)\b|constructor|worker|reflect|breakpoint|["'][ \t]*\+[ \t]*["']/i
 const HARMLESS_MODULE = String.raw`(?:json|csv|re|sys|math|collections|itertools|functools|statistics|datetime|time|calendar|decimal|fractions|string|textwrap|random|bisect|heapq|difflib|pprint|unicodedata)(?![\w.])`
 // Python's own, that read only what they are handed: netrc, keyring and a JSON file that node imports hand over a login that no word names.
 const HARMLESS_IMPORT = new RegExp(String.raw`^[ \t]*(?:import[ \t]+${HARMLESS_MODULE}(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*${HARMLESS_MODULE}(?:[ \t]+as[ \t]+\w+)?)*[ \t]*|from[ \t]+${HARMLESS_MODULE}[ \t]+import[ \t]+\w[\w, \t]*)(?:#.*)?$`, 'gm')
@@ -6091,29 +6095,47 @@ const unindexed = (text: string) => {
     : text.replace(body, () => body.replace(PRINTS_INDEX, (_, call: string, items: string, end: string) => call + items.replace(/\[([^\]]*)\]/g, ' $1') + end))
 }
 // headers[API_TOKEN]=1 in a program that python or node is handed, and [[ API_TOKEN -eq 1 ]] in a message handed to git or gh, are text to
-// the shell, which counts neither name: a message's brackets are parted, and the key that is set is left out. Only in the first heredoc of
-// a line, quoted, whose end is plain, and with nothing after it that could run the text.
+// the shell, which counts neither name. IS_TEXT before the name takes it from countsSecret(), from the settings that are shown and from
+// the words gh may name in an error: every other check still finds it. Only for the first text of a line, in quotes or a quoted heredoc
+// whose end is plain, and with nothing after it that could run the text.
+const NAMES_COUNTED = new RegExp(COUNTED, 'g')
+const NAMES_FILLED = new RegExp(String.raw`(?<=\$\{?)(?!${IS_TEXT})${VALUE_NAME}`, 'gi')
 const PLAIN_WORD = String.raw`(?:[\w./:@,=~+-]+|'[^'\n]*'|"[^"$\x60\\\n]*")`
-const BEFORE_TEXT = String.raw`^\s*(?:(?:cd|git[ \t]+(?:-C[ \t]+${PLAIN_WORD}[ \t]+)?(?:add|status))(?:[ \t]+[\w./:~-]+)*[ \t]*(?:&&|;|\n)\s*){0,5}`
-const CODE_HEREDOC = new RegExp(
-  String.raw`(${BEFORE_TEXT}(?:(?:python(?:3(?:\.\d+)?)?|node)(?:[ \t]+-)?|cat[ \t]*>[ \t]*[\w./:~-]+\.(?:py|[cm]?[jt]sx?))[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*(?:2>&1[ \t]*)?(?:\|[ \t]*(?:head|tail)(?:[ \t]+-n?[ \t]?\d+)?[ \t]*)?\n)([\s\S]*?)(\n\3(?=\n|$))`,
-)
-const MESSAGE_HEREDOC = new RegExp(
-  String.raw`(${BEFORE_TEXT}(?:git(?:[ \t]+-C[ \t]+${PLAIN_WORD})?[ \t]+commit(?:[ \t]+(?:-[aqsS]+|--(?:amend|all|quiet|signoff|allow-empty)|-a?m[ \t]+${PLAIN_WORD}))*[ \t]+-[aqs]*m|gh[ \t]+(?:pr|issue|release)[ \t]+\w+(?:[ \t]+${PLAIN_WORD})*[ \t]+(?:--body|--notes|-b|-n))[ \t=]+"\$\(cat[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*\n)([\s\S]*?)(\n\3\n[ \t]*\)")`,
-)
+const BEFORE_TEXT = String.raw`^\s*(?:(?:cd|mkdir|git[ \t]+(?:-C[ \t]+${PLAIN_WORD}[ \t]+)?(?:add|status))(?:[ \t]+[\w./:~-]+)*[ \t]*(?:&&|;|\n)\s*){0,5}`
+const INTERPRETS = String.raw`(?:python(?:3(?:\.\d+)?)?|node)`
+const TAKES_MESSAGE = String.raw`(?:git(?:[ \t]+-C[ \t]+${PLAIN_WORD})?[ \t]+(?:commit(?:[ \t]+(?:-[aqsS]+|--(?:amend|all|quiet|signoff|allow-empty)|-a?m[ \t]+${PLAIN_WORD}))*|tag(?:[ \t]+[\w./-]+)*)|gh[ \t]+(?:(?:pr|issue|release)[ \t]+\w+|api)(?:[ \t]+${PLAIN_WORD})*)[ \t]+`
+const NAMES_MESSAGE = String.raw`(?:-[aqs]*m[ \t]*|(?:--body|--notes|-b|-n)[ \t=]+|(?:-f|--raw-field)[ \t]+\w+=)`
+const QUOTED_TAG = String.raw`[ \t]*<<[ \t]*(?<quote>['"])(?<tag>\w+)\k<quote>[ \t]*`
+const FILE_OF = (kinds: string) => String.raw`>>?[ \t]*[\w./:~-]+\.(?:${kinds})`
+const CODE_KINDS = 'py|[cm]?[jt]sx?'
+// A quoted heredoc handed to a program, a file or -F -; the same in a message's "$(cat <<'E')"; and a text or code in quotes.
+const TEXTS = [
+  String.raw`(?<opening>${BEFORE_TEXT}(?:(?<code>${INTERPRETS}(?:[ \t]+-)?|cat[ \t]*${FILE_OF(CODE_KINDS)}|cat(?=[ \t]*<<[ \t]*['"]\w+['"][ \t]*${FILE_OF(CODE_KINDS)}[ \t]*\n))|cat[ \t]*${FILE_OF('md|txt')}|cat(?=[ \t]*<<[ \t]*['"]\w+['"][ \t]*${FILE_OF('md|txt')}[ \t]*\n)|${TAKES_MESSAGE}(?:-F[ \t]*|--(?:body-|notes-)?file[ \t=]+)-)${QUOTED_TAG}(?:2>&1[ \t]*)?(?:\|[ \t]*(?:head|tail)(?:[ \t]+-n?[ \t]?\d+)?[ \t]*|${FILE_OF('md|txt|' + CODE_KINDS)}[ \t]*|&&[ \t]*git[ \t]+push(?:[ \t]+[\w./:-]+)*[ \t]*)?\n)(?<body>[\s\S]*?)(?<end>\n\k<tag>(?=\n|$))`,
+  String.raw`(?<opening>${BEFORE_TEXT}${TAKES_MESSAGE}${NAMES_MESSAGE}"\$\(cat${QUOTED_TAG}\n)(?<body>[\s\S]*?)(?<end>\n\k<tag>\n[ \t]*\)")`,
+  String.raw`(?<opening>${BEFORE_TEXT}(?:(?<code>${INTERPRETS}[ \t]+-[ce][ \t]+)|${TAKES_MESSAGE}${NAMES_MESSAGE}))(?<body>'[^']*'|"[^"$\x60\\]*")(?<end>(?=[\s;&|)]|$))`,
+].map(source => new RegExp(source))
+const TESTS_CODE = /^(?:npx|pnpm|yarn|bunx)[ \t]+(?:vitest|jest|mocha|tsc|tsx|eslint|prettier)$|^npm[ \t]+test$|^(?:pytest|ruff|mypy|vitest|jest|tsc|eslint)[ \t]/
+// A module that starts a program by another name than RUNS has, and a name put together of two strings.
+const RUNS_OTHERWISE = /\bpty\b|startfile|execa|\bzx\b|["'][ \t]*\+[ \t]*["']/
 const uncounted = (line: string, tool: string) => {
-  if (tool === 'PowerShell' || !line.includes('<<') || /\r|\$_|\$\{_/.test(line)) return line
+  if (tool === 'PowerShell' || /\r|\$_|\$\{_/.test(line) || (line.search(NAMES_COUNTED) < 0 && !HAS_VALUE.test(line))) return line
 
-  const message = MESSAGE_HEREDOC.exec(line)
-  const [all = '', opening = '', , tag = '', body = '', end = ''] = message ?? CODE_HEREDOC.exec(line) ?? []
-  const text = (message === null ? body : body.replace(/([[(])(?=\1)/g, '$1 ')).replace(/^([ \t]*\w+\[)\w+(?=\]\+?=(?![=}]))/gm, '$1_')
+  const { opening = '', body = '', end = '', tag, code } = TEXTS.map(text => text.exec(line)?.groups).find(Boolean) ?? {}
 
-  if (text === body || body.split('\n').includes(tag) || (message === null && RUNS.test(body)) || !countsSecret(line)) return line
+  if (body === '' || (tag !== undefined && body.split('\n').includes(tag)) || (code !== undefined && (RUNS.test(body.replaceAll('`', ' ')) || RUNS_OTHERWISE.test(body)))) return line
 
-  const rest = line.slice(all.length)
-  const isQuiet = readsOnly(`true${rest}`, { hasScripts: message === null, hasGitHub: true }) !== undefined || (message !== null && takesNoText(plainCalls(`true${rest}`)))
+  const rest = line.slice(opening.length + body.length + end.length)
+  const isQuiet =
+    !RUNS_TEXT.test(rest) &&
+    (readsOnly(`true${rest}`, { hasScripts: code !== undefined, hasGitHub: true }) !== undefined ||
+      plainCalls(`true${rest}`)?.every(
+        call =>
+          /^(?:true|rm)$/.test(call.name) ||
+          takesNoText([call]) ||
+          (call.writes.length === 0 && ((call.name === 'gh' && /^(?:pr|issue|release)$/.test(textAt(call, 0) ?? '')) || (code !== undefined && TESTS_CODE.test(`${call.name} ${textAt(call, 0) ?? ''}`)))),
+      ) === true)
 
-  return isQuiet ? opening + text + end + rest : line
+  return isQuiet ? opening + body.replace(NAMES_COUNTED, `${IS_TEXT}$&`).replace(NAMES_FILLED, `${IS_TEXT}$&`) + end + rest : line
 }
 // The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
 const HANDED_BUDGET = 2048

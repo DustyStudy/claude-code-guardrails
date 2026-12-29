@@ -819,3 +819,97 @@ each(false, [
   'git commit -m "$(cat <<E\n$((API_TOKEN))\nE\n)"',
   "bash -c \"$(cat <<'E'\n[[ API_TOKEN -eq 1 ]]\nE\n)\"",
 ], { note: ' in a message' })
+
+// Dec 29, what an attack on the fixes above found.
+// 8 and 10: a file or a program under no name the guard knows.
+each(false, [
+  node("const b = await fs.openAsBlob('vault/.en' + 'v')\nconst r = [await b.text()]\nconsole.log(r[0])"),
+  node("const f = fs['re' + 'adFileSync']\nconst r = [f('vault/.en' + 'v', 'utf8')]\nconsole.log(r[0])"),
+  node("const f = Reflect.get(fs, name)\nconst r = [f('a')]\nconsole.log(r[0])"),
+  node("const p = [].map.constructor(code)()\nconst r = [p]\nconsole.log(r[0])"),
+  node("const r = [globalThis[name]]\nconsole.log(r[0])"),
+  node("const r = [vm.runInThisContext(code)]\nconsole.log(r[0])"),
+  node("const r = [new sqlite.DatabaseSync('Cookies')]\nconsole.log(r[0])"),
+  python("import sys\nr=[sys.modules[name]]\nprint(r[0])"),
+  python("from random import _os as o\nr=[o.name]\nprint(r[0])"),
+  python("r=[*open_it('a')]\nprint(r[0])"),
+], { note: ' an index beside a way round' })
+each(true, [python("import json\nd = json.load(open('data.json'))\nu = 'https://x.y'\nprint(d['a'])"), node('const a = [1, 2]\nconsole.log(a[0])')], { note: ' an index beside a way round' })
+// 11: git's options cut shorter still, and an address that is a program.
+each(false, [`${HOOK}git push --e='sh .git/COMMIT_EDITMSG' .`, `${HOOK}git push --ex 'sh .git/COMMIT_EDITMSG' .`, `${HOOK}git fetch 'ext::sh .git/COMMIT_EDITMSG'`, `${HOOK}git log -1 --format=%B > a.txt; sh a.txt`], { note: ' a message as a program' })
+// 12: only git prints the format of a --date.
+each(
+  true,
+  [
+    ...['TZ=UTC date', 'x=$(TZ=UTC date', "date '+%F %T'", 'date +"%s"', 'env TZ=UTC date', 'sudo date', 'timeout 5 date', 'time date', 'gdate', '/bin/date', 'date --rfc-3339=seconds', 'if true; then date'].map(
+      start => `${start} --date="$TOKEN_EXPIRES_AT"${start.startsWith('x=') ? ')' : start.startsWith('if') ? '; fi' : ''}`,
+    ),
+    'python report.py --date="$TOKEN_EXPIRY"',
+    'git commit --amend --date "$TOKEN_EXPIRES_AT" --no-edit',
+    'git -C app commit --date="$TOKEN_EXPIRES_AT" -m x',
+    'git log -1; date --date="$TOKEN_EXPIRY"',
+  ],
+  { note: ' a time' },
+)
+each(
+  false,
+  ['git log commit --date=format:"$API_TOKEN"', "git log --grep 'a;b' --date=format:\"$API_TOKEN\"", 'git log --grep a\\;b --date=format:"$API_TOKEN"', 'git -C x log --date "$API_TOKEN"', 'git reflog --date="format:$API_TOKEN"', 'echo "$(git show --date=$API_TOKEN)"', 'git log \\\n  --date="$API_TOKEN"'],
+  { note: ' a format' },
+)
+// 13 and 14: the same name in the ways that code and messages are written every day.
+const TEST = '[[ API_TOKEN -eq 1 ]]'
+each(true, [
+  python("h['API_TOKEN']=1"),
+  python('if h[API_TOKEN]==1:\n  pass'),
+  python('h[API_TOKEN]=1; g[API_TOKEN]=2'),
+  python('h[API_TOKEN.lower()]=1'),
+  node('const v = `x ${h[API_TOKEN]} y`'),
+  node('let x=API_TOKEN;'),
+  "python -c 'd={}\nd[API_TOKEN]={}\nd[API_TOKEN][\"a\"]=1'",
+  "mkdir -p t && cat > t/d.py <<'E'\nh[API_TOKEN]=1\nE",
+  "cat <<'E' > d.js\nh[API_TOKEN]=1\nE\nnode d.js",
+  "cat > d.test.ts <<'E'\nh[API_TOKEN]=1\nE\nnpx vitest run d.test.ts",
+  "cat > d.py <<'E'\nh[API_TOKEN]=1\nE\ngit add d.py && git commit -m 'add d'",
+], { note: ' a key' })
+each(
+  true,
+  [TEST, 'a[API_TOKEN]=1', '`a[API_TOKEN]=1`', 'let x=API_TOKEN', 'declare -i x=API_TOKEN', 'unset a[API_TOKEN]', '${a[API_TOKEN]} and $[API_TOKEN]', 'Set $API_TOKEN first', 'git log --format="$API_TOKEN"', 'TZ="$API_TOKEN" date'].flatMap(text => [
+    `git commit -m "$(cat <<'E'\n${text}\nE\n)" && git push 2>&1 | tail -2`,
+    `git add -A && git commit -F - <<'E'\n${text}\nE`,
+    `git tag -a v1 -m "$(cat <<'E'\n${text}\nE\n)"`,
+    `gh pr create --title x --body "$(cat <<'E'\n${text}\nE\n)" --base main`,
+    `gh pr edit 5 --body-file - <<'E'\n${text}\nE`,
+    `cat > body.md <<'E'\n${text}\nE\ngh pr create --title x --body-file body.md && rm body.md`,
+    `gh api repos/a/b/issues/1/comments -f body="$(cat <<'E'\n${text}\nE\n)"`,
+  ]),
+  { note: ' in a message' },
+)
+// The text is run after all, or it is not where it seems.
+each(
+  false,
+  [
+    ...['bash F', '. F', '. ./F', './F', 'source F', 'bash < F', 'cat F | sh', 'eval "$(cat F)"', 'chmod +x F && ./F', 'cp F r.sh; bash r.sh', 'b=bash; $b F', '"$SHELL" F', "s''ource F", 'npx -c "sh F"', 'git -c core.pager="sh F" log', 'BASH_ENV=F bash x.sh', 'xargs -I{} bash -c {} < F', 'gh alias set x "!sh F"; gh x'].flatMap(run =>
+      ['d.py', 'd.ts', 'd.md'].map(file => `cat > ${file} <<'E'\n${TEST}\nE\n${run.replaceAll('F', file)}`),
+    ),
+    `cat <<'E' > d.py\n${TEST}\nE\nbash d.py`,
+    `git commit -F - <<'E'\n${TEST}\nE\ngit log -1 --format=%B | sh`,
+    `git commit -F - <<'E'\n${TEST}\nE\ngit log -1 --format=%B > .git/hooks/post-commit; git commit --allow-empty -m x`,
+    `cat > d.md <<'E'\nx\nE\n${TEST}`,
+    `cat > d.md <<'E'\nE\n${TEST}\nE`,
+    `cat > d.md <<'E' <<'F'\nx\nE\n${TEST}\nF`,
+    `# cat > d.md <<'E'\n${TEST}\nE`,
+    `echo "cat > d.md <<'E'"\n${TEST}\nE`,
+    `git commit -m 'x\n'; ${TEST}; echo '\n'`,
+    `python -c 'x=1'; ${TEST}`,
+    `python -c 'x=1'\n${TEST}\necho 'z'`,
+    `python - <<'E'\nimport pty\npty.spawn(['bash','-c','''\n${TEST}\n'''])\nE`,
+    `python - <<'E'\nimport os\nvars(os)['sys' + 'tem']('''\n${TEST}\n''')\nE`,
+    `python - <<'E' > d.sh\nprint('''\n${TEST}\n''')\nE\nbash d.sh`,
+    'gh pr view "$API_TOKEN"',
+    'gh pr view "$(echo $API_TOKEN)"',
+    "gh pr create --body \"$(cat <<'E'\n$API_TOKEN x\nE\n)\" --head \"$API_TOKEN\"",
+    "gh pr edit 5 --body \"$(cat <<'E'\nx\nE\necho $API_TOKEN\n)\"",
+    'gh pr edit 5 --body "$(cat <<E\nuse $API_TOKEN here\nE\n)"',
+  ],
+  { note: ' a text that is run' },
+)
