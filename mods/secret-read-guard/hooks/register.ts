@@ -1198,6 +1198,8 @@ const OPENS_NAMED = new RegExp(String.raw`\b(?:open|path|read\w*|load\w*|file_ge
 // cmd /c type %KUBECONFIG%: the shared parser marks a word that is all variable as unread, so it is taken from the text.
 const TYPES_NAMED = new RegExp(String.raw`(?:^|[;&|(\n"']|\/[ck][ \t])[ \t]*(?:type|cat|more|gc|get-content|findstr[ \t]+[^\s;&|]+)[ \t]+["']?%(${PATH_VAR_NAMES})%(?=["'\s;&|)]|$)`, 'gi')
 const REQUIRED = /\brequire\(\s*['"`]([^'"`]+)/g
+// import c from './.docker/config.json' with { type: 'json' }, import('./x.json'), export * from './x.json'.
+const IMPORTED = /\b(?:import|export)(?![\w$])(?:[\w$*{}\s,]{0,400}?\bfrom(?![\w$]))?[\s(]*["'\x60]([^"'\x60\n]+)/g
 // dotenv's loaders hand back the file's values, .env by default: dotenv_values(), dotenv.parse, console.log(require('dotenv').config()).
 // Any code that loads dotenv's config and prints or takes its values is read as printing it (reviewer: const d = require('dotenv')).
 const dotenvPrinted = (code: string, isPrinted: boolean) =>
@@ -3472,8 +3474,9 @@ const countsSecret = (written: string) => {
   )
 }
 // TZ="<$X_TOKEN>0" date +%Z prints the time zone's name, and a locale that is not there is named in the error. So are these settings of
-// ls, bash's time and git, and a format given to find, git log and the like is printed as it is. A value may be quoted in parts.
-const SETS_SHOWN = String.raw`(?:(?<![\w$-])(?:TZ|LANG(?:UAGE)?|LC_[A-Z]+|TIME_STYLE|TIMEFORMAT|QUOTING_STYLE|COLUMNS|TABSIZE|LS_COLORS|(?:LS_|DF_|DU_)?BLOCK_SIZE|GIT_PREFIX|GIT_DIR)=|\s-printf[ \t]+|\s--(?:format|pretty|date)[= \t][ \t]*)(?:'[^'\n]{0,1000}'|"[^"\n]{0,1000}"|\\.|[^\s;|&"'\\]){0,200}?(?:"[^"\n]{0,1000}?)?`
+// ls, bash's time and git, and a format given to find, git log and the like is printed as it is; date's own --date is a time it reads.
+// A value may be quoted in parts.
+const SETS_SHOWN = String.raw`(?:(?<![\w$-])(?:TZ|LANG(?:UAGE)?|LC_[A-Z]+|TIME_STYLE|TIMEFORMAT|QUOTING_STYLE|COLUMNS|TABSIZE|LS_COLORS|(?:LS_|DF_|DU_)?BLOCK_SIZE|GIT_PREFIX|GIT_DIR)=|\s-printf[ \t]+|\s--(?:format|pretty)[= \t][ \t]*|(?<!(?:^|[;&|({\n\x60])[ \t]*date(?:[ \t]+[\w+%:./-]{1,40}){0,4})\s--date[= \t][ \t]*)(?:'[^'\n]{0,1000}'|"[^"\n]{0,1000}"|\\.|[^\s;|&"'\\]){0,200}?(?:"[^"\n]{0,1000}?)?`
 const FILLS_SHOWN = new RegExp(String.raw`${SETS_SHOWN}\$`)
 const SHOWS_IN_SETTING = new RegExp(`${SETS_SHOWN}(?:${SECRET_VAR.source})`, 'i')
 const printsSecretVar = (given: string, tool: string) =>
@@ -4093,7 +4096,7 @@ const readParts = (command: string) => {
       .filter(args => args.some(arg => CODE_READ_CALL.test(arg)))
       .flatMap(args => args.flatMap(arg => arg.split(/[\s;|&()<>`,[\]"'{}]+/))),
     ...codes.filter(code => CODE_FILE_CALL.test(code) || copiesUnnamed(code)).flatMap(code => code.split(/[\s;|&()<>`,[\]"'{}=]+/)),
-    ...codes.flatMap(code => [...code.matchAll(INCLUDED)].map(([, file = '']) => file)),
+    ...codes.flatMap(code => [...code.matchAll(INCLUDED), ...code.matchAll(IMPORTED)].map(([, file = '']) => file)),
     // php prints a file that holds no <?php as it is; the word after -r is code, whose reads are found above.
     ...invocations(command, bin(String.raw`php[\d.]*`)).flatMap(args => {
       const at = args.findIndex((arg, i) => !arg.startsWith('-') && !/^(-[dc]|--(define|php-ini))$/.test(args[i - 1] ?? ''))
@@ -4550,15 +4553,27 @@ const STARTS_WITH_ENV =
 // git commit -m 'fix (add|set) x': the message of a commit is text, where the line runs nothing that could take it for a command.
 const COMMIT_ONLY = /^\s*git(?:[ \t]+-C[ \t]+[\w./:-]+)?[ \t]+commit(?:[ \t]+-[aqsn]+)*[ \t]+(?:-a?m)[ \t]+(?:'[^'\u2018-\u201b]*'|"[^"$\x60\\\u201c-\u201e]*")\s*$/
 const TAKES_NO_TEXT = /^(?:cd|echo|ls|cat|head|tail|wc|pwd|true|sleep)$/
+// Git options that write a file or name a program to run, as short as git takes them: --output, --upload-pack, --receive-pack, --exec.
+const GIT_HANDS_ON = /^--(?:ou|up|rec|ex)/
+const textAt = ({ words }: Call, i: number) => (words[i]?.values?.length === 1 && !words[i]!.isGlob && !words[i]!.isLoose ? words[i]!.values![0]! : undefined)
+const verbOf = (call: Call) => textAt(call, textAt(call, 0) === '-C' ? 2 : 0) ?? ''
+// Whether nothing on the line can run a text of it: git log --format=%B > .git/hooks/post-commit is a hook the next commit runs.
+const takesNoText = (calls: readonly Call[] | undefined) =>
+  calls?.every(
+    call =>
+      call.writes.length === 0 &&
+      (TAKES_NO_TEXT.test(call.name) ||
+        (call.name === 'git' &&
+          /^(?:add|commit|status|log|diff|push|fetch)$/.test(verbOf(call)) &&
+          call.words.every(({ values, isGlob }) => values !== undefined && !values.some(value => GIT_HANDS_ON.test(value) || (isGlob && value.includes('{')))))),
+  ) === true
 const withoutMessage = (line: string, tool: string): string => {
   if (!/(?<![\w-])commit(?![\w-])/.test(line)) return line
   if (COMMIT_ONLY.test(line)) return 'git commit'
 
   const calls = tool === 'Bash' && !/\$_|\$\{_/.test(line) ? plainCalls(line) : undefined
-  const textAt = ({ words }: Call, i: number) => (words[i]?.values?.length === 1 && !words[i]!.isGlob && !words[i]!.isLoose ? words[i]!.values![0]! : undefined)
-  const verbOf = (call: Call) => textAt(call, textAt(call, 0) === '-C' ? 2 : 0) ?? ''
 
-  if (calls === undefined || !calls.every(call => TAKES_NO_TEXT.test(call.name) || (call.name === 'git' && /^(?:add|commit|status|log|diff|push|fetch)$/.test(verbOf(call))))) return line
+  if (calls === undefined || !takesNoText(calls)) return line
 
   return calls
     .filter(call => call.name === 'git' && verbOf(call) === 'commit')
@@ -6064,19 +6079,47 @@ const WHOLE_PROGRAM = /^\s*(?:cd[ \t]+[\w./:~-]+[ \t]*&&[ \t]*)?(?:python(?:3(?:
 const PRINT_ITEM = String.raw`(?:[A-Za-z_]\w*(?:\[(?:-?\d{1,9}|'[\w -]{0,99}'|"[\w -]{0,99}")\]){0,9}|'[\w :=,-]{0,99}'|"[\w :=,-]{0,99}"|\d{1,9}|(?:sep|end)=(?:'[\w ,-]{0,9}'|"[\w ,-]{0,9}"))`
 const PRINTS_INDEX = new RegExp(String.raw`^([ \t]*(?:print|console\.log)\()(${PRINT_ITEM}(?:,[ \t]*${PRINT_ITEM}){0,19})(\);?[ \t]*(?:(?:#|//)[ \t][\w ]{0,200})?)$`, 'gm')
 const DOES_MORE =
-  /system|popen|exec|spawn|process|eval|glob|match|import[ \t]*[(*]|__|\bsh\b|\\[xuNUdD0-7]|environ|getenv|\benv\b|\bos\b|std(?:out|err)|file[ \t]*=|\bglobals|\blocals|\bvars\b|attr|Function|require|fetch|urlopen|input|(?<!\w)(?:print|console)(?![\w(.])|console\.(?!log\()|console\.log(?!\()|(?:def|as|function|class|lambda)[ \t]+(?:print|console)|read(?!\(\))(?<!\bcsv\.(?:dict)?read(?=er\())|open\((?!(?:'[\w./-]{1,200}'|"[\w./-]{1,200}")[,)])|\bPath\b/i
+  /system|popen|exec|spawn|process|eval|glob|match|import[ \t]*[(*]|__|\bsh\b|\\[xuNUdD0-7]|environ|getenv|\benv\b|\bos\b|std(?:out|err)|file[ \t]*=|\bglobals|\blocals|\bvars\b|attr|Function|require|fetch|urlopen|input|(?<!\w)(?:print|console)(?![\w(.])|console\.(?!log\()|console\.log(?!\()|(?:def|as|function|class|lambda)[ \t]+(?:print|console)|read(?!\(\))(?<!\bcsv\.(?:dict)?read(?=er\())|open\((?!(?:'[\w./-]{1,200}'|"[\w./-]{1,200}")[,)])|(?<!["'])\bopen(?![\w(])|\bPath\b/i
+const HARMLESS_MODULE = String.raw`(?:json|csv|re|sys|math|collections|itertools|functools|statistics|datetime|time|calendar|decimal|fractions|string|textwrap|random|bisect|heapq|difflib|pprint|unicodedata)(?![\w.])`
+// Python's own, that read only what they are handed: netrc, keyring and a JSON file that node imports hand over a login that no word names.
+const HARMLESS_IMPORT = new RegExp(String.raw`^[ \t]*(?:import[ \t]+${HARMLESS_MODULE}(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*${HARMLESS_MODULE}(?:[ \t]+as[ \t]+\w+)?)*[ \t]*|from[ \t]+${HARMLESS_MODULE}[ \t]+import[ \t]+\w[\w, \t]*)(?:#.*)?$`, 'gm')
 const unindexed = (text: string) => {
   const [, , tag = '', body = ''] = WHOLE_PROGRAM.exec(text) ?? []
 
-  return body === '' || DOES_MORE.test(body) || body.split('\n').includes(tag)
+  return body === '' || DOES_MORE.test(body) || /\bimport\b/.test(body.replace(HARMLESS_IMPORT, '')) || body.split('\n').includes(tag)
     ? text
     : text.replace(body, () => body.replace(PRINTS_INDEX, (_, call: string, items: string, end: string) => call + items.replace(/\[([^\]]*)\]/g, ' $1') + end))
+}
+// headers[API_TOKEN]=1 in a program that python or node is handed, and [[ API_TOKEN -eq 1 ]] in a message handed to git or gh, are text to
+// the shell, which counts neither name: a message's brackets are parted, and the key that is set is left out. Only in the first heredoc of
+// a line, quoted, whose end is plain, and with nothing after it that could run the text.
+const PLAIN_WORD = String.raw`(?:[\w./:@,=~+-]+|'[^'\n]*'|"[^"$\x60\\\n]*")`
+const BEFORE_TEXT = String.raw`^\s*(?:(?:cd|git[ \t]+(?:-C[ \t]+${PLAIN_WORD}[ \t]+)?(?:add|status))(?:[ \t]+[\w./:~-]+)*[ \t]*(?:&&|;|\n)\s*){0,5}`
+const CODE_HEREDOC = new RegExp(
+  String.raw`(${BEFORE_TEXT}(?:(?:python(?:3(?:\.\d+)?)?|node)(?:[ \t]+-)?|cat[ \t]*>[ \t]*[\w./:~-]+\.(?:py|[cm]?[jt]sx?))[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*(?:2>&1[ \t]*)?(?:\|[ \t]*(?:head|tail)(?:[ \t]+-n?[ \t]?\d+)?[ \t]*)?\n)([\s\S]*?)(\n\3(?=\n|$))`,
+)
+const MESSAGE_HEREDOC = new RegExp(
+  String.raw`(${BEFORE_TEXT}(?:git(?:[ \t]+-C[ \t]+${PLAIN_WORD})?[ \t]+commit(?:[ \t]+(?:-[aqsS]+|--(?:amend|all|quiet|signoff|allow-empty)|-a?m[ \t]+${PLAIN_WORD}))*[ \t]+-[aqs]*m|gh[ \t]+(?:pr|issue|release)[ \t]+\w+(?:[ \t]+${PLAIN_WORD})*[ \t]+(?:--body|--notes|-b|-n))[ \t=]+"\$\(cat[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*\n)([\s\S]*?)(\n\3\n[ \t]*\)")`,
+)
+const uncounted = (line: string, tool: string) => {
+  if (tool === 'PowerShell' || !line.includes('<<') || /\r|\$_|\$\{_/.test(line)) return line
+
+  const message = MESSAGE_HEREDOC.exec(line)
+  const [all = '', opening = '', , tag = '', body = '', end = ''] = message ?? CODE_HEREDOC.exec(line) ?? []
+  const text = (message === null ? body : body.replace(/([[(])(?=\1)/g, '$1 ')).replace(/^([ \t]*\w+\[)\w+(?=\]\+?=(?![=}]))/gm, '$1_')
+
+  if (text === body || body.split('\n').includes(tag) || (message === null && RUNS.test(body)) || !countsSecret(line)) return line
+
+  const rest = line.slice(all.length)
+  const isQuiet = readsOnly(`true${rest}`, { hasScripts: message === null, hasGitHub: true }) !== undefined || (message !== null && takesNoText(plainCalls(`true${rest}`)))
+
+  return isQuiet ? opening + text + end + rest : line
 }
 // The readings inline code's words get, over every level of one call's check: past it the command is denied unread.
 const HANDED_BUDGET = 2048
 const COUNTS_STRING = /((?:^|[;&|\n(]|(?<![\w-])(?:if|then|do|else|while|!))[ \t]*(?:wc|\w{1,9}sum)[ \t][^\n;|&<>$\x60(){}]{0,200})<<<[ \t]*(?:"\$(?:\w+|\{\w+\})"|\$(?:\w+|\{\w+\}))(?=$|[\s;|&)])/g
 const denial = (tool: string, given: string, world: World, depth = 0, budget = { left: HANDED_BUDGET }): [rule: string, why: string] | undefined => {
-  const written = plainlySafe(given)
+  const written = uncounted(plainlySafe(given), tool)
   const why = unreadable(written)
 
   if (why !== undefined) {
@@ -6745,13 +6788,21 @@ const isCleanBelow = async ($: EngineInterface, folders: Iterable<string>, world
   return true
 }
 const MAX_FOLDERS = 8
-// cd src && ls & cat x: the list before the & runs in a shell of its own, the cd with it, and cat runs where the line began.
-const FIRST_CD = /^\s*cd[ \t]+(?:'[^']*'|"[^"]*"|[^\s;&|<>()"'\\]+)[ \t]*(?:&&(?![\s\S]*(?<![&>])&(?![&>]))|;|\n)/
+// cd src && ls & cat x: the list before the & runs in a shell of its own, the cd with it, and cat runs where the line began. In \>& the
+// > is text and the & stands alone.
+const FIRST_CD = /^\s*cd[ \t]+(?:'[^']*'|"[^"]*"|[^\s;&|<>()"'\\]+)[ \t]*(?:&&(?![\s\S]*(?<!(?<!\\)[&>])&(?![&>]))|;|\n)/
 // The strict reader writes 7 for a number it does not know: vault$i/* is vault7/* to it, a folder that is not there.
 const HAS_NUMBER = /\$[\w({?]/
 
+// ls of a folder of Git Bash's /proc/registry prints the names of what is saved there, never a value. The whole line, as the strict
+// reader takes nothing below /proc.
+const LISTS_REGISTRY = /^[ \t]*ls(?:[ \t]+-\w+)*[ \t]+\/proc\/registry(?:32|64)?(?:\/\w+)*\/?[ \t]*$/
+
 /** Whether the line is proven to print no credential. */
 const isPlainlyClean = async ($: EngineInterface, line: string, given: World): Promise<boolean> => {
+  if (LISTS_REGISTRY.test(line)) {
+    return true
+  }
   if (countsSecret(line) || FILLS_SHOWN.test(line)) {
     return false
   }

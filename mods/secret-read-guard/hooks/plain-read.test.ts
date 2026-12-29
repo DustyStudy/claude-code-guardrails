@@ -535,9 +535,18 @@ each(false, [
 // 37
 each(true, [
   'ls /proc/registry/HKEY_CURRENT_USER/Environment',
+  'ls -la /proc/registry64/HKEY_CURRENT_USER/Environment/',
   'cat /proc/version',
-  'grep -rn environ src/proc',
   'cat src/registry/environment/a.ts',
+])
+// A project's own folder of that name, which is there.
+each(true, ['grep -rn environ src/proc', 'grep -rn environ src/proc | head -5'], { disk: { ...DISK, [`${APP}/src/proc`]: ['a.ts'] }, note: ' with a folder src/proc' })
+// ls prints names; what is handed them, or stands beside it, reads.
+each(false, [
+  'ls /proc/registry/HKEY_CURRENT_USER/Environment | xargs cat',
+  'ls /proc/registry/HKEY_CURRENT_USER/Environment; cat /proc/registry/HKEY_CURRENT_USER/Environment/X_TOKEN',
+  'ls /proc/registry/HKEY_CURRENT_USER/Environment\ncat /proc/registry/HKEY_CURRENT_USER/Environment/X_TOKEN',
+  'cd /proc/registry/HKEY_CURRENT_USER/Environment; ls | xargs cat',
 ])
 // 35: an alias keeps the filter in one word, and a filter another command prints is not known.
 each(false, [
@@ -711,3 +720,102 @@ each(true, [
   'gh api repos/a/b/contents/README.md --jq .content | base64 -d | head -20',
   `node -e "console.log(Buffer.from('${btoa('{"a":1}')}','base64').toString())"`,
 ])
+
+// Dec 29, a third attack, by the number of its finding.
+// 8: a file that node imports is read, and its names say nothing of what they hold.
+const python = (body: string) => `python - <<'E'\n${body}\nE`
+const node = (body: string) => `node - <<'E'\n${body}\nE`
+each(false, [
+  node("import c from '../../Users/me/.claude/.credentials.json' with {type:'json'}\nconsole.log(c['claudeAiOauth'])"),
+  "cd C:/Users/me && node <<'E'\nimport c from './.docker/config.json' with { type: 'json' }\nconsole.log(c['auths'])\nE",
+  node("import c from '../.aws/sso/cache/a.json' with { type: 'json' }\nconsole.log(c['accessToken'], c['expiresAt'])"),
+  node("import k from './service-account.json' with { type: 'json' }\nconsole.log(k['private_key'])"),
+  // With no index, by the file's name.
+  node("import k from './service-account.json' with { type: 'json' }\nconsole.log(k)"),
+  node("import {\n  a,\n} from '../.aws/sso/cache/a.json' with { type: 'json' }\nconsole.log(a)"),
+  node("const c = (await import('./vault/.env')).default\nconsole.log(c)"),
+  node("import * as c from './vault/.env'\nconsole.log(c)"),
+  // By a name that is no credential's.
+  node("import c /* x */ from './a.json' with { type: 'json' }\nconsole.log(c['x'])"),
+  node("import\nc from './a.json' with { type: 'json' }\nconsole.log(c['x'])"),
+], { note: ' an import' })
+each(true, [
+  node("import x from './package.json' with { type: 'json' }\nconsole.log(x)"),
+  "cat > a.mjs <<'E'\nimport x from './config.mjs'\nconsole.log(x)\nE\nnode a.mjs",
+], { note: ' an import' })
+// 9: an escaped sign before the & that sends a list to the background.
+each(false, ['cd src && echo a \\>& cat config/*', 'cd src && echo a\\&& cat config/*', 'cd src && ls \\>& cat config/p*', "cd src && echo a \\>& grep -r '' config", 'cd src && ls \\>\\>& cat config/*', 'cd src && echo \\\\>&2 && ls & cat config/*'], { disk: LEFT, note: ' after an escaped sign' })
+each(true, ['cd src && ls 2>&1 | head -2 && cat config/*', 'cd src && echo a >&2; cat config/*', 'cd src && ls &>/dev/null && cat config/*'], { disk: LEFT, note: ' after a cd that moved it' })
+// 10: a library that reads a store of logins, with no file named.
+each(false, [
+  python("import netrc\na = netrc.netrc().authenticators('github.com')\nprint(a[2])"),
+  python("import json, netrc\na = netrc.netrc().authenticators('github.com')\nprint(a[2])"),
+  python("import json; import netrc\na = netrc.netrc().authenticators('github.com')\nprint(a[2])"),
+  python("import keyring\nc = keyring.get_credential('git:https://github.com', None)\nprint(c[0])"),
+  python("import requests.utils as u\nr=u.get_netrc_auth('https://github.com')\nprint(r[0])"),
+  python("from decouple import config\nr = [config('API_TOKEN')]\nprint(r[0])"),
+  python("from json import loads; import keyring\nprint(r[0])"),
+  python("import boto3\nr=[boto3.Session().get_credentials().secret_key]\nprint(r[0])"),
+  python("o = open\nr = [*o('vault/.en' + 'v')]\nprint(r[0])"),
+  python("r = [*open ('vault/.en' + 'v')]\nprint(r[0])"),
+], { note: ' an index beside a library' })
+each(true, [
+  python("import json, sys\nfrom collections import Counter, defaultdict\nd = json.load(open('data.json'))\nprint(d['a'])"),
+  python("import re  # words\nimport csv as c\nrows=[1]\nprint(rows[0])"),
+  python("rows=[r for r in data if r['state'] == 'open']\nprint(rows[0])"),
+], { note: ' an index beside a library' })
+// 11: a message written out as a hook, or named as a program for git to run.
+const HOOK = "git commit -m '#!/bin/sh\nprintenv | sort' && "
+each(false, [
+  `${HOOK}git log -1 --format=%B > .git/hooks/post-commit && git commit --allow-empty -m 'a b'`,
+  "git commit -m '#!/bin/sh\nprintenv' && git log -1 --format=%B > .git/hooks/post-commit && git commit --allow-empty -m 'a b'",
+  `${HOOK}cat .git/COMMIT_EDITMSG > .git/hooks/post-commit && git commit --allow-empty -m 'a b'`,
+  `${HOOK}git log -1 --format=%B --output=.git/hooks/post-commit && git commit --allow-empty -m 'a b'`,
+  `${HOOK}git log -1 --format=%B --outp .git/hooks/post-commit && git commit --allow-empty -m 'a b'`,
+  `${HOOK}git log -1 --format=%B {--output=.git/hooks/post-commit,-1} && git commit --allow-empty -m 'a b'`,
+  `${HOOK}git fetch --upload-pack='sh .git/COMMIT_EDITMSG' .`,
+  `${HOOK}git push --receive-pack 'sh .git/COMMIT_EDITMSG' .`,
+  `${HOOK}git push --exec 'sh .git/COMMIT_EDITMSG' .`,
+], { note: ' a message as a program' })
+each(true, ["git commit -m 'fix (add|set) handling' > /dev/null 2>&1 && git push origin main", "git add a.ts && git commit -q -m 'fix; env; set x' 2>&1 | tail -3; git log --oneline -3"], { note: ' in a commit message' })
+// 12: date reads the time --date gives it; git's --date is a format it prints.
+each(true, ['[ $(date --date="$TOKEN_EXPIRES_AT" +%s) -gt $(date +%s) ] && echo valid', 'date --date="$TOKEN_EXPIRY" +%s', 'exp=$(date --date="$TOKEN_EXPIRY" +%s)', 'date -u --date "$TOKEN_EXPIRES_AT" +%s'], { note: ' a time' })
+each(false, ['git log --date=format:"$API_TOKEN" --format=%cd', 'date; git log --date=format:"$API_TOKEN" --format=%cd', 'git log --date="$API_TOKEN"', 'TZ="<$API_TOKEN>0" date --date="$TOKEN_EXPIRY" +%Z'], { note: ' a format' })
+// 13: an item set under a key, in a program that no shell reads.
+each(true, [
+  python("API_TOKEN='x'\nh={}\nh[API_TOKEN]=1"),
+  "cat > d.py <<'E'\nheaders[API_TOKEN]=1\nE\npython d.py",
+  "cd src && python3 - <<'E' 2>&1 | head -5\nh = {}\nh[API_TOKEN]=1\nprint(len(h))\nE",
+], { note: ' a key' })
+each(false, [
+  "bash <<'E'\na[API_TOKEN]=1\nE",
+  "cat > d.sh <<'E'\na[API_TOKEN]=1\nE\nbash d.sh",
+  "cat > d.py <<'E'\na[API_TOKEN]=1\nE\nbash d.py",
+  "cat > d.py <<'E'\na[API_TOKEN]=1\nE\n./d.py",
+  "cat > d.py <<'E'\na[API_TOKEN]=1\nE\n. d.py",
+  "cat > d.py <<'E'\nb[API_TOKEN]=1\nE\na[API_TOKEN]=1",
+  "cat <<'X'\ncat > d.py <<'E'\nX\na[API_TOKEN]=1\nE",
+  "# cat > d.py <<'E'\na[API_TOKEN]=1\nE",
+  "python - <<'E'\nx=1\nE\na[API_TOKEN]=1\npython - <<'E'\ny=1\nE",
+  'python - <<E\nh[API_TOKEN]=1\nE\na[API_TOKEN]=1',
+  python("import os\nos.system('''\na[API_TOKEN]=1\n''')"),
+  python("import subprocess\nsubprocess.call(['bash','-c','''\na[API_TOKEN]=1\n'''])"),
+  "python - <<'E' | sh\nprint('''\na[API_TOKEN]=1\n''')\nE",
+], { note: ' a key' })
+// 14: a message from a quoted heredoc.
+const MESSAGE = "git commit -m \"$(cat <<'E'\nfix: deny [[ API_TOKEN -eq 1 ]]\nE\n)\""
+each(true, [
+  MESSAGE,
+  "gh pr create -t x --body \"$(cat <<'E'\nSet GH_TOKEN and [[ API_TOKEN -eq 1 ]]\nE\n)\"",
+  "git add -A && git commit -q -m \"$(cat <<'E'\nfix: deny [[ API_TOKEN -eq 1 ]]\n\nand $((API_TOKEN))\nE\n)\" && git push -u origin fix/x 2>&1 | tail -3",
+], { note: ' in a message' })
+each(false, [
+  "git commit -m \"$(cat <<'E'\nx\nE\n[[ API_TOKEN -eq 1 ]]\ncat <<'E'\ny\nE\n)\"",
+  "git commit -m \"$(cat <<'E'\nE\n[[ API_TOKEN -eq 1 ]]\ncat <<'E'\ny\nE\n)\"",
+  `${MESSAGE} && git log -1 --format=%B | sh`,
+  `${MESSAGE} && git log -1 --format=%B > .git/hooks/post-commit && git commit --allow-empty -m x`,
+  `${MESSAGE}; [[ API_TOKEN -eq 1 ]]`,
+  "git commit -m \"$(bash <<'E'\n[[ API_TOKEN -eq 1 ]]\nE\n)\"",
+  'git commit -m "$(cat <<E\n$((API_TOKEN))\nE\n)"',
+  "bash -c \"$(cat <<'E'\n[[ API_TOKEN -eq 1 ]]\nE\n)\"",
+], { note: ' in a message' })
