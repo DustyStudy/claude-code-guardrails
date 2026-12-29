@@ -37,7 +37,13 @@ const LINES: Record<string, string> = {
   'shells beside a document': `cat > x.md <<'E'\nx\nE\n${'sh a '.repeat(12_000)}`,
   'made words beside a document': `cat > x.md <<'E'\nx\nE\n${'$a {b '.repeat(10_000)}`,
   'options of sed beside code': `python - <<'E'\nx\nE\nsed ${'-n '.repeat(18_000)}f`,
-  'wrappers around a written name': `cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
+  'names built from names in code': `python - <<'E'\na0 = 'x'\n${fill(i => `a${i + 1} = a${i} + 'x'\n`, 50_000)}\nE`,
+  'edited strings in code': `python - <<'E'\n${"f('a b'.replace('a', 'b'))\n".repeat(2_000)}\nE`,
+  'strings joined in code': `python - <<'E'\n${"'a' + ".repeat(9_000)}'b'\nE`,
+  'files of code beside a runner': `${fill(i => `cat > f${i}.py <<'E'\nsh x\nE\n`, 40_000)}make x`,
+  'lines that end a body in a substitution': `cat > x.md <<'E'\n${'E)\n'.repeat(18_000)}\nE`,
+  'names that read fills': `cat > x.md <<'E'\nx\nE\n${'read a < y; $b '.repeat(4_000)}x.md`,
+  'wrappers around a written name':`cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
 }
 
 for (const [name, line] of Object.entries(LINES)) {
