@@ -38,6 +38,15 @@ const DENIED = [
   'git log --format=git; $G $A/x',
   'git status; git $A/x',
   'git status; bash -c "git $A/x"',
+  // Both names are the shell's, and what they are handed is what a git that loses work gets.
+  'git fetch -q; "$G" "$S" --force',
+  'git fetch -q; $G -C a $S --force',
+  'git fetch -q; $G "$S" -f origin +main',
+  'git fetch -q; "$G" "$S" origin +main',
+  'git fetch -q; "$G" "$S" --hard HEAD~3',
+  'git status; timeout 5 $G $S -f',
+  'git status; $G $X/push -f',
+  'git status; command $G $S -fdx',
   // age, however it is written.
   'for f in *; do age -p $f > $f.age; rm $f; done',
   'for f in *; do age.exe -p $f > $f.age; rm $f; done',

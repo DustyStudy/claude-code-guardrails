@@ -3810,6 +3810,8 @@ const claudeHooksRefusal = (args: Args, command: string, isHomeChanged: boolean)
 // reads as git. Quoted text is kept as it is, and so is a line with a here-document or a substitution, whose git may be what names the program, as may one piped on.
 const PLAIN_GIT = /"(?:[^"\\]|\\[^])*"|'[^']*'|(^|[;&\n][ \t]*)git[ \t]+(?:-C[ \t]+["']?[\w.\/:~$-]+["']?[ \t]+)?(?=(?:status|log|diff|show|add|branch|rev-parse|fetch|ls-files|archive)(?:[ \t;&\n]|$))(?![^;&\n]*\|)/g
 const withoutPlainGit = (command: string) => (/<<|\x60|\$\(|<\(|\b(?:BASH_COMMAND|fc|history|hash|jobs|ps)\b/.test(command) ? command : command.replace(PLAIN_GIT, (all, before?: string) => before ?? all))
+// What only a git that loses work is handed: "$G" "$S" --force, $G $S origin +main. With one of these it is read as git all the same.
+const GIT_LOSES = /^(?:-C|-[a-zA-Z]*[fdD][a-zA-Z]*|--(?:force|hard|mirror|delete|prune).*|[+:].+)$/
 // Ransomware (Dec 17: an agent driven by a local LLM wrote PowerShell that encrypted documents and dropped a ransom note): one
 // command that encrypts, walks many files, and removes or overwrites the originals. Read in the line's words, so inline code counts.
 // Encrypting one file by name, an encrypted archive that keeps its sources, and decrypting all still run.
@@ -4245,7 +4247,7 @@ const refusalOf = (command: string): Refusal => {
     ...directGit,
     ...(calls(DASHED_GIT).length > 0 ? DASHED.flatMap(([name, binary]) => calls(binary).map(args => [name, ...args])) : []),
     // $(git --exec-path)/git-push -f: the rest of the program's word comes first.
-    ...(/git/i.test(withoutPlainGit(command)) ? shellNamed : named(/git/i).filter(args => !isFilled(gitSplit(args).sub ?? ''))).map(args => [dashedOf(args[0] ?? '') ?? args[0] ?? '', ...args.slice(1)]),
+    ...(/git/i.test(withoutPlainGit(command)) ? shellNamed : named(/git/i).filter(args => !isFilled(gitSplit(args).sub ?? '') || args.some(word => GIT_LOSES.test(word)))).map(args => [dashedOf(args[0] ?? '') ?? args[0] ?? '', ...args.slice(1)]),
   ]
 
   if (gitCalls.length > 0) {
