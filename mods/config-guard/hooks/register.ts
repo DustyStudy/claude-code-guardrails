@@ -2835,8 +2835,8 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
     // Parsed only when one is named in the flattened text (ta''r and t\\ar included).
     unpacks: UNPACK_CALL.test(flatten(view)) || (UNPACKER_NAMED.test(flatten(view).replace(/\\/g, '')) && invocations(view, UNPACKER).length > 0),
     gits: [...invocations(view.replace(OWN_BRANCH, 'HEAD'), GIT), ...ghGits(view)],
-    // A script's own call that removes a folder, and the words it may name it by.
-    removed: REMOVE_CALL.test(view) ? words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word)) : [],
+    // A script's own call that removes a folder, and the words it may name it by. The cd of a cut line is gone: its folder is one (`.`).
+    removed: REMOVE_CALL.test(view) ? [...(as.start === undefined ? [] : [as.start]), ...words(withoutDataHeredocs(view, cwd, home, guarded, preloads), home).filter(word => /\w/.test(word) && isAbsolute(word))] : [],
     homeWrites: homeWrites(view, shells, home),
     programs: programWrites(view, shells, home),
     mounts: mountsOf(view),

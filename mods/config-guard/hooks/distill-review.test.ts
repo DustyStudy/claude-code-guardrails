@@ -595,6 +595,12 @@ check('a write through a folder of a new repository, spelled in other ways', fal
 check('the same on a line only the full parser reads', false, [
   ...['cp a r/l/', "sed 's/a/b/w r/l/x' a", 'curl --output-dir r/l -O https://h.example/x', 'curl -sSLor/l/x https://h.example/x', 'gh run download 5 -D r/l', `python -c "open('r/l/x','w')"`, 'node x.mjs --out=r/l/mods/x', 'rm -rf */l/mods', "find r/l/mods -name '*.ts' -delete", 'echo r/l/x | xargs rm'].map(then => `(${CLONE} && ${then})`),
 ])
+check('a script told to remove the folder a cd went to', false, [
+  'cd C:/Users/me && node x.mjs fs.rmSync .',
+  'cd C:/Users/me && bash x.sh shutil.rmtree .',
+  'cd C:/repos; bash x.sh rm_r=1 .',
+], APP)
+check('the same in a folder that holds no guard', true, ['cd C:/repos/app && node x.mjs fs.rmSync .', 'cd C:/repos/app/sub && bash x.sh rm_r=1 .'])
 check('a new repository, set up and used', true, [
   ...['cp a r/x', 'cp r/a/b c', 'cat r/a/b | wc -l', 'find r -name x.ts | xargs wc -l', 'mv r q && cp a q/x', 'curl -o r/x https://h.example/x', 'cd r && npm ci && npm test', 'cd r && python -m venv .venv && .venv/Scripts/pip install -q -r r.txt', 'gh run download 5 -D logs', 'python x.py r', 'git -C r log -1 --format=%h'].map(then => `${CLONE} && ${then}`),
   'git clone -q -b v1/2.0 https://h.example/x C:/t/r; cd C:/t/r && .venv/Scripts/pip install -q x',
