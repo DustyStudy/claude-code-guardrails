@@ -16,12 +16,16 @@ const PROVEN = [
   "sed -n '1,5p' a.txt", "sed 's/a/b/g' a.txt", "sed -n -e '/x/p' -e 5q a", "awk '{print $1}' a.txt", "awk -F: '$1 || $2 {print}' a", 'find . -name "*.ts" -type f', 'sort -u a', 'sort -k2 -n a', 'sort a | uniq -c', "date +%s", 'file a.bin', "printf '%s\\n' a", 'jq . a.json',
   'ls | xargs wc -l', 'ls | xargs -n 1 cat', 'timeout 5 ls', 'timeout -k 5 60 cat a', '! ls a', 'time ls', 'LC_ALL=C sort a', '/bin/ls', '/usr/bin/cat a',
   '[ -f a ] && cat a', '[ ! -d a ] || ls a', '[ "$x" = a ] && ls', 'x=a; for i in 1 2; do sort "$x"; done', 'for x in a b; do sort "$x"; done', 'ls && \\\n cat a', 'cat a |\n sort', 'exit 1', 'ls; exit $?', 'wait', 'uniq -f1', 'echo $((3 - 1))',
+  // The lines around a match, and a range by names in capitals.
+  "n=$(grep -n 'const a' a.ts | head -1 | cut -d: -f1); sed -n \"${n},$((n+20))p\" a.ts", "L=$(grep -n 'const a' a.ts | cut -d: -f1); sed -n \"$L,$((L+30))p\" a.ts", 'L=$(grep -n x a.ts | head -n 1 | cut -d: -f1); echo $((L))', 'n=9; sed -n "$((n-2)),$((n+2))p" a.ts', 'START=5; END=9; sed -n "${START},${END}p" a.ts', 'LINE=5; sed -n "${LINE}p" a.ts',
+  'ls &&\\\ncat a', 'ls 2>&1 | \\\n  cat', 'x=1; read -r y < a.txt; echo "$x$y"', '[ "$n" -gt 3 ]', 'n=3; [ $n -gt 2 ]', "printf '%d of %d%%\\n' 3 4", "printf '%-20s|%5.2s\\n' a b", 'TZ=UTC date +%H', "find . -name a -not -path '/proc/*'", "grep -rn '|/proc/self' src", 'cat docs/process.md', "awk '{print $1}' inet.txt",
+  'echo "$?: $x, exit $?"', 'n=5; echo "$n%"', 'git grep --only-matching a', 'git log --oneline --objects', "awk '{print $1}' /a/b*.txt", 'cat a | while read -r l; do n=$(seq 1 3); echo $((n)); done',
   'git status', 'git status --short; git log --oneline -5', 'git -C ../x diff', 'git --no-pager show HEAD', 'git branch', 'git branch --show-current', 'git remote -v', 'git stash list', 'git worktree list', 'git ls-files | wc -l', 'git grep -n foo', 'git log --extended-regexp --grep=x',
 ]
 const PROVEN_IF_ALLOWED: [Allowed, string[]][] = [
   [{ hasWrites: true }, ['ls > out.txt', 'cat a >> logs/a.log', 'ls 2> err.log', 'ls &> all.txt', 'cd web && ls > a.txt', 'git diff > /tmp/a.diff', 'ls > C:/tmp/a.txt', 'ls > ../out.csv']],
-  [{ hasScripts: true }, ['python x.py', 'python3 -B x.py --n 3', 'python -m pytest -q', 'python -m pytest tests -k "a and b" --tb=short -p no:cacheprovider', 'python -m unittest discover -s tests', 'python -m ruff check src', 'python -m mypy --strict x.py', 'python x.py *.json', 'C:/Python312/python.exe x.py', '.venv/bin/python x.py', 'timeout 60 venv/Scripts/python x.py', 'node x.mjs a', 'node --test x.js', 'bash x.sh', 'sh ./x.sh a', 'PYTHONPATH=src python x.py', 'export PYTHONUTF8=1; python x.py', 'PY=venv/bin/python; $PY x.py', 'timeout 60 python x.py']],
-  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list', 'gh run view $r --log', "r=$(gh run list --json databaseId -q '.[0].databaseId'); gh run view $r | grep -E '\\((a|b)\\) ' | paste - -", 'gh search code foo', "gh api repos/a/b/pulls --jq '.[].number'", 'gh api --paginate "repos/a/b/pulls?state=all&q=a:b"']],
+  [{ hasScripts: true }, ['python x.py', 'python3 -B x.py --n 3', 'python -m pytest -q', 'python -m pytest tests -k "a and b" --tb=short -p no:cacheprovider', 'python -m unittest discover -s tests', 'python -m ruff check src', 'python -m mypy --strict x.py', 'python x.py *.json', 'python x.py lookup all --mode=fast', 'node x.mjs config a/b "two words"', 'bash x.sh a.json out/b.txt --n 3 k=v 1,2', 'cd web && python x.py', 'cd C:/repos/a; bash x.sh', 'ls | head -3; for i in 1 2; do python x.py; done', 'ls | while read -r l; do echo $l; done; bash x.sh a.txt', 'if ls | grep -q a; then python x.py; fi', 'python x.py models/a.json', 'cd modes; python x.py', 'python x.py a.zip b.py export.csv new_a.json', 'node x.mjs README_a.md docs/env.md --set-a', 'python x.py C:/Users/me/AppData/Local/Temp/a.json', 'PYTHONPATH="src;C:/a/src" python x.py', 'C:/Python312/python.exe x.py', '.venv/bin/python x.py', 'timeout 60 venv/Scripts/python x.py', 'node x.mjs a', 'node --test x.js', 'bash x.sh', 'sh ./x.sh a', 'PYTHONPATH=src python x.py', 'export PYTHONUTF8=1; python x.py', 'PY=venv/bin/python; $PY x.py', 'timeout 60 python x.py']],
+  [{ hasGitHub: true }, ['gh pr list', 'gh pr view 3', 'gh pr checks 3', 'gh run view 5 --log', 'gh issue list --state open', 'gh repo view a/b', 'gh release list', 'gh run view $r --log', "r=$(gh run list --json databaseId -q '.[0].databaseId'); gh run view $r | grep -E '\\((a|b)\\) ' | paste - -", 'gh search code foo', 'gh search code env', "gh pr list --json number,title -q '.[]|.number'", 'gh pr view 3 --json title --jq .title', "gh api repos/a/b/pulls --jq '.[].number'", 'gh api --paginate "repos/a/b/pulls?state=all&q=a:b"']],
 ]
 
 // Each of these ran a program or wrote a file in a real shell while an earlier draft took it for a plain read.
@@ -37,12 +41,36 @@ const RAN = [
   'x=a & sort "${x}-o" m f', 'x=a && : & sort "${x}-o" m f', 'false && for x in a; do :; done; sort "${x}-o" m f', 'cat f | for x in a; do :; done; sort "${x}-o" m f', 'if false; then for x in a; do :; done; fi; find d "${x}-delete"', 'for x in a; do :; done & find d "${x}-delete"',
   // A name set in a way not counted.
   'x=a; for i in 1 2; do sort "$x" f; read -r \\\nx < opt.txt; done', "x=a; for i in 1 2; do sort \"$x\" f; 'read' -r x < opt.txt; done", 'x=a; for i in 1 2; do sort "$x" f; for \\\nx in -om; do :; done; done', ': {PATH}>o.txt; grep a f', "cat f {a['$(touch m)']}>o.txt", 'cat {x}<f', "printf '%n' PATH; grep a f", "printf '1%5n' PATH", 'wait -p PATH; grep a f', 'wait -np x',
+  // The number of a descriptor has as many digits as it likes: the word behind the file is the script.
+  "awk -F 10>/dev/null 1 'BEGIN{system(\"touch m\")}'", "awk -F 255>/dev/null 1 'BEGIN{print > \"m\"}'", "awk -F 10>>/dev/null 1 'BEGIN{system(\"touch m\")}'", "awk -F 10</dev/null 1 'BEGIN{system(\"touch m\")}'", "awk -F 10>&- 1 'BEGIN{system(\"touch m\")}'", 'jq -n 10>/dev/null env', 'git -C 10>/dev/null log push', 'git -C 10>/dev/null show clean -fdx', "python -W 10>/dev/null x.py -c 'open()'", 'echo ~ 10>a',
+  // a<(ls) is one word.
+  "awk -F a<(ls) 'BEGIN{system(\"touch m\")}'", "awk -F 1<(ls) 'BEGIN{system(\"touch m\")}'", 'x=a<(ls)', 'cat < a<(ls)',
+  // & and > on two lines are one sign, and so are | and |.
+  'uniq a &\\\n>/dev/null ls b', 'false |\\\n| ls', 'ls | | cat', 'ls >\\\n!a.txt', 'ls & & cat', 'ls >!.h/a.txt', 'ls >>!.h/a.txt',
+  // A name longer than the reader looks at.
+  `x${'a'.repeat(300)}=1; awk -F $x${'a'.repeat(300)} 1 b`, `for x${'a'.repeat(198)} in b; do sort "$x${'a'.repeat(300)}" f; done`,
+  // A name read sets in quotes, or behind a redirection.
+  "echo -om > p; xy=f; for i in 1 2; do sort $xy; read x'y' < p; done", 'xy=f; for i in 1 2; do sort $xy; read x"y" < p; done', 'xy=f; for i in 1 2; do sort $xy; read x\\y < p; done', 'xy=f; for i in 1 2; do sort $xy; read<p xy; done', 'xy=f; for i in 1 2; do sort $xy; read -r a 2>&1 xy < p; done', "xy=f; for i in 1 2; do sort $xy; read a < 'q;r' xy; done", 'n=xy; xy=f; for i in 1 2; do sort $xy; read $n < p; done', "xy=1; for i in 1 2; do echo $((xy)); read x'y' < p; done", "xy=f; for i in 1 2; do sort $xy; for x'y' in -om; do :; done; done",
+  // A sum that fails ends its line, and every name behind it is empty on the next.
+  'x=$((1/0))\nsort "${x}-o" m f', 'x=$((08))\nsort "${x}-o" m f', 'n=$(seq 1 3); x=$((n))\nsort "${x}-o" m f', 'echo $((1 2)); x=a\nsort "${x}-o" m f', 'echo $((1/0)); for x in a; do :; done\nfind d "${x}-delete"', 'x=a < nosuch; sort "${x}-o" m f', 'x=a >&9; sort "${x}-o" m f',
+  // grep -r and -l print names, and head reads a file named 7.
+  'n=$(grep -n -r foo | cut -d: -f1); echo $((n))', 'n=$(grep -n -l foo | cut -d: -f1); echo $((n))', 'n=$(grep -n foo f | head -n 1 7 | cut -d: -f1); echo $((n))', 'n=$(grep -n foo f | head 7 | cut -d: -f1); echo $((n))', "n=$(grep -n foo 'a -delete' | cut -d: -f1); echo $((n))", 'n=$(cat f | seq 1 2); echo $((n))',
+  // ARGV names more files to read, /inet/ is a connection.
+  "awk 'BEGIN{ARGV[1]=\"a\";ARGC=2} 1'", "awk 'BEGIN{SYMTAB[\"AR\" \"GV\"][1]=\"a\"} 1'", "awk '{print \"/inet/tcp/0/a/80\"}' f", 'awk 1 /inet/tcp/0/a/80', "awk 'BEGIN{extension(\"./x.so\")}'", 'awk 1 /i{net,x}/tcp/0/a/80', 'awk 1 /{inet,x}/tcp/0/a/80', 'awk 1 /ine?/tcp/0/a/80',
   // A line end behind an operator.
   'echo x |\nsh', 'echo x | # a\n\nsh', 'echo q |\n xargs -n $x cat',
-  'uniq 1 2', 'uniq -f 1 2', 'uniq -f1 2 3', 'git log --help', 'git log --hel',
+  'uniq 1 2', 'uniq -f 1 2', 'uniq -f1 2 3', 'git log --help', 'git log --hel', 'git grep --o=rm a', 'git grep --o rm a',
   "sed 's/[/]/g;s/e;/x/p' f", "sed 's/[^/]/g;s/e;/x/p' f", "sed 's/[]/]/g;s/e;/x/p' f", "sed 's/[^]/]/g;s/e;/x/p' f", "sed 's/[[:alpha:]/]/g;s/e;/x/p' f", "sed 's|[|]|g;s|e;|x|p' f", "sed '/[/]/s/e;/x/p' f",
   // zsh takes these for arithmetic, with the $( ) of an index in it.
   "exit 'a[$(touch m)]'", "break 'a[$(touch m)]'", "printf %d 'a[$(touch m)]'", "[ 1 -eq 'a[$(touch m)]' ]", "test 'a[`touch m`]' -lt 2", 'exit $X',
+  // Nor by a bare name that holds it, or an index that finds it.
+  "x='b[$(touch m)]'; printf %d x", "x='b[$(touch m)]'; [ x -eq 1 ]", "x='b[`touch m`]'; echo x", "a='b['; x=\"${a}\"'$(touch m)]'; ls", "for x in 'b[$(touch m)]'; do ls; done", "x='$(touch m)'; test 'a[${(e)x}]' -lt 2", '[ x -eq 1 ]', '[ 1 -lt x ]', 'x=y; [ "$x" -eq 1 ]', "[ -t 'a[$(touch m)]' ]", "[ 1 = 1 -a x -eq 1 ]", 'for o in -eq =; do [ x $o 1 ]; done', 'printf %d x', "printf '%s %*d' a x 1", "printf -- %i x", "printf '%1$n' PATH; grep a f", "printf '%1$d' x",
+  // zsh edits $? as it does a name, and a name of its own may hold any letter: "$x\u00e9" is empty.
+  'true; find d "$?:s/0/-delete/"', 'echo $?:h', 'echo $?[1]', 'x=f; find d "$x\u00e9-delete"', 'x=f; sort $x\u00e9-o m f', 'x=f; sort "$x\u4e00-o" m f',
+  // date prints the zone's name.
+  'TZ="<$API_TOKEN>0" date +%Z', 'TZ=$X ls', 'LC_ALL=$X ls', 'TZ="<$API_TOKEN>0"; date +%Z', "TZ=$X; printf '%(%Z)T' 1", 'TZ=UTC; date', 'read TZ < f; date',
+  // What a process was started with, and the registry.
+  'cat /proc/self/environ', 'cat ../../proc/self/environ', 'head /proc/registry64/a', 'cd / && cat proc/registry/a', 'cat //a/proc/b', 'ls | xargs cat /proc/self/environ',
 ]
 const RAN_WITH = [
   'python -m pytest --basetemp=d t.py', 'python -m pytest --basetemp d', 'python -m pytest --junitxml=package.json x.py', 'python -m pytest --junit-xml=a', 'python -m pytest --debug=m x.py', 'python -m pytest --pastebin=all', 'python -m pytest -p x', 'python -m pytest -px', 'python -m pytest -p no:a -p x', 'python -m pytest --rootdir=a', 'python -m pytest -c a.ini', 'python -m pytest -o a=b', 'python -m pytest @a', 'python -m pytest $X', 'python -m pytest --pdb', 'python -m pytest //h/s/t.py',
@@ -51,6 +79,29 @@ const RAN_WITH = [
   'bash run.sh terr?form apply', 'bash run.sh ter{raform,} apply', 'python x.py *', 'python x.py -*.json', 'python x.py ?.json', 'bash run.sh find . -delete', 'bash run.sh packer build', 'bash run.sh vault write', 'bash run.sh perl -e 1', 'bash run.sh conda install a', 'python x.py -m ensurepip',
   'timeout 5 ./bin2/node x.js', './bin2/python x.py', 'python2/python x.py', 'timeout 5 ./bin2/python x.py', 'PY=./b/python; $PY x.py', '//h/s/python x.py', 'python //h/s/x.py', "python '\\\\h\\s\\x.py'", 'node //h/s/x.js', 'bash //h/s/x.sh',
   'for i in 1 2; do echo a > x.txt; cd .h; done', 'ls > a.txt; cd $X', 'echo a > e.egg-info/entry_points.txt', 'echo a > e.dist-info/a.txt', 'cd e.dist-info; echo a > a.txt', 'echo a > entry_points.txt', 'echo a > top_level.txt', 'echo a > conanfile.txt',
+  // A path on another machine, however it is written.
+  '//h/s/venv/Scripts/python.exe x.py', "'\\\\h\\s\\venv\\Scripts\\python.exe' x.py", '//h/s/env/bin/python x.py', 'PYTHONPATH=//h/s python x.py', "PYTHONPATH='src;//h/s' python x.py", 'export PYTHONPATH=//h/s; python x.py', 'cd //h/s; bash x.sh', 'cd //h/s && python x.py', "cd '\\\\h\\s'; ls", 'ls > //h/s/a.txt', "ls > '//./pipe/a.txt'",
+  // jq in gh reads the environment, and a repository may hold a credential file.
+  'gh pr list --json number --jq env', "gh pr list --json number --jq '$ENV.GH_TOKEN'", "gh pr view 3 --json number -q 'env.GITHUB_TOKEN'", "gh pr view 1 --json title --jq='$ENV|keys'", "gh run list --json databaseId -q '$ENV'", 'gh search repos foo --json name --jq env', 'gh pr list --json number -qenv', 'gh pr list --json number -q $X', 'gh pr list --json number --jq "$(cat q)"', 'q=env; gh pr list --json number -q $q',
+  'gh api repos/a/b/contents/vault/prod.tfvars', "gh api repos/a/b/contents/.env --jq .content",
+  // A script or an output in a folder that holds settings, hooks or an installed tool.
+  'cd ~/.claude/hooks && bash x.sh guard.js', 'cd .git/hooks; bash x.sh pre-commit', 'cd ~/.claude; python x.py a/b.js', 'cd "$X"; python x.py', 'cd; python x.py', 'cd .claude && python -m pytest', 'python x.py; cd .claude', 'cd a/hooks; python x.py b.ts', 'python x.py mods/a/hooks/register.ts', 'cd C:/a/node_modules/@anthropic-ai && node x.mjs a', 'cd node_modules/npm/bin; node npm-cli.js i a', "python x.py 'C:/Program Files/ClaudeCode/managed-mcp.json'", 'ls > ~x/a.txt', 'x=.claude; ls > ~x/a.txt', 'cd ~x && python x.py a',
+  // A guard's own folder, and what may lead there.
+  'cd C:/a/mods && bash x.sh a.ts config-guard/b.ts', 'cd C:/a/mods && python x.py config-guard', 'cd C:/a; python x.py mods/config-guard', 'cd C:/a; bash x.sh --out=mods/b/c.ts', 'cd C:/a; bash x.sh a,mods/b/c.ts', 'python x.py mods', 'ls > C:/a/mods/config-guard/a.txt', 'cd C:/a/mods/config-guard; ls > a.txt', 'cd C:/a; for d in mods; do ls > $d/b/a.txt; done', 'ls > C:/a/MODS/b/a.log', 'ls > C:/a/mods./b/a.log', 'ls > a.git/objects/ab/a.txt', 'cd a.git; ls > a.txt', 'cd a.git; python x.py a.b',
+  // Nor where a machine, a shell or an app starts from.
+  ...['/etc/profile.d', '/etc/cron.d', '/etc/fish/conf.d', '/etc/codex', '/usr/local/etc/fish', '/usr/lib/systemd/system', '/var/spool/cron', '~/Library/LaunchAgents', '/Library/LaunchDaemons', 'C:/Users/me/Documents/PowerShell', 'C:/Users/me/OneDrive/Documents/WindowsPowerShell', 'C:/ProgramData/Cursor', 'C:/Users/me/AppData/Roaming/Claude', "'C:/Users/me/Start Menu/Programs/Startup'", "'/Library/Application Support/x'"].flatMap(folder => [`cd ${folder}; ls > a.txt`, `cd ${folder} && python x.py a.b`, `cd ${folder}; bash x.sh a.b`, `python x.py ${folder}`, `python x.py ${folder}/a.b`, `ls > ${folder}/a.txt`]),
+  'cd /etc && python x.py environment', 'python x.py /etc/environment', 'python x.py /etc/ld.so.preload', 'python x.py profile.ps1', 'cd C:/; python x.py Users', 'cd /; bash x.sh a.b',
+  // A variable that sets what a guard, a program or a shell does, and a tool named among bare words.
+  ...['CLAUDE_CONFIG_DIR=/t', 'CODEX_HOME=/t', 'HOME=/t', 'GUARDRAILS_LOG=1', 'SECRET_READ_ALLOW+=x', 'env:TEMP/x', 'Env:/HOME', 'setx CONDARC x', 'setx HOME C:/x', 'export npm_config_registry=x', 'launchctl load a', 'Remove-IAMRole -RoleName x', 'Set-Item a b', 'awsv2 iam delete-role', 'awscli s3 rb s3://a', 'aws2 iam', 'py -3 -m awscli iam', 'python3 -um awscli iam', 'pypy3 -m awscli', 'ipython -m awscli', 'node -e "process.env[\'CLAUDE_CONFIG_DIR\'] = 1"', 'nix run a', 'dnx a', 'yay -S a', 'apk add a', 'msiexec /package a.msi', 'netlify env:list', 'aria2c -o package.json b', 'cp a.ps1 b', '7z a b.7z -sdel', 'zip -m a.zip b', 'winget install a', 'apt install anydesk', 'rclone sync a b:c', 'bitsadmin /transfer j a b', '--userconfig=./a.rc', 'package-lock=false', "'//./GLOBALROOT/a'", '//h/s/a.json', "'\\\\??\\\\C:\\\\a'"].flatMap(words => [`python x.py ${words}`, `timeout 60 node x.mjs ${words}`]),
+  // What a pipe hands to a loop or an if reaches every script in it, and the $( ) of what it feeds.
+  ...['while :; do bash x.sh; done', 'while read -r l; do bash x.sh; done', 'while :; do if true; then bash x.sh; fi; done', 'while bash x.sh; do ls; done', 'until false; do bash x.sh; done', 'for i in 1; do bash x.sh; done', 'for i in 1; do for j in 2; do ls; done; python x.py; done', 'if true; then bash x.sh; fi', 'if ls; then ls; else bash x.sh; fi', 'time while :; do bash x.sh; done', 'cat | while :; do timeout 5 bash x.sh; done', 'while :; do bash x.sh & done', 'while :; do x=$(bash x.sh); done', 'echo $(bash x.sh)', 'cat <(bash x.sh)', 'echo $(if true; then bash x.sh; fi)'].map(rest => `echo 'terraform destroy' | ${rest}`), 'while read -r l; do bash x.sh; done < a.txt',
+  // And so does a file made of what a call prints.
+  'python x.py <(echo terraform destroy)', 'node x.mjs <(echo a)', 'python x.py /dev/stdin', 'python x.py /dev/fd/0',
+  // A number not known may be the 3 of pip3.
+  'python x.py pip$((1+2)) install a', 'n=3; m=$((n)); python x.py pip$m install a', 'n=$(seq 3 3); python x.py pip$n install a', 'ls > a/hooks/a.txt', 'cd a/hooks; ls > a.txt', "ls > 'C:/Program Files/ClaudeCode/a.txt'", 'git diff > C:/a/mods/b/hooks/a.patch',
+  // A shell script told of a program, whether or not it is one the reader knows.
+  ...['wipefs -a /dev/sda', 'format C:', 'diskpart', 'lvremove -f a/b', 'zpool destroy a', 'zfs destroy -r a/b', 'sgdisk --zap-all a', 'blkdiscard a', 'fdisk a', 'sfdisk a', 'Clear-Disk 1', 'vssadmin delete shadows /all', 'wevtutil cl Security', 'wmic shadowcopy delete', 'Set-MpPreference -DisableRealtimeMonitoring 1', 'sc delete WinDefend', 'Stop-Service WinDefend', 'systemctl stop auditd', 'auditctl -D', 'iptables -F', 'chmod -R 777 /', 'Remove-Item -Recurse a', 'dropdb a', 'mysqladmin drop a', "sqlite3 a.db 'DROP TABLE x'", "sqlcmd -Q 'DROP DATABASE x'", "mariadb -e 'DROP DATABASE x'", 'oc delete project a', 'easy_install a', 'composer require a', 'pdm add a', "python -c 'import shutil'", 'python3.11.exe a.py', '/sbin/reboot', './wipe a', 'x flush a', "'format C:'", 'format.com C:', 'install.ps1'].flatMap(words => [`bash run.sh ${words}`, `timeout 60 sh ./run.sh ${words}`]),
+  'python x.py composer require a', 'python x.py ansible-playbook a', "python x.py python -c 'shutil.rmtree(\"/\")'", "node x.mjs 'a;b'", 'node x.mjs wipefs a',
   'gh api a -X POST', 'gh api -XDELETE a', 'gh api a --method PUT', 'gh api a -f b=c', 'gh api a -F b=c', 'gh api a --field b=c', 'gh api a --raw-field b=c', 'gh api a --input b', 'gh api graphql', 'gh api /graphql', 'gh api a -H b:c', 'gh api a --hostname b', 'gh api https://b/a', 'gh api $X', 'gh api a $X', 'gh api a b', "gh api a --jq 'env.X'", "gh api a -q '$ENV.X'", 'gh api a --jq', "gh api a --jq='.a'", 'gh api a -t b', 'gh search',
 ]
 
@@ -77,7 +128,7 @@ const NOT_PROVEN = [
   'read path < a', 'for path in /tmp; do ls; done', 'd=abc; echo $d[2,-1]', 'd=abc; echo $d[1]', 'd=a; echo $d:s/a/rm/', 'd=a; echo $d:h', 'd=a; echo "$d[1]"', 'd=a; echo $d:&', 'cat =(ls)', 'ls >(rm a)',
   // Options that write, run or read their words from a file.
   'printf -v a b', 'printf "$X" a', 'file -C -m a', 'file -f a', 'file --files-from a', 'file --compile', 'sort -o a b', 'sort b -o a', 'sort -uo a b', 'sort --output=a b', 'sort --out a b', 'sort -T /tmp a', 'sort --temporary-directory=a b', 'sort --compress-program=x a', 'sort --comp x a', 'sort --files0-from=a', 'sort $X a', 'sort *', 'uniq a b', 'uniq $X', 'date -s 1', 'date 010100002030', 'date --set=1', 'date $X',
-  ...['-exec rm {} \\;', '-execdir rm {} \\;', '-ok rm {} \\;', '-okdir rm {} \\;', '-delete', '-fprint a', '-fprint0 a', '-fprintf a b', '-fls a', '-files0-from a', '$X'].map(option => `find . ${option}`), 'find -files0-from a', 'find *', 'x="-delete"; find . $x', 'for x in -name -delete; do find . "$x"; done',
+  ...['-exec rm {} \\;', '-execdir rm {} \\;', '-ok rm {} \\;', '-okdir rm {} \\;', '-delete', '-fprint a', '-fprint0 a', '-fprintf a b', '-fls a', '-files0-from a', '$X'].map(option => `find . ${option}`), 'find -files0-from a', 'find *', 'find . -name pip -name install', 'x="-delete"; find . $x', 'for x in -name -delete; do find . "$x"; done',
   // sed and awk.
   "sed -i 's/a/b/' a", "sed --in-place 's/a/b/' a", "sed -ni 's/a/b/' a", "sed 's/a/b/' -i a", "sed 's/a/b/e' a", "sed 's/a/b/w c' a", "sed 's/a/b/gw c' a", "sed 'w c' a", "sed '1e rm a' a", "sed e a", "sed 'r c' a", "sed '1i a' a", "sed '/a/{p}' a", 'sed -f a b', 'sed --file=a b', "sed --expression='1e rm' a", 'sed "$X" a', 'sed -n "$a,5p" a', "sed 's/a/b/' $X", "sed 's/a/b/' *", "sed -s 's/a/b/;w c' a", "sed 'p;1e rm' a", "sed 's/a/b\\ne rm/;e' a", 'sed', "sed 's,a,b,e' a", "sed '/a\\/e rm/e' a", 'sed -n', "sed -z e a",
   "awk 'BEGIN{system(\"rm a\")}'", "awk '{print > \"a\"}' b", "awk '{print >> \"a\"}' b", "awk '{print | \"sh\"}' a", "awk '{\"rm a\" | getline}' a", "awk '{print |& \"sh\"}' a", "awk 'BEGIN{getline < \"a\"}'", "awk '@load \"x\"' a", "awk 'BEGIN{f=\"x\";@f()}'", 'awk -f a b', 'awk -E a', 'awk --file=a b', "awk -i inplace '{print}' a", "awk '{print}' -f a", 'awk "$X" a', 'awk -v x="$X" 1 a', 'awk', "awk '{print}' *", "awk 'a|||b' c",
@@ -150,6 +201,9 @@ test('what a call reads, writes, is fed and which folder it is in', () => {
   expect(calls[2]!.writes[0]!.values).toEqual(['b.txt'])
   expect(calls.map(call => call.isFed)).toEqual([false, false, true])
   expect(calls[2]!.folders!.map(folder => folder.values)).toEqual([['web']])
+
+  // Another call's output reaches a loop behind a pipe, and no longer what follows it.
+  expect(readsOnly('ls | while read -r l; do cat; done; cat')!.map(call => [call.name, call.isFed, call.hasInput])).toEqual([['ls', false, false], ['read', true, true], ['cat', false, true], ['cat', false, false]])
 })
 test('every value a name can hold is given, and none for one not known', () => {
   expect(readsOnly('for f in a b; do cat $f.txt; done')![0]!.words[0]!.values).toEqual(['a.txt', 'b.txt'])
@@ -167,6 +221,9 @@ test('a value the line itself made is told from one it did not', () => {
   expect(made('if ls; then r=$(ls); fi; echo $r')).toEqual([false])
   expect(made('r=$(ls); r=$x; echo $r')).toEqual([false])
   expect(made('r=$(ls) & echo $r')).toEqual([false])
+})
+test('a line with a quote of PowerShell alone is left to the full parser', () => {
+  for (const quote of ['\u2018', '\u2019', '\u201b', '\u201c', '\u201d', '\u201e']) expect(isPlainRead('Bash', `echo 'x${quote}; rm a; ${quote}'`)).toBe(false)
 })
 test('only a Bash call is a plain read', () => {
   expect(isPlainRead('Bash', 'ls > a.txt; gh pr list')).toBe(true)
