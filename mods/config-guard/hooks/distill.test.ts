@@ -71,6 +71,44 @@ check('git elsewhere, from the folder above the live mods', true, [
   'cd C:/repos/app; git commit -m "Say where ~/.claude/settings.json > wins" -m "PowerShell and claude-code too"',
   `gh pr comment 5 -R o/r --body "$(cat <<'E'\ncp x ${SET} is what it's about\nE\n)"; echo ok > ${TEMP}/log.txt`,
 ])
+check('a folder made and entered on one && line', true, [
+  `mkdir -p ${TEMP}/n && cd ${TEMP}/n && git clone -q https://github.com/o/r.git repo && cd repo && git switch -c docs/x`,
+  `cd ${TEMP} && git clone -q https://github.com/o/r r3 && cd r3 && git checkout -b x && git commit -qam y`,
+  'git -C C:/repos/app worktree add C:/repos/app-new && cd C:/repos/app-new && git merge origin/main',
+])
+check('a folder that may be the live one after all', false, [
+  'mkdir -p n; cd n && git switch x',
+  'mkdir -p n && cd n; git switch x',
+  'mkdir -p n && cd n || git switch x',
+  '! cd C:/repos/none && git switch x',
+  'mkdir -p n && cd n | cat && git switch x',
+  'mkdir -p n && cd n & git switch x',
+  'cd link && git switch x',
+  'cd link/sub && git switch x',
+  'cd C:/repos/link/none && git switch x',
+  'mkdir -p n && cd n && cd ../guards-live && git switch x',
+  'ln -s guards-live n && cd n && git switch x',
+  'cp -r link n && cd n && git switch x',
+  'tar -xf a.tar && cd n && git switch x',
+  'cd guards-live && git switch x',
+  'mkdir -p "a\\\\" && cd n ; git switch x # "',
+])
+check('files sed edits', true, [
+  `cd C:/repos/app && sed -i 's|^/x/.*|PowerShell ~/.bashrc|' a.txt && git add a.txt`,
+  `cd C:/repos/app && sed -i -e 's/hooks/x/' -e '3,5d' a.txt b.txt; git diff --stat`,
+])
+check('files sed must not edit', false, [
+  `sed -i 's/a/b/' ${SET}; ls`,
+  `cd ~/.claude && sed -i -e 's/a/b/' settings.json`,
+  `sed -i 's/a/b/;w C:/Users/me/.claude/settings.json' x; ls`,
+  `echo "cp x ${SET}" > a; sed -i 's/x/cp x ~\\/.claude\\/settings.json/e' a`,
+  `sed -i -e 's/a/b/' -f ${SET} x ${SET}`,
+  `cd ${LIVE}/mods && sed -i '1d' config-guard/hooks/register.ts`,
+  `sed -i 's/.*/cp x .claude\\/settings.json/' a.sh; sh a.sh`,
+  `sed -i 's/.*/cp x .claude\\/settings.json/' a.sh; git add a.sh; mv a.sh b.sh; sh b.sh`,
+  `sed -i 's/.*/cp x .claude\\/settings.json/' *.sh; sh a.sh`,
+  `for f in a ${SET}; do sed -i 's/a/b/' $f; done`,
+])
 check('words that name no path to change', true, [
   `grep -rn "PowerShell" C:/repos/app/src | head -5; mkdir -p ${TEMP}/out`,
   `cd ${TEMP} && node probe.mjs PowerShell claude-code && echo ".*/hooks/*" > notes.txt`,
@@ -153,6 +191,9 @@ check('a script handed a command line', false, [
   `node -e "require('fs').rmSync(process.argv[1])" ${SET} PowerShell`,
   `python - PowerShell <<'E'\nopen("C:/Users/me/.claude/settings.json","w")\nE`,
 ])
+// The folder of that name there holds the profiles.
+check('a script handed PowerShell from home', false, ['node cp.mjs x.ps1 PowerShell', 'cd Documents && node cp.mjs x.ps1 PowerShell; ls'], 'C:\\Users\\me')
+check('a script handed PowerShell that enters home', false, ['cd C:/Users/me/Documents && node cp.mjs x.ps1 PowerShell', 'cd ~/Documents; node cp.mjs x.ps1 PowerShell', 'cd ../Users/me/Documents && node cp.mjs x.ps1 PowerShell', 'cd "C:/Program Files" && node cp.mjs x.ps1 PowerShell'])
 check('git on the live mods', false, [
   `cd ${LIVE} && git pull -q; git status`,
   `cd C:/repos/app; git -C ${LIVE} checkout x`,

@@ -54,6 +54,8 @@ const withoutSources = ({ name, words }: Call): readonly Word[] => {
 
 // Names at the end of a script's words: node probe.mjs guards PowerShell. With no word behind them they are no command line either.
 const LABEL = /^(?:PowerShell|Bash|claude-code)$/
+// Not below a home folder, but for its Temp, nor where PowerShell is installed: there it is the folder that holds the profiles.
+const HOLDS_PROFILES = /^[a-z]:[\\/]*$|~|\.\.|(?:^|[\\/])(?:root|program files[^\\/]*|windows|system32|etc|opt|usr|(?:users|home)(?![\\/][^\\/]+[\\/]appdata[\\/]local[\\/]temp[\\/]))(?:[\\/]|$)/i
 const withoutLabels = (call: Call): Call => {
   const last = call.words.findLastIndex(({ values, isGlob, isLoose }) => isGlob || isLoose || values?.every(value => LABEL.test(value)) !== true)
 
@@ -125,19 +127,44 @@ const withoutProse = (call: Call): Call => {
     : { ...call, words: call.words.map((word, i, all) => (word.values !== undefined && !word.isGlob && !word.isLoose && all[i - 1]?.values?.length === 1 && flag.test(all[i - 1]!.values![0]!) ? { ...word, values: ['x'] } : !word.isGlob && !word.isLoose && word.values?.length === 1 && GLUED.test(word.values[0]!) ? { ...word, values: ['--x'] } : word)) }
 }
 
+// Neither runs nor copies a file it is given.
+const LEAVES_AS_IS = /^(?:git (?:add|commit|push|rm|diff)|(?:rm|mkdir|touch) .*)$/
+const PLAIN_EDIT = 's/a/b/'
+// sed -i 's|/x/.*|y|' file: where the strict reader knows the scripts only edit text, what is left of it is the files.
+const withoutScripts = (call: Call): Call => {
+  const at = call.words.findIndex(({ values }) => values?.join('\n') === '-i')
+  const rest = call.words.filter((_, i) => i !== at)
+
+  if (call.name !== 'sed' || at < 0 || shapes(rest)?.every(one => readsOnly(`sed${one}`) !== undefined) !== true) return call
+
+  const isScript = (i: number) => rest[i - 1]?.values?.join('\n') === '-e'
+  const hasOption = rest.some(({ values }) => values?.join('\n') === '-e')
+  const first = rest.findIndex(({ values }) => values?.every(value => value.startsWith('-')) !== true)
+
+  return { ...call, words: [call.words[at]!, ...rest.map((word, i) => (hasOption ? isScript(i) : i === first) ? { ...word, values: [PLAIN_EDIT], isGlob: false, isLoose: false } : word)] }
+}
+
 // A list or pipe that goes on over the end of its line, which the strict reader takes for a new one.
 const GOES_ON = /(?:\|&?|&&)(?:[ \t]|\\\n)*(?:#[^\n]*)?\n/
 // C:\x in no quotes, which a shell reads without its \: whoever wrote it meant the path.
 const WINDOWS_PATH = /(?<!\w)[A-Za-z]:\\\w|~\d\\\w/
+// Calls joined by && alone, no cd among them in a pipe: each runs only where every cd before it went where it says.
+const isAllAnd = (line: string) => {
+  const bare = line.trim().replace(/'[^']*'|"[^"]*"/g, '""').replace(/\d?>&\d|&>/g, '>').replaceAll('&&', '\0')
+
+  return !/\\["']/.test(line) && !/[;\n&()!{}]|\|\||\|\s*cd(?!\w)|(?<!\w)cd(?!\w)[^\0]*\|/.test(bare)
+}
+// Before the last cd, only what makes a folder of its own, no link to another.
+const MAKES_NO_LINK = /^(?:cd|mkdir|git|gh|echo|ls|pwd|test|cat|head|tail|grep|wc|rm|export|curl)$/
 
 /**
  * Some of a line's calls, a line each. `folders`: every `cd` that may stand before them, in order, but `start`, the folder the line
- * changes to first of all. `isWhole`: each word is a path whole, or none.
+ * changes to first of all. `isWhole`: each word is a path whole, or none. `path`: where every cd before them surely went, a step each.
  */
-export type Part = { folders: string[]; calls: string[]; isWhole: boolean }
+export type Part = { folders: string[]; calls: string[]; isWhole: boolean; path?: string[] }
 
-/** What a Bash line may change. No part when nothing; undefined when that is not known. */
-export const distilled = (written: string): { start?: string; parts: Part[] } | undefined => {
+/** What a Bash line may change, run in the folder `session`. No part when nothing; undefined when that is not known. */
+export const distilled = (written: string, session = '~'): { start?: string; parts: Part[] } | undefined => {
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
@@ -147,7 +174,7 @@ export const distilled = (written: string): { start?: string; parts: Part[] } | 
   if (cut === undefined || /~["']*\$/.test(cut.line) || GOES_ON.test(cut.line) || WINDOWS_PATH.test(cut.line.replace(/'[^']*'|"[^"]*"/g, ''))) return undefined
 
   const { line, docs } = cut
-  const calls = plainCalls(line)?.map(call => withoutLabels(withoutProse(call)))
+  const calls = plainCalls(line)?.map(call => withoutScripts([session, ...(call.folders ?? [{}]).map(({ values }) => values?.[0] ?? '~')].some(folder => HOLDS_PROFILES.test(folder)) ? withoutProse(call) : withoutLabels(withoutProse(call))))
 
   if (calls === undefined || calls.length > MOST_CALLS) return undefined
 
@@ -171,13 +198,14 @@ export const distilled = (written: string): { start?: string; parts: Part[] } | 
 
   if (cds.some(cd => cd?.length !== 1)) return undefined
 
+  const isSure = isAllAnd(line) && calls.slice(0, calls.findLastIndex(({ name }) => name === 'cd') + 1).every(({ name }) => MAKES_NO_LINK.test(name))
   const first = calls[0]?.name === 'cd' && STARTS_IN.test(line) ? calls[0].words[0] : undefined
   const put = (call: Call, isWhole: boolean, lines: readonly string[]) => {
     // In a loop a cd behind the call comes before it the next time.
     const folders = isLoop ? cds.map(cd => cd![0]!) : call.folders!.map(folder => shapes([folder])![0]!)
     const keyOf = (whole: boolean) => `${whole}${folders.join('\n')}`
     const key = keyOf(isWhole)
-    const part = parts.get(key) ?? { folders: first === undefined ? folders : folders.slice(1), calls: [], isWhole }
+    const part = parts.get(key) ?? { folders: first === undefined ? folders : folders.slice(1), calls: [], isWhole, ...(isSure ? { path: call.folders!.map(({ values }) => values![0]!) } : {}) }
 
     part.calls.push(...lines.map(one => withDocs(one.trim())))
     parts.set(key, part)
@@ -238,10 +266,12 @@ export const distilled = (written: string): { start?: string; parts: Part[] } | 
         put(call, false, [chain!])
         runs.push(chain!)
       }
-      if (name === 'tee') saved.push(...texts.map(baseOf))
-      else runs.push(...texts, ...reads.flatMap(({ values = [] }) => values))
+      const isEdit = name === 'sed' && texts[0] === '-i' && texts.includes(PLAIN_EDIT)
+
+      if (name === 'tee' || isEdit) saved.push(...words.flatMap(({ values = [], isGlob }) => (isGlob ? [''] : values.filter(value => !/^-|^s\/a\/b\/$/.test(value)).map(baseOf))))
+      else if (!LEAVES_AS_IS.test(`${name} ${texts[0]}`)) runs.push(...texts, ...reads.flatMap(({ values = [] }) => values))
       if (!FILER.test(name)) ranMakers = [...makers]
-      put(call, WHOLE_PATHS.test(name) && !isFed && !isLinked, all.flatMap(one => inputs.flatMap(from => outputs.map(file => `${name}${one}${input}${from}${writes.length > 0 ? ` >${file}` : ''}`))))
+      put(call, (WHOLE_PATHS.test(name) || isEdit) && !isFed && !isLinked, all.flatMap(one => inputs.flatMap(from => outputs.map(file => `${name}${one}${input}${from}${writes.length > 0 ? ` >${file}` : ''}`))))
     }
   }
 

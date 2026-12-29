@@ -2499,9 +2499,21 @@ const enters = async ($: EngineInterface, dir: string, cwd: string) => {
 
   return entry !== undefined && (await $.fs.stat(`${at}/${entry.name}`).then(() => true, () => false)) ? at : undefined
 }
+// The folder a chain of cds ends in, each step a plain name: it, or the nearest folder above it that is there yet, is no link.
+const endsIn = async (lookup: Lookup, path: readonly string[], session: string, home: string) => {
+  if (path.some(step => ODD_FOLDER.test(step) || /~|\.\./.test(step))) return undefined
+
+  const end = path.reduce((at, step) => resolve(step, at, home), session)
+
+  for (let at = end; at.includes('/'); at = at.slice(0, at.lastIndexOf('/'))) {
+    const stat = await lookup(at).catch(() => undefined)
+
+    if (stat !== undefined) return stat.kind === 'dir' && stat.realPath !== undefined && norm(stat.realPath) === norm(at) ? end : undefined
+  }
+}
 // A Bash line judged by its parts that may change something, each from the folders it may run in. undefined when it cannot be cut.
 const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, line: string, next: (e: E) => T) => {
-  const cut = distilled(line)
+  const cut = distilled(line, await $.session.cwd())
 
   if (cut === undefined) return undefined
   if (cut.parts.length === 0) return { out: await judged($, e, 'allow', '', line, () => next(e)) }
@@ -2512,10 +2524,11 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
   const isUnsure = cut.start !== undefined && start === undefined
   const lead = isUnsure ? [` ${cut.start?.includes("'") ? `"${cut.start}"` : `'${cut.start}'`}`] : []
 
-  for (const [i, { folders, calls, isWhole }] of cut.parts.entries()) {
+  for (const [i, { folders, calls, isWhole, path = [] }] of cut.parts.entries()) {
     const isPart = i < cut.parts.length - 1
-    const command = [...[...lead, ...folders].map(folder => `cd${folder}`), ...calls].join('\n')
-    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start, isWhole, isPart, isUnsure, world })
+    const end = path.length === 0 ? undefined : await endsIn(world.lookup, path, world.session, world.placed.home)
+    const command = [...(end === undefined ? [...lead, ...folders].map(folder => `cd${folder}`) : []), ...calls].join('\n')
+    const out = await shellCall($, { ...e, command }, () => (isPart ? undefined : next(e)), { shown: line, start: end ?? start, isWhole, isPart, isUnsure: isUnsure && end === undefined, world })
 
     if (!isPart || out !== undefined) return { out }
   }
