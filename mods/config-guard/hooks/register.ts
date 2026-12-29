@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, RUNS_FILE, withNamedTilde, withTemp } from './distill'
+import { cloneWords, clonedBy, COPIES, type Doubt, distilled, ghClones, goesInto, RUNS_FILE, withNamedTilde, withTemp } from './distill'
 import { codesOf, inlineLines, joinedText, mayRunDecoded } from './inline'
 import { type Call, isPlainRead, plainCalls } from './plain'
 import { finalize, loadPolicy, outsideSandbox, settle } from './policy'
@@ -1041,7 +1041,7 @@ const laidBy = (args: readonly string[], cwd: string, home: string) => {
 
 // The folders git that changes the work tree runs in (git pull, git -C dir checkout). In the repository a mod folder sits in, it
 // changes the mods unnamed.
-const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string, bases: readonly string[], changed: () => readonly string[]) => {
+const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: string, bases: readonly string[], named: () => readonly string[], isLinked = false) => {
   const environment = gits.length === 0 ? [] : [...command.matchAll(/\bGIT_(?:DIR|WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)].map(([, value]) => unquoted(value ?? ''))
 
   return gits
@@ -1049,7 +1049,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
     .flatMap(args => {
       // -C dir, and -Cdir as git also takes it.
       const at = args.findIndex(word => /^-C/.test(word))
-      const named = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
+      const from = at < 0 ? '.' : args[at] === '-C' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)
       // -c core.worktree=x names a work tree too, as a bare dotfiles repository's own config does.
       const trees = args.flatMap((word, i) =>
         /^--(git-dir|work-tree)=/.test(word)
@@ -1064,22 +1064,26 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
       )
 
       // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own,
-      // to go into or to write through (cp a r/link/x).
+      // to go into or to write through (cp a r/link/x). `isLinked`: distill.ts saw a word that does; a line it cannot read may only name one.
       const made = cloned(args)
-      const goesThrough = (dir: string) => changed().some(path => path.startsWith(`${dir}/`) && path.slice(dir.length + 1).includes('/'))
-      const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => goesThrough(norm(resolve(made, from, home))) || [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
+      const folders = made === undefined ? [] : placesOf(from, cwd, home).map(from => norm(resolve(made, from, home)))
+      const isEntered =
+        !args.includes(DOWNLOAD) &&
+        (isLinked || folders.some(folder => named().some(path => goesInto(path, folder, 2)) || [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${folder}/`))))
 
-      if (made !== undefined && !isEntered) return placesOf(named, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
+      if (made !== undefined && !isEntered) return placesOf(from, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
 
       // git init and its folder: init copies a template's hooks into a repository that is there already.
       const inits = gitVerb(args) === 'init' ? args.slice(gitVerbAt(args) + 1).filter(word => !word.startsWith('-')) : []
 
-      return [named, ...trees, ...environment, ...inits].flatMap(dir => placesOf(dir, cwd, home)).map(dir => ({ dir, args }))
+      return [from, ...trees, ...environment, ...inits].flatMap(dir => placesOf(dir, cwd, home)).map(dir => ({ dir, args }))
     })
 }
 
 // gh that lays files in a folder: each word that may be one is read as a clone's. One not written out is not.
-const layings = (words: readonly string[]) => words.filter(word => clonedBy(['x', word]) !== undefined).map(word => ['clone', 'x', word])
+const layings = (words: readonly string[], from = 'x') => words.filter(word => clonedBy([from, word]) !== undefined).map(word => ['clone', from, word])
+// A release or an artifact, which hold no link.
+const DOWNLOAD = 'gh download'
 // gh that runs git checkout or pull in the folder it stands in, or lays files in one it names: read as that git.
 const ghGits = (view: string) =>
   invocations(view, bin('gh')).flatMap(spelled => {
@@ -1089,7 +1093,7 @@ const ghGits = (view: string) =>
 
     if (clone !== undefined) return clonedBy(clone) === undefined ? layings(clone) : [['clone', ...clone]]
     if (/^(?:release|run)$/.test(args[0] ?? '') && args[1] === 'download') {
-      return layings(args.flatMap((word, i) => (/^(?:-\w*[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])))
+      return layings(args.flatMap((word, i) => (/^(?:-\w*[DO]|--(?:dir|output))$/.test(word) ? [args[i + 1] ?? ''] : /^(?:-[DO]|--(?:dir|output)=)./.test(word) ? [word.replace(/^-[DO]=?|^--\w+=/, '')] : [])), DOWNLOAD)
     }
 
     const isGit = (() => {
@@ -2158,25 +2162,27 @@ const NOT_READER_OR_GIT = new RegExp(`^(?!${READER.source.slice(1)}|${GIT.source
 const asPaths = (word: string, home: string) =>
   [word, word.replace(/^[\w.-]*=|^-\w+:(?![\\/])/, ''), ...(/^-[a-zA-Z]./.test(word) ? [word.slice(2)] : [])]
     .filter(one => one !== '' && !one.startsWith('-') && one.length < 1024 && !/[\0\n]/.test(one))
-    .map(one => one.replace(HOME_VAR, home))
+    .map(one => one.replace(HOME_VAR, home).replace(/^~\+(?=[\\/])/, '.'))
 const writtenPaths = (view: string, shells: readonly Shell[], program: RegExp, home: string) => [
   ...new Set([...shells.flatMap(shell => readingOf(view, shell).targets), ...new Set(invocations(view, program).flat())].flatMap(word => asPaths(word, home))),
 ]
-// The words of a line that may name a file it changes, but for a plain copy's sources and what a script or a build is told.
+// The words of a line that may name a path it changes through a folder it clones: git's own and a plain copy's sources do not, a program
+// that fills a folder puts a file into it, and code on the line itself may write any file it names.
 const CP = bin('cp')
-const NOT_CHANGER = new RegExp(`^(?!${READER.source.slice(1)}|${GIT.source.slice(1)}|${CP.source.slice(1)}|${bin(String.raw`gh|node|python[\d.]*|py|bash|sh|npm|npx|pnpm|yarn|bun|uvx?|pip3?|pytest|mypy|make|cargo`).source.slice(1)})`, 'i')
-const changedPaths = (view: string, shells: readonly Shell[], home: string) => [
-  ...invocations(view, CP).flatMap(args => {
-    const named = args.filter(word => !word.startsWith('-'))
-    const isCopy = args.every(word => (word.startsWith('-') ? COPIES.test(word) : !/[*?[\]{}$`\0]/.test(word)))
+const NOT_GIT_OR_CP = new RegExp(`^(?!${GIT.source.slice(1)}|${CP.source.slice(1)})`, 'i')
+const FILLS = bin('curl|wget|gh')
+const HOLDS_PATHS = bin(String.raw`node|python[\d.]*|py|ruby|perl|sed|g?awk`)
+const namedPaths = (view: string, shells: readonly Shell[], home: string) =>
+  [
+    ...writtenPaths(view, shells, NOT_GIT_OR_CP, home),
+    ...invocations(view, CP).flatMap(args => {
+      const isCopy = args.every(word => (word.startsWith('-') ? COPIES.test(word) : !/[*?[\]{}$`\0]/.test(word)))
 
-    return (isCopy ? named.slice(-1) : args).flatMap(word => asPaths(word, home))
-  }),
-  // Code on the line itself may write any file it names.
-  // shortcut: code an interpreter reads from its input (python - <<E) is not read for one.
-  ...invocations(view, SCRIPT_RUNNER).filter(args => args.some(word => /^(?:-\w*[cep]|--eval|--print)$/.test(word))).flatMap(args => words(args.join(' '), home)),
-  ...writtenPaths(view, shells, NOT_CHANGER, home),
-]
+      return (isCopy ? args.filter(word => !word.startsWith('-')).slice(-1) : args).flatMap(word => asPaths(word, home))
+    }),
+    ...invocations(view, FILLS).flatMap(args => args.flatMap(word => asPaths(word.replace(/^-\w+?(?=\w[\\/])/, ''), home)).map(word => `${word}/`)),
+    ...invocations(view, HOLDS_PATHS).flatMap(args => args.flatMap(word => word.split(/[^\w.\\/:*?~$-]+/))),
+  ].filter(word => /[\\/]/.test(word) && !word.includes('://'))
 const SCP = bin('scp')
 // Whether a command may write what a word the shell fills in names: not a reader, git that reads or adds, an assignment, or a copy's source.
 const writesArgument = (by: readonly string[], at: number, word: string) => {
@@ -2522,7 +2528,7 @@ async function judged<T>($: EngineInterface, call: string | { tool: string }, ru
 
 // A line cut from a longer one (distill.ts): the call as it was made, for the log and the person's own rules, the folder it runs in, and
 // whether another part of the same call is still to come, which answers for it.
-type As = { shown?: string; start?: string; isPart?: boolean; isUnsure?: boolean; world?: World }
+type As = { shown?: string; start?: string; isPart?: boolean; isUnsure?: boolean; isLinked?: boolean; world?: World }
 // What is looked up on disk for a call, once for all of its parts.
 type World = { env: Env; lookup: Lookup; placed: Awaited<ReturnType<typeof setup>>; session: string; exists: (path: string) => Promise<boolean>; readFile: (path: string) => Promise<string> }
 const worldOf = async ($: EngineInterface): Promise<World> => {
@@ -2601,6 +2607,7 @@ const cutCall = async <E extends { tool: string }, T>($: EngineInterface, e: E, 
   const placed = temp === undefined ? line : withTemp(line, temp)
   const cut = distilled(/(?<!\w)TE?MP(?!\w)/.test(placed) ? line : placed, await $.session.cwd())
 
+  if (cut === 'linked') return { isLinked: true }
   // A file that sets one (.env) is judged with the whole line.
   if (cut === undefined || cut.texts.some(text => setsSetting(text) || setsPersistently(text, line))) return undefined
   const world = cut.parts.length + cut.scripts.length === 0 ? undefined : await worldOf($)
@@ -2913,9 +2920,9 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
   const spelledGits = read.flatMap(({ view, bases, gits }) => {
     let found: string[] | undefined
-    const changed = () => (found ??= [...new Set(changedPaths(view, shells, home).flatMap(word => bases.map(base => norm(resolve(word, base, home)))))])
+    const named = () => (found ??= namedPaths(view, shells, home).flatMap(word => bases.map(base => `${norm(resolve(word, base, home))}${/[\\/]$/.test(word) ? '/' : ''}`)))
 
-    return bases.flatMap(base => gitDirs(view, gits, base, home, bases, changed))
+    return bases.flatMap(base => gitDirs(view, gits, base, home, bases, named, as.isLinked))
   })
   // Where a link or short name leads too (git -C C:/repos/GUARDS~1 pull).
   const landedGits = await Promise.all(
@@ -3218,11 +3225,11 @@ export const register: Register = on => {
               return undefined
             })
 
-      if (cut !== undefined) return cut.out
+      if (cut !== undefined && 'out' in cut) return cut.out
 
       const inside = insideOf(String(command ?? ''))
 
-      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all))))
+      return await shellCall($, e, all => (inside === undefined ? next(all) : shellCall($, { ...all, command: inside }, () => next(all), cut)), cut)
     } catch (error) {
       // Another reading of the command that the parser could not read: denied with its reason, not as a guard that failed.
       if (next.called || !(error instanceof Unreadable)) throw error

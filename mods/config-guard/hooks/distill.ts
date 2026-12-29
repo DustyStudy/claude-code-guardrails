@@ -204,6 +204,10 @@ const KEEPS_TOLD = /\.(?:git(?![\w-])|\w*[*?[{])|EDITMSG|MERGE_MSG|git~\d|[,}]gi
 const NAMES_GIT = /(?<![\w.-])g(?:it|h)(?![\w-])/
 // The words of a timeout, nice or nohup that starts git as it stands.
 const WRAPS_GIT = /^(?:[\d.]+[smhd]? )?(g(?:it|h)) /
+// A command that changes something, anywhere in a text.
+const ACTS = /(?<![\w.-])(?:(?:rm|rmdir|cp|mv|ln|tee|sed|dd|rsync|curl|wget|(?<!=)tar|unzip|chmod)\s+[-\w~./"'$]|(?:bash|sh|python3?|node)\s+(?:-\w|\S*[./])|git\s+(?:-C\s+\S+\s+)?(?:pull|checkout|switch|reset|merge|rebase|restore|clean|apply|am|stash|rm|mv|config|worktree|clone)(?![\w-]))|>\s*["']?[\w~./$]/
+// Code on the line itself that starts a program by a name it may put together.
+const STARTS_CODE = /subprocess|child_process|popen|\bos\.(?:system|exec|spawn)/i
 const runsGit = ({ name, words }: Call) =>
   /^g(?:it|h)$/.test(name) || (KEPT.test(name) && (!FILER.test(name) || STARTERS.test(name)) && words.some(({ values }) => values?.some(value => NAMES_GIT.test(value))))
 // What a shell may read as more than one plain word: {a,b} is two.
@@ -212,12 +216,15 @@ const SIGNS = /[\s$`;&|<>{]/
 const flagsOf = (texts: readonly string[]) => texts.slice(0, texts.includes('--') ? texts.indexOf('--') : undefined).filter((text, i, all) => /^-\w/.test(text) && !/^-\w*[efmABCdD]$|^--/.test(all[i - 1] ?? '')).join(' ')
 const QUIET_GREP = /(?:^| )-(?:(?![efmABCdD])\w)*[clLq]/
 const NUMBERED_GREP = /(?:^| )-(?:(?![efmABCdD])\w)*n/
+// Behind one of these each line still starts with its number.
+const KEEPS_NUMBER = /^(?:cat|head|wc|uniq|tail(?!.* -(?:\w*c|-b)))(?= |$)/
 // What goes through all files below a folder finds it there unnamed.
 const SEARCHES = /^(?:find |[ef]?grep (?:.* )?(?:-\w*[rR]|--(?:rec|der|dir)))/
 // Neither runs nor copies a file it is given.
 const LEAVES_AS_IS = /^(?:git (?:add|commit|push|rm|diff)$|(?:rm|mkdir|touch) )/
 // Git's own settings: what they name (core.fsmonitor, diff.external, a filter) even git status starts. A wildcard may spell .git.
-const GITS_OWN = /\.git(?:[\\/]|$|config|attributes|modules)|(?<!\w)git~\d|(?:^|[\\/{,}])\.\w*[*?[{,}]/i
+// A bare repository (.bare/config), or a session in one, has them under no other name.
+const GITS_OWN = /\.git(?:[\\/]|$|config|attributes|modules)|(?<!\w)git~\d|(?:^|[\\/{,}])\.\w*[*?[{,}]|(?:^|[\\/])(?:config(?:\.worktree)?|attributes)$/i
 // Of the FILERS, those that print or save a text of their own words or of what feeds them.
 const PRINTS = /^(?:awk|sed|find|sort|uniq|tee)$/
 const PLAIN_EDIT = 's/a/b/'
@@ -328,11 +335,36 @@ const reached = (from: string, to: string) => {
 // Programs that build or test the project they stand in, by its own files, and folders whose files steer Claude Code or git.
 const BUILDS = /^(?:npm|yarn|pip3?|ruff|mypy|pytest|black|make|cargo|go|docker)$/
 // Of these, what writes where it is told or edits the files it finds.
-const BUILDS_INTO = /^(?:go .*-o(?![a-z])|docker (?:.* )?(?:cp|-o|--out)|ruff (?:.* )?(?:format|--fix|--add-noqa)|black (?!.*--(?:check|diff))|cargo (?:.* )?(?:fmt|fix|--fix)|pip3? .*(?:-[td]|--(?:target|dest|prefix|root)))/
+const BUILDS_INTO = /^(?:npm (?!(?:ci|i|install|t|test|run|start|ls|view|audit(?! fix)|outdated)(?= |$))|yarn (?!(?:install|test|run|build)(?= |$))|go (?!(?:build|test|vet|run|version|env|list)(?= |$)(?!.*(?:-[oc](?![a-z])|profile)))|docker (?:.* )?(?:cp|-o|--out|--cidfile|--iidfile)|ruff (?:.* )?(?:format|-o|--out|--fix|--add-noqa)|black (?!.*--(?:check|diff))|cargo (?!(?:build|check|test|run|clippy|b|c|t|r|doc|bench|tree)(?= |$)(?!.*--fix))|pip3? .*(?:-[td]|--(?:target|dest|prefix|root)))/
 const STEERS = /(?:^|[\\/=:\s"'])(?:mods|plugins|hooks|skills|agents|commands|rules|\.claude|\.git)(?=[\\/\s"']|$)/i
+// What git behind another program does to a work tree, and the programs that start git with its words as they stand.
+const LAYS = /(?<![\w-])(?:clone|worktree|checkout|co|switch|pull|merge|rebase|reset|restore|revert|stash|apply|am|cherry-pick|submodule|read-tree|checkout-index)(?![\w-])/
+const unwrapped = (call: Call): Call => {
+  if (/^g(?:it|h)$/.test(call.name) || !runsGit(call)) return call
+
+  const at = call.words.findIndex(({ values }) => /^g(?:it|h)$/.test(values?.join('\n') ?? ''))
+  const isWrap = /^(?:nice|nohup|timeout)$/.test(call.name) && at >= 0 && call.words.slice(0, at).every(({ values }) => values?.every(value => /^(?:-[\w=-]*|[\d.]+[smhd]?|nice|nohup|timeout)$/.test(value)))
+
+  return isWrap ? { ...call, name: call.words[at]!.values![0]!, words: call.words.slice(at + 1) } : call
+}
+// The options that name a folder to write in, not only the path of a file.
+const FILLS_FOLDER: Record<string, RegExp> = { curl: /^--output-dir/, gh: /^(?:-D|--dir)/, tar: /^(?:-\w*C|--directory)/, unzip: /^-\w*d/, wget: /^(?:-\w*P|--directory-prefix)/ }
+const XARGS_READS = /^xargs(?: -\S+| \d+)* (?:cat|file|grep|head|ls|md5sum|sha256sum|stat|tail|wc)(?= |$)/
 // Two folders that may be of one repository, as far as their names tell: they share more than a drive or home.
 const isNear = (one: string, two: string) => one.split('/').slice(0, 2).join('/') === two.split('/').slice(0, 2).join('/')
 const isBelow = (path: string, folder: string) => path.startsWith(`${folder}/`)
+// Whether a step of a path may be this folder: one end of a {a,b} list, a short name (REPO-L~1), or a step with many wildcards, may be any.
+const isStep = (step: string, folder: string) =>
+  step === folder ||
+  /[{}]|~\d/.test(step) ||
+  (/[*?[]/.test(step) &&
+    (step.split('*').length > 3 || new RegExp(`^${step.replace(/\[[^\]]+\]|[^\w-]/g, sign => (sign === '*' ? '.*' : sign === '?' || sign.length > 1 ? '.' : `\\${sign}`))}$`).test(folder)))
+/** Whether a path goes `steps` or more down from a folder, a / at its end counting as one. */
+export const goesInto = (path: string, folder: string, steps: number) => {
+  const [at, from] = [path.split('/'), folder.split('/')]
+
+  return at.length >= from.length + steps && from.every((folder, i) => isStep(at[i]!, folder))
+}
 /** Git changed files of the repository that `from` stands in, and the line enters `to`, outside of `from`. */
 export type Doubt = { from: string; to: string }
 // A repository may hold a link to any folder. `entered`: the folders of cds that enter one git may have laid on this line: below a folder
@@ -340,8 +372,9 @@ export type Doubt = { from: string; to: string }
 // `deep`: words that go through a folder of a repository made here. In any order, a clone may come before a cd in front of it.
 // shortcut: a checkout behind the cd in a loop is not taken to come before it, as cd app; for ...; do git pull; done is ordinary.
 // shortcut: a file right in the new repository (cp a r/x) may be a link too; it is not taken for one.
-const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) => {
-  const calls = isAnyOrder ? [...once, ...once] : once
+const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean, bodyOf: (value: string) => string) => {
+  const each = once.map(unwrapped)
+  const calls = isAnyOrder ? [...each, ...each] : each
   const laid: string[] = []
   const made: string[] = []
   // Folders git init made a repository of.
@@ -355,14 +388,22 @@ const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) =
   let heres = [reached('', session)]
   let isUnknown = false
   let isTree = false
+  let isMoved = false
   // Too many folders to follow: any may be one of them.
   let isLost = false
 
   // git -C enters a folder for its own call.
   const enters = (call: Call) => call.name === 'cd' || (call.name === 'git' && call.words[0]?.values?.includes('-C') === true)
-  const goesDeep = (value: string) =>
-    [value.replace(/^-\w/, ''), ...value.split(/[^\w.\\/:*?[\]{}~$+@-]+/)].some(
-      path => /[\\/]/.test(path) && ((isUnknown && STEERS.test(path)) || (made.length > 0 && (isLost || heres.map(here => reached(here, path)).some(place => made.some(one => isBelow(place, one) && place.slice(one.length + 1).includes('/')))))),
+  const goesDeep = (value: string, steps: number) =>
+    // Of -sSLor/l/x and -Pr/l any end behind the - may be the path. One this long is not followed.
+    /^-\w{64}/.test(value) ||
+    [...(/^-\w+[\\/]/.test(value) ? [...(/^-(\w+)/.exec(value)?.[1] ?? '')].map((_, i) => value.slice(i + 2)) : []), ...value.split(/[^\w.\\/:*?[\]{}~$+@-]+/)].some(
+      path =>
+        /[\\/]/.test(path) &&
+        ((isUnknown && STEERS.test(path)) ||
+          (made.length > 0 &&
+            (isLost ||
+              heres.map(here => `${reached(here, path)}${/[^\\/][\\/]+$/.test(path) ? '/' : ''}`).some(place => made.some(one => goesInto(place, one, steps)))))),
     )
 
   for (const [i, call] of calls.entries()) {
@@ -371,7 +412,11 @@ const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) =
     const to = folder?.values?.join('\n') ?? ''
     const places = heres.map(here => reached(here, to))
 
-    if (made.length > 0 || isUnknown) [...call.words, ...call.writes].filter(({ values }) => values?.some(goesDeep)).forEach(word => deep.add(word))
+    if (made.length > 0 || isUnknown) {
+      const isFolder = (value: string, i: number) => FILLS_FOLDER[call.name]?.test(value.startsWith('-') ? value : (call.words[i - 1]?.values?.join() ?? '')) === true
+
+      ;[...call.words, ...call.writes, ...call.reads].filter(({ values }, i) => values?.some(value => goesDeep(bodyOf(value), isFolder(value, i) ? 1 : 2))).forEach(word => deep.add(word))
+    }
     if (folder !== undefined && laid.length > 0 && (isLost || places.some(place => laid.some(one => isBelow(place, one))))) entered.add(folder)
     // Which folder it made is not known, or the repository may start above the folder git ran in.
     else if (isCd && (isUnknown || (isTree && !IS_ROOTED.test(to) && !/^[./\\]*$/.test(to)))) entered.add(folder)
@@ -381,7 +426,7 @@ const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) =
       if (beside.length > 0) doubts.set(folder, beside)
     }
 
-    const dir = laidIn(call)
+    const dir = laidIn(call) ?? (runsGit(call) && !/^g(?:it|h)$/.test(call.name) && call.words.some(({ values }) => values?.some(value => LAYS.test(value))) ? '*' : undefined)
 
     if (call.name === 'git' && call.words[0]?.values?.join() === 'init') tops.push(heres.at(-1)!)
     if (dir === '*') isUnknown = true
@@ -397,6 +442,19 @@ const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) =
       made.push(...places.map(place => reached(place, dir)))
       laid.push(...places.map(place => reached(place, dir)))
     }
+    // What is moved, or copied with the links in it, is there under another name too.
+    if (made.length > 0 && /^(?:mv|cp|ln|rsync)$/.test(call.name)) {
+      const options = call.words.flatMap(({ values = [] }) => values.filter(value => value.startsWith('-')))
+      const placesOf = ({ values = [] }: Word) => values.flatMap(value => heres.map(from => reached(from, value)))
+
+      if ((call.name !== 'cp' || options.some(option => /^-(?:\w*[raRdP]|-)/.test(option))) && call.words.slice(0, -1).flatMap(placesOf).some(place => made.some(one => goesInto(place, one, 0)))) {
+        const into = placesOf(call.words.at(-1)!)
+
+        isMoved = true
+        made.push(...into)
+        laid.push(...into)
+      }
+    }
     if (isCd) heres = [...new Set([...heres, ...places].reverse())].reverse()
     if (heres.length > MOST_SHAPES || laid.length > MOST_CALLS) {
       isLost = true
@@ -406,7 +464,7 @@ const intoLaid = (once: readonly Call[], session: string, isAnyOrder: boolean) =
     }
   }
 
-  return { entered, doubts, deep }
+  return { entered, doubts, deep, isMoved }
 }
 
 /**
@@ -420,8 +478,9 @@ export type Part = { folders: string[]; calls: string[]; isWhole: boolean; hasSa
  * What a Bash line may change, run in the folder `session`. No part when nothing; undefined when that is not known. `texts`: where it
  * saves a text (echo x > .env), which no part shows, what each call that may have made it says. `scripts`: the calls no part
  * shows, where one of them runs a script of the project's. `doubts`: the cut holds only where no two of these are of one repository.
+ * 'linked': the line may change something through a link of a repository it clones, so a clone counts as a change where it runs.
  */
-export const distilled = (written: string, session = '~'): { start?: string; parts: Part[]; texts: string[]; doubts: Doubt[]; scripts: Call[] } | undefined => {
+export const distilled = (written: string, session = '~'): 'linked' | { start?: string; parts: Part[]; texts: string[]; doubts: Doubt[]; scripts: Call[] } | undefined => {
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
@@ -464,7 +523,8 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     isLoop ||
     isBackground ||
     calls.some(({ name, words, writes, isFed }) => isFed && (writes.length > 0 ? !PASSES_ON.test(name) || words.some(({ values = [] }) => values.includes('/dev/fd/63')) : name === 'sed' && words[0]?.values?.[0] === '-i'))
-  const { entered, doubts, deep } = intoLaid(calls, session, isAnyOrder)
+  const bodyOf = (value: string) => (/^ccgdoc\d+$/.test(value) ? docs[Number(value.slice('ccgdoc'.length))]!.body : value)
+  const { entered, doubts, deep, isMoved } = intoLaid(calls, session, isAnyOrder, bodyOf)
   const doubted: Doubt[] = []
   // Of cd x && ls & the whole list is in the background, its cd with it.
   const first = calls[0]?.name === 'cd' && (isBackground ? /[;\n]$/ : /cd/).test(STARTS_IN.exec(line)?.[0] ?? '') ? calls[0].words[0] : undefined
@@ -512,6 +572,11 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   let isHooked = isAnyOrder && calls.some(editsHook)
   // What the readers of a pipe may print of their own words: a separator, a label, or a file's name in an error message.
   let shown: string[] = []
+  // The patterns left out of it, as each line that holds one starts with its number.
+  const numbered: string[] = []
+  const isCloning = calls.some(call => laidIn(unwrapped(call)) !== undefined)
+  // Whether a word that goes through a folder of a new repository may be among what feeds the call.
+  let isDeepFed = false
   // The call at hand with those that feed it, as a line; undefined when that is not known.
   let chain: string | undefined
 
@@ -532,10 +597,14 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     isMade = (isFed && isMade) || !isRead || !PASSES_ON.test(name) || reads.some(isDoc)
     // Not the pattern of a grep that prints no line, or each behind its number: the word behind its options, or behind each -e.
     const flags = name.endsWith('grep') && !texts.some(text => text.startsWith('--la')) ? flagsOf(texts) : ''
-    const isPattern = (i: number) => (texts.some(text => /^-(?:\w*[ef]|-(?:reg|file))/.test(text)) ? /^-\w*e$/.test(texts[i - 1] ?? '') : i === texts.findIndex(text => !text.startsWith('-')))
-    const isShown = (text: string, i: number) => !(QUIET_GREP.test(flags) || (NUMBERED_GREP.test(flags) && !/[;&|`$(\n]/.test(text))) || !isPattern(i)
+    const isBehindE = flags !== '' && texts.some(text => /^-(?:\w*[ef]|-(?:reg|file))/.test(text))
+    const firstAt = texts.findIndex(text => !text.startsWith('-'))
+    const isPattern = (i: number) => (isBehindE ? /^-\w*e$/.test(texts[i - 1] ?? '') : i === firstAt)
+    const isNumbered = (text: string) => NUMBERED_GREP.test(flags) && !/[;&|`$(<>\n]/.test(text)
+    const isShown = (text: string, i: number) => !(QUIET_GREP.test(flags) || isNumbered(text)) || !isPattern(i)
 
-    shown = [...(isFed ? shown : []), ...texts.filter(isShown)]
+    shown = [...(isFed ? shown : []), ...(isFed && !KEEPS_NUMBER.test(said) ? numbered : []), ...texts.filter(isShown)]
+    if (NUMBERED_GREP.test(flags) && !QUIET_GREP.test(flags)) numbered.push(...texts.filter((text, i) => isPattern(i) && isNumbered(text)))
     saved.push(...writes.flatMap(({ values = [] }) => values.map(baseOf)))
 
     // `wait -p NAME` sets NAME.
@@ -550,18 +619,20 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     if (writes.length > 0 || (!isRead && !isBuild) || (isTool && texts.some(text => STEERS.test(text)))) {
       const stands = isLoop ? [...entered, ...doubts.keys()] : [...folders, words[1]]
 
-      if (stands.some(folder => entered.has(folder))) return undefined
+      if (stands.some(folder => entered.has(folder))) return isMoved ? 'linked' : undefined
       doubted.push(...stands.flatMap(folder => doubts.get(folder) ?? []))
     }
     // Git itself follows no link out of its work tree, and a tool only reads what it is told, but for a folder of hooks or guards.
-    if (deep.size > 0) {
+    if (deep.size > 0 || (name === 'find' && isCloning)) {
       const sources = new Set(sourcesOf(call))
-      const isChanged = ({ values }: Word, i: number) => (isBuild || (isRead && isTool) ? (i > 0 || isBuild) && values?.some(value => STEERS.test(value)) : !isRead && !isGit)
+      const isChanged = ({ values }: Word, i: number) => (isBuild || (isRead && isTool) ? (i > 0 || isBuild) && values?.some(value => STEERS.test(value)) : !isRead && (!isGit || texts.some(text => /^(?:clone|download)$/.test(text))))
 
-      if (writes.some(word => deep.has(word)) || words.some((word, i) => deep.has(word) && !sources.has(word) && isChanged(word, i))) return undefined
+      isDeepFed = (isFed && isDeepFed) || words.some(word => deep.has(word))
+      if (writes.some(word => deep.has(word)) || (isDeepFed && isFed && !isRead && !FILER.test(name) && !XARGS_READS.test(said)) || (name === 'find' && !isRead && / -(?:L|H|follow)(?= )/.test(said)) || (!isRead && reads.some(word => isDoc(word) && deep.has(word))) || words.some((word, i) => deep.has(word) && !sources.has(word) && isChanged(word, i))) return 'linked'
     }
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
     if (outputs.some(file => HOOKED.test(file))) return undefined
+    if (writes.some(({ values }) => values?.some(file => GITS_OWN.test(file)))) return undefined
     if (isEdit && [session, ...[...folders, ...words].flatMap(({ values = [] }) => values)].some(file => file !== PLAIN_EDIT && GITS_OWN.test(file))) return undefined
     isHooked ||= editsHook(call)
 
@@ -577,7 +648,14 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     // Where it goes on: into a file, another program, or a file git names itself.
     const isTold = isTelling && (writes.length > 0 || (!isRead && (isFed || (isAfter && (git === undefined || mayStart(git, texts, isGit ? lines : lines.map(one => one.replace(WRAPS_GIT, ''))))) || texts.some(text => text.startsWith('--ou')))))
 
-    if (isTold) makers.push(...told)
+    // Code it reads, or a text saved before it, may ask git for the message too.
+    const code = isAfter && !isGit && (!isRead || RUNS_FILE.test(name)) && mayStart(name, texts, lines) ? [...reads.filter(isDoc).map(({ values }) => bodyOf(values![0]!)), ...(isFed ? [chain ?? ''] : []), ...makers.map((maker = '') => maker)] : undefined
+
+    if (isTold || (code !== undefined && (code.some(text => NAMES_GIT.test(text) || KEEPS_TOLD.test(text)) || [...code, ...texts].some(text => STARTS_CODE.test(text))))) {
+      // The words of a message are only words, and those of a command are judged where they stand: whole.
+      if (told.some((text = '') => ACTS.test(text))) return undefined
+      makers.push(...told)
+    }
 
     if (isRead) {
       proven.push(call)
@@ -598,7 +676,7 @@ export const distilled = (written: string, session = '~'): { start?: string; par
         // Nor is what a <( ) prints.
         if (words.some(({ values = [] }) => values.includes('/dev/fd/63'))) makers.push(undefined)
         else if (isMade || shown.some(text => SIGNS.test(text))) {
-          const made = !isMade ? `echo ${quoted(shown.join(' '))}` : name === ':' ? undefined : chain
+          const made = !isMade ? `echo ${quoted(shown.join('\n'))}` : name === ':' ? undefined : chain
 
           // With its file: a text only printed is not one that a program runs.
           makers.push(...outputs.map(file => (made === undefined ? undefined : `${made} >${file}`)))
@@ -625,6 +703,10 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       // What it may have saved, for a program behind it, which may run in another folder. What git and gh say is in `told`.
       if (isEdit) {
         const files = words.filter(({ values }) => values?.every(value => value !== PLAIN_EDIT && !value.startsWith('-')))
+
+        // It may take the numbers away.
+        if (numbered.length > 0) makers.push(`echo ${quoted(numbered.join('\n'))} >x`)
+
         const [text = ''] = sayings(call)
         // In ~/.aws, cp x config is more than its text shows too.
         const isHome = [session, ...folders.flatMap(({ values = [] }) => values)].some(folder => /~|(?:^|[\\/])\.\w/.test(folder))
