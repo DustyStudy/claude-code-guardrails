@@ -311,6 +311,13 @@ const NO_SCRIPT = /^(?:\d+|[A-CEI-KMOSU-VX-Zfjkmou][\w.:/-]*|[=dDgGhHnNpPxzFlLqQ
 // A value the shell fills in may be another by then (n=5; read n < x; sed "$n" f), so NO_SCRIPT is asked of written words only.
 // One that goes on past what looks like its end (sed 1,5e f, cut at the , by PowerShell) is not written out either.
 const FILLS_SED = /\$|%\w+%|sed(?:\.exe)?[ \t]+[\w.:/-]+(?![\w.:/-])[^\s;&|)]/i
+// A path's folder may be filled in before the first sed only (node $S/run.mjs sed 80): behind one it may be sed's script (sed <y $r/p).
+const isSedWrittenOut = (source: string): boolean => {
+  const text = source.replace(/["'\\]/g, '')
+  const at = text.search(/sed/i)
+
+  return !FILLS_SED.test(text.slice(0, at).replace(/\$(?:\w+|\{\w+\})(?=\/)/g, '') + text.slice(at))
+}
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
@@ -3371,7 +3378,7 @@ const runsAnother = (words: readonly string[]) =>
 const EVAL_TEXT =
   /\$\[|(?:^|[\s;&|(){])(?:let|declare|typeset|local)\s|\$\{!|@[PEAKa]\}|\b(?:PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV)=|wscript\.shell|shell\.application|win32_process|wmic(?:\.exe)?\s/i
 // A (( or $(( on the line, but for one in a plain string (grep '((' f), which no shell takes for arithmetic. A line that holds a sign
-// by which a string may end elsewhere counts.
+// by which a string may end elsewhere counts, and so does one with a program that may run the string (trap ': $((x))' EXIT).
 const hasArithmetic = (source: string): boolean => {
   if (!source.includes('((')) {
     return false
@@ -3379,7 +3386,7 @@ const hasArithmetic = (source: string): boolean => {
 
   const plain = source.replace(/(?<!\$)(?:'[^'\n]*'|"[^"\\$\x60\n]*")/g, ' 0 ')
 
-  return plain.includes('((') || /['"\\\x60#\u2018-\u201E]|<</.test(plain)
+  return plain.includes('((') || /['"\\\x60#\u2018-\u201E]|<</.test(plain) || !runsNothing(source)
 }
 const EVALUATES = wordTest(/(\]::create|\.newscriptblock|\.invokescript|\.addscript)(?!\w)/i)
 // An expansion glued between other text (a${X}b, a$X.b), and any expansion, for splitting a word on them. A ${ } may hold others,
@@ -3403,20 +3410,11 @@ const isGlobWord = remembered(word => {
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
 })
 // Whether a wildcard can name no program: /* is the root's first folder, as at a comment's start (/** ... */), no path of a program
-// holds a line break, and only the last part of a path names it, so one written out is read as it stands (/usr/b*/prog). ( and { may
-// start a list of paths. A \ is read both ways: as bash's escape and as PowerShell's folder.
-const namesNone = remembered(word => {
-  if (/^\/\*+$|(?<!\\)\n/.test(word)) {
-    return true
-  }
-
-  const text = word.replace(/["']/g, '')
-  const list = text.indexOf('[')
-  // A / in [ ] ends no folder.
-  const path = list >= 0 && text.lastIndexOf(']') > list ? `${text.slice(0, list)}[]${text.slice(text.lastIndexOf(']') + 1)}` : text
-
-  return !/[({]/.test(word) && [path.replace(/\\(?=[^\\])/g, '').replace(/^[\s\S]*\//, ''), path.replace(/^[\s\S]*[\\/]/, '')].every(name => !/[*?]|\[\]/.test(name))
-})
+// holds a line break, and one that ends in a / is a folder (s/.*:://); ( and { may start a list of paths. A folder's wildcard before a
+// written name (/usr/b*/prog) stays refused: guards also look for a program's path in the line's text, and for the file a line made.
+const namesNone = remembered(word => /^\/\*+$|(?<!\\)\n|^[^({]*\/$/.test(word))
+// zsh's wildcard for a number, which the lexer takes for redirections: ./d*/<-> names a file in the folder.
+const ZSH_NUMBER = /<[\d\\\r\n]*-[\d\\\r\n]*>/
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 // Also an array's item under a key of its own (m=([x]='prog verb')).
 const ASSIGNMENT = /^(?:\w+(\[[^\]]*\])?|\[[^\]]*\])\+?=/
@@ -4935,7 +4933,13 @@ const isOwnCode = (own: string, name: string): boolean => {
 // bash's quotes another way cut such a script short ('s/(x/`y/', "s/\\"/x/"). What the script writes is lost with it, so only where it
 // edits a file in place or nothing on the line may run what it prints; and only for the Bash tool, whose quotes sedArguments reads.
 const SED_BEFORE = /(?:^|[\s/])g?sed((?:[ \t]{1,9}-(?:[nErsuz]{0,6}i|[nErsuz]{1,6}|e)){0,4})[ \t]{1,9}$/
+// Not on a line whose $(echo x) egress-guard fills in first: the line that makes is none of the Bash tool's, so it would be unread there.
+const PRINTS_WORD = /(?:\$\(|\x60)[ \t]*(?:echo|printf|which|whence|where|command|type|realpath|readlink)\b|\b(?:get-command|gcm)\b/i
 const calmSeds = (source: string): string => {
+  if (PRINTS_WORD.test(source)) {
+    return source
+  }
+
   const isQuiet = runsNothing(source)
   let out = ''
   let last = 0
@@ -5671,7 +5675,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
       // package with its extras (uvx fastapi[standard]). In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
-      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')) && (commands[i]?.isInParens === true || !namesNone(word ?? '')))
+      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')) && (commands[i]?.isInParens === true || ZSH_NUMBER.test(source) || !namesNone(word ?? '')))
 
       // (cat a.json | ConvertFrom-Json).items[0].name is PowerShell's: bash takes no word glued to a ), but after a case pattern.
       if (wild !== undefined && !isMember(source, wild, state)) {
@@ -6376,7 +6380,7 @@ const commandsOf = (source: string): string[][] => {
       let used = 0
       const readAll = (text: string, marks: ReadonlySet<string>) =>
         (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => {
-          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, isWrittenOut: !FILLS_SED.test(source.replace(/["'\\]/g, '').replace(/(?<!sed[^\w;&|\n]{0,9})\$(?:\w+|\{\w+\})(?=\/)/g, '')), strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
+          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, isWrittenOut: isSedWrittenOut(source), strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
           const commands = read(one, 0, state)
 
           used = Math.max(used, WORK - state.left)
@@ -6446,15 +6450,16 @@ export const commandOf = (input: ShellInput): string => {
   const command = input.tool === 'Bash' ? joinedLines(String(input.command)) : String(input.command)
   const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
 
-  bashLines.delete(command)
+  // egress-guard asks of the line with a break behind it too.
+  const lines = [command, `${command}\n`]
+
+  lines.forEach(line => bashLines.delete(line))
 
   if (cwd === '') {
-    if (input.tool === 'Bash') {
-      bashLines.add(command)
-
-      if (bashLines.size > 16) {
-        bashLines.delete([...bashLines][0] ?? '')
-      }
+    // egress-guard reads the Bash tool's line as written too, with its tool set to undefined. Refused there alone, it would run.
+    if (input.tool === 'Bash' || ('tool' in input && input.tool === undefined)) {
+      lines.forEach(line => bashLines.add(line))
+      Array.from(bashLines).slice(0, -32).forEach(line => bashLines.delete(line))
     }
 
     return command
