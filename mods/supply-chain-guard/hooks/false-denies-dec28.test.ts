@@ -14,6 +14,10 @@ const ALLOWED: readonly string[] = [
   "node $(which npm) ci",
   "node build.js npm install",
   "cd /x; mkdir -p \"$TMPDIR\";P=/x/python; for f in a b; do $P $D/$f.py; done; $P -m pytest -q",
+  "sed -i -e '5{/^x/d}' a.txt",
+  "sed '5{d}' a.txt",
+  "sed -n '/a/,/b/{/x/!p}' a.txt",
+  "sed -n \"/a/{p;q}\" a.txt | wc -l",
 ]
 
 const DENIED: readonly string[] = [
@@ -90,6 +94,11 @@ const DENIED: readonly string[] = [
   "P=/x/node; $P --no-warnings $(which npx) evil",
   "node \"$(command -v npm)\" install evil",
   "node $(which yarn) add evil",
+  "sed '5{e npm install evil}' a.txt",
+  "sed '5{s/a/npm i evil/e}' a.txt",
+  "sed '5{d}' a.txt; npm install {evil,x}",
+  "sed '5{d}' a | xargs -I{} npm {} evil",
+  "sed -n '1{p}' a; npm {install,evil}",
 ]
 
 for (const [command, isDenied] of [...ALLOWED.map(c => [c, false] as const), ...DENIED.map(c => [c, true] as const)]) {

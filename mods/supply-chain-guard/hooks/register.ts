@@ -1456,7 +1456,13 @@ const runsProgram = (args: Args, valued: RegExp, depth: number, flag = RUN_FLAG)
 // In a function, one that ends a command gets a : after it, which takes the words a call appends (run() { ... {}; }; run "$@").
 // Whether the call being judged is the Bash tool's: a terminal tab may be cmd.exe or PowerShell, which read quotes and braces another way.
 let isBashTool = false
-const marked = (command: string) => {
+// The { behind an address in a quoted sed script (sed '5{d}', sed -n '/a/{p;q}') opens a block of sed's own, which the first reading
+// judges: marked, the script would read as one sed cannot run.
+const SED_CALL = /(?<![\w-])sed(?:[ \t]+(?:-[enEriz]+|'[^'\n]*'|"[^"\\$`\n]*"))+/g
+const SED_BLOCK = '\uE001'
+const marked = (command: string) =>
+  isBashTool ? markedBraces(command.replace(SED_CALL, call => call.replace(/(?<=[\d$/IM][ \t]*!?)\{/g, SED_BLOCK))).replaceAll(SED_BLOCK, '{') : markedBraces(command)
+const markedBraces = (command: string) => {
   const isInFunction = /\(\s*\)|\bfunction\s/.test(command)
   const text = (isInFunction ? command.replace(/(?<!\$)\{\}(?=[ \t]*(?:$|[\n;|&)}]))/g, `${MARK}; :`) : command).replace(/(?<!\$)\{\}/g, `${MARK};`)
   const read = text.replace(/(?<!\$)\{(?=\S)/g, MARK)
@@ -1466,7 +1472,7 @@ const marked = (command: string) => {
   // and with no quote, \ or heredoc that could hold PowerShell, whose 1/{1,2} is a block that a new statement may follow.
   const atEnd = isBashTool && !/["'\\]|<<|pwsh|powershell|\.ps1/i.test(command) ? /(?<=\/)\{([^\s{},]*,[^\s{}]*)\}(?=[ \t]|$)/gm : NEVER
 
-  return unreadable(read) === undefined
+  return unreadable(read.replaceAll(SED_BLOCK, '{')) === undefined
     ? read
     : text.replace(atEnd, `${MARK}$1${MARK}`).replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
 }
