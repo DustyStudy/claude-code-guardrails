@@ -418,8 +418,12 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   // What git and gh were told so far (a message, a title), and whether one of them, which may print it again, feeds the call at hand.
   const told: (string | undefined)[] = isAnyOrder ? calls.filter(({ name }) => name === 'git' || name === 'gh').flatMap(sayings) : []
   let isTelling = false
-  // A file git or a hook manager may start is edited: any git that writes may run what the line saved.
-  let isHooked = isAnyOrder
+  // A file git or a hook manager may start is edited: any git that writes may run what the line saved. Husky, lint-staged and the like are
+  // set up in package.json too.
+  const isEditing = ({ name, words }: Call) => name === 'sed' && words[0]?.values?.join() === '-i' && words.some(({ values }) => values?.includes(PLAIN_EDIT))
+  const editsHook = (call: Call) =>
+    (isEditing(call) || call.writes.length > 0) && [...(call.folders ?? []), ...(isEditing(call) ? call.words : call.writes)].some(({ values = [] }) => values.some(file => HOOKED.test(file) || baseOf(file) === 'package.json'))
+  let isHooked = isAnyOrder && calls.some(editsHook)
   // What the readers of a pipe may print of their own words: a separator, a label, or a file's name in an error message.
   let shown: string[] = []
   // The call at hand with those that feed it, as a line; undefined when that is not known.
@@ -447,14 +451,13 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     // `wait -p NAME` sets NAME.
     if (name === 'wait' && texts.some(text => text.startsWith('-'))) return undefined
 
-    const isEdit = name === 'sed' && texts[0] === '-i' && texts.includes(PLAIN_EDIT)
+    const isEdit = isEditing(call)
 
     // What it changes there is not known: the full parser takes even the git before it for one that writes where the line stands.
     if (linked.length > 0 && (writes.length > 0 || (!isRead && !BUILDS.test(name)) || ((BUILDS.test(name) || RUNS_FILE.test(name)) && texts.some(text => STEERS.test(text)))) && (isLoop || [...folders, words[1]].some(folder => folder !== undefined && linked.includes(folder)))) return undefined
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
     if (outputs.some(file => HOOKED.test(file))) return undefined
-    // Husky, lint-staged and the like are set up in package.json too.
-    if (isEdit || writes.length > 0) isHooked ||= [...folders.flatMap(({ values = [] }) => values), ...(isEdit ? texts : outputs)].some(file => HOOKED.test(file) || baseOf(file.trim()) === 'package.json')
+    isHooked ||= editsHook(call)
 
     // A call of git's own that starts a program may show it what was told before.
     const isAfter = told.length > 0
@@ -487,8 +490,12 @@ export const distilled = (written: string, session = '~'): { start?: string; par
         // A redirection behind `done` stands alone: what the loop prints is not known here.
         // Nor is what a <( ) prints.
         if (words.some(({ values = [] }) => values.includes('/dev/fd/63'))) makers.push(undefined)
-        else if (isMade) makers.push(name === ':' ? undefined : chain)
-        else if (shown.some(text => /[\s$`;&|<>]/.test(text))) makers.push(`echo ${quoted(shown.join(' '))}`)
+        else if (isMade || shown.some(text => /[\s$`;&|<>]/.test(text))) {
+          const said = !isMade ? `echo ${quoted(shown.join(' '))}` : name === ':' ? undefined : chain
+
+          // With its file: a text only printed is not one that a program runs.
+          makers.push(...outputs.map(file => (said === undefined ? undefined : `${said} >${file}`)))
+        }
       }
     } else {
       // /dev/fd/63 is what a <( ) prints: bash <(echo ...).

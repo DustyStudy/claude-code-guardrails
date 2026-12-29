@@ -408,3 +408,13 @@ check('a script told of a guarded file inside another text', false, [
   `timeout 60 /bin/bash x.sh ${GUARD}`,
 ])
 check('a script that reads settings', true, [`PYTHONPATH=. python -c "import json; print(json.load(open('.claude/settings.json')))"`, `node x.mjs '{"a": "src/b.ts"}' 'f(x)' | tail -3`], APP)
+check('a text saved for a program that is not told of it', false, [
+  `echo 'rm -rf ${LIVE}/mods' > Makefile; make`,
+  `cat > Makefile <<'E'\nt: ; git -C ${LIVE} pull\nE\nmake t`,
+  `x='rm -rf ${LIVE}/mods'; echo "$x" > Makefile; make`,
+  `for x in 'git -C ${LIVE} pull'; do echo "$x" > Makefile; done; make`,
+])
+check('a loop that saves what gh prints, and a script told of a pattern', true, [
+  "for j in 1 2; do gh api --allow-escape-sequences repos/o/r/actions/jobs/$j/logs | sed 's/x//g' | cut -c30-420 > out/p-$j.txt; grep -cE '^PASS' out/p-$j.txt; done",
+  `for a in 3a 5a; do node trace.mjs $a; done; node trace.mjs 6a '"rm".*/in'; node trace.mjs 7a 'OUT.{0,3}ncp|ncp|cp.*n'`,
+], APP)
