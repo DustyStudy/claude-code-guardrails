@@ -59,6 +59,10 @@ const CALLS: readonly (readonly [string, Record<string, unknown>, boolean])[] = 
   ['the name with a reference as its value', { tool: 'mcp__host__create_env', name: 'AWS_SECRET_ACCESS_KEY', value: '${{ secrets.AWS_SECRET_ACCESS_KEY }}' }, false],
   ['the name beside a commit hash', { tool: 'mcp__host__comment', body: 'rotate AWS_SECRET_ACCESS_KEY', sha: '0123456789abcdef0123456789abcdef01234567' }, false],
   ['the name beside a path', { tool: 'mcp__host__put', path: 'modules/Secrets2/rotation/lambda/Handler9/index.ts', body: 'reads AWS_SECRET_ACCESS_KEY' }, false],
+  // A folder of plain words and numbers is no key; one that ends in a key is still read.
+  ['a scratch folder beside the credentials file', { tool: 'mcp__host__run', text: `never read ~/.aws/${'credentials'}; const S = 'C:/Users/me/${'AppData/Local/Temp'}/claude/s/389225990851/${'scratchpad'}'` }, false],
+  ['a key behind a folder', { tool: 'mcp__host__run', text: `~/.aws/${'credentials'} C:/Users/me/${K}` }, true],
+  ['a key with slashes behind a folder', { tool: 'mcp__host__run', text: `~/.aws/${'credentials'} C:/Users/me/${K.slice(0, 7)}/${K.slice(8, 15)}/${K.slice(16, 25)}/${K.slice(26)}` }, true],
   ['a 40-character id with no name', { tool: 'mcp__drive__read', id: K }, false],
   // What the rewritten reads found before.
   ['a PuTTY key', { tool: 'Write', file_path: 'k.ppk', content: `${PEM}\r\n${'aB3d'.repeat(16)}\r\n` }, true],

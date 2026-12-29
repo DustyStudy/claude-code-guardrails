@@ -214,6 +214,8 @@ const KEY_CHAR = /[A-Za-z0-9/+]/
 // characters; a \ before a / is sed's escape, not a separator.
 const WINDOWS_PATH = /^(?:[A-Za-z]:\\|%\w+%\\|\.{1,2}\\|\$\{?\w+\}?\\|\\\\)/
 const PATH_WORD = /^(?:~?\/|\.{1,2}[\\/]|\$\{?\w+\}?[\\/]|%\w+%[\\/]|[A-Za-z]:[\\/]|\w[\w-]*\/)(?:[\w.~$+%/-]|\\(?!\/))*$/
+// A folder's name as people write them (AppData, claude, 389225990851). The pieces a real key falls into at its slashes are not all so.
+const PLAIN_WORD = /^(?:[A-Z]?[a-z]*|[A-Z][a-z]+[A-Z][a-z]+|\d+)$/
 // A word that starts as a sed or perl s command: an optional attached -e, an address or two (3, $, 1~2, /re/ or \%re% with
 // the I and M flags, ,+N), ! and {, then s and its delimiter. Anchored, so each word is read once and a path with /src or
 // .ssh in it is not a script.
@@ -265,7 +267,7 @@ const bareSecret = (command: string) =>
       tail--
     }
 
-    return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/')))
+    return runs.some(({ 0: run, index }) => run.split('/').length <= 3 || !isPath || ((index ?? 0) + run.length >= tail && !plain.endsWith('/') && !run.split('/').every(part => PLAIN_WORD.test(part))))
   })
 // A run that may be base64, wherever it starts (a Kubernetes Secret's data:, a block scalar, a list item, a data: URI, a
 // base64decode() argument, a bare tool field), decoded whole and read again.
