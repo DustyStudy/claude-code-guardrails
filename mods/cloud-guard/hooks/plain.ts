@@ -745,8 +745,8 @@ export type Allowed = {
 }
 
 // A file no program takes settings, code or a command from: a .txt, .log and the like, its folder and each `cd` before it written
-// without a hidden or a short (GIT~1) name, or one zsh fills in (~x is what x holds). Nor in a folder of hooks, of guards or of Claude Code's managed settings,
-// or in one that something starts from.
+// without a hidden or a short (GIT~1) name, or one zsh fills in (~x is what x holds). Nor in a folder of hooks, of guards or of Claude
+// Code's managed settings, or in one that something starts from.
 const HIDDEN = /^~[^\\/]|(?:^|[\\/])(?:hooks|claudecode|mods)(?:[\\/]|$)|(?:^|[\\/])\.(?!\.?(?:[\\/]|$))|~\d|[. ](?:[\\/]|$)(?<!(?:^|[\\/])\.\.?[\\/]?)|:/i
 const isPath = (text: string) => !isElsewhere(text) && !STARTS.test(text) && !HIDDEN.test(text.replace(/^[A-Za-z]:(?=[\\/])/, ''))
 // A folder that Python takes the names of plugins from.

@@ -49,6 +49,9 @@ for (const [name, command] of [
   ...(['requirements', 'top_level', 'entry_points'] as const).map(name => [`a loop that writes below ${name}, many times over`, `for f in ${Array.from({ length: 31 }, (_, i) => `v${i}`).join(' ')}; do ls > ${name.repeat(1_400)}/$f.txt; done`] as const),
   ['a script told one tool many times', upTo('python x.py ', 'ansible', '/')],
   ['a script told a long path of dots', upTo('bash x.sh ', 'a.b', '/')],
+  ['a script told a long name in capitals', upTo('python x.py ', 'A_', '.')],
+  ['a script told many words like a cmdlet', upTo('python x.py ', 'set-', '.')],
+  ['a pipe into many loops', upTo('ls', ' | while ls; do ls; done')],
   ['a printf format of many signs', upTo("printf '", '%0', "' 1")],
   ['many numbers tested', upTo('[ ', '1 -eq 1 -a ', '1 ]')],
 ] as const) {
