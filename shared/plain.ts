@@ -691,9 +691,9 @@ const TOOLS =
   /terra|tofu|hcp|tfe|cdk|pulumi|atmos|azd|ansible|wipefs|diskpart|fdisk|sgdisk|blkdiscard|clear-disk|[lpv]v(?:remove|reduce)|zpool|vssadmin|wevtutil|mppreference|systemctl|auditctl|iptables|remove-item|dropdb|mysqladmin|sqlite3|sqlcmd|mariadb|easy_install|composer|\b(?:aws|az|gcloud|gsutil|bq|kubectl|helm|sam|eksctl|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip\d*|pipx|uv|uvx|poetry|gem|bundle|cargo|go|brew|choco|scoop|winget|apt|docker|podman|git|gh|rm|rmdir|del|rimraf|shred|dd|mkfs|sudo|curl|wget|ssh|scp|nc|claude|codex|bash|sh|zsh|cmd|pwsh|powershell|eval|exec|schtasks|crontab|reg|find|truncate|packer|vault|conda|mamba|dotnet|ensurepip|perl|ruby|php|make|hub|rsync|robocopy|psql|mysql|mongosh?|redis-cli|zfs|wmic|chmod|chown|pdm)\b(?![\\/])(?<!\.sh)/i
 // The same as a whole word: names that also stand in a path or before an ending (a.zip, x.py), and what PowerShell calls its own.
 const NAMED_TOOL =
-  /(?:^|\s)(?:python[\w.]*|pypy[\w.]*|ipython|py|node|tsx|ts-node|aws(?:v?2|cli\d?|curl)|samcli|setx|export|unset|nix|dnx|yay|apk|zypper|pacman|dnf|yum|msiexec|mas|netlify|ntl|eas|aria2c|iwr|irm|iex|rcim|cp|mv|ln|7z|zip|cipher|(?:add|clear|copy|disable|enable|expand|get|invoke|move|new|register|remove|restart|set|start|stop|unregister|update|write)-\w+)(?=\s|$)/i
+  /(?:^|\s)(?:python[\w.]*|pypy[\w.]*|ipython|py|node|tsx|ts-node|aws(?:v?2|cli\d?|curl)|samcli|setx|export|unset|nix|dnx|yay|apk|zypper|pacman|dnf|yum|msiexec|mas|netlify|ntl|eas|aria2c|bitsadmin|rclone|iwr|irm|iex|rcim|cp|mv|ln|7z|zip|cipher|(?:add|clear|copy|disable|enable|expand|get|invoke|move|new|register|remove|restart|set|start|stop|unregister|update|write)-\w+)(?=\s|$)/i
 // What a machine, a shell or an app starts from, wherever it lies, and the names of what guards look for in any word.
-const STARTS = /(?:^|[\\/=\s])etc(?:[\\/]|$)|launch(?:agents|daemons|ctl)|systemd|cron|spool|powershell|profile\.ps1|startup|start menu|roaming|application support|programdata|globalroot|env:|win32_|npm_config|anydesk|rustdesk|teamviewer/i
+const STARTS = /(?:^|[\\/=\s])etc(?:[\\/]|$)|launch(?:agents|daemons|ctl)|systemd|cron|spool|powershell|profile\.ps1|startup|start menu|roaming|application support|programdata|globalroot|env:|win32_|npm_config|userconf|(?:package-lock|lockfile)=|anydesk|rustdesk|teamviewer/i
 // A variable that may set what a guard or a program does: CLAUDE_CONFIG_DIR, HOME=.
 const VARIABLE = /(?<![\w.-])[A-Z][A-Z\d]*_[A-Z\d_]+(?![\w.])|(?:^|\s)[A-Z]{2,}\+?=/m
 // A shell script told of a program may run it, and no list holds every one a guard has rules for (format C:, sc delete x): its words are
@@ -712,8 +712,8 @@ const runsScript = ({ name, words, reads, hasInput }: Call): boolean => {
   const told = texts(words).join('\n')
 
   if ([TOOLS, NAMED_TOOL, STARTS, VARIABLE, SETTINGS].some(pattern => pattern.test(told))) return false
-  // <(cmd) and /dev/stdin hand it what a call prints.
-  if (DEVICE.test(told)) return false
+  // <(cmd) and /dev/stdin hand it what a call prints. A path on another machine may be a way to one that is not.
+  if (DEVICE.test(told) || /^(?:[\\/]{2}|\\\?\?)/m.test(told)) return false
   while (kind === 1 && /^--(?:no-warnings|disable-warning=\w+|experimental-strip-types|test)$/.test(literal(words[i]) ?? '')) i++
 
   for (; kind === 0 && /^-(?:[BuOsSEIq]+|W)$/.test(literal(words[i]) ?? ''); i++) if (literal(words[i]) === '-W' && literal(words[++i]) === undefined) return false
@@ -747,7 +747,7 @@ export type Allowed = {
 // A file no program takes settings, code or a command from: a .txt, .log and the like, its folder and each `cd` before it written
 // without a hidden or a short (GIT~1) name, or one zsh fills in (~x is what x holds). Nor in a folder of hooks, of guards or of Claude
 // Code's managed settings, or in one that something starts from.
-const HIDDEN = /^~[^\\/]|(?:^|[\\/])(?:hooks|claudecode|mods)(?:[\\/]|$)|(?:^|[\\/])\.(?!\.?(?:[\\/]|$))|~\d|[. ](?:[\\/]|$)(?<!(?:^|[\\/])\.\.?[\\/]?)|:/i
+const HIDDEN = /^~[^\\/]|(?:^|[\\/])(?:hooks|claudecode|mods)(?:[\\/]|$)|\.git(?:[\\/]|$)|(?:^|[\\/])\.(?!\.?(?:[\\/]|$))|~\d|[. ](?:[\\/]|$)(?<!(?:^|[\\/])\.\.?[\\/]?)|:/i
 const isPath = (text: string) => !isElsewhere(text) && !STARTS.test(text) && !HIDDEN.test(text.replace(/^[A-Za-z]:(?=[\\/])/, ''))
 // A folder that Python takes the names of plugins from.
 const isOutput = (file: Word) =>
