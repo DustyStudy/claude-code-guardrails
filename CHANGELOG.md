@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- docs: README.md, docs/rules.md, docs/admin.md, docs/development.md and adapters/ci/README.md match the code again (issue #197): denies and untrusted sources the rules left out, the `incomplete` mark of the OCSF export, the pinned Claude Code release, the shared files, and the flags guardrails-check refuses.
 - destructive-guard: its tests of where a `\\?\C:\` path leads pass on Windows too. The guard itself is unchanged.
 - config-guard: denies a reader with an option that writes (`find`, `fd`, `rg`, `tree`, `less`, git) that is handed what another command prints beside a guarded path, as that may be the option. After `--`, as the value of an option such as `-name`, and for git's own commit and branch names it runs.
 - config-guard: runs more lines that only read: `git worktree list`, `git check-ignore`, `find -exec wc`, and a `gh api` GET that names an agent or settings file. A git or gh among the words of `find` no longer makes a line that writes count as one that reads.
@@ -21,12 +22,13 @@
 - config-guard: from the folder above the live mods, git that only shows something runs, and so does a line that starts with `cd <another folder> &&` and goes on with `&&` or `|` only. An archive unpacked into a named folder below Temp or outside home runs, as do work in `.claude/worktrees` and a value cut with `${x%:*}`. `git config --show-scope --edit` counts as a write.
 - aws-guard: `sed -n '10,$p'` and one quoted wildcard word after `grep`, `-like` or `--include` no longer deny.
 - supply-chain-guard: `uv pip`'s `-p` and `--python-platform` values are not read as packages, and `env: { A: 1 }` in JavaScript or JSON is not read as PowerShell's `Env:` drive.
-- all mods with the shared parser: a comma in a sed address (`sed -n 1,5p`) no longer makes the script unreadable.- secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
+- all mods with the shared parser: a comma in a sed address (`sed -n 1,5p`) no longer makes the script unreadable.
+- secret-read-guard: a Grep glob that only leaves files out (`!tests/**`) no longer denies because a folder it names is missing: it is judged as the same search with no glob.
 - supply-chain-guard, aws-guard, config-guard: a command that only a second reading could not read is denied with what could not be read, not as "its guard failed".
 - all mods with the shared parser: reads more spellings of a program or command (dropped leading words, names held in variables or `( )`, launchers, more PowerShell forms).
 - secret-read-guard: reads commands `xargs` builds, strings piped to a PowerShell block and dumps of copied credentials, and bounds its work so a long line cannot outrun the hook.
 - commit-secret-guard: scans the text `gh` and `glab` publish, sees more tools that commit, and bounds how much it reads.
-- commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: recognise more vendor token formats.
+- tf-lint, commit-secret-guard, prompt-secret-guard, secret-allow-guard, config-guard, config-pin: recognise more vendor token formats.
 - config-guard: reads more inline code that edits settings or runs the `claude` CLI, and runs backslash-continued cloud copies again.
 - egress-guard: in a tainted session more uploads count as sends; a multi-line header table or one `Invoke-Command` block counts once.
 - injection-guard: more sources are scanned, and two patterns no longer take seconds on long input.

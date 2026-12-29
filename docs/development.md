@@ -41,7 +41,7 @@ releases may lack mod APIs the mods use.
 3. Start a new Claude Code session. The mods load at startup.
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.341)
+npm ci      # installs the pinned Claude Code release (2.1.352)
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
@@ -63,8 +63,10 @@ warning, or a deny in any other mod, calls `logDecision` with the same fields. `
 [organization policy](admin.md#organization-policy)) is in approve and every guard that reads the policy,
 `hooks/inject.ts` (injection-guard's scanner) in
 injection-guard and config-pin, `hooks/pii.ts` (SSN and card numbers) in
-commit-secret-guard and prompt-secret-guard, and `hooks/settings-secrets.ts` (the settings-secret scan) in
-config-guard and secret-allow-guard; CI checks those copies too.
+commit-secret-guard and prompt-secret-guard, `hooks/settings-secrets.ts` (the settings-secret scan) in
+config-guard and secret-allow-guard, `hooks/xargs.ts` (the commands `xargs` and `parallel` build) in
+commit-secret-guard, destructive-guard, secret-read-guard and supply-chain-guard, and `hooks/tr.ts` (text a `tr`, `sed` or
+`rev` changes on its way to a shell) in destructive-guard and supply-chain-guard; CI checks those copies too.
 
 ## Latest test results (v0.17.0)
 
