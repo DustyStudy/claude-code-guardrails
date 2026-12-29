@@ -11,6 +11,9 @@ for (const [name, command] of [
   ['a heredoc of blank lines', `cat > a.txt <<'E'\n${'\n'.repeat(19_000)}x\nE\ntouch y`],
   // Each cd may fail, which doubles the folders the line may stand in.
   ['many clones and folders', `${Array.from({ length: 60 }, (_, n) => `git clone -q https://h.example/r${n}; cd a${n}`).join('; ')}; cd r1/l`],
+  // Each word was asked whether it is the pattern of a grep, and that read all words again.
+  ['one call of many words', `python x.py ${'uv run -a b '.repeat(4000)}`],
+  ['wildcards behind a clone', `git clone https://h.example/x r${'a'.repeat(200)}; rm -rf ${'*a*a*a*b/d/e '.repeat(2000)}`],
   ['many quotes, escapes and signs of a comment', `${'echo "a \\" b" \\& \'c\' x#y; '.repeat(150)}ls "$(ls)" & touch y`],
 ] as const) {
   test(`${name}: judged quickly`, { timeout: 30_000 }, async ($, on) => {

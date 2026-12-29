@@ -10,7 +10,7 @@ const GUARD = `${LIVE}/mods/config-guard/hooks/register.ts`
 const SET = '~/.claude/settings.json'
 const FOLDERS = ['c:/repos', 'c:/repos/app', 'c:/repos/app/sub', `c:/repos/${LIVE}`, `c:/repos/${LIVE}/mods`, `c:/repos/${LIVE}/mods/config-guard`, `c:/repos/${LIVE}/mods/config-guard/hooks`, 'c:/users/me', 'c:/users/me/.claude', 'c:/users/me/.claude/skills', 'c:/nodejs/node_modules/@anthropic-ai', TEMP.toLowerCase()]
 const LINKS: Record<string, string> = { 'c:/repos/link': `C:/repos/${LIVE}/mods` }
-const REPOS = [`c:/repos/${LIVE}/.git`, 'c:/repos/app/.git']
+const REPOS = [`c:/repos/${LIVE}/.git`, 'c:/repos/app/.git', 'c:/repos/infra/.git']
 
 // On Linux the engine puts the test's own folder before a C:/ path.
 const key = (path: unknown) => String(path).replace(/\\/g, '/').replace(/^.*?(?=[a-z]:\/)/i, '')
@@ -421,3 +421,182 @@ check('a loop that saves what gh prints, and a script told of a pattern', true, 
   "for j in 1 2; do gh api --allow-escape-sequences repos/o/r/actions/jobs/$j/logs | sed 's/x//g' | cut -c30-420 > out/p-$j.txt; grep -cE '^PASS' out/p-$j.txt; done",
   `for a in 3a 5a; do node trace.mjs $a; done; node trace.mjs 6a '"rm".*/in'; node trace.mjs 7a 'OUT.{0,3}ncp|ncp|cp.*n'`,
 ], APP)
+
+// Found by a third hostile pass.
+check('a comment or a quote that holds a heredoc: what looks like its body runs', false, [
+  `git status # "$(cat <<'E'\ncp x ${SET}\nE\n)"`,
+  `git status # "$(cat <<'E'\nrm -rf C:/repos/${LIVE}/mods\nE\n)"`,
+  `ls # "$(cat <<'E'\ngit -C C:/repos/${LIVE} pull\nE\n)"`,
+  `# "$(cat <<E\necho x > ${SET}\nE\n)"\nmkdir a`,
+  `git commit -m a #"$(cat <<'E'\ncp x ${SET}\nE\n)"`,
+  `echo x; # --body="$(cat <<'E'\ncp x ${SET}\nE\n)"`,
+  `gh pr create "--body="$(cat <<'E'\nx\nE\n)"" -t x; # "$(cat <<'F'\ncp x ${SET}\nF\n)"`,
+  `git commit -m 'a "$(cat <<'E'\n' ; sed -i 's/a/b/' ${SET} ; echo '\nE\n)"'`,
+  `git commit -m 'a "$(cat <<'E'\n' ; rm -rf C:/repos/${LIVE}/mods ; echo '\nE\n)"'`,
+  `gh pr create --title x --body '"$(cat <<'E'\n' ; echo x > ${SET} ; echo '\nE\n)"'`,
+  `git tag -a v9 -m 'a "$(cat <<'E'\n' ; echo x >> ~/.bashrc ; echo '\nE\n)"'`,
+  `x='"$(cat <<'E'\n'; cp x ${SET}; y='\nE\n)"'; ls`,
+  `git commit -m " "$(cat <<'E'\n' ; cp x ${SET} ; echo '\nE\n)" "`,
+  `git commit -m x' --body="$(cat <<'E'\n' ; cp x ${SET} ; echo '\nE\n)"'`,
+], APP)
+check('a folder named $TEMP behind a comment that holds a heredoc', false, [`ls # "$(cat <<'E'\necho '\nE\n)"\n'; cp a '$TEMP/../${GUARD}' # '`])
+check('a message in a heredoc', true, [
+  `git commit -qm "$(cat <<'E'\nSay where ${SET} wins\nE\n)" && git push 2>&1 | tail -1`,
+  `gh pr create --title "x" --body "$(cat <<'E'\nDenies cp x ${SET}\nE\n)"`,
+  `gh pr create --title x --body="$(cat <<'E'\nDenies cp x ${SET}\nE\n)" 2>&1 | tail -1 # done`,
+  `body="$(cat <<'E'\nDenies cp x ${SET}\nE\n)"; gh pr create --title x --body "$body"`,
+], APP)
+check("an edit of git's own settings, which even git status runs", false, [
+  `sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' .git/config; git status`,
+  `sed -i 's|^\\[core\\]|[diff]\\n\\texternal = "cp x ${SET} #"\\n[core]|' .git/config; git diff`,
+  `cd .git && sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' config && cd .. && git status -s`,
+  `sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' .g*/config; git status`,
+  `sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' {.,}git/config; git status`,
+  `sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' GIT~1/config; git status`,
+], APP)
+check('an edit beside git', true, ["sed -i 's/a/b/' .github/workflows/ci.yml && git diff --stat", "sed -i 's/a/b/' .gitignore && git status -s", "sed -i 's/a/b/' src/{a,b}.md && git status -s"], APP)
+check('a message read back by git behind another program', false, [
+  ...[
+    'timeout 5 git log -1 --format=%B | sh',
+    'nice git log -1 --format=%B | sh',
+    'timeout 5 git log -1 --format=%B > Makefile; make',
+    `python -c "import os,subprocess; os.system(subprocess.getoutput('git log -1 --format=%B'))"`,
+    `node -e 'require("child_process").execSync("git log -1 --format=%B | sh")'`,
+    "bash -c 'git log -1 --format=%B | sh'",
+    `awk 'BEGIN{system("git log -1 --format=%B | sh")}'`,
+    'xargs -I{} git log -1 --format=%B < a | sh',
+    'cat {.,}git/logs/HEAD | cut -f2 | sh',
+    'cat GIT~1/logs/HEAD | cut -f2 | sh',
+  ].map(then => `git commit --allow-empty -m "cp x ${SET}"; ${then}`),
+  `nice git commit --allow-empty -m "cp x ${SET}"; git log -1 --format=%B | sh`,
+], APP)
+check('a message, and git behind another program', true, [
+  `git commit -qm "Say where ${SET} wins" && timeout 60 git push 2>&1 | tail -1`,
+  `git commit -qm "Say where ${SET} wins"; timeout 5 git log -1 --oneline | cat; npm test`,
+], APP)
+check('what grep prints of its pattern, saved and run', false, [
+  `grep -oh 'cp x ${SET}' notes.md > lib.sh; bash x.sh`,
+  `grep -h '^cp x ${SET}' notes.md > Makefile; make`,
+  `grep -oh 'cp x ${SET}' notes.md > lib.sh; npm run build`,
+  `grep 'cp x ${SET}' notes.md | head -1 > lib.sh; bash x.sh`,
+  `cat notes.md | grep 'cp x ${SET}' > lib.sh; make`,
+  `grep -r 'cp x ${SET}' notes.md > lib.sh; bash x.sh`,
+  `grep -h -e 'cp x ${SET}' notes.md > lib.sh; bash x.sh`,
+  `grep -e -n -e 'cp x ${SET}' notes.md > lib.sh; bash x.sh`,
+  `grep 'cp x ${SET}' -- -n > lib.sh; bash x.sh`,
+  `grep -n ';cp x ${SET}' notes.md > lib.sh; bash x.sh`,
+  "diff --new-line-format='{cp,x,~/.claude/settings.json}' a b > lib.sh; bash x.sh",
+], APP)
+check('what grep finds, saved', true, [`grep -n 'cp x ${SET}' notes.md > o.txt; npm test`, `grep -rc '${SET}' src > o.txt; npm test`, "grep -vE 'a|b{2}' a.txt > b.txt; npm test"], APP)
+check('a script made in one folder and run in another', false, [
+  `awk 'BEGIN{print "rm -rf mods" > "C:/t/lib.sh"}'; cd C:/repos/${LIVE} && bash C:/t/lib.sh`,
+  "sed -i 's|exit 0|cp C:/t/x config|' C:/t/lib.sh; cd ~/.aws && bash C:/t/y.sh",
+  `nohup echo 'git pull' > C:/t/lib.sh; cd C:/repos/${LIVE} && npm test`,
+  `timeout 5 echo 'git pull' > C:/t/lib.sh; cd C:/repos/${LIVE} && npm test`,
+  `find . -maxdepth 0 -fprintf C:/t/lib.sh 'git pull'; cd C:/repos/${LIVE} && npm test`,
+  `patch C:/t/lib.sh <<'E'\n+git pull\nE\ncd C:/repos/${LIVE} && npm test`,
+], APP)
+check('work in one folder, then in another', true, [
+  "cd C:/repos/app/sub && sed -i 's/a/b/' x.json && cd .. && npm test",
+  `python -c "open('a.json','w').write('{}')"; cd sub && npm test`,
+  `cd ${TEMP} && awk '{print $1}' a.txt > b.txt; cd C:/repos/app && node x.mjs`,
+], APP)
+check('a word that goes through a folder of a new repository', false, [
+  'git clone https://h.example/x r && cp a r/l/mods/config-guard/hooks/register.ts',
+  'git clone https://h.example/x r && cd r && rm -rf l/mods',
+  'git clone https://h.example/x r && echo x > r/l/mods/a.ts',
+  'git clone https://h.example/x r && echo x | tee r/l/mods/a.ts',
+  "git clone https://h.example/x r && sed -i 's/a/b/' r/l/mods/a.ts",
+  'git clone https://h.example/x r && curl -o r/l/mods/a.ts https://h.example/x',
+  'git clone https://h.example/x r && cp -t r/l/mods a',
+  'git clone https://h.example/x r && cp r/a/b x; cp a r/l/mods/x',
+  'gh repo clone o/x r && cp a r/l/mods/x.ts',
+  `git clone https://h.example/x r && python -c "open('r/l/x','w')"`,
+  'git clone https://h.example/x r && cd r/l && docker cp x:/a register.ts',
+  'git clone https://h.example/x r && cd r/l && ruff format .',
+  // The repository starts at C:/repos/infra, above the folder git ran in.
+  'cd C:/repos/infra/envs && git pull && cd C:/repos/infra/l && cp a mods/config-guard/hooks/register.ts',
+  'cd C:/repos/infra/envs && git pull && git -C ../l checkout x',
+])
+check('a new repository, read and used', true, [
+  'git clone -q https://h.example/x r && cat r/a/b/c.txt > out.txt',
+  'git clone -q https://h.example/x r && cp r/a/b/c.txt out.txt && ls r/a/b',
+  'git clone -q https://h.example/x r && cd r && npm ci && echo x > a.txt',
+  // The repository starts at C:/repos/app, so the folder beside it is none of its own.
+  'cd C:/repos/app/sub && git pull -q && cd C:/repos/app-two && touch x',
+])
+// C:/repos/video is no repository: gh changes the one on GitHub alone.
+check('gh for another repository, from a folder that is none', true, ['cd C:/repos/video && gh pr merge 5 -R o/r --squash --delete-branch; git -C C:/repos/app pull -q'], APP)
+check('files gh downloads, and the folders in them', true, ['gh run download 5 -D logs && cd logs/a && touch x', 'gh release download v1 -D out && cd out/a && echo x > a.txt'])
+// As behind git clone: the repository may hold a link of that name.
+check('a folder in a new gh clone', false, ['gh repo clone o/x r && cd r/src && echo x > a.txt', 'gh repo clone o/x r && cd r/l && touch x'])
+// Found by a fourth hostile pass.
+check('a message read back by code the line writes down', false, [
+  `git commit --allow-empty -m "cp x ${SET}"; python - <<'E'\nimport os\nos.system('git log -1 --format=%B | sh')\nE`,
+  `git commit --allow-empty -m "cp x ${SET}"; node - <<'E'\nrequire('child_process').execSync('git log -1 --format=%B | sh')\nE`,
+  `git commit --allow-empty -m "cp x ${SET}"; bash <<'E'\ngit log -1 --format=%B | sh\nE`,
+  `git commit --allow-empty -m "cp x ${SET}"; echo "git log -1 --format=%B | sh" > lib.sh; bash x.sh`,
+  `git commit --allow-empty -m "cp x ${SET}"; echo "git log -1 --format=%B | sh" | sh`,
+  `git commit --allow-empty -m "cp x ${SET}"; python -c "import os; os.system('g'+'it log -1 --format=%B | sh')"`,
+], APP)
+check('the same for a message that changes the folder the line stands in', false, [
+  `git commit --allow-empty -m "rm -rf C:/repos/${LIVE}/mods"; git log -1 --format=%B | sh`,
+  `git commit --allow-empty --message="rm -rf ${LIVE}/mods"; git log -1 --format=%B | sh`,
+  `git commit --allow-empty -m "git -C ${LIVE} pull"; bash <<'E'\ngit log -1 --format=%B | sh\nE`,
+])
+check('a message, and what the line does next', true, [
+  `git commit -qm "Say where ${SET} wins" && git status --short | head; node --no-warnings diff.mjs`,
+  `git commit -qm "Do not cp x ${SET} by hand" && git log --oneline | head -1`,
+  `git commit -qm "Do not cp x ${SET} by hand" && git push`,
+], APP)
+check("git's own settings under another name", false, [
+  `sed -i 's|^\\[core\\]|[core]\\n\\tfsmonitor = "cp x ${SET} #"|' .bare/config; git status`,
+  `printf '[core]\\n\\tfsmonitor = "cp x ${SET} #"\\n' >> .git/config; git status`,
+  `printf '[core]\\n\\tfsmonitor = "cp x ${SET} #"\\n' >> .bare/config; git status`,
+], APP)
+check('text a program gives on without its number', false, [
+  `grep -n 'cp x ${SET}' notes.md | cut -d: -f2- > lib.sh; bash x.sh`,
+  `grep -n 'cp x ${SET}' notes.md > lib.sh; sed -i 's/^[0-9]*://' lib.sh; make`,
+], APP)
+check('a number that stays', true, [`grep -n 'cp x ${SET}' notes.md | head -5 > o.txt; npm test`, `grep -n 'cp x ${SET}' notes.md | cat; npm test`], APP)
+const CLONE = 'git clone https://h.example/x r'
+
+check('a write through a folder of a new repository, spelled in other ways', false, [
+  ...[
+    'cp a r/l/',
+    'rsync -a a/ r/l/',
+    "sed 's/a/b/w r/l/x' a",
+    `awk 'BEGIN{print 1 > "r/l/x"}'`,
+    'curl --output-dir r/l -O https://h.example/x',
+    'curl -sSLor/l/x https://h.example/x',
+    'wget -P r/l https://h.example/x',
+    'gh release download v1 -D r/l',
+    'git clone https://h.example/y r/l/y',
+    'python x.py r/l/mods/x',
+    'node x.mjs --out=r/l/mods/x',
+    'rm -rf */l/mods',
+    'rm -rf [r]/l/mods',
+    'rm -rf {q,r}/l/mods',
+    'echo r/l/x | xargs rm',
+    "echo 'rm -rf r/l/mods' | sh",
+    'cp a ~+/r/l/x',
+    "python - <<'E'\nopen('r/l/x','w')\nE",
+    'cd r/l && npm pkg set a=b',
+    'cd r/l && go mod tidy',
+    'mv r q && rm -rf q/l/mods',
+    'cp -r r q && cp a q/l/mods/x.ts',
+    'ln -s r q && cp a q/l/mods/x.ts',
+    'find -L r -name x.ts -delete',
+  ].map(then => `${CLONE} && ${then}`),
+  'timeout 60 git clone https://h.example/x r; cp a r/l/x',
+  'timeout --signal=KILL 60 git clone https://h.example/x r; cp a r/l/x',
+  'nice -n10 timeout 5 git clone https://h.example/x r; cp a r/l/x',
+])
+check('the same on a line only the full parser reads', false, [
+  ...['cp a r/l/', "sed 's/a/b/w r/l/x' a", 'curl --output-dir r/l -O https://h.example/x', 'curl -sSLor/l/x https://h.example/x', 'gh run download 5 -D r/l', `python -c "open('r/l/x','w')"`, 'node x.mjs --out=r/l/mods/x', 'rm -rf */l/mods', "find r/l/mods -name '*.ts' -delete", 'echo r/l/x | xargs rm'].map(then => `(${CLONE} && ${then})`),
+])
+check('a new repository, set up and used', true, [
+  ...['cp a r/x', 'cp r/a/b c', 'cat r/a/b | wc -l', 'find r -name x.ts | xargs wc -l', 'mv r q && cp a q/x', 'curl -o r/x https://h.example/x', 'cd r && npm ci && npm test', 'cd r && python -m venv .venv && .venv/Scripts/pip install -q -r r.txt', 'gh run download 5 -D logs', 'python x.py r', 'git -C r log -1 --format=%h'].map(then => `${CLONE} && ${then}`),
+  'git clone -q -b v1/2.0 https://h.example/x C:/t/r; cd C:/t/r && .venv/Scripts/pip install -q x',
+  'timeout 60 git clone https://h.example/x r && ls r/a/b',
+])
