@@ -160,8 +160,9 @@ const withNumbers = (text: string, names: ReadonlySet<string>, nested: (body: st
 
 // Whether a sed script runs a command line: GNU sed's e command (e, 1e prog, /x/Ie, 0~1e, 1{e}) or an s command with the e
 // flag (s/a/b/e, s|a|b|ge). The script is read command by command as GNU sed reads it; one it cannot read counts as one that
-// runs, as sed refuses it anyway, unless isLenient: the same command is judged whole beside this reading of it.
-const isSedExec = (script: string, isLenient = false) => {
+// runs, as sed refuses it anyway, unless isLenient: the same command is judged whole beside this reading of it. onFile is told of
+// each command that names a file (r, w).
+const isSedExec = (script: string, isLenient = false, onFile = () => {}) => {
   let at = 0
   const peek = () => script[at] ?? ''
   const skip = (pattern: RegExp) => {
@@ -268,6 +269,7 @@ const isSedExec = (script: string, isLenient = false) => {
         if (peek() === 'e') {
           return true
         } else if (peek() === 'w') {
+          onFile()
           toLineEnd()
         }
 
@@ -283,6 +285,7 @@ const isSedExec = (script: string, isLenient = false) => {
           at += peek() === '\\' ? 1 : 0
         }
       } else if (/[rRwW#]/.test(command)) {
+        command === '#' || onFile()
         toLineEnd()
       } else if (/[btT:v]/.test(command)) {
         label()
@@ -301,6 +304,10 @@ const isSedExec = (script: string, isLenient = false) => {
     return !isLenient
   }
 }
+
+// A word that sed refuses as a script before it runs anything: an address with no command, a letter that is no command, or letters
+// behind a command that takes none. Such a sed is a word of another program (grep -n "sed" a/b.ts).
+const NO_SCRIPT = /^(?:\d+|[A-CEI-KMOSU-VX-Zfjkmou][\w.:/-]*|[=dDgGhHnNpPxzFlLqQ][a-df-z][\w-]*)$/
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
@@ -3371,9 +3378,22 @@ const isGlob = (word?: string) => word !== undefined && isGlobWord(word)
 const isGlobWord = remembered(word => {
   const bare = /^(-|\[\[?$|\[\[[\w.]+\]::|\?$|(\[[\w.]+(\[[\w.,\s]*\])?\])+(::|@|\$|\(|['"]|$))|[$\0]/.test(word) ? '' : word.replace(/'[^']*'|"[^"]*"|\\[\s\S]/g, '')
 
+  const open = bare.indexOf('[')
+
   // A name needs written text besides the pattern (terr*, /bin/b?sh): a bare [...] is a list or an index in code (['aws','s3']),
-  // and one with = is an assignment in code (sys.argv=['aws']).
-  return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
+  // one with = is an assignment in code (sys.argv=['aws']), /* is the root's first folder, as at a comment's start (/** ... */),
+  // and no path of a program holds a line break.
+  if (!(/[*?]/.test(bare) || (open >= 0 && bare.indexOf(']', open + 1) > open)) || !/[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) || bare.includes('=') || /^\/\*+$|(?<!\\)\n/.test(word)) {
+    return false
+  }
+
+  // Only the last part of a path names the program. One written out is read as it stands (/usr/b*/prog), and one with a character that
+  // no program a guard knows has in its name (a regular expression's ^ or <) finds none of them. ( and { may start a list of paths.
+  // A \ is read both ways: as bash's escape and as PowerShell's folder, whose paths hold no <, > or second : anywhere.
+  const path = word.replace(/["']/g, '').replace(/\[[\s\S]*\]/, '[]').replace(/^[A-Za-z]:/, '')
+  const mayName = (name: string) => /[*?]|\[\]/.test(name) && !/[\t<>^;&,!:]/.test(name)
+
+  return /[({]/.test(bare) || mayName(path.replace(/\\(?=[^\\])/g, '').replace(/^[\s\S]*\//, '')) || (path.includes('\\') && !/[<>:]/.test(path) && mayName(path.replace(/^[\s\S]*[\\/]/, '')))
 })
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 // Also an array's item under a key of its own (m=([x]='prog verb')).
@@ -4498,6 +4518,7 @@ const HERE_STRING = wordTest(/^\d*<<</)
 const BARE_IN = wordTest(/^\d*<$/)
 const BARE_OUT = wordTest(/^\d*>$/)
 const NAMED_BY_SHELL = wordTest(/^["']?\$/)
+const SED_REASON = "sed's e command runs a command line that cannot be read"
 const SED = wordTest(/^(.*[\\/])?g?sed(\.exe)?$/i)
 const RUNNER = wordTest(/^(.*[\\/])?(npm|pnpm|yarn)(\.cmd|\.exe)?$/i)
 const RUNNER_VERB = wordTest(/^(exec|x|dlx)$/)
@@ -4885,6 +4906,35 @@ const isOwnCode = (own: string, name: string): boolean => {
   }
 
   return !left.includes(name)
+}
+
+// The line with only letters left of each quoted sed script that runs nothing and names no file, for a line whose readings that take
+// bash's quotes another way cut such a script short ('s/(x/`y/', "s/\\"/x/"). What the script writes is lost with it, so only where it
+// edits a file in place or nothing on the line may run what it prints; and only for the Bash tool, whose quotes sedArguments reads.
+const SED_BEFORE = /(?:^|[\s/])g?sed((?:[ \t]{1,9}-(?:[nErsuz]{0,6}i|[nErsuz]{1,6}|e)){0,4})[ \t]{1,9}$/
+const calmSeds = (source: string): string => {
+  const isQuiet = runsNothing(source)
+  let out = ''
+  let last = 0
+
+  for (const [open, close] of sedArguments(source)) {
+    const word = source.slice(open, close + 1)
+    const options = SED_BEFORE.exec(source.slice(Math.max(0, open - 128), open))?.[1]
+    const isWritten = word.startsWith("'") || !/[$\x60]/.test(word.replace(/\\[\s\S]/g, ''))
+    const script = word.startsWith("'") ? word.slice(1, -1) : cookedWord(word)
+    let hasFile = false
+    const isExec = (text: string, isLenient = false) => isSedExec(text, isLenient, () => (hasFile = true))
+
+    // A / in [ ] ends the pattern in some seds, which then refuse the script, and is text in others: it may run nothing in either.
+    if (options === undefined || !(isQuiet || options.includes('i')) || !isWritten || (isExec(script) && (isExec(script, true) || isExec(script.replace(/\[\^?\]?[^\]\n]*\]/g, 'b')))) || hasFile) {
+      continue
+    }
+
+    out += `${source.slice(last, open)}'s/${word.replace(/\W/g, '_')}/x/'`
+    last = close + 1
+  }
+
+  return out + source.slice(last)
 }
 
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
@@ -5551,9 +5601,14 @@ const read = (given: string, depth: number, state: State): string[][] => {
         if (SED.test(kept[at] ?? '')) {
           const script = sedScript(kept.slice(at + 1, end), stdin)
 
+          if (dynamic.length === 0 && script === kept[at + 1] && NO_SCRIPT.test(script)) {
+            end = at
+            continue
+          }
+
           // cmd leaves a ' in place, and sed takes no script that starts with one.
           if (isSedExec(script, isPiece || (shell === 'cmd' && script.startsWith("'")))) {
-            throw new Unreadable("sed's e command runs a command line that cannot be read")
+            throw new Unreadable(SED_REASON)
           }
 
           end = at
@@ -6225,7 +6280,8 @@ const commandsOf = (source: string): string[][] => {
   // A guard may put a cd before the command.
   const isTyped = typed.size > 0 && [...typed].some(command => source.endsWith(command))
 
-  const key = `${isTyped}${source}`
+  const isBash = bashLines.has(source)
+  const key = `${isTyped}${isBash}${source}`
   let last = asked.get(key)
 
   // Put last again, so the first one is the one not asked about for longest.
@@ -6314,6 +6370,16 @@ const commandsOf = (source: string): string[][] => {
       }
     } catch (error) {
       last = { why: error instanceof Unreadable ? error.message : 'the command could not be read' }
+
+      const calm = last.why === SED_REASON && isBash ? calmSeds(source) : source
+
+      if (calm !== source) {
+        try {
+          last = { commands: commandsOf(calm) }
+        } catch {
+          // Refused for what the first reading found.
+        }
+      }
     }
   }
 
@@ -6339,6 +6405,8 @@ const commandsOf = (source: string): string[][] => {
 // before (`tab_id`), whose folder any earlier command there may have moved. The other shell tools take a command only.
 type ShellInput = { command?: unknown; cwd?: unknown; tab_id?: unknown; tool?: unknown }
 
+// The lines last given to the Bash tool: no PowerShell takes their quotes.
+const bashLines = new Set<string>()
 // The Bash tool's command with its line continuations gone: read for PowerShell too, the backslash is a folder (rm -rf dist \).
 // Left as written where a break may stay (a heredoc, a comment, a backtick).
 const joinedLines = (command: string): string => (/<<|#|`/.test(command) ? command : withoutContinuations(command, { left: WORK } as State))
@@ -6355,7 +6423,17 @@ export const commandOf = (input: ShellInput): string => {
   const command = input.tool === 'Bash' ? joinedLines(String(input.command)) : String(input.command)
   const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
 
+  bashLines.delete(command)
+
   if (cwd === '') {
+    if (input.tool === 'Bash') {
+      bashLines.add(command)
+
+      if (bashLines.size > 16) {
+        bashLines.delete([...bashLines][0] ?? '')
+      }
+    }
+
     return command
   }
 
