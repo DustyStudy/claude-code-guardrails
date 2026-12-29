@@ -130,3 +130,66 @@ const E_COMMAND = [
 for (const command of E_COMMAND) {
   test(`is refused: ${command}`, () => expect(unreadable(command)).toContain("sed's e command"))
 }
+
+// Hostile review: the body reaches a program by a second way out, a name nobody wrote, or the code of another body.
+const ELSEWHERE = [
+  "cat > x.md <<'E' > y\nBODY\nE\nbash y",
+  "tee x.md <<'E' > y\nBODY\nE\nbash y",
+  "tee x.md <<'E' >> y\nBODY\nE\n./y",
+  "tee x.md <<'E' | while read l; do $l; done\nBODY\nE",
+  "{ tee x.md <<'E'\nBODY\nE\n} > y; ./y",
+  "for i in 1; do tee x.md <<'E'\nBODY\nE\ndone > y; bash y",
+  "cat > x.md <<'E'\nBODY\nE\ntr a a < x.md > y; ./y",
+  "cat > x.md <<'E'\nBODY\nE\ncp *.md y; ./y",
+  "cat > x.md <<'E'\nBODY\nE\nmv x* y; ./y",
+  "cat > d/x.json <<'E'\nBODY\nE\ncp -r d e; e/x.json",
+  "cat > x.md <<'E'\nBODY\nE\ncat > y.sh <<'A'\necho hi\nA\nsort -o y.sh $(ls)\nbash y.sh",
+  "cat > x.md <<'E'\nBODY\nE\ncat > y.sh <<'A'\n. ./$1.md\nA\nbash y.sh x",
+  "cat > y.py <<'A'\nimport os\nos.system('bash')\nA\npython y.py <<'E'\nBODY\nE",
+  "cat > x.md <<'E'\nBODY\nE\npython - <<'A'\nimport os\nos.system(open('x.md').read())\nA",
+  "cat > a.txt <<'E'\nBODY\nE\npython - <<'A'\nimport os,glob\nos.system(open(glob.glob('a.*')[0]).read())\nA",
+  "cat > a.txt <<'E'\nBODY\nE\npython - <<'A'\nimport os\nos.system('sh a.t''xt')\nA",
+  "cat > x.json <<'E'\nBODY\nE\nnode - <<'A'\nrequire('child_process').execSync(require('fs').readFileSync('x.json','utf8'))\nA",
+]
+
+for (const command of ELSEWHERE) {
+  test(`is seen: ${JSON.stringify(command)}`, () => expect(isSeen(command.replace('BODY', () => VERB))).toBe(true))
+}
+
+// Encoded code run by a name that is not the file's.
+for (const [file, run] of [['x.py', 'python -m x'], ['x.py', `python -c 'import x'`], ['test_x.py', 'pytest'], ['conftest.py', 'pytest'], ['d/__main__.py', 'python d'], ['setup.py', 'pip install .']]) {
+  test(`encoded text in ${file} is seen: ${run}`, () => expect(isSeen(`cat > ${file} <<'E'\nimport base64,os\nos.system(base64.b64decode('${btoa(VERB)}').decode())\nE\n${run}`)).toBe(true))
+}
+
+for (const command of ["tee x.md <<'E' > /dev/null\nCODE\nE\ngit status | head", "cat > x.md <<'E' 2>/dev/null\nCODE\nE", "python -u - a <<'E' 2>&1 | tail -3\nCODE\nE"]) {
+  test(`is read: ${JSON.stringify(command)}`, () => expect(unreadable(command.replace('CODE', () => CODE))).toBe(undefined))
+}
+
+// A name the line sets to a number, and to something else in a way that does not name it.
+for (const lead of [
+  `n=5 true; : \${n:='1e id'}`, `n=5 true; : "\${n:=1e id}"`, `n=5; r''ead $'\\x6e' <<< '1e id'`, `n=5; p''rintf -v $'\\x6e' '1e id'`, `n=5; b""uiltin r""ead $'\\156' <<< '1e id'`, `n=5; d''eclare $'\\x6e'='1e id'`,
+  `n=5; x=nope; r=re; $r''ad \${x:0:1} <<< '1e id'`, `n=5; x=nope; y=\${x:0:1}; : \${!y:=1e id}`,
+]) {
+  test(`is refused: ${lead}`, () => expect(unreadable(`${lead}; sed -n "$n,5p" f`)).toContain("sed's e command"))
+}
+
+for (const command of [`for n in 5 '1e id'; do sed -n "$n,9p" f; done`, `for n in 5 $(cat x); do sed -n "$n,9p" f; done`, `select n in 5 '1e id'; do sed -n "$n,9p" f; done`, 'export GREP_OPTIONS=-r; sed -n "$(grep -n a f | cut -d: -f1)p" f']) {
+  test(`is refused: ${command}`, () => expect(unreadable(command)).toContain("sed's e command"))
+}
+
+test('a loop over one number is read', () => expect(unreadable('for n in 5; do sed -n "$n,9p" f; done')).toBe(undefined))
+
+test('code in a file that names a shell of a library is denied as before', async ($, on) => {
+  on('session.cwd', () => ({ value: 'C:\\repos\\app' }))
+  on('env.get', () => ({ value: undefined }))
+  let hasRun = false
+
+  on('tool.call', { tool: ['Bash'] }, () => {
+    hasRun = true
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+  await $.tool.call({ tool: 'Bash', command: `cat > x.py <<'E'\nfrom sh import bash\nbash('-c','${VERB}')\nE\nuv run x.py` })
+
+  expect(hasRun).toBe(false)
+})
