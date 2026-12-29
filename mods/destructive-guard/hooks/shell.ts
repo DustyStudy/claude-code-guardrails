@@ -4705,11 +4705,11 @@ const isImported = (own: string, name: string) =>
 // The same, or loaded by its whole name where inline code or a module's loader stands. A folder's own code goes by the folder's name.
 // The name counts from the line's first interpreter or import on: before it stands the folder (mkdir d/x; cat > d/x.py).
 const isLoaded = (own: string, file: string): boolean => {
-  const after = /(?:python|node|bun|deno|tsx|(?<!\w)py(?!\w)|(?<![\w-])(?:require|import)(?![\w-]))[\s\S]*/.exec(own)?.[0] ?? ''
+  const after = /(?:python|node|bun|deno|tsx|(?<![\w.])py(?!\w)|(?<![\w-])(?:require|import)(?![\w-]))[\s\S]*/.exec(own)?.[0] ?? ''
   const name = nameOf(file)
   const folder = /([^\\/]+)[\\/](?:index|__init__|__main__)(\.\w+)$/.exec(plainNames(file))
 
-  return isImported(after, name) || (folder !== null && isImported(after, `${folder[1]}${folder[2]}`)) || (CODE_FILE.test(name) && LOADS.test(after) && !isOwnCode(own, name))
+  return isImported(after, name) || (folder !== null && isImported(after, `${folder[1]}${folder[2]}`)) || (CODE_FILE.test(name) && LOADS.test(after) && after.includes(name) && !isOwnCode(own, name))
 }
 const isMixed = (source: string): boolean => {
   const own = withoutData(source)
