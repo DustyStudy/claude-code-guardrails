@@ -511,6 +511,7 @@ check('a word that goes through a folder of a new repository', false, [
   'git clone https://h.example/x r && cp -t r/l/mods a',
   'git clone https://h.example/x r && cp r/a/b x; cp a r/l/mods/x',
   'gh repo clone o/x r && cp a r/l/mods/x.ts',
+  `git clone https://h.example/x r && python -c "open('r/l/x','w')"`,
   'git clone https://h.example/x r && cd r/l && docker cp x:/a register.ts',
   'git clone https://h.example/x r && cd r/l && ruff format .',
   // The repository starts at C:/repos/infra, above the folder git ran in.

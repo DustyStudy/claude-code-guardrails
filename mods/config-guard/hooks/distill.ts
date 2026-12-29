@@ -59,16 +59,17 @@ export const COPIES = /^-[rRapfnvuT]+$/
 const MAY_BE_OPTION = /^[*?[]|\{/
 const sourcesOf = ({ name, words }: Call): readonly Word[] => {
   const options = words.filter(({ values }) => values?.some(value => value.startsWith('-')) !== false)
-  const named = words.filter(word => !options.includes(word))
+  const isOption = new Set(options)
+  const named = words.filter(word => !isOption.has(word))
 
   const isOpen = named.at(-1)?.isGlob || named.at(-1)?.isLoose || named.some(({ values, isGlob }) => isGlob && values?.some(value => MAY_BE_OPTION.test(value)))
 
   return name !== 'cp' || named.length < 2 || isOpen || !options.every(({ values }) => values?.every(value => COPIES.test(value))) ? [] : named.slice(0, -1)
 }
 const withoutSources = (call: Call): readonly Word[] => {
-  const sources = sourcesOf(call)
+  const sources = new Set(sourcesOf(call))
 
-  return call.words.map(word => (sources.includes(word) ? { ...word, values: word.values?.map(value => value.replace(/^(?:.*[\\/])?\.claude[\\/](?:.*[\\/])?(?=[^\\/]+[\\/]?$)(?!\.\.)/, 'x/')) } : word))
+  return call.words.map(word => (sources.has(word) ? { ...word, values: word.values?.map(value => value.replace(/^(?:.*[\\/])?\.claude[\\/](?:.*[\\/])?(?=[^\\/]+[\\/]?$)(?!\.\.)/, 'x/')) } : word))
 }
 
 // Names at the end of a script's words: node probe.mjs guards PowerShell. With no word behind them they are no command line either.
@@ -486,9 +487,9 @@ export const distilled = (written: string, session = '~'): { start?: string; par
   // What makes a text and saves it: a program behind it may run that file without naming it (make, npm test), so each such program
   // is judged with the texts saved before it, from its own folder.
   const makers: (string | undefined)[] = []
-  // Of some of those lines: the folder they ran in, and what stands for them there and for a program in another folder, where a name in
-  // the text is another file (cp x config).
-  const moved = new Map<string, { from: string; here?: string; there: string }>()
+  // Of some of those lines: the folder they ran in, and what stands for them there. In another folder a name in the text is another file
+  // (cp x config).
+  const moved = new Map<string, { from: string; here?: string }>()
   const standsIn = ({ folders = [] }: Call) => folders.map(({ values }) => values?.join('\n')).join('\0')
   const proven: Call[] = []
   const starters: { call: Call; lines: string[]; ran: number }[] = []
@@ -553,9 +554,12 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       doubted.push(...stands.flatMap(folder => doubts.get(folder) ?? []))
     }
     // Git itself follows no link out of its work tree, and a tool only reads what it is told, but for a folder of hooks or guards.
-    const changed = isRead || isGit || isBuild ? (isTool ? words.filter(({ values }, i) => (i > 0 || isBuild) && values?.some(value => STEERS.test(value))) : []) : words.filter(word => !sourcesOf(call).includes(word))
+    if (deep.size > 0) {
+      const sources = new Set(sourcesOf(call))
+      const isChanged = ({ values }: Word, i: number) => (isBuild || (isRead && isTool) ? (i > 0 || isBuild) && values?.some(value => STEERS.test(value)) : !isRead && !isGit)
 
-    if ([...writes, ...changed].some(word => deep.has(word))) return undefined
+      if (writes.some(word => deep.has(word)) || words.some((word, i) => deep.has(word) && !sources.has(word) && isChanged(word, i))) return undefined
+    }
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
     if (outputs.some(file => HOOKED.test(file))) return undefined
     if (isEdit && [session, ...[...folders, ...words].flatMap(({ values = [] }) => values)].some(file => file !== PLAIN_EDIT && GITS_OWN.test(file))) return undefined
@@ -621,23 +625,21 @@ export const distilled = (written: string, session = '~'): { start?: string; par
       // What it may have saved, for a program behind it, which may run in another folder. What git and gh say is in `told`.
       if (isEdit) {
         const files = words.filter(({ values }) => values?.every(value => value !== PLAIN_EDIT && !value.startsWith('-')))
-
         const [text = ''] = sayings(call)
+        // In ~/.aws, cp x config is more than its text shows too.
+        const isHome = [session, ...folders.flatMap(({ values = [] }) => values)].some(folder => /~|(?:^|[\\/])\.\w/.test(folder))
 
-        for (const to of files.flatMap(file => (file.isGlob || file.isLoose ? [''] : shapes([file])!))) {
-          const line = to === '' ? text : `${text} >${to}`
+        for (const to of files.flatMap(file => (file.isGlob || file.isLoose ? [' x'] : shapes([file])!))) {
+          const there = `sed -i ${quoted((call.dropped ?? []).join(';'))}${to}`
 
-          makers.push(line)
-          const there = `sed -i ${quoted((call.dropped ?? []).join(';'))}${to || ' x'}`
-
-          // In ~/.aws, cp x config is more than its text shows too.
-          moved.set(line, { from: standsIn(call), here: /~|(?:^|[\\/])\.\w/.test([session, ...folders.flatMap(({ values = [] }) => values)].join('\n')) ? there : line, there })
+          makers.push(there)
+          moved.set(there, { from: standsIn(call), here: isHome ? there : text })
         }
       } else if (!isGit && (writes.length > 0 || ((!FILER.test(name) || PRINTS.test(name)) && (isFed || reads.length > 0 || texts.some(text => SIGNS.test(text)))))) {
         for (const there of isFed ? outputs.map(file => `${chain}${writes.length > 0 ? ` >${file}` : ''}`) : own) {
           makers.push(there)
           // In its own folder it is judged as it stands.
-          moved.set(there, { from: standsIn(call), there })
+          moved.set(there, { from: standsIn(call) })
         }
       }
     }
@@ -654,9 +656,9 @@ export const distilled = (written: string, session = '~'): { start?: string; par
     if (said.includes(undefined)) return undefined
 
     const made = (said as string[]).flatMap(line => {
-      const { from, here, there = line } = moved.get(line) ?? {}
+      const { from, here } = moved.get(line) ?? {}
 
-      return from === standsIn(call) ? (here ?? []) : there
+      return from === standsIn(call) ? (here ?? []) : line
     })
 
     if (made.length > 0) put(call, false, [...made, ...lines], true)

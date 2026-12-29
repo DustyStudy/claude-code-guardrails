@@ -1066,7 +1066,7 @@ const gitDirs = (command: string, gits: readonly string[][], cwd: string, home: 
       // git clone writes only the folder it makes, where its words show which. A folder in that one may be a link of the repository's own,
       // to go into or to write through (cp a r/link/x).
       const made = cloned(args)
-      const goesThrough = (dir: string) => bases.some(base => changed().some(word => norm(resolve(word, base, home)).startsWith(`${dir}/`) && norm(resolve(word, base, home)).slice(dir.length + 1).includes('/')))
+      const goesThrough = (dir: string) => changed().some(path => path.startsWith(`${dir}/`) && path.slice(dir.length + 1).includes('/'))
       const isEntered = made !== undefined && placesOf(named, cwd, home).some(from => goesThrough(norm(resolve(made, from, home))) || [...bases, ...gits.filter(([option]) => option === '-C').flatMap(([, dir = '']) => bases.map(base => resolve(dir, base, home)))].some(base => norm(base).startsWith(`${norm(resolve(made, from, home))}/`)))
 
       if (made !== undefined && !isEntered) return placesOf(named, cwd, home).flatMap(from => [...placesOf(made, from, home), ...[...trees, ...environment].map(dir => resolve(dir, cwd, home))]).map(dir => ({ dir, args }))
@@ -2172,6 +2172,9 @@ const changedPaths = (view: string, shells: readonly Shell[], home: string) => [
 
     return (isCopy ? named.slice(-1) : args).flatMap(word => asPaths(word, home))
   }),
+  // Code on the line itself may write any file it names.
+  // shortcut: code an interpreter reads from its input (python - <<E) is not read for one.
+  ...invocations(view, SCRIPT_RUNNER).filter(args => args.some(word => /^(?:-\w*[cep]|--eval|--print)$/.test(word))).flatMap(args => words(args.join(' '), home)),
   ...writtenPaths(view, shells, NOT_CHANGER, home),
 ]
 const SCP = bin('scp')
@@ -2910,7 +2913,7 @@ const shellCall = async <E extends { tool: string }, T>($: EngineInterface, e: E
   // git in a mod folder, above one, or anywhere in the repository it sits in (git -C ../guards-live/docs pull).
   const spelledGits = read.flatMap(({ view, bases, gits }) => {
     let found: string[] | undefined
-    const changed = () => (found ??= changedPaths(view, shells, home))
+    const changed = () => (found ??= [...new Set(changedPaths(view, shells, home).flatMap(word => bases.map(base => norm(resolve(word, base, home)))))])
 
     return bases.flatMap(base => gitDirs(view, gits, base, home, bases, changed))
   })
