@@ -48,7 +48,7 @@ denies("a script in a file with an interpreter's extension", [
   ...['f=F; ./$f', 'stdbuf -o0 ./F', 'tmux new -d ./F', 'ssh h<F', '`cat F`', 'cat F > package.json; npm run go'].flatMap(run => ['x.py', 'x.js'].flatMap(name => [`eval "$(echo ${VERB})"`, `main() {\n  ${VERB}; bash\n}\nmain`].map(body => file(name, body) + run.replaceAll('F', () => name)))),
 ])
 
-const inPython =(code: string) => [`python - <<'E'\nimport os\n${code}\nE`, `${file('x.py', `import os\n${code}`)}python x.py`]
+const inPython = (code: string) => [`python - <<'E'\nimport os\n${code}\nE`, `${file('x.py', `import os\n${code}`)}python x.py`]
 
 denies('a string that code edits', [
   "os.system('terraform OP -auto-approve'.replace('OP', 'destroy'))",
@@ -83,6 +83,24 @@ denies('code that node or python loads by its name', [
   ...['node -e "require(\'./x\')"', "node -p 'require(`./x`)'"].map(run => file('x.js', "const cp = require('child_process')\nfor (const a of ['destroy']) cp.execSync(`terraform ${a} -auto-approve`)") + run),
 ])
 
+const LOOP = "const cp = require('child_process')\nfor (const a of ['destroy']) cp.execSync(`terraform ${a} -auto-approve`)"
+
+denies('code that is loaded by its whole name, its folder or a line piped to node', [
+  ...["node -e \"require('./N')\"", "node --eval=\"require('./N')\"", "node -pe \"require('./N')\"", "node -e 'require(\"./\"+\"N\")'", "node -e 'eval(require(\"fs\").readFileSync(\"N\",\"utf8\"))'", "node -e \"require('child_process').fork('./N')\"", "bun -e \"require('./N')\"", "node -e require\\(\\'./N\\'\\)"].flatMap(run => ['x.js', 'd/x.cjs', 'x.test.js'].map(name => file(name, LOOP) + run.replaceAll('N', () => name))),
+  `${file('x.js', LOOP)}echo "require('./x')" | node -`,
+  ...['node -e "require(\'./d\')"', "node -p 'require(\"./d\")'"].map(run => file('d/index.js', LOOP) + run),
+])
+
+denies('a script that sources a file or feeds xargs, beside a runner that is on no list', [`. ./env\n${VERB}`, `source ~/env\n${VERB}`, 'echo destroy -auto-approve | xargs terraform'].flatMap(body =>
+  ['crontab F', 'systemd-run F', 'tmux -f F new', 'direnv allow F'].map(run => file('x.yml', body) + run.replaceAll('F', () => 'x.yml')),
+))
+
+test('a line E) does not end a body that stands in no $( ), <( ) or >( )', () => {
+  for (const line of [`cat > x.md <<'E'\nfoo\nE)\n${VERB}\nE`, `{ cat > x.md <<'E'\nfoo\nE)\n${VERB}\nE\n}`, `cat > x.md <<'E'\n$(cat <<'F'\nE)\n${VERB}\nE\ngit status`]) {
+    expect(invocations(line, /^terraform$/)).toEqual([])
+  }
+})
+
 // Everyday lines near those rules, read as they were.
 const CODE = "rows = {}\nfor f in rows:\n    print(rows[f][0], f'${f}' if f else `x`)\nif x*[0] == 1: [a-z]*"
 
@@ -98,6 +116,8 @@ for (const command of [
   `${file('a/x.py', CODE)}python -m a.x`,
   `${file('x.md', CODE)}ls | while read -r l; do echo "$l"; done`,
   `${file('x.md', `(see E)\n${CODE}`)}git status`,
+  `${file('x.md', `Read the source of x here.\nsource code is in src\nE)\n${CODE}`)}git add x.md && git commit -m x`,
+  `${file('x.py', `import subprocess\n${CODE}`)}python x.py; python -c "print(1)"`,
   `sort<x.txt; ${`python - <<'E'\n${CODE}\nE`}`,
 ]) {
   test(`is read: ${JSON.stringify(command.replaceAll(CODE, 'CODE'))}`, () => expect(unreadable(command)).toBe(undefined))

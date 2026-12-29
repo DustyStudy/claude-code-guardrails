@@ -1696,6 +1696,8 @@ type State = {
   // hasExtglob: the line, or one around it, names bash's extglob, so @( ) and its like may be patterns.
   hasExtglob: boolean
   isReader: boolean
+  // isInside: some heredoc of the line may stand in a $( ), <( ), >( ) or ` `.
+  isInside: boolean
   // pipesRead: what any command pipes may be read as a script (a defined reader, or too many written files to tell).
   pipesRead: boolean
   written: string[] | undefined
@@ -2671,8 +2673,8 @@ const cut = (text: string, shell: Shell, state: State, nested: (body: string) =>
         const body = text.slice(from + 1, Math.max(from + 1, text[ends.index - 1] === '\n' ? ends.index - 1 : ends.index))
         state.bodies[id] = body
 
-        // In a <( ) or >( ) bash ends the body at a line E) and runs what follows: read as commands too, wherever the heredoc stands.
-        const cut = new RegExp(`(?:^|\\n)${tag}[ \\t]*\\)`).exec(body)
+        // In a <( ), >( ) or $( ) bash ends the body at a line E) and runs what follows: read as commands too.
+        const cut = state.isInside ? new RegExp(`(?:^|\\n)${tag}[ \\t]*\\)`).exec(body) : null
 
         if (cut !== null) {
           nested(body.slice(cut.index + cut[0].length))
@@ -4561,6 +4563,8 @@ const DATA_OPENER = /<<[ \t]*(?:'([\w-]+)'|"([\w-]+)")(?=[\s;&|()<>])/y
 // A file a tool finds and runs by its name (npm run x reads package.json).
 const RUN_BY_PLACE = /^(?:package|composer|deno|tasks|launch|turbo|nx|project|lerna|bunfig|devcontainer)\.jsonc?$|^(?:taskfile|lefthook|procfile|(?:docker-)?compose|\.pre-commit-config|\.gitlab-ci|action)(?:\.\w+)?\.ya?ml$|^(?:gnu)?makefile|^justfile$|^dockerfile/
 const isDataFile = (file: string | undefined): file is undefined => file === undefined || DATA_FILE.test(nameOf(file))
+// What a command stands in that ends a heredoc's body early: <( ), >( ), $( ) or ` `.
+const OPENS_INNER = /[$<>]\(|\x60/
 // Where each of those bodies stands in the text, and the file it is written to: none for an interpreter's.
 const dataBodies = (source: string): { from: number; to: number; file?: string }[] => {
   const bodies: { from: number; to: number; file?: string }[] = []
@@ -4596,7 +4600,7 @@ const dataBodies = (source: string): { from: number; to: number; file?: string }
       const to = end >= 0 ? end : source.endsWith(`\n${tag}`) ? source.length - tag.length - 1 : -1
 
       // Inside <( ), >( ), $( ) or ` ` bash ends a body at a line E) or E` too, and runs what follows.
-      const isCutShort = to > line && new RegExp(`\\n${tag}[ \\t]*[)\\x60]`).test(source.slice(line, to))
+      const isCutShort = to > line && new RegExp(`\\n${tag}[ \\t]*[)\\x60]`).test(source.slice(line, to)) && OPENS_INNER.test(cutOut(source.slice(0, at), bodies))
 
       if (opener === '' || line < 0 || restAt !== line || to < line || lead.length > 2000 || lead.includes('[') || isCutShort) {
         break
@@ -4691,9 +4695,20 @@ const HANDS_MADE = new RegExp(
   String.raw`${SOME_SHELL}[^;\n]{0,400}${MADE_WORD}|${MADE_WORD}[^;\n]{0,400}${SOME_SHELL}|(?<![\w.-])(?:cp|mv|ln)[ \t][^;&|\n]{0,400}\{[^{}\s]{0,400},|[!:]["']?(?:ba|z|da|k)?sh[ \t]|=["']?(?:\.|source)["']?(?=[\s;]|$)`,
   'i',
 )
+// Inline code, or code that loads more.
+const LOADS = /(?<![\w-])(?:require|import|fork|worker|exec|eval|run_path|open|readfile\w*)(?![\w-])|\s-(?:c|e|p|pe|-eval|-print)(?![\w-])/
 // A file of code loaded by its name without the extension (node -e "require('./x')", python -m x).
 const isImported = (own: string, name: string) =>
   CODE_FILE.test(name) && new RegExp(String.raw`(?<![\w-])${name.replace(/\.\w+$/, '').replace(/[^\w]/g, '\\$&')}(?![\w-]|\.\w)`).test(own)
+// The same, or loaded by its whole name where inline code or a module's loader stands. A folder's own code goes by the folder's name.
+// The name counts from the line's first interpreter or import on: before it stands the folder (mkdir d/x; cat > d/x.py).
+const isLoaded = (own: string, file: string): boolean => {
+  const after = /(?:python|node|bun|deno|tsx|(?<!\w)py(?!\w)|(?<![\w-])(?:require|import)(?![\w-]))[\s\S]*/.exec(own)?.[0] ?? ''
+  const name = nameOf(file)
+  const folder = /([^\\/]+)[\\/](?:index|__init__|__main__)(\.\w+)$/.exec(plainNames(file))
+
+  return isImported(after, name) || (folder !== null && isImported(after, `${folder[1]}${folder[2]}`)) || (CODE_FILE.test(name) && LOADS.test(after) && !isOwnCode(own, name))
+}
 const isMixed = (source: string): boolean => {
   const own = withoutData(source)
 
@@ -4729,29 +4744,33 @@ const isMixed = (source: string): boolean => {
 
   const codes = bodies.filter((_, i) => all[i]?.file === undefined || CODE_FILE.test(nameOf(all[i]?.file ?? '')))
 
-  // A script (its body names a shell, defines a function that reads one or runs a text) or a package.json's scripts, beside a command
-  // that may run it by a name or a runner not known here (make deploy, tmux new ./x, cat w.json > package.json; npm run go). Code has
-  // calls and shell names of its own: it counts with a #! line, or where the line names its file other than for an interpreter.
+  // A script (its body names a shell, defines a function that reads one, sources a file, feeds xargs or runs a text) or a package.json's
+  // scripts, beside a command that may run it by a name or a runner not known here (make deploy, tmux new ./x, cat w.json > package.json;
+  // npm run go). Code has calls and shell names of its own: it counts with a #! line, or where the line names its file other than for an
+  // interpreter.
   const isScript = (body: string, i: number) =>
     /^#![^\n]*sh/.test(body) ||
-    ((SHELL.test(body) || definesReader(body) || /"scripts"\s*:|^[ \t]*(?:eval[ \t]|"?\$\{?\w+\}?"?[ \t]*$)/m.test(body)) &&
+    ((SHELL.test(body) || definesReader(body) || /"scripts"\s*:|^[ \t]*(?:eval[ \t]|(?:source|\.)[ \t]+\S*[./~$]|"?\$\{?\w+\}?"?[ \t]*$)|\|[ \t]*(?:g?xargs|parallel)[ \t]/m.test(body)) &&
       (codes.length === 0 || all.length > MOST_FILES || (all[i]?.file !== undefined && !forms.every(form => isOwnCode(form, nameOf(all[i]?.file ?? ''))))))
 
   if (bodies.some(isScript) && !runsNothing(own)) {
     return true
   }
 
-  // Code that is loaded by its name is handed to no interpreter as a file, so no guard would see it behind one.
-  // The name counts from the line's first interpreter on: before it stands the folder (mkdir d/x; cat > d/x.py).
-  const loaded = forms.map(form => /(?:python|node|bun|deno|tsx|(?<!\w)py(?!\w))[\s\S]*/.exec(form)?.[0] ?? '')
-
-  if (all.some(({ file }, i) => file !== undefined && mayStart(bodies[i] ?? '') && loaded.some(form => isImported(form, nameOf(file))))) {
+  // Code that is loaded (node -e "require('./x.js')", python -c 'import x') is handed to no interpreter as a file, so no guard would see
+  // it behind one.
+  if (all.some(({ file }, i) => file !== undefined && mayStart(bodies[i] ?? '') && ((all.length > MOST_FILES && LOADS.test(own)) || forms.some(form => isLoaded(form, file))))) {
     return true
   }
 
   // One body of code may print or rename another where the line runs what comes of it, or run it itself. One that decodes may start a
   // program by more names than are known here, so a text on the line that decodes to a command line is enough by itself.
   if ((codes.length > 0 && all.length > 1 && (!runsNothing(own) || bodies.some(body => MADE_BY_SHELL.test(body)))) || (codes.some(body => DECODING.test(body)) && holdsEncoded(source))) {
+    return true
+  }
+
+  // Code whose strings and names take more readings than are made.
+  if (codes.some(body => mayStart(body) && codeForms(body).length > MOST_FORMS)) {
     return true
   }
 
@@ -6126,37 +6145,55 @@ let askedLength = 0
 const MARK = 'ccgdata'
 // A body's code as written and in each other reading: its strings joined and edited, its names put in. Each of those is read again, so
 // a name built in steps (x = 'a'; y = x + 'ws') is followed.
-// shortcut: 16 readings of one body at most; raise it if a longer chain of names is met.
+// shortcut: 16 readings of one body at most; one with more is not set apart where it may start a program (isMixed). Raise it if that
+// refuses everyday code.
+const MOST_FORMS = 16
+const formsOf = new Map<string, string[]>()
 const codeForms = (code: string): string[] => {
+  const known = formsOf.get(code)
+
+  if (known !== undefined) {
+    return known
+  }
+
   const state = { left: WORK } as State
   const joined = (one: string) => one.replace(/['"][ \t]*\+[ \t]*['"]/g, '')
   const forms = new Set([code])
 
   for (const one of forms) {
     for (const make of [joined, (text: string) => joined(withCodeValues(`python -c ${text}`).slice(10)), (text: string) => withStringEdits(text, state), (text: string) => withNamesSet(text, state)]) {
-      if (forms.size < 16) {
+      if (forms.size <= MOST_FORMS) {
         forms.add(make(one))
       }
     }
   }
 
-  return [...forms]
+  // Asked for twice for a line, so the last line's are kept.
+  if (formsOf.size >= MOST_FILES) {
+    formsOf.clear()
+  }
+
+  const all = [...forms]
+
+  formsOf.set(code, all)
+
+  return all
 }
 const readApart = (source: string, bodies: readonly { from: number; to: number; file?: string }[], readAll: (text: string, marks: ReadonlySet<string>) => string[][]): string[][] => {
   if (bodies.length === 0) {
     return readAll(source, new Set())
   }
 
-  const codes = new Map<string, string[]>()
+  const written = new Map<string, string>()
   const files = new Set<string>()
   let text = ''
   let last = 0
 
   for (const { from, to, file } of bodies) {
     const code = source.slice(from, to)
-    const mark = `${MARK}${codes.size}x`
+    const mark = `${MARK}${written.size}x`
 
-    codes.set(mark, codeForms(code))
+    written.set(mark, code)
     text += source.slice(last, from) + mark
 
     if (file !== undefined) {
@@ -6166,13 +6203,15 @@ const readApart = (source: string, bodies: readonly { from: number; to: number; 
     last = to
   }
 
-  const commands = readAll(text + source.slice(last), new Set(codes.keys()))
+  const commands = readAll(text + source.slice(last), new Set(written.keys()))
   const marked = commands.filter(words => words.some(word => word.includes(MARK)))
 
-  if (marked.some(words => words.some((word, at) => word.includes(MARK) && (at === 0 || !codes.has(word))))) {
+  if (marked.some(words => words.some((word, at) => word.includes(MARK) && (at === 0 || !written.has(word))))) {
     return readAll(source, new Set())
   }
 
+  // Read only where a program is handed it: a document's readings are never looked at.
+  const codes = new Map([...written].filter(([mark]) => marked.some(words => words.includes(mark))).map(([mark, code]) => [mark, codeForms(code)] as const))
   const most = Math.max(...[...codes.values()].map(all => all.length))
   // The code of a file goes in twice, as a file's body does where it is read in place: a guard follows a name one step a copy.
   const twice = (code: string | undefined, word: string) => (code === undefined ? [word] : files.has(word) ? [code, code] : [code])
@@ -6247,13 +6286,16 @@ const commandsOf = (source: string): string[][] => {
         return (!isRunAsCode && !forms.some(form => COPIES.test(form) && form.split(name).length > 2)) || ((name === undefined || forms.every(form => isOwnCode(form, name) && !STARTS_SHELL.test(form) && !OWN_SHELL.test(form))) && isDataFile(file))
       })
 
+      const outer = hasData ? own : withoutData(source)
+      const inner = outer.search(OPENS_INNER)
+      const isInside = inner >= 0 && outer.lastIndexOf('<<') > inner
       const numbers = !source.includes('sed') || RENAMES.test(source) || RENAMES.test(plain) ? undefined : numbersOf(source)
       // A line read once more, without its marks, has what the first reading left of the work to do.
       let spent = 0
       let used = 0
       const readAll = (text: string, marks: ReadonlySet<string>) =>
         (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => {
-          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
+          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
           const commands = read(one, 0, state)
 
           used = Math.max(used, WORK - state.left)

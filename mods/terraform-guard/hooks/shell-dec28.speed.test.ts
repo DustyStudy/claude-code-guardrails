@@ -41,7 +41,10 @@ const LINES: Record<string, string> = {
   'edited strings in code': `python - <<'E'\n${"f('a b'.replace('a', 'b'))\n".repeat(2_000)}\nE`,
   'strings joined in code': `python - <<'E'\n${"'a' + ".repeat(9_000)}'b'\nE`,
   'files of code beside a runner': `${fill(i => `cat > f${i}.py <<'E'\nsh x\nE\n`, 40_000)}make x`,
-  'lines that end a body in a substitution': `cat > x.md <<'E'\n${'E)\n'.repeat(18_000)}\nE`,
+  'lines that end a body in a substitution': `cat <(cat > x.md <<'E'\n${'E)\n'.repeat(18_000)}\nE\n)`,
+  'lines that end a body behind a substitution': `x=$(y)\n${fill(i => `cat > f${i}.md <<'E'\nE)\nE\n`, 40_000)}`,
+  'code files that start a program beside inline code': `${fill(i => `cat > f${i}.py <<'E'\nexec(1)\nE\n`, 40_000)}python -c 'import z'`,
+  'thirty code files beside a long line of inline code': `${fill(i => `cat > f${i}.py <<'E'\nexec(1)\nE\n`, 850)}python -c 'import z'${'; python f1.py'.repeat(3_500)}`,
   'names that read fills': `cat > x.md <<'E'\nx\nE\n${'read a < y; $b '.repeat(4_000)}x.md`,
   'wrappers around a written name':`cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
 }
