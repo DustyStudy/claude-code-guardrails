@@ -308,6 +308,8 @@ const isSedExec = (script: string, isLenient = false, onFile = () => {}) => {
 // A word that sed refuses as a script before it runs anything: an address with no command, a letter that is no command, or letters
 // behind a command that takes none. Such a sed is a word of another program (grep -n "sed" a/b.ts).
 const NO_SCRIPT = /^(?:\d+|[A-CEI-KMOSU-VX-Zfjkmou][\w.:/-]*|[=dDgGhHnNpPxzFlLqQ][a-df-z][\w-]*)$/
+// A value the shell fills in may be another by then (n=5; read n < x; sed "$n" f), so NO_SCRIPT is asked of written words only.
+const FILLS_SED = /\$|%\w+%/
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
@@ -1721,6 +1723,8 @@ type State = {
   // variable, read as command lines at the line's end if it runs one; texts: every input that may be such a variable's text.
   isFilled: boolean
   strings: Set<string>
+  // isWrittenOut: the shell fills in nothing on the line but a path's folder (FILLS_SED).
+  isWrittenOut: boolean
   // Words dropped so far from the front of a writer's command, one a reading (MOST_DROPPED).
   dropped: number
   // numbers: the names set to numbers the line makes (NUMBER_MADE); undefined where it may rename a program.
@@ -3360,7 +3364,18 @@ const runsAnother = (words: readonly string[]) =>
 // PowerShell calls that take a string as code: [scriptblock]::Create('...'), [scriptblock]::Create.Invoke('...'),
 // $ExecutionContext.InvokeCommand.NewScriptBlock('...').
 const EVAL_TEXT =
-  /\$\(\(|\(\(|\$\[|(?:^|[\s;&|(){])(?:let|declare|typeset|local)\s|\$\{!|@[PEAKa]\}|\b(?:PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV)=|wscript\.shell|shell\.application|win32_process|wmic(?:\.exe)?\s/i
+  /\$\[|(?:^|[\s;&|(){])(?:let|declare|typeset|local)\s|\$\{!|@[PEAKa]\}|\b(?:PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV)=|wscript\.shell|shell\.application|win32_process|wmic(?:\.exe)?\s/i
+// A (( or $(( on the line, but for one in a plain string (grep '((' f), which no shell takes for arithmetic. A line that holds a sign
+// by which a string may end elsewhere counts.
+const hasArithmetic = (source: string): boolean => {
+  if (!source.includes('((')) {
+    return false
+  }
+
+  const plain = source.replace(/(?<!\$)(?:'[^'\n]*'|"[^"\\$\x60\n]*")/g, ' 0 ')
+
+  return plain.includes('((') || /['"\\\x60#\u2018-\u201E]|<</.test(plain)
+}
 const EVALUATES = wordTest(/(\]::create|\.newscriptblock|\.invokescript|\.addscript)(?!\w)/i)
 // An expansion glued between other text (a${X}b, a$X.b), and any expansion, for splitting a word on them. A ${ } may hold others,
 // three deep (a${X:-$IFS}b, a${X:-${Y}}b).
@@ -3377,7 +3392,6 @@ const DEFAULT_PATH = /^\$\{\w+:?-(?:\$\w+|\$\{\w+\})[\\/][\w.][^\s{}$]*\}[\\/][^
 const isGlob = (word?: string) => word !== undefined && isGlobWord(word)
 const isGlobWord = remembered(word => {
   const bare = /^(-|\[\[?$|\[\[[\w.]+\]::|\?$|(\[[\w.]+(\[[\w.,\s]*\])?\])+(::|@|\$|\(|['"]|$))|[$\0]/.test(word) ? '' : word.replace(/'[^']*'|"[^"]*"|\\[\s\S]/g, '')
-
   const open = bare.indexOf('[')
 
   // A name needs written text besides the pattern (terr*, /bin/b?sh): a bare [...] is a list or an index in code (['aws','s3']),
@@ -3390,7 +3404,9 @@ const isGlobWord = remembered(word => {
   // Only the last part of a path names the program. One written out is read as it stands (/usr/b*/prog), and one with a character that
   // no program a guard knows has in its name (a regular expression's ^ or <) finds none of them. ( and { may start a list of paths.
   // A \ is read both ways: as bash's escape and as PowerShell's folder, whose paths hold no <, > or second : anywhere.
-  const path = word.replace(/["']/g, '').replace(/\[[\s\S]*\]/, '[]').replace(/^[A-Za-z]:/, '')
+  const text = word.replace(/["']/g, '').replace(/^[A-Za-z]:/, '')
+  const list = text.indexOf('[')
+  const path = list >= 0 && text.lastIndexOf(']') > list ? `${text.slice(0, list)}[]${text.slice(text.lastIndexOf(']') + 1)}` : text
   const mayName = (name: string) => /[*?]|\[\]/.test(name) && !/[\t<>^;&,!:]/.test(name)
 
   return /[({]/.test(bare) || mayName(path.replace(/\\(?=[^\\])/g, '').replace(/^[\s\S]*\//, '')) || (path.includes('\\') && !/[<>:]/.test(path) && mayName(path.replace(/^[\s\S]*[\\/]/, '')))
@@ -4830,8 +4846,9 @@ const ONE_VALUE = String.raw`\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*`
 const QUIET_GIT = String.raw`git(?:[ \t]+-C[ \t]+(?:"[^"]*"|[^\s"']+))?[ \t]+(?:status|diff|log|show|add|branch|rev-parse|ls-files|blame|grep|fetch)`
 const QUIET = String.raw`cd|pushd|popd|pwd|echo|[ef]?grep|rg|head|tail|sed|cat|ls|wc|cut|sort|uniq|tr|jq|diff|cmp|mkdir|rm|touch|test|true|false|:|sleep|wait|exit|date|stat|file|basename|dirname|tee|export|for|\[{1,2}|py|(?:[^\s*?"']*/(?:bin|scripts)/)?(?:python[\d.]*|node|ruff|mypy)|${QUIET_GIT}|gh[ \t]+(?:pr|issue|run|api|repo|release|workflow|search)`
 const RUNS_NOTHING = new RegExp(String.raw`^(?:(?:do|then|else|elif|if|while|until|!|time|timeout[ \t]+\d+|${ONE_VALUE})[ \t]+)*(?:(?:${QUIET})(?:\.exe)?(?=[ \t]|$)|(?:${ONE_VALUE}|do|then|else|done|fi)$)`, 'i')
-// What such a program runs after all: a setting or an option that names one, and code of its own that starts one (python -c).
-const NAMES_PROGRAM = /\b(?:GIT_\w+|RIPGREP_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|(?:DY)?LD_\w+)\+?=|\bsed\s(?:[^;&|\n]*\s)?-(?:[a-z]*f|-fi)|\s--(?:co|com\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O/
+// What such a program runs after all: a setting or an option that names one (git -c, which RUNS_NOTHING would take for its -C), and code
+// of its own that starts one (python -c).
+const NAMES_PROGRAM = /\b(?:GIT_\w+|RIPGREP_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|(?:DY)?LD_\w+)\+?=|\bsed\s(?:[^;&|\n]*\s)?-(?:[a-z]*f|-fi)|\s--(?:co|com\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O|\b[gG][iI][tT](?:\.\w+)?\s+-c\s/
 const INLINE_CODE = /(?<![\w.-])(?:python[\d.]*|py|node)(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?-(?:c|e|p|pe|-eval|-print)\b/i
 const SUBSTITUTION = /\$\((?!\()((?:[^()'"]|'[^']*'|"[^"]*")*)\)/g
 // Code that writes a python or node into a folder, or a setting of git's that names a program.
@@ -5384,7 +5401,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
   let evaluates = false
   // bash runs a variable's value as code in arithmetic (a[$(...)] as an index), [[ -eq ]], let, declare -i, ${!x}, ${x@P} and
   // PS4/PROMPT_COMMAND; WScript.Shell, Shell.Application and Win32_Process run a string they are given.
-  const isRunAsCode = EVAL_TEXT.test(source) || (source.includes('[[') && /\s-(eq|ne|lt|le|gt|ge)\s/.test(source))
+  const isRunAsCode = hasArithmetic(source) || EVAL_TEXT.test(source) || (source.includes('[[') && /\s-(eq|ne|lt|le|gt|ge)\s/.test(source))
   const strings = new Set<string>()
   const splits = splitsOf(source)
 
@@ -5601,7 +5618,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
         if (SED.test(kept[at] ?? '')) {
           const script = sedScript(kept.slice(at + 1, end), stdin)
 
-          if (dynamic.length === 0 && script === kept[at + 1] && NO_SCRIPT.test(script)) {
+          if (state.isWrittenOut && dynamic.length === 0 && script === kept[at + 1] && NO_SCRIPT.test(script)) {
             end = at
             continue
           }
@@ -6353,7 +6370,7 @@ const commandsOf = (source: string): string[][] => {
       let used = 0
       const readAll = (text: string, marks: ReadonlySet<string>) =>
         (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => {
-          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
+          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, isWrittenOut: !FILLS_SED.test(source.replace(/["'\\]/g, '').replace(/(?<!sed[^\w;&|\n]{0,9})\$(?:\w+|\{\w+\})(?=\/)/g, '')), strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
           const commands = read(one, 0, state)
 
           used = Math.max(used, WORK - state.left)
