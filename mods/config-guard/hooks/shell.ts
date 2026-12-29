@@ -620,11 +620,11 @@ const isRun = (source: string, name: string, globs: readonly string[]) =>
   ((isRunAgain(source, name) || standsFor(globs, name)) && (SCRIPTISH.test(name) || SHELL.test(source) || NAMED_SHELL.test(source) || OWN_SHELL.test(source) || RUNNER_WORD.test(source) || isProgram(source, name)))
 // The file names with a wildcard in a command (bash x*.sh runs the xy.sh it wrote), or undefined where every written file counts as
 // run: a wildcard with no name in it handed to a shell, looped over or run (bash *, for f in *, ./*), or more than can be checked.
-// shortcut: a brace list's names (bash {xy,z}.sh) are not matched.
+// A brace list (bash {xy,z}.sh) is taken as a *.
 const wildNames = (source: string): string[] | undefined => {
   const found = new Set<string>()
 
-  for (const part of source.split(/[;&|\n]/)) {
+  for (const part of source.replace(/\{[^{}\s]{0,400},[^{}\s]{0,400}\}/g, '*').split(/[;&|\n]/)) {
     let isHanded = false
     let isLoop = false
 
@@ -4675,6 +4675,14 @@ const mayStart = (code: string) => STARTS_PROGRAM.test(code) || FINDS_PROGRAM.te
 // stands behind a folder and where a variable is set to it; a script's counts anywhere.
 const RUNS_WORDS = String.raw`(?:^|[\s;&|()\\/])(?:bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|pwsh|powershell|cmd|nu|source|\.|make|just|python[\d.]*|py|node|deno|bun|perl|ruby|php|lua|tclsh|expect|osascript|iex|invoke-expression|start-process|saps|g?xargs|parallel|exec|env|sudo|doas|nohup|time|nice|timeout|watch|eval|chmod|cp|mv|ln|install|do|then|else|\$\w+|\$\{\w+\})(?:\.exe)?[ \t]`
 const HANDS_WILD = /(?<![\w.-])(?:(?:ba|z|da|k)?sh|source|xargs|parallel|in|exec)\b[^\n;]*[\s\\/][*?]/
+// A shell beside a word that is made on the line, which may be the file's name (sh x.$e, cat {x,y}.md | sh, sh "$(ls)"), a copy whose names
+// are (cp x.{md,sh}), a shell behind another sign (less +!"sh x", EXEC:"sh x") and a name set to source or . (r=.; $r x).
+const MADE_WORD = String.raw`(?:\$[\w({!]|\x60|![$!]|\{[^{}\s]{0,400},)`
+const SOME_SHELL = String.raw`(?:(?<![\w.$-])(?:(?:ba|z|da|k|a|c|tc|fi|mk|rba|ya)?sh|source|eval)(?![\w.-])|\$\{?(?:SHELL|BASH)\b|(?:^|[;&|(\n])[ \t]*\.[ \t])`
+const HANDS_MADE = new RegExp(
+  String.raw`${SOME_SHELL}[^;\n]{0,400}${MADE_WORD}|${MADE_WORD}[^;\n]{0,400}${SOME_SHELL}|(?<![\w.-])(?:cp|mv|ln)[ \t][^;&|\n]{0,400}\{[^{}\s]{0,400},|[!:]["']?(?:ba|z|da|k)?sh[ \t]|=["']?(?:\.|source)["']?(?=[\s;]|$)`,
+  'i',
+)
 const isMixed = (source: string): boolean => {
   const own = withoutData(source)
 
@@ -4699,6 +4707,11 @@ const isMixed = (source: string): boolean => {
   // Two kinds of body on one line: a document beside code. The code may rename, copy, decode or print the other one without a name
   // that stands on the line, so nothing here tells what is run.
   if (new Set(all.map(({ file }) => (file === undefined ? 'code' : CODE_FILE.test(nameOf(file)) ? 'file' : 'document'))).size > 1) {
+    return true
+  }
+
+  // A shell is handed a file whose name is made on the line.
+  if (HANDS_MADE.test(own)) {
     return true
   }
 

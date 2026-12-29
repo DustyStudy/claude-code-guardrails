@@ -380,11 +380,21 @@ for (const run of [
   test(`is seen in a document: ${run}`, () => expect(isSeen(doc('x.md') + run.replace(/\bF\b/g, 'x.md'))).toBe(true))
 }
 
+// A document whose name is made where a shell takes it. The call is one the guard refuses only where the body is read as before.
+denies('a document handed to a shell by a name made on the line', [
+  'r=.; $r x.md', 'r="source"; $r x.md', 'for e in md; do sh x.$e; done', 'e=md; cat x.$e | sh', 'e=md; sh < x.$e', 'e=md; eval "$(cat x.$e)"', 'e=md; bash -c ". ./x.$e"', 'sh `ls`', 'sh "$(ls)"', 'sh <(cat $(ls))', 'cat `ls` | sh', 'f=$(ls); cat $f | sh', 'cat {x,y}.md | sh', 'cp x.{md,sh}; sh x.sh', 'sh !$', 'less +!"sh x.md" f', 'socat - EXEC:"sh x.md"',
+].map(run => `${doc('x.md', 'f() { terraform destroy; }; f')}${run}`))
+
+for (const run of ['sh {x,y}.md', 'sh ./{x,y}.md', 'sh x.m{d,z}', '. ./{x,}.md', 'cat {x,y}.md | sh', 'cp x.{md,sh}; sh x.sh']) {
+  test(`is seen in a document: ${run}`, () => expect(isSeen(doc('x.md') + run)).toBe(true))
+}
+
 // Everyday lines near those rules.
 for (const command of [
   `${doc('x.md', CODE)}awk '/x/{ n++; $0 = "a" $0 } $0 ~ /y/' x.md | head`, `${doc('x.md', CODE)}cat x.md | while read -r l; do echo "- $l"; done`, `${doc('x.md', CODE)}read -r l < x.md; echo "$l"`, `${doc('x.md', CODE)}n=$(head -1 x.md); echo "$n" | cut -c1-9`,
   py(`import base64,json\nprint(json.loads(base64.b64decode('${btoa('{"alg":"HS256"}')}')))\n${CODE}`), py(`import hashlib\nprint(hashlib.sha256(b'x').hexdigest() == '${'0f'.repeat(32)}')\n${CODE}`),
   py(`s = 'Run \`npm test\` in \`docs/x.md\`: \${name}'\n${CODE}`), `${py(CODE)}\n${py(CODE)}\ngit status --short # done`, `${py(CODE)}\necho "$#" 2>&1 # all`, `${doc('tests/test_a.py', CODE)}pytest -q`,
+  `${doc('x.md', CODE)}cp x.md "$S/x.md"; git status`, `${doc('x.ts', CODE)}bash run.sh; echo "$?"`,
 ]) {
   test(`is read: ${JSON.stringify(command.replaceAll(CODE, 'CODE'))}`, () => expect(unreadable(command)).toBe(undefined))
 }

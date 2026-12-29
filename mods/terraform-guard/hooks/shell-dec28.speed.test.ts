@@ -34,6 +34,8 @@ const LINES: Record<string, string> = {
   'encoded words beside code that decodes': `python - <<'E'\nimport base64\n${fill(i => `a('${btoa(`some words ${i}`)}')\n`, 50_000)}\nE`,
   'code files that may be imported': `${fill(i => `cat > f${i}.py <<'E'\nx\nE\n`, 40_000)}python -m z`,
   'words a shell puts together': `python - <<'E'\n${'${a `'.repeat(12_000)}\nE`,
+  'shells beside a document': `cat > x.md <<'E'\nx\nE\n${'sh a '.repeat(12_000)}`,
+  'made words beside a document': `cat > x.md <<'E'\nx\nE\n${'$a {b '.repeat(10_000)}`,
   'options of sed beside code': `python - <<'E'\nx\nE\nsed ${'-n '.repeat(18_000)}f`,
   'wrappers around a written name': `cat > x.md <<'E'\nx\nE\n${'; env -a -b A=1 '.repeat(3_500)}x.md`,
 }
