@@ -76,6 +76,8 @@ denies("sed's e command, and what stands beside a sed script", [
   // A value that is known where it is set, and may be another where sed gets it.
   ...['sed "$n" f', 'sed $n f', 'env sed "$n" f', 'sed "$n/x" f', 'echo sed 5; sed "$n" f', 'bash -c "sed $n f"', `bash -c 'sed "$1" f' _ "$n"`].flatMap(run => ['n=5', 'n=Ab'].map(set => `${set}; read n < x; ${run}`)),
   'S=sed; $S 5 f',
+  // PowerShell cuts a word at a comma, so the script looks like a lone 1 there.
+  ...['sed 1,5e f', 'sed "1,5e" f', "sed ''1,5e f''", 'sed 1,e f'].map(line => `[IO.File]::WriteAllTextAsync('x.ps1','${line}'); ./x.ps1`),
 ])
 
 // PowerShell's strings end elsewhere, so what was read for the Bash tool alone is not used for it.

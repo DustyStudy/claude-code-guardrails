@@ -309,7 +309,8 @@ const isSedExec = (script: string, isLenient = false, onFile = () => {}) => {
 // behind a command that takes none. Such a sed is a word of another program (grep -n "sed" a/b.ts).
 const NO_SCRIPT = /^(?:\d+|[A-CEI-KMOSU-VX-Zfjkmou][\w.:/-]*|[=dDgGhHnNpPxzFlLqQ][a-df-z][\w-]*)$/
 // A value the shell fills in may be another by then (n=5; read n < x; sed "$n" f), so NO_SCRIPT is asked of written words only.
-const FILLS_SED = /\$|%\w+%/
+// One that goes on past what looks like its end (sed 1,5e f, cut at the , by PowerShell) is not written out either.
+const FILLS_SED = /\$|%\w+%|sed(?:\.exe)?[ \t]+[\w.:/-]+(?![\w.:/-])[^\s;&|)]/i
 
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
@@ -1723,7 +1724,7 @@ type State = {
   // variable, read as command lines at the line's end if it runs one; texts: every input that may be such a variable's text.
   isFilled: boolean
   strings: Set<string>
-  // isWrittenOut: the shell fills in nothing on the line but a path's folder (FILLS_SED).
+  // isWrittenOut: the shell fills in nothing on the line but a path's folder, and cuts no word behind a sed (FILLS_SED).
   isWrittenOut: boolean
   // Words dropped so far from the front of a writer's command, one a reading (MOST_DROPPED).
   dropped: number
