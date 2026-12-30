@@ -113,8 +113,7 @@ block, in file order:
   ones. `mcp__terminal__run_in_terminal` is the desktop app's tool that runs
   a command outside Bash, where no shell guard sees it; add a rule for every
   MCP tool of yours that runs commands (`mcp__<server>__<tool>`), or allow
-  only named servers with `allowManagedMcpServersOnly`.
-  The same list replaces the removed self-guard. A
+  only named servers with `allowManagedMcpServersOnly`. A
   deny always beats an allow, so `--force-with-lease` stays usable only
   because each force flag is written as a whole word (`git push --force`,
   `git push * --force *`, and so on) rather than as `--force*`. Write each
@@ -366,7 +365,7 @@ PowerShell or Monitor command ends with `Approval id <16 hex>`. If the user want
 your organization's own deny rule matches, or a non-shell tool. An approval of a call in the sandbox does not cover the same
 call with the sandbox turned off: that one has an id of its own. The model, other plugins, peer sessions and tool results
 cannot approve: only the user's own Enter at the prompt or their Remote Control message. The residual risks are in
-[known-limits.md](known-limits.md#residual-risk-after-the-dec-19-roadmap).
+[known-limits.md](known-limits.md#policy-approvals-adapters-and-log-shipping).
 
 ## Shipping the log to a collector
 
