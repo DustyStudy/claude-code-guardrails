@@ -14,6 +14,8 @@ for (const [name, command] of [
   // Each word was asked whether it is the pattern of a grep, and that read all words again.
   ['one call of many words', `python x.py ${'uv run -a b '.repeat(4000)}`],
   ['wildcards behind a clone', `git clone https://h.example/x r${'a'.repeat(200)}; rm -rf ${'*a*a*a*b/d/e '.repeat(2000)}`],
+  ['many patterns on a line that is not cut', `bin/x/t.exe a; ${Array.from({ length: 60 }, (_, n) => `grep -n '^a${n} .*[0-9]*' b${n} | head -3`).join('; ')}`],
+  ['blank statements behind a cd /', `cd /${' \n'.repeat(3000)}x > .mcp.json`],
   ['many quotes, escapes and signs of a comment', `${'echo "a \\" b" \\& \'c\' x#y; '.repeat(150)}ls "$(ls)" & touch y`],
 ] as const) {
   test(`${name}: judged quickly`, { timeout: 30_000 }, async ($, on) => {
