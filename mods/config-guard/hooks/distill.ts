@@ -81,9 +81,10 @@ const withoutLabels = (call: Cut): Cut => {
   // Another word may be that folder: node rm.mjs ~/Documents PowerShell. A ../a.txt alone names none.
   if (call.words.slice(1).some(({ values }) => values?.some(value => /documents|\.config/i.test(value) || HOLDS_PROFILES.test(value.replaceAll('..', ''))))) return call
 
+  const script = call.words[call.name === 'node' && call.words[0]?.values?.join('\n') === '--no-warnings' ? 1 : 0]
   const last = call.words.findLastIndex(({ values, isGlob, isLoose }) => isGlob || isLoose || values?.every(value => LABEL.test(value)) !== true)
 
-  return /^(?:python3?|node)$/.test(call.name) && call.words[0]?.values?.every(value => /^[^-].*\.(?:py|[cm]?js)$/.test(value)) === true ? { ...call, words: call.words.map((word, i) => (i > last ? { ...word, values: ['x'] } : word)) } : call
+  return /^(?:python3?|node)$/.test(call.name) && script?.values?.every(value => /^[^-].*\.(?:py|[cm]?js)$/.test(value)) === true ? { ...call, words: call.words.map((word, i) => (i > last ? { ...word, values: ['x'] } : word)) } : call
 }
 
 const baseOf = (path: string) => path.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '').toLowerCase()
@@ -103,6 +104,8 @@ const STARTS_IN = /^\s*(?:\w+=(?:[\w./:@,+-]+|"[\w./:@,+ -]*")[ \t]*(?:;|&&|\n)\
 // A heredoc whose body no shell fills in, taken out of the line: `< ccgdocN` stands for it, and `"$(cat <<'E' ... E )"` is the word
 // "ccgtextN", its quotes kept: in single quotes they are part of the word. isHeld then shows whether a shell reads a heredoc there.
 type Doc = { tag: string; body: string }
+// A line that holds one of these words itself is not cut.
+const OWN_MARK = /ccg(?:doc|text|temp)/
 const DOC = /<<(-?)[ \t]*(?:(['"])(\w+)\2|(\w+))(?=[\s;&|)<>])/
 const TEXT_WORD = /(?<=(?:^|\s)(?:-*\w[\w-]*=)?)"\$\(cat[ \t]*$/
 const withoutDocs = (line: string): { line: string; docs: Doc[] } | undefined => {
@@ -150,7 +153,11 @@ const isDoc = (word: Word) => word.values?.length === 1 && /^ccgdoc\d+$/.test(wo
 // Each heredoc is one call's input, or a word (-m, --body=) of some call and nowhere less than the whole of it. In a comment or between
 // two quotes it is neither: what was taken for its body are commands. That of a loop or an if feeds every call in it.
 const isHeld = (calls: readonly Call[], line: string, docs: readonly Doc[]) => {
-  const texts = calls.flatMap(({ words, writes, reads }) => [...words, ...writes, ...reads]).flatMap(({ values = [] }) => values)
+  const textsOf = (all: readonly Call[]) => all.flatMap(({ words, writes, reads }) => [...words, ...writes, ...reads]).flatMap(({ values = [] }) => values)
+  const texts = textsOf(calls)
+
+  // cc""gdoc0 is no mark of ours: with ours renamed, none is left. The heredoc it stands for may be in a comment, its body commands.
+  if (docs.length > 0 && textsOf(plainCalls(line.replace(/ccg(?=(?:doc|text)\d)/g, 'ccgx')) ?? calls).some(text => /ccg(?:doc|text)\d/.test(text))) return false
 
   return docs.every((_, i) => {
     if (line.includes(`< ccgdoc${i}`)) return calls.filter(({ name, reads }) => name !== ':' && reads.some(word => word.values?.join() === `ccgdoc${i}`)).length === 1
@@ -164,7 +171,7 @@ const isHeld = (calls: readonly Call[], line: string, docs: readonly Doc[]) => {
 // shows how a shell reads each: \"x\" is "x" but in single quotes.
 const TEMP_NAME = /\$(?:TE?MP(?!\w)|\{TE?MP\})/g
 export const withTemp = (line: string, temp: string) => {
-  const cut = line.includes('ccg') ? undefined : withoutDocs(line.replace(TEMP_NAME, 'ccgtemp'))
+  const cut = OWN_MARK.test(line) ? undefined : withoutDocs(line.replace(TEMP_NAME, 'ccgtemp'))
   const textsWith = (mark: string) => {
     const calls = plainCalls(cut!.line.replaceAll('ccgtemp', mark))
 
@@ -179,6 +186,13 @@ export const withTemp = (line: string, temp: string) => {
   const isFilled = marked !== undefined && marked.replaceAll('"ccgtemp"', temp) === textsWith(temp)
 
   return isFilled ? line.replace(TEMP_NAME, () => temp) : line
+}
+// $PWD, where a script is told it, is the folder the line stands in there. On a line with a .., and in a .claude folder, the full reader judges it.
+const TOLD_PWD = /(?<=(?:^|[;&|\n])[ \t]*(?:node|python3?)[ \t](?:[^;&|\n]*[ \t])?["']?)\$(?:PWD|\{PWD\})(?=\/\.?\w|["']?(?:[\s;&|]|$))/g
+const withPwd = (line: string, session: string) => {
+  const read = line.replace(TOLD_PWD, '.')
+
+  return /PWD|\.\./.test(read) || /\.claude/i.test(read + session) ? line : read
 }
 // A call with a text of its own taken out: a program behind it may still run what it saved, so the line keeps the text for that one.
 type Cut = Call & { dropped?: string[] }
@@ -197,6 +211,9 @@ const withoutProse = (call: Call): Cut => {
   return { ...call, words, dropped: call.words.flatMap((word, i) => (word === words[i] ? [] : word.values!)) }
 }
 
+// The code or a test of a mod, by the folders it lies in. Whether it is one that a session loads is asked where its path is judged.
+const MOD_CODE = /(?:^|[\\/])mods[\\/][\w-]+[\\/]hooks[\\/][\w-][\w.-]*\.[jt]sx?$/
+const IN_GIT = /\.git|husky/i
 const HOOKED = /\.git|hooks|lefthook|husky|overcommit|lint-?staged|(?:pre|post)-(?:push|commit|merge|rebase|checkout|rewrite|applypatch)|(?:commit|applypatch)-msg/i
 // Where git keeps the message it was told, for any program to read: .git/COMMIT_EDITMSG, .git/logs/HEAD.
 const KEEPS_TOLD = /\.(?:git(?![\w-])|\w*[*?[{])|EDITMSG|MERGE_MSG|git~\d|[,}]git[\\/]|(?:^|[\\/])logs[\\/]HEAD/i
@@ -484,7 +501,8 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
   // These end a line for a RegExp, and not for a shell.
   if (/[\r\u2028\u2029]/.test(written)) return undefined
 
-  const cut = written.includes('<<') && !written.includes('ccg') ? withoutDocs(written) : { line: written, docs: [] }
+  const spoken = withPwd(written, session)
+  const cut = spoken.includes('<<') && !OWN_MARK.test(spoken) ? withoutDocs(spoken) : { line: spoken, docs: [] }
 
   // A number not known stands as a 7, which in a short name (CLAUDE~$n) would be another file.
   // ~me is a home of that name, ~+ and ~1 a folder of the shell's own: the full parser reads them.
@@ -580,6 +598,13 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
   // The call at hand with those that feed it, as a line; undefined when that is not known.
   let chain: string | undefined
 
+  // The line only saves one file of a mod's code, as the Write tool would: nothing on it could run that, or start a hook.
+  const saves = calls.filter(({ writes }) => writes.length > 0)
+  const isModCode =
+    saves.length === 1 &&
+    saves[0]!.writes.every(({ values }) => values?.every(file => MOD_CODE.test(file) && !IN_GIT.test(file)) === true) &&
+    calls.every(({ name, words }) => name !== 'git' && shapes(words, '$x')?.every(one => readsOnly(`${name}${one}`) !== undefined) === true)
+
   for (const call of calls) {
     const { name, words, reads, writes, isFed, folders } = call
     const texts = words.flatMap(word => word.values ?? [])
@@ -631,7 +656,7 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
       if (writes.some(word => deep.has(word)) || (isDeepFed && isFed && !isRead && !FILER.test(name) && !XARGS_READS.test(said)) || (name === 'find' && !isRead && / -(?:L|H|follow)(?= )/.test(said)) || (!isRead && reads.some(word => isDoc(word) && deep.has(word))) || words.some((word, i) => deep.has(word) && !sources.has(word) && isChanged(word, i))) return 'linked'
     }
     // git starts a hook or a filter by itself, and a hook manager the file it is set up in.
-    if (outputs.some(file => HOOKED.test(file))) return undefined
+    if (!isModCode && outputs.some(file => HOOKED.test(file))) return undefined
     if (writes.some(({ values }) => values?.some(file => GITS_OWN.test(file)))) return undefined
     if (isEdit && [session, ...[...folders, ...words].flatMap(({ values = [] }) => values)].some(file => file !== PLAIN_EDIT && GITS_OWN.test(file))) return undefined
     isHooked ||= editsHook(call)
@@ -748,7 +773,7 @@ export const distilled = (written: string, session = '~'): 'linked' | { start?: 
 
   if (isLinked && parts.size > 1) return undefined
 
-  const texts = isSaved ? [written, ...calls.map(({ name, words }) => [name, ...words.flatMap(({ values = [] }) => values)].join(' '))] : []
+  const texts = isSaved && !isModCode ? [written,...calls.map(({ name, words }) => [name, ...words.flatMap(({ values = [] }) => values)].join(' '))] : []
 
   return { ...(first === undefined ? {} : { start: first.values![0]! }), parts: [...parts.values()], texts, doubts: doubted, scripts: proven.some(({ name }) => RUNS_FILE.test(name)) ? proven : [] }
 }

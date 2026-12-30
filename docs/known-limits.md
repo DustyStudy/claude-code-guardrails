@@ -502,6 +502,11 @@ when it would be worth lifting.
   that starts a program, is not always followed.
 - **secret-read-guard.** Inline Python or Node code that prints an indexed value runs only when it names no other way to a file or a program.
   Those ways are a list, so one off it is not seen.
+- **One mod alone.** A line that names a program behind a wildcard or a sed script is judged by the mod that owns the program. Installed
+  without that mod, the others no longer refuse some of these lines as unreadable.
+- **Still denied though harmless.** A regular expression with a wildcard beside `( )` in a heredoc, a quoted sed script with escaped quotes or
+  a backtick, a grep pattern that looks like a guarded path, and inline code that indexes a value beside another command. Rules to let these
+  run were written and taken out again, as reviews kept finding ways to hide a command in them.
 
 ## Further limits and harmless commands denied, by mod
 

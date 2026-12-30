@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- aws-guard, cloud-guard, commit-secret-guard, config-guard, destructive-guard, done-check, egress-guard, secret-read-guard, supply-chain-guard, terraform-guard: a word that opens a comment (`/**`) or ends in a `/` (`s/.*:://`) is no longer refused as a wildcard program, `((` in a plain quoted string is no longer arithmetic where every program on the line runs nothing (#159), and the word `sed` as another program's argument (`node run.mjs sed 80`) is no sed script. A `git -c <setting>=<program>` after a heredoc that writes that program is now denied.
+- config-guard: denies a command hidden as the text of a heredoc that stands in a comment, where another word on the line spells the guard's own mark for it.
+- config-guard: saving one code file of a mod in a checkout that is not the live one, a script told `$PWD` outside `.claude`, and `node --no-warnings` run.
+- secret-read-guard: a denied Bash line is judged once more by a plainer line that does the same, with the names it sets, short loops and a first `cd` filled in, so `S=C:/x; grep -rn foo $S/docs` runs.
+- secret-read-guard: denies `process.env.valueOf()`, which is the whole environment.
+- supply-chain-guard: `timeout N` before a python or node script or a test run, `bash x.sh $a`, quoted values in an export, and sed text whose `( )` do not balance beside text tools run.
+- destructive-guard: a plain git call piped into a filter no longer makes a variable program beside it count as git, unless the line reads text back (`read`, `mapfile`, `.`), which is now denied.
+- aws-guard: `sed -n ${n}p` in a loop over written numbers, sums of line numbers, and code with more than 64 strings run where nothing names aws or can hide a call to it.
+- egress-guard: a backtick that only quotes in a JavaScript, Python or Markdown text written by a quoted heredoc no longer taints the session. Code that reaches the network another way still does.
+- commit-secret-guard: a command it cannot parse is denied with what could not be read, not as a guard that failed.
 - aws-guard, cloud-guard, commit-secret-guard, config-guard, destructive-guard, secret-read-guard, supply-chain-guard, terraform-guard: an everyday Bash line that is proven to only read or print (text tools, git reads, `gh` reads, a project's own script) is no longer parsed in full. About 60% of recorded lines take this path. A line that is not proven is judged as before.
 - aws-guard, cloud-guard, commit-secret-guard, config-guard, destructive-guard, done-check, egress-guard, secret-read-guard, supply-chain-guard, terraform-guard: the shared parser takes the body of a quoted heredoc for data where no shell reads it (Python or JavaScript code, a document), and a sed address made of numbers for a number, so fewer lines are denied as unreadable. It also reads more ways a written file is run: a variable or alias set to a shell, `$(cat x.py)`, and a file's text put in a variable and run.
 - config-guard: judges a Bash line by the calls in it that may change something. `git clone` into another folder, git in another repository after a `cd`, `git ls-remote`, `git archive | tar`, copying a skill out of `.claude`, and `PowerShell` or a settings path as a search pattern, message or script argument no longer deny.

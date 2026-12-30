@@ -96,6 +96,10 @@ type World = {
   files?: ReadonlyMap<string, readonly string[]>
   // isListing: the words are a lister's own patterns (git ls-files '*.sh'): the folder they fall in may not be there.
   isListing?: boolean
+  // mayMiss: a folder proven not to be there holds nothing, as no call of the line makes one.
+  mayMiss?: boolean
+  // The line began with a cd to this folder, which was taken out of it.
+  hasMoved?: boolean
 }
 
 // \\?\Volume{guid}\x and \\?\GLOBALROOT\Device\HarddiskVolume3\x name a drive by another name: read as the home folder's.
@@ -1444,6 +1448,8 @@ const processText = (code: string) => {
   const named = new Map<string, string>()
   const text = code
     .replace(PROCESS, 'process')
+    // valueOf() gives the object itself.
+    .replace(/(?<=\bprocess\s*\??\.\s*env)\s*\??\.\s*valueOf\s*\(\s*\)/g, '')
     .replace(ENV_RENAMED, (_, name: string) => {
       named.set(name, 'process.env')
 
@@ -6809,6 +6815,21 @@ const isCleanBelow = async ($: EngineInterface, folders: Iterable<string>, world
 
   return true
 }
+// Two spellings of a folder that differ in case (Config/p* config/a*) may be two folders, of which one is listed here.
+const hasTwins = (paths: Iterable<string>) => {
+  const spelled = new Map<string, string>()
+
+  return [...paths].some(path =>
+    path.split('/').some((_, i, parts) => {
+      const own = i === 0 ? parts[0]!.toLowerCase() : `${parts[0]!.toLowerCase()}/${parts.slice(1, i + 1).join('/')}`
+      const known = spelled.get(own.toLowerCase()) ?? own
+
+      spelled.set(own.toLowerCase(), known)
+
+      return known !== own
+    }),
+  )
+}
 const MAX_FOLDERS = 8
 // cd src && ls & cat x: the list before the & runs in a shell of its own, the cd with it, and cat runs where the line began. In \>& the
 // > is text and the & stands alone.
@@ -6911,23 +6932,7 @@ const isPlainlyClean = async ($: EngineInterface, line: string, given: World): P
       }),
     )
 
-  // Two spellings of a folder that differ in case (Config/p* config/a*) may be two folders, of which one is listed here.
-  const isTwin = () => {
-    const spelled = new Map<string, string>()
-
-    return [...world.spelled!].some(path =>
-      path.split('/').some((_, i, parts) => {
-        const own = i === 0 ? parts[0]!.toLowerCase() : `${parts[0]!.toLowerCase()}/${parts.slice(1, i + 1).join('/')}`
-        const known = spelled.get(own.toLowerCase()) ?? own
-
-        spelled.set(own.toLowerCase(), known)
-
-        return known !== own
-      }),
-    )
-  }
-
-  if (!isClean({}) || isTwin() || world.asked.size + world.maybe.size > MAX_LISTED || world.spelled!.size > MAX_LINKS) {
+  if (!isClean({}) || hasTwins(world.spelled!) || world.asked.size + world.maybe.size > MAX_LISTED || world.spelled!.size > MAX_LINKS) {
     return false
   }
 
@@ -6983,7 +6988,371 @@ const isPlainlyClean = async ($: EngineInterface, line: string, given: World): P
 
   // Let run for a folder that is missing, a line is held to more: nothing it names is behind a link, and what it searches is clean all
   // the way down. A folder found by a wildcard (d*/one) is not among the listed.
-  return missing.length === 0 || (!opens.some(({ folders = [] }) => folders.some(isWild)) && (await isUnlinked($, world.spelled!)) && (await isCleanBelow($, [...listed].filter(path => searched.has(norm(path))), world)))
+  return (missing.length === 0 && given.hasMoved !== true) || (!opens.some(({ folders = [] }) => folders.some(isWild)) && (await isUnlinked($, world.spelled!)) && (await isCleanBelow($, [...listed].filter(path => searched.has(norm(path))), world)))
+}
+
+// A denied Bash line is judged once more by a plainer line that does the same: a folder named by a variable or by a short loop written out,
+// and a first cd followed. Each step below either keeps what the line does or gives up, and the whole check judges what is left. Text is
+// never taken out as harmless: code and grep patterns once were, and three reviews each found a way to hide a command in them.
+// How the shell reads each character: as itself, or as one of these for a quoted one, one in double quotes (where $ still counts), a
+// comment and the body of a heredoc whose tag is quoted.
+const [IN_SINGLE, IN_DOUBLE, IN_COMMENT, IN_BODY] = ['\u0001', '\u0002', '\u0003', '\u0004']
+const maskOf = (line: string): string | undefined => {
+  if (/[\x00-\x08\x0b-\x1f\x7f]/.test(line)) {
+    return undefined
+  }
+
+  let mask = ''
+  // What is open: a " or a ( each.
+  const open: string[] = []
+  let waiting: string[] = []
+
+  while (mask.length < line.length) {
+    const at = mask.length
+    const char = line[at]!
+    const isQuoted = open.at(-1) === '"'
+
+    if (char === '\\') {
+      // \ and a line break are nothing: whether a # behind them begins a comment hangs on what stands before.
+      if (at + 1 >= line.length || line.startsWith('\n#', at + 1)) return undefined
+      mask += IN_SINGLE.repeat(2)
+    } else if (char === '\x60' || (char === '$' && line[at + 1] === '{' && !/^\$\{\w+\}/.test(line.slice(at, at + 200)))) {
+      return undefined
+    } else if (char === '"') {
+      if (!isQuoted && line[at - 1] === '$') return undefined
+      if (isQuoted) open.pop()
+      else open.push('"')
+      mask += IN_DOUBLE
+    } else if (char === '$' && line[at + 1] === '(') {
+      open.push('(')
+      mask += '$('
+    } else if (isQuoted) {
+      mask += IN_DOUBLE
+    } else if (char === "'") {
+      const end = line.indexOf("'", at + 1)
+
+      if (end < 0 || line[at - 1] === '$') return undefined
+      mask += IN_SINGLE.repeat(end + 1 - at)
+    } else if (char === '(') {
+      open.push('(')
+      mask += char
+    } else if (char === ')') {
+      if (open.pop() !== '(') return undefined
+      mask += char
+    } else if (char === '#' && /^$|[\s;&|()<>]/.test(line[at - 1] ?? '')) {
+      const end = line.indexOf('\n', at)
+
+      mask += IN_COMMENT.repeat((end < 0 ? line.length : end) - at)
+    } else if (line.startsWith('<<<', at)) {
+      mask += '<<<'
+    } else if (line.startsWith('<<', at)) {
+      const [opener, , tag = ''] = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&>]|$)/.exec(line.slice(at, at + 99)) ?? []
+
+      if (opener === undefined || open.length > 0) return undefined
+      waiting.push(tag)
+      mask += '<<'.padEnd(opener.length, IN_SINGLE)
+    } else if (char === '\n' && waiting.length > 0) {
+      const tag = waiting[0]!
+      const from = at + 1
+      const to = `\n${line.slice(from)}\n`.indexOf(`\n${tag}\n`)
+
+      // A line that is the tag but for blanks may end it elsewhere.
+      if (open.length > 0 || waiting.length > 1 || to < 0 || line.slice(from, from + to).split('\n').some(one => one.trim() === tag)) return undefined
+
+      mask += `\n${IN_BODY.repeat(to + tag.length)}`
+      waiting = []
+    } else {
+      mask += char
+    }
+  }
+
+  return open.length === 0 && waiting.length === 0 ? mask : undefined
+}
+
+// S=C:/x; ls $S/y is ls C:/x/y, when S is set once, by a plain word in a statement of its own. The setting itself stays.
+const KEPT_NAME = /^(?:PATH|HOME|IFS|ENV|PWD|OLDPWD|CDPATH|USERPROFILE|TE?MP|TMPDIR|SHELL\w*|BASH\w*|GIT_\w*|LD_\w*|NODE_\w*|PYTHON\w*|POSIX\w*|_|E?UID|PPID|GROUPS|RANDOM|SRANDOM|SECONDS|LINENO|DIRSTACK|FUNCNAME|EPOCH\w*|COMP_\w*|PIPESTATUS)$/
+const SETS_PLAIN = String.raw`(?:export[ \t]+)?(?:[A-Za-z_]\w*=(?:"[\w./:@%+=, -]*"|[\w./:@%+=,-]*)(?:[ \t]+(?=[A-Za-z_]\w*=)|(?=[\s;&]|$)))+[ \t]*(?:;|\n|&&|$)`
+const LEADING = new RegExp(String.raw`^(?:\s*${SETS_PLAIN})+`)
+const SET_ALONE = new RegExp(String.raw`(?<=^|[;\n][ \t]*)${SETS_PLAIN}`, 'g')
+const NESTED = /(?<![\w$./-])(?:for|while|until|if|case|select|function)(?![\w./-])|[{(]/
+const usesOf = (name: string) => new RegExp(String.raw`\$(?:${name}(?!\w)|\{${name}\})`, 'g')
+const namesOf = (name: string) => new RegExp(String.raw`(?<![\w$]|\$\{)${name}(?!\w)|\$\{${name}:?=`, 'g')
+const withValues = (line: string): string => {
+  let done = line
+
+  for (let round = 0; round < 12; round++) {
+    const mask = maskOf(done)
+
+    if (mask === undefined) {
+      return done
+    }
+
+    // Names in the body of a quoted heredoc are not the shell's.
+    const shown = done.replace(/[\s\S]/g, (char, at: number) => (mask[at] === IN_BODY ? ' ' : char))
+    const nested = mask.search(NESTED)
+    let filled: string | undefined
+
+    for (const { index, 0: found } of [...shown.slice(0, nested < 0 ? undefined : nested).matchAll(SET_ALONE)].slice(0, 32)) {
+      const end = index + found.length
+
+      const before = mask.slice(0, index).replace(/\u0003+/g, '')
+      const last = before.trimEnd()
+
+      // Behind an && at the end of the line before, it may not be set. A \ at that end makes it a word of that line.
+      if (last !== '' && (/[&|]$/.test(last) || !(last.endsWith(';') || before.includes('\n', last.length)))) {
+        continue
+      }
+
+      for (const [, name = '', quoted, bare = ''] of found.matchAll(/([A-Za-z_]\w*)=(?:"([^"]*)"|([^\s;&]*))/g)) {
+        const value = quoted ?? bare
+
+        if (filled === undefined && !KEPT_NAME.test(name) && !SECRET_ONLY.test(name) && [...shown.matchAll(namesOf(name))].length === 1) {
+          const next = done.slice(0, end) + done.slice(end).replace(usesOf(name), (use, at: number) => (mask[end + at] === IN_DOUBLE || (mask[end + at] === '$' && /^\S+$/.test(value)) ? value : use))
+
+          filled = next === done ? undefined : next
+        }
+      }
+    }
+
+    if (filled === undefined) {
+      return done
+    }
+    done = filled
+  }
+
+  return done
+}
+
+// for d in a b; do ls $d; done is ls a and then ls b.
+const LOOP = /(^|[;\n][ \t]*)for[ \t]+([A-Za-z_]\w*)[ \t]+in((?:[ \t]+[\w./:@%+=,-]+)+)[ \t]*[;\n]\s*do[ \t\n]/
+const unrolled = (line: string): string => {
+  const mask = maskOf(line) ?? ''
+  const found = LOOP.exec(mask)
+
+  if (found === null) {
+    return line
+  }
+
+  const [opening, before = '', name = '', list = ''] = found
+  const from = found.index + opening.length
+  const length = mask.slice(from).search(/(?<![\w$./-])done(?![\w./-])/)
+  const body = line.slice(from, from + length).replace(/[\s;]+$/, '')
+  const rest = line.slice(from + length + 4)
+  const words = list.trim().split(/[ \t]+/)
+
+  if (
+    length < 0 ||
+    /(?<![\w$./-])(?:for|while|until|select|case|do|break|continue|return|exit)(?![\w./-])/.test(mask.slice(from, from + length)) ||
+    !/^[ \t]*(?:$|[;\n])/.test(rest) ||
+    namesOf(name).test(body) ||
+    KEPT_NAME.test(name) ||
+    words.length > 12 ||
+    words.length * body.length > 20_000
+  ) {
+    return line
+  }
+
+  const filled = words.map(word => body.replace(usesOf(name), (use, at: number) => (/[$\u0002]/.test(mask[from + at]!) ? word : use)))
+
+  return `${line.slice(0, found.index)}${before}${[...filled, `${name}=${words.at(-1)}`].join('\n')}${rest}`
+}
+
+// cd src && ls is ls in src, when src is there and may be entered. When it is not there the cd fails: what stands behind its && does not
+// run, and the rest runs where the line began.
+// cd a && ls & cat x: what stands before the & runs in a shell of its own, the cd with it.
+const IN_BACKGROUND = /(?<![&>])&(?![&>])/
+const OPENS_CD = /^\s*cd[ \t]+(?<dir>"[\w./: -]+"|[\w./:-]+)[ \t]*(?<next>&&|;|\n)/
+const enteredBy = async ($: EngineInterface, line: string, world: World): Promise<{ line: string; worlds: World[] } | undefined> => {
+  const [settings = ''] = LEADING.exec(line) ?? []
+  const found = OPENS_CD.exec(line.slice(settings.length))
+  const mask = maskOf(line)
+  const dir = (found?.groups?.dir ?? '').replace(/"/g, '')
+
+  if (
+    found === null ||
+    mask === undefined ||
+    dir.startsWith('-') ||
+    dir.includes('..') ||
+    IN_BACKGROUND.test(mask) ||
+    /CDPATH|OLDPWD|dirs|popd|~[-+]|(?<![\w-])cd[ \t]+["']?-/.test(line) ||
+    ((await $.env.get('CDPATH')) ?? '') !== ''
+  ) {
+    return undefined
+  }
+
+  const to = resolve(dir, { ...world, spelled: undefined, crossed: undefined })
+  const cwd = world.cased.get(to) ?? to
+  const rest = settings + line.slice(settings.length + found[0].length)
+
+  if (!isOwnPath(cwd, world)) {
+    return undefined
+  }
+
+  const inside = await $.fs.list(cwd).catch(() => undefined)
+
+  if (inside !== undefined && inside.length > 0 && (await $.fs.stat(`${cwd}/${inside[0]!.name}`).then(() => true, () => false))) {
+    // The folder left is judged too: what the line names may be there, unreadable.
+    return { line: rest, worlds: [world, { ...world, cwd, hasMoved: true }] }
+  }
+  if (inside === undefined && (await isMissing($, cwd, world))) {
+    // The files it names there are judged as if they could be read.
+    return { line: rest, worlds: [world, { ...world, cwd, mayMiss: true, hasMoved: true }] }
+  }
+
+  return undefined
+}
+
+// Whether no call of the line makes a folder (cp -r, tar, git checkout) or reads one as it was (git log -p -- src): one that is not there
+// is then not read. A script may do anything, as it may on its own.
+const makesNoFolder = (line: string) =>
+  !/\.\.|\$\(|\x60|<\(|[{}]|(?<![\w-])xargs(?![\w-])|>(?!&\d|[ \t]*\/dev\/null(?![\w/]))/.test(line) &&
+  !IN_BACKGROUND.test(maskOf(line) ?? '&') &&
+  plainCalls(line)?.every(call => {
+    const { name } = call
+    const words = call.words.map(({ values = [''] }) => values[0]!)
+    const [verb = '', next = ''] = name === 'git' && words[0] === '-C' ? words.slice(2) : words
+
+    return name === 'git'
+      ? /^(?:add|commit|push|tag|status|rev-parse|ls-files|branch)$/.test(verb) || (verb === 'worktree' && next === 'list') || (verb === 'grep' && openedBy(call)?.isPast === false)
+      : name === 'gh'
+        ? /^(?:pr|issue|run)$/.test(verb) && /^(?:create|view|list|checks|diff|status|comment|edit)$/.test(next)
+        : name === 'find' || name === 'sort'
+          ? !words.some(word => /^-(?:exec|ok|fprint|o|-o)/.test(word))
+          : (!/^(?:cd|rg|sed|awk|tee)$/.test(name) && (NAMERS.has(name) || FILE_PRINTERS.has(name))) ||
+            /^(?:[ef]?grep|jq|test|\[)$/.test(name) ||
+            (name === 'sed' && verb === '-n' && /^[\d,$]+p$/.test(next))
+  }) === true
+
+const SETS_OTHERWISE = /(?<![\w./-])(?:eval|declare|typeset|local|readonly|read|mapfile|readarray|getopts|let|alias|trap|source|unset|hash|enable|BASH_\w+|wait[ \t]+-\w*|coproc|select|printf[ \t]+-v)(?![\w./-])|(?:^|[\n;&|({]|(?<![\w./-])(?:do|then|else|command|builtin)[ \t])[ \t]*\.[ \t]|\$\{!/
+// export A""B=x sets AB, by a name that is not seen.
+const EXPORTS = /(?<![\w./-])export(?![\w./-])/g
+const EXPORTS_PLAIN = /(?<![\w./-])export(?=(?:[ \t]+[A-Za-z_]\w*(?:=(?:"[^"]*"|'[^']*'|[^\s"'\\;&|]*))?)+[ \t]*(?:[;\n&|)]|$))/g
+/** The same line written plainer, with the folders it is judged in, or undefined where it cannot be. */
+const plainer = async ($: EngineInterface, written: string, world: World): Promise<{ line: string; worlds: World[] } | undefined> => {
+  // $env:X is PowerShell's: the line may be meant for it.
+  if (written.length > 30_000 || /\$env:/i.test(written)) {
+    return undefined
+  }
+
+  const filled = withValues(written)
+  const { line, worlds } = (await enteredBy($, filled, world)) ?? { line: filled, worlds: [world] }
+  const flat = withValues([1, 2, 3, 4].reduce(unrolled, line))
+
+  // Nothing is plainer: only a folder that is missing would be judged another way.
+  if (flat === written && worlds.length === 1 && !makesNoFolder(flat)) {
+    return undefined
+  }
+
+  // The text check follows a credential's variable through the line as it was written: n=GITHUB_TOKEN; eval 'echo $'$n.
+  const bare = flat.replace(/["'\\]/g, '')
+
+  return SETS_OTHERWISE.test(bare) || bare.match(EXPORTS)?.length !== flat.match(EXPORTS_PLAIN)?.length || (bare.match(/(?<![\w-])\w+(?![\w-])/g) ?? []).some(word => SECRET_ONLY.test(word)) ? undefined : { line: flat, worlds }
+}
+
+/** What a command that its text does not deny is denied for, once the folders, links and git config it names are looked at. */
+const onDisk = async ($: EngineInterface, tool: string, written: string, world: World, cwd: string): Promise<ReturnType<typeof denial>> => {
+  const asked = new Map([...world.maybe, ...world.asked])
+  // The folders listed, and the links in them.
+  let files: Map<string, string[] | undefined> | undefined
+  const linked: string[] = []
+  const missing: string[] = []
+  let found: ReturnType<typeof denial>
+
+  if (world.asked.size > MAX_LISTED || asked.size > MAX_LISTED * 8) {
+    return ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
+  }
+
+  if (asked.size > 0) {
+    // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
+    // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
+    // so cd src && gc config/*.ts is when the starting folder has no config. isPlainlyClean() lets such a line run where Bash only reads.
+    // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
+    // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
+    // folder and lets a credential file through.
+    // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name). Its names are kept as
+    // spelled, for a case-sensitive filter, and judged in lower case.
+    // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
+    const list = async (dir: string, written: string) => {
+      const path = placeOf(dir, written, cwd)
+
+      if (isWild(dir)) {
+        return namesUnder($, written)
+      }
+
+      try {
+        const entries = await $.fs.list(path)
+
+        linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
+
+        return entries.map(entry => entry.name)
+      } catch {
+        // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
+        // lists as empty. A link (zip follows it) or any other failure is still unchecked.
+        const stat = await $.fs.stat(path).catch(() => undefined)
+
+        if (world.mayMiss === true && stat === undefined && (await isMissing($, written, world))) {
+          missing.push(dir)
+
+          return []
+        }
+
+        // A word with a dot that names no folder is a file, or one the command makes first.
+        return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
+      }
+    }
+    const listAll = allSpellings($, world, list)
+    const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
+
+    files = names
+
+    found = [...names.values()].some(one => one === undefined)
+      ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
+      : [...names.values()].some(one => one!.length > MAX_ENTRIES)
+        ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
+        : denial(tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
+  }
+
+  if (found === undefined) {
+    const links = new Set([...(await linksOf($, world)), ...(await linksOf($, world, linked, MAX_ENTRIES))])
+
+    found = links.size > 0 ? denial(tool, written, { ...world, files: files as Map<string, string[]> | undefined, links, globs: new Map() }) : undefined
+  }
+
+  if (found === undefined && /git/i.test(written)) {
+    const file = await inGitConfig($, gitConfigAsked(filledXargs(written)), cwd, world.home)
+
+    found = file === undefined ? undefined : ['secret-read', gitConfigDeny(file)]
+  }
+
+  // As in isPlainlyClean(): a line let run for a folder that is missing, or after a cd, is held to more.
+  if (found === undefined && (missing.length > 0 || world.hasMoved === true)) {
+    const listed = [...asked.keys()].filter(dir => !missing.includes(dir))
+    const isHeld =
+      !listed.some(isWild) &&
+      // d*/one: which folder that leads to is not among the listed.
+      ![...(world.spelled ?? [])].some(path => isWild(path.slice(0, Math.max(path.lastIndexOf('/'), 0)))) &&
+      !hasTwins(world.spelled ?? []) &&
+      (await isUnlinked($, world.spelled ?? [])) &&
+      (await isCleanBelow($, listed.filter(dir => files?.get(dir)?.length !== 0).map(dir => placeOf(dir, asked.get(dir)!, cwd)), world))
+
+    found = isHeld ? undefined : ['folder-unlisted', 'what it reads after a cd, or beside a missing folder, could not be checked all the way down.']
+  }
+
+  return found
+}
+
+/** Whether a line written plainer is denied: the whole check, from the start. */
+const isDenied = async ($: EngineInterface, line: string, given: World) => {
+  const mayMiss = given.mayMiss === true || makesNoFolder(line)
+  const world: World = { ...given, mayMiss, globs: new Map(), plain: new Map(), asked: new Map(), maybe: new Map(), spelled: new Set(), crossed: new Set() }
+
+  if (await isPlainlyClean($, line, world)) {
+    return false
+  }
+
+  const inside = SHOWN_SCRIPT.test(line) ? insideOf(line, false) : undefined
+
+  return (denial('Bash', line, world) ?? (inside === undefined ? undefined : denial('Bash', inside, world)) ?? (await onDisk($, 'Bash', line, world, world.cwd))) !== undefined
 }
 
 export const register: Register = on => {
@@ -7176,7 +7545,24 @@ export const register: Register = on => {
       return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
     }
 
+    const isPlainerClean = async () => {
+      const plain = e.tool === 'Bash' && !isHomeless ? await plainer($, written, world) : undefined
+
+      for (const own of plain?.worlds ?? []) {
+        // A line that cannot be read stays denied, for what the first look found.
+        const isHeld = await isDenied($, plain!.line, own).catch(error => {
+          if (!(error instanceof Unreadable)) throw error
+
+          return true
+        })
+
+        if (isHeld) return false
+      }
+
+      return plain !== undefined
+    }
     let found: ReturnType<typeof denial>
+    let isCleared = false
 
     try {
       const inside = !isHomeless && SHOWN_SCRIPT.test(written) ? insideOf(written, false) : undefined
@@ -7187,12 +7573,15 @@ export const register: Register = on => {
         throw error
       }
 
-      // Denied as a guard that failed is, past any policy, but with what the parser could not read.
-      const reason = `${error.message}, so the command is not run unread.`
+      if (!(await isPlainerClean())) {
+        // Denied as a guard that failed is, past any policy, but with what the parser could not read.
+        const reason = `${error.message}, so the command is not run unread.`
 
-      await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason, input: written })
+        await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason, input: written })
 
-      return { deny: `${$.plugin.name}: ${reason}` }
+        return { deny: `${$.plugin.name}: ${reason}` }
+      }
+      isCleared = true
     }
 
     // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
@@ -7210,67 +7599,9 @@ export const register: Register = on => {
       }
     }
 
-    const asked = new Map([...world.maybe, ...world.asked])
-    // The folders listed, and the links in them.
-    let files: Map<string, string[] | undefined> | undefined
-    const linked: string[] = []
-
-    if (found === undefined && (world.asked.size > MAX_LISTED || asked.size > MAX_LISTED * 8)) {
-      found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
-    } else if (found === undefined && asked.size > 0) {
-      // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
-      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
-      // so cd src && gc config/*.ts is when the starting folder has no config. isPlainlyClean() lets such a line run where Bash only reads.
-      // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
-      // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
-      // folder and lets a credential file through.
-      // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name). Its names are kept as
-      // spelled, for a case-sensitive filter, and judged in lower case.
-      // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
-      const list = async (dir: string, written: string) => {
-        const path = placeOf(dir, written, cwd)
-
-        if (isWild(dir)) {
-          return namesUnder($, written)
-        }
-
-        try {
-          const entries = await $.fs.list(path)
-
-          linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
-
-          return entries.map(entry => entry.name)
-        } catch {
-          // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
-          // lists as empty. A link (zip follows it) or any other failure is still unchecked.
-          const stat = await $.fs.stat(path).catch(() => undefined)
-
-          // A word with a dot that names no folder is a file, or one the command makes first.
-          return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
-        }
-      }
-      const listAll = allSpellings($, world, list)
-      const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
-
-      files = names
-
-      found = [...names.values()].some(one => one === undefined)
-        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
-        : [...names.values()].some(one => one!.length > MAX_ENTRIES)
-          ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
-          : denial(e.tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
-    }
-
-    if (found === undefined) {
-      const links = new Set([...(await linksOf($, world)), ...(await linksOf($, world, linked, MAX_ENTRIES))])
-
-      found = links.size > 0 ? denial(e.tool, written, { ...world, files: files as Map<string, string[]> | undefined, links, globs: new Map() }) : undefined
-    }
-
-    if (found === undefined && /git/i.test(written)) {
-      const file = await inGitConfig($, gitConfigAsked(filledXargs(written)), cwd, world.home)
-
-      found = file === undefined ? undefined : ['secret-read', gitConfigDeny(file)]
+    if (!isCleared) {
+      found ??= await onDisk($, e.tool, written, world, cwd)
+      found = found !== undefined && (await isPlainerClean()) ? undefined : found
     }
 
     const [rule, reason] = found ?? ['allow', '']

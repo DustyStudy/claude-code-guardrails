@@ -302,6 +302,20 @@ const isSedExec = (script: string, isLenient = false) => {
   }
 }
 
+// A word that sed refuses as a script before it runs anything: an address with no command, a letter that is no command, or letters
+// behind a command that takes none. Such a sed is a word of another program (grep -n "sed" a/b.ts).
+const NO_SCRIPT = /^(?:\d+|[A-CEI-KMOSU-VX-Zfjkmou][\w.:/-]*|[=dDgGhHnNpPxzFlLqQ][a-df-z][\w-]*)$/
+// A value the shell fills in may be another by then (n=5; read n < x; sed "$n" f), so NO_SCRIPT is asked of written words only.
+// One that goes on past what looks like its end (sed 1,5e f, cut at the , by PowerShell) is not written out either.
+const FILLS_SED = /\$|%\w+%|sed(?:\.exe)?[ \t]+[\w.:/-]+(?![\w.:/-])[^\s;&|)]/i
+// A path's folder may be filled in before the first sed only (node $S/run.mjs sed 80): behind one it may be sed's script (sed <y $r/p).
+const isSedWrittenOut = (source: string): boolean => {
+  const text = source.replace(/["'\\]/g, '')
+  const at = text.search(/sed/i)
+
+  return !FILLS_SED.test(text.slice(0, at).replace(/\$(?:\w+|\{\w+\})(?=\/)/g, '') + text.slice(at))
+}
+
 // A command that runs another: its target can sit anywhere after it.
 const WRAPPER =
   /^(builtin|npx|pnpx|bunx|bash|sh|zsh|dash|ksh|fish|csh|tcsh|ash|mksh|rbash|yash|posh|busybox|eval|env|g?xargs|find|g?nice|ionice|g?stdbuf|doas|watch|parallel|chroot|setsid|unbuffer|script|flock|firejail|systemd-run|cmd|powershell|pwsh|wsl|sudo|run0|g?time|g?timeout|g?nohup|genv|winpty|exec|command|call|start|start-process|saps|invoke-expression|iex|invoke-command|icm|coproc|trap|su|runuser|pkexec|runas|sg|unshare|nsenter|taskset|chrt|numactl|strace|ltrace|torsocks|proxychains4?|caffeinate|xvfb-run|dbus-run-session|ssh-agent|fakeroot|tmux|screen|nocorrect|noglob|repeat|aws-vault|op|doppler|direnv|mise|asdf|dotenv|envchain|nix-shell|nix|devbox|saml2aws|aws-okta|awsume|assume|granted|chamber|infisical|dotenvx|teller|sops|aws-sso|aws2-wrap|cross-env|env-cmd|pkgx|hyperfine|watchexec|prlimit|setpriv|nu|aws-runas|envconsul|summon|uvx?|pipx|snap|volta|fnm|nvm|flatpak-spawn|poetry|conda|mamba|micromamba|pixi|pipenv|hatch|pdm|rye|gsudo|ssh|sshpass|wt|conhost|mintty|xterm|konsole|gnome-terminal|alacritty|kitty|wezterm|bwrap|pueue|tsp|dtach|zellij|gosu|su-exec|tini|dumb-init|chpst|rtx|aqua|socat|forfiles|wmic|vagrant|gcloud|az|distrobox|toolbox|lxc|incus|machinectl|systemd-nspawn|schroot|proot|rlwrap|sem|retry|entr|chronic|ifne|faketime|eatmydata|nsjail|valgrind|gdb|lldb|psexec(64)?|paexec|cpulimit|trickle|catchsegv|ld\.so|ld-(linux|musl)[\w.-]*|setarch|linux32|linux64|i386|x86_64|arch|perf|cgexec|toybox|pcalua|s?ccache|rr|daemonize|start-stop-daemon|runcon|systemd-cat|systemd-inhibit|with-contenv|s6-[\w-]+|setuidgid|envuidgid|envdir|softlimit|setlock|srun|salloc|sbatch|mpirun|mpiexec|wine(64)?|qemu-[\w-]+|box64|guix|scl|sandbox-exec|torify|tsocks|concurrently|nodemon|heaptrack|minijail0|grc|pee|multipass|limactl|lima|mosh|buildah|crictl|lxc-attach|flox|corepack|vault-env|vaultenv|envwarden|berglas|bws|phase|secrethub|vlt|hcp|gopass|pass-env|godotenv|kubie|aws-export-credentials|with-secrets)(\.exe)?$/i
@@ -1714,6 +1728,8 @@ type State = {
   // variable, read as command lines at the line's end if it runs one; texts: every input that may be such a variable's text.
   isFilled: boolean
   strings: Set<string>
+  // isWrittenOut: the shell fills in nothing on the line but a path's folder, and cuts no word behind a sed (FILLS_SED).
+  isWrittenOut: boolean
   // Words dropped so far from the front of a writer's command, one a reading (MOST_DROPPED).
   dropped: number
   // numbers: the names set to numbers the line makes (NUMBER_MADE); undefined where it may rename a program.
@@ -1726,7 +1742,8 @@ type State = {
 }
 // dynamic: how many words stood before each substitution, PowerShell ( ) or brace sequence in the command.
 // isGroup: a { or ( opened before its first word (| { true; bash; }); isClosing: it starts right after a } or ) that closes one;
-// isCalled: PowerShell's & or . calls its first ( ).
+// isCalled: PowerShell's & or . calls its first ( ). isInParens: it stands in a ( ), before one or after one, where zsh may take its
+// words for a part of a wildcard: qualifiers that add a program's name or run code (print(Pbcat[0], 'b'), x*(e'...')).
 // glued: the words a substitution is glued to with no blank between (aw$(x), $(x)s); joins: each glued word that goes on in the
 // next one, both pieces of one word (a$(x)w).
 // targets: each bare redirection whose target is one of those unread words (< $(x), > %OUT%), not the word after it.
@@ -1739,6 +1756,7 @@ type Command = {
   isGroup: boolean
   isClosing: boolean
   isCalled: boolean
+  isInParens: boolean
   glued: number[]
   joins: number[]
   targets: number[]
@@ -2982,7 +3000,9 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
   // A cmd for loop's body is a command of its own: for %i in (x) do prog reads as for %i in (x) & prog.
   const text = shell === 'cmd' ? source.replace(/(\)[\s,;=]*)\^?d\^?o(?=[\s,;=^]|$)/gi, '$1&') : source
   const forVariables = hasForVariable(text)
-  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, glued: [], joins: [], targets: [] })
+  // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
+  let parens = 0
+  const blank = (): Command => ({ raw: [], words: [], dynamic: [], isPiped: false, stdin: [], isGroup: false, isClosing: false, isCalled: false, isInParens: parens > 0, glued: [], joins: [], targets: [] })
   let command = blank()
   const commands = [command]
   let raw = ''
@@ -2990,8 +3010,6 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
   let isOpen = false
   // Whether the last NUL was glued to text before it: a NUL right after it is too (a$(x)$(y)w).
   let isAfterText = false
-  // ( not yet closed: a ) with none open ends a case pattern (case x in x) ...), not a subshell.
-  let parens = 0
   let at = 0
   let hasTextBrace = false
   const around: Command[] = []
@@ -3178,7 +3196,9 @@ const lex = (source: string, shell: Shell, state: State, splitsParens: boolean |
         }
       } else if (splitsParens) {
         command.isGroup ||= char === '(' && command.raw.length === 0
+        command.isInParens = true
         endCommand(false)
+        command.isInParens = true
         command.isClosing = char === ')' && parens > 0
         parens = Math.max(0, parens + (char === '(' ? 1 : -1))
       } else if (char === '(') {
@@ -3353,7 +3373,18 @@ const runsAnother = (words: readonly string[]) =>
 // PowerShell calls that take a string as code: [scriptblock]::Create('...'), [scriptblock]::Create.Invoke('...'),
 // $ExecutionContext.InvokeCommand.NewScriptBlock('...').
 const EVAL_TEXT =
-  /\$\(\(|\(\(|\$\[|(?:^|[\s;&|(){])(?:let|declare|typeset|local)\s|\$\{!|@[PEAKa]\}|\b(?:PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV)=|wscript\.shell|shell\.application|win32_process|wmic(?:\.exe)?\s/i
+  /\$\[|(?:^|[\s;&|(){])(?:let|declare|typeset|local)\s|\$\{!|@[PEAKa]\}|\b(?:PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV)=|wscript\.shell|shell\.application|win32_process|wmic(?:\.exe)?\s/i
+// A (( or $(( on the line, but for one in a plain string (grep '((' f), which no shell takes for arithmetic. A line that holds a sign
+// by which a string may end elsewhere counts, and so does one with a program that may run the string (trap ': $((x))' EXIT).
+const hasArithmetic = (source: string): boolean => {
+  if (!source.includes('((')) {
+    return false
+  }
+
+  const plain = source.replace(/(?<!\$)(?:'[^'\n]*'|"[^"\\$\x60\n]*")/g, ' 0 ')
+
+  return plain.includes('((') || /['"\\\x60#\u2018-\u201E]|<</.test(plain) || !runsNothing(source)
+}
 const EVALUATES = wordTest(/(\]::create|\.newscriptblock|\.invokescript|\.addscript)(?!\w)/i)
 // An expansion glued between other text (a${X}b, a$X.b), and any expansion, for splitting a word on them. A ${ } may hold others,
 // three deep (a${X:-$IFS}b, a${X:-${Y}}b).
@@ -3375,6 +3406,12 @@ const isGlobWord = remembered(word => {
   // and one with = is an assignment in code (sys.argv=['aws']).
   return (/[*?]/.test(bare) || bare.indexOf(']', bare.indexOf('[') + 1) > bare.indexOf('[')) && /[\w/]/.test(bare.replace(/\[[^\]]*\]|[*?]/g, '')) && !bare.includes('=')
 })
+// Whether a wildcard can name no program: /* is the root's first folder, as at a comment's start (/** ... */), no path of a program
+// holds a line break, and one that ends in a / is a folder (s/.*:://); ( and { may start a list of paths. A folder's wildcard before a
+// written name (/usr/b*/prog) stays refused: guards also look for a program's path in the line's text, and for the file a line made.
+const namesNone = remembered(word => /^\/\*+$|(?<!\\)\n|^[^({]*\/$/.test(word))
+// zsh's wildcard for a number, which the lexer takes for redirections: ./d*/<-> names a file in the folder.
+const ZSH_NUMBER = /<[\d\\\r\n]*-[\d\\\r\n]*>/
 // A variable set before the program (X=v, a[i]+=v): its value is a string the line holds.
 // Also an array's item under a key of its own (m=([x]='prog verb')).
 const ASSIGNMENT = /^(?:\w+(\[[^\]]*\])?|\[[^\]]*\])\+?=/
@@ -4809,8 +4846,9 @@ const ONE_VALUE = String.raw`\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*`
 const QUIET_GIT = String.raw`git(?:[ \t]+-C[ \t]+(?:"[^"]*"|[^\s"']+))?[ \t]+(?:status|diff|log|show|add|branch|rev-parse|ls-files|blame|grep|fetch)`
 const QUIET = String.raw`cd|pushd|popd|pwd|echo|[ef]?grep|rg|head|tail|sed|cat|ls|wc|cut|sort|uniq|tr|jq|diff|cmp|mkdir|rm|touch|test|true|false|:|sleep|wait|exit|date|stat|file|basename|dirname|tee|export|for|\[{1,2}|py|(?:[^\s*?"']*/(?:bin|scripts)/)?(?:python[\d.]*|node|ruff|mypy)|${QUIET_GIT}|gh[ \t]+(?:pr|issue|run|api|repo|release|workflow|search)`
 const RUNS_NOTHING = new RegExp(String.raw`^(?:(?:do|then|else|elif|if|while|until|!|time|timeout[ \t]+\d+|${ONE_VALUE})[ \t]+)*(?:(?:${QUIET})(?:\.exe)?(?=[ \t]|$)|(?:${ONE_VALUE}|do|then|else|done|fi)$)`, 'i')
-// What such a program runs after all: a setting or an option that names one, and code of its own that starts one (python -c).
-const NAMES_PROGRAM = /\b(?:GIT_\w+|RIPGREP_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|(?:DY)?LD_\w+)\+?=|\bsed\s(?:[^;&|\n]*\s)?-(?:[a-z]*f|-fi)|\s--(?:co|com\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O/
+// What such a program runs after all: a setting or an option that names one (git -c, which RUNS_NOTHING would take for its -C), and code
+// of its own that starts one (python -c).
+const NAMES_PROGRAM = /\b(?:GIT_\w+|RIPGREP_\w+|\w*(?:PAGER|EDITOR|BROWSER|COMMAND)|LESS\w+|(?:DY)?LD_\w+)\+?=|\bsed\s(?:[^;&|\n]*\s)?-(?:[a-z]*f|-fi)|\s--(?:co|com\w*|pre|ext-diff|textconv|open\S*|upload-pack|receive-pack)\b|\bgrep\s[^;&|\n]*\s-O|\b[gG][iI][tT](?:\.\w+)?\s+-c\s/
 const INLINE_CODE = /(?<![\w.-])(?:python[\d.]*|py|node)(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?-(?:c|e|p|pe|-eval|-print)\b/i
 const SUBSTITUTION = /\$\((?!\()((?:[^()'"]|'[^']*'|"[^"]*")*)\)/g
 // Code that writes a python or node into a folder, or a setting of git's that names a program.
@@ -5334,7 +5372,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
   let evaluates = false
   // bash runs a variable's value as code in arithmetic (a[$(...)] as an index), [[ -eq ]], let, declare -i, ${!x}, ${x@P} and
   // PS4/PROMPT_COMMAND; WScript.Shell, Shell.Application and Win32_Process run a string they are given.
-  const isRunAsCode = EVAL_TEXT.test(source) || (source.includes('[[') && /\s-(eq|ne|lt|le|gt|ge)\s/.test(source))
+  const isRunAsCode = hasArithmetic(source) || EVAL_TEXT.test(source) || (source.includes('[[') && /\s-(eq|ne|lt|le|gt|ge)\s/.test(source))
   const strings = new Set<string>()
   const splits = splitsOf(source)
 
@@ -5551,6 +5589,11 @@ const read = (given: string, depth: number, state: State): string[][] => {
         if (SED.test(kept[at] ?? '')) {
           const script = sedScript(kept.slice(at + 1, end), stdin)
 
+          if (state.isWrittenOut && dynamic.length === 0 && script === kept[at + 1] && NO_SCRIPT.test(script)) {
+            end = at
+            continue
+          }
+
           // cmd leaves a ' in place, and sed takes no script that starts with one.
           if (isSedExec(script, isPiece || (shell === 'cmd' && script.startsWith("'")))) {
             throw new Unreadable("sed's e command runs a command line that cannot be read")
@@ -5593,7 +5636,7 @@ const read = (given: string, depth: number, state: State): string[][] => {
       // package with its extras (uvx fastapi[standard]). In a string read
       // as a command line (sh -c '...', python -c "...['aws']", what ls *.tf prints to xargs) only a path glob counts.
       // shortcut: sh -c 'terr* destroy' passes; bash runs it only where a file named terraform sits in the folder.
-      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')))
+      const wild = shell !== 'bash' || !raw.some(isGlob) ? undefined : [raw[from], WRAPPER_NAME.test(kept[0] ?? '') && !TAKES_NAMES.test(kept[0] ?? '') ? raw[from + 1] : undefined, raw.slice(from).filter((_, at) => isKept(from + at))[programAt(kept)], ...(FIND.test(kept[0] ?? '') ? raw.filter((_, at) => /^-(exec|ok)(dir)?$/.test(raw[at - 1] ?? '')) : [])].find(word => isGlob(word) && (depth === 0 || /[\\/]/.test(word ?? '')) && (commands[i]?.isInParens === true || ZSH_NUMBER.test(source) || !namesNone(word ?? '')))
 
       // (cat a.json | ConvertFrom-Json).items[0].name is PowerShell's: bash takes no word glued to a ), but after a case pattern.
       if (wild !== undefined && !isMember(source, wild, state)) {
@@ -6297,7 +6340,7 @@ const commandsOf = (source: string): string[][] => {
       let used = 0
       const readAll = (text: string, marks: ReadonlySet<string>) =>
         (isTyped ? [text, text.replace(/(^|[\s;|&(){}])#/g, '$1\\#')] : [text]).flatMap(one => {
-          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
+          const state: State = { left: WORK - spent, seen: new Map(), isAnsi: false, isExact: false, isCmd: false, isPiece: false, hasExtglob: source.replace(/['"\\\r\n]/g, '').includes('extglob'), isReader, isInside, pipesRead: defines || written === undefined, written, bodies: [], isNamed: false, isEvaluated: false, runsVariable: false, runsText: false, runsWords: false, isFilled: false, isWrittenOut: isSedWrittenOut(source), strings: new Set(), texts: new Set(), ran: new Set(), dropped: 0, numbers, apart: marks }
           const commands = read(one, 0, state)
 
           used = Math.max(used, WORK - state.left)
