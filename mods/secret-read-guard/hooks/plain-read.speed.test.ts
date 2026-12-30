@@ -29,6 +29,12 @@ const LINES: readonly (readonly [string, string])[] = [
   ['many jq filters', `gh pr list ${"-q '.a' ".repeat(7_000)}`],
   ['many joined awk strings', `awk '{print ${'"a" '.repeat(15_000)}}' a`],
   ['many base64 strings', `python - <<'E'\n${"open(b64decode('YWJjZGVmZ2hpams='))\n".repeat(500)}E`],
+  // Dec 29: a denied line's plainer reading. A line of blanks took minutes.
+  ['a program with a long line of blanks', `ls; python - <<'E'\nx = [1]\nprint(x[0])\n${' '.repeat(28_000)}\nE`],
+  ['a program with many short names', `ls; python - <<'E'\nx = [1]\nprint(x[0])\n${'a:a;'.repeat(7_000)}\nE`],
+  ['a program that starts many', `ls; python - <<'E'\nimport subprocess\nx = [1]\nprint(x[0])\n${"run(['ls', 'a', 'b'])\n".repeat(300)}E`],
+  ['many loops', `${'for a in b c d e f g h; do ls $a/*; done; '.repeat(650)}`],
+  ['many variables', Array.from({ length: 900 }, (_, i) => `A${i}=b; ls $A${i}/*; `).join('')],
 ]
 
 for (const [name, command] of LINES) {

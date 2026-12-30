@@ -96,6 +96,10 @@ type World = {
   files?: ReadonlyMap<string, readonly string[]>
   // isListing: the words are a lister's own patterns (git ls-files '*.sh'): the folder they fall in may not be there.
   isListing?: boolean
+  // mayMiss: a folder proven not to be there holds nothing, as no call of the line makes one.
+  mayMiss?: boolean
+  // The line began with a cd to this folder, which was taken out of it.
+  hasMoved?: boolean
 }
 
 // \\?\Volume{guid}\x and \\?\GLOBALROOT\Device\HarddiskVolume3\x name a drive by another name: read as the home folder's.
@@ -6809,6 +6813,21 @@ const isCleanBelow = async ($: EngineInterface, folders: Iterable<string>, world
 
   return true
 }
+// Two spellings of a folder that differ in case (Config/p* config/a*) may be two folders, of which one is listed here.
+const hasTwins = (paths: Iterable<string>) => {
+  const spelled = new Map<string, string>()
+
+  return [...paths].some(path =>
+    path.split('/').some((_, i, parts) => {
+      const own = i === 0 ? parts[0]!.toLowerCase() : `${parts[0]!.toLowerCase()}/${parts.slice(1, i + 1).join('/')}`
+      const known = spelled.get(own.toLowerCase()) ?? own
+
+      spelled.set(own.toLowerCase(), known)
+
+      return known !== own
+    }),
+  )
+}
 const MAX_FOLDERS = 8
 // cd src && ls & cat x: the list before the & runs in a shell of its own, the cd with it, and cat runs where the line began. In \>& the
 // > is text and the & stands alone.
@@ -6911,23 +6930,7 @@ const isPlainlyClean = async ($: EngineInterface, line: string, given: World): P
       }),
     )
 
-  // Two spellings of a folder that differ in case (Config/p* config/a*) may be two folders, of which one is listed here.
-  const isTwin = () => {
-    const spelled = new Map<string, string>()
-
-    return [...world.spelled!].some(path =>
-      path.split('/').some((_, i, parts) => {
-        const own = i === 0 ? parts[0]!.toLowerCase() : `${parts[0]!.toLowerCase()}/${parts.slice(1, i + 1).join('/')}`
-        const known = spelled.get(own.toLowerCase()) ?? own
-
-        spelled.set(own.toLowerCase(), known)
-
-        return known !== own
-      }),
-    )
-  }
-
-  if (!isClean({}) || isTwin() || world.asked.size + world.maybe.size > MAX_LISTED || world.spelled!.size > MAX_LINKS) {
+  if (!isClean({}) || hasTwins(world.spelled!) || world.asked.size + world.maybe.size > MAX_LISTED || world.spelled!.size > MAX_LINKS) {
     return false
   }
 
@@ -6983,7 +6986,748 @@ const isPlainlyClean = async ($: EngineInterface, line: string, given: World): P
 
   // Let run for a folder that is missing, a line is held to more: nothing it names is behind a link, and what it searches is clean all
   // the way down. A folder found by a wildcard (d*/one) is not among the listed.
-  return missing.length === 0 || (!opens.some(({ folders = [] }) => folders.some(isWild)) && (await isUnlinked($, world.spelled!)) && (await isCleanBelow($, [...listed].filter(path => searched.has(norm(path))), world)))
+  return (missing.length === 0 && given.hasMoved !== true) || (!opens.some(({ folders = [] }) => folders.some(isWild)) && (await isUnlinked($, world.spelled!)) && (await isCleanBelow($, [...listed].filter(path => searched.has(norm(path))), world)))
+}
+
+// A denied Bash line is judged once more by a plainer line that does the same, as the text check reads some harmless text as commands or
+// paths: a source file in a quoted heredoc, a folder named by a variable, and the folder that a first cd left. Each step below either
+// keeps what the line does or gives up, and the whole check judges what is left.
+// How the shell reads each character: as itself, or as one of these for a quoted one, one in double quotes (where $ still counts), a
+// comment and the body of a heredoc whose tag is quoted.
+const [IN_SINGLE, IN_DOUBLE, IN_COMMENT, IN_BODY] = ['\u0001', '\u0002', '\u0003', '\u0004']
+type Heredoc = { at: number; opened: number; from: number; to: number; end: number }
+const maskOf = (line: string): { mask: string; heredocs: Heredoc[] } | undefined => {
+  if (/[\x00-\x08\x0b-\x1f\x7f]/.test(line)) {
+    return undefined
+  }
+
+  let mask = ''
+  // What is open: a " or a ( each.
+  const open: string[] = []
+  const heredocs: Heredoc[] = []
+  let waiting: { at: number; opened: number; tag: string }[] = []
+
+  while (mask.length < line.length) {
+    const at = mask.length
+    const char = line[at]!
+    const isQuoted = open.at(-1) === '"'
+
+    if (char === '\\') {
+      // \ and a line break are nothing: whether a # behind them begins a comment hangs on what stands before.
+      if (at + 1 >= line.length || line.startsWith('\n#', at + 1)) return undefined
+      mask += IN_SINGLE.repeat(2)
+    } else if (char === '\x60' || (char === '$' && /^\$\{[^}]*["'\x60\\]/.test(line.slice(at, at + 200)))) {
+      return undefined
+    } else if (char === '"') {
+      if (!isQuoted && line[at - 1] === '$') return undefined
+      if (isQuoted) open.pop()
+      else open.push('"')
+      mask += IN_DOUBLE
+    } else if (char === '$' && line[at + 1] === '(') {
+      open.push('(')
+      mask += '$('
+    } else if (isQuoted) {
+      mask += IN_DOUBLE
+    } else if (char === "'") {
+      const end = line.indexOf("'", at + 1)
+
+      if (end < 0 || line[at - 1] === '$') return undefined
+      mask += IN_SINGLE.repeat(end + 1 - at)
+    } else if (char === '(') {
+      open.push('(')
+      mask += char
+    } else if (char === ')') {
+      if (open.pop() !== '(') return undefined
+      mask += char
+    } else if (char === '#' && /^$|[\s;&|(]/.test(line[at - 1] ?? '')) {
+      const end = line.indexOf('\n', at)
+
+      mask += IN_COMMENT.repeat((end < 0 ? line.length : end) - at)
+    } else if (line.startsWith('<<<', at)) {
+      mask += '<<<'
+    } else if (line.startsWith('<<', at)) {
+      const [opener, , tag = ''] = /^<<[ \t]*(['"])(\w+)\1(?=[\s;|&>]|$)/.exec(line.slice(at, at + 99)) ?? []
+
+      if (opener === undefined || open.length > 0) return undefined
+      waiting.push({ at, opened: at + opener.length, tag })
+      mask += '<<'.padEnd(opener.length, IN_SINGLE)
+    } else if (char === '\n' && waiting.length > 0) {
+      const [{ tag, ...opener }] = waiting as [{ at: number; opened: number; tag: string }]
+      const from = at + 1
+      const to = `\n${line.slice(from)}\n`.indexOf(`\n${tag}\n`)
+
+      // A line that is the tag but for blanks may end it elsewhere.
+      if (open.length > 0 || waiting.length > 1 || to < 0 || line.slice(from, from + to).split('\n').some(one => one.trim() === tag)) return undefined
+
+      const end = from + to + tag.length
+
+      heredocs.push({ ...opener, from, to: from + to, end })
+      mask += `\n${IN_BODY.repeat(end - from)}`
+      waiting = []
+    } else {
+      mask += char
+    }
+  }
+
+  return open.length === 0 && waiting.length === 0 ? { mask, heredocs } : undefined
+}
+
+// Code that a line writes to a file or hands to python or node is text to the shell. It is let be only when nothing in it, its strings
+// joined, names a credential file or variable, the environment, or a program that prints one, and readByCode() can follow it whole.
+// A word too many here only keeps a line denied that was denied before.
+const CODE_NAMES =
+  /\.env|environ|processenv|getenv|printenv|\.aws|\.ssh|\.kube|\.docker|\.azure|\.gnupg|\.npmrc|\.pypirc|\.pgpass|\.dev\.vars|\.config|\.codex|\.claude\.json|appdata|netrc|credential|creds|secret(?!-(?:read-)?guard)|token|passw|passphrase|private_?key|api_?key|access_?key|_auth|cookie|login|keychain|keyring|keystore|keytab|kubeconfig|tfstate|tfvars|tfplan|id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|pfx|p12|ppk|jks|key|kdbx)(?!\w)|_history|histfile|hosts\.yml|vault|shadow|ntds|registry|metadata|169\.254|decrypt|constructor|\/proc|procself/i
+const CODE_DUMPS = /\benv\b|lsass|export\s+-p|^#!(?!.*(?:python|node))/i
+const CODE_HOMES = /homedir|expanduser|userprofile|homepath|\bhome\s*\(|\bhome\b['"]/i
+// A setting by its name.
+const CODE_SETTINGS = /\bprocess\.env\.(?<member>\w+)|\bos\.(?:environ\.get|getenv)\(\s*(?<q>['"])(?<got>\w+)\k<q>|\bos\.environ\[\s*(?<p>['"])(?<item>\w+)\k<p>\s*\]/g
+type Language = 'python' | 'node'
+// Each value that the code indexes (rows[0]) is one that it set itself.
+const INDEXES = /(?<![\w$.\])])(?<root>[A-Za-z_$][\w$]*)(?:(?:\??\.\w+)*)(?:\?\.)?\[/g
+const OWN_NAMES = [
+  /(?:^|[;{(]|\b(?:const|let|var|with)\b)[ \t]*((?:[[{(][\w\s,:.]*[\]})]|[\w \t,*.]+))(?::[^=\n]*)?[ \t]*[-+|]?=(?!=)/gm,
+  /\bfor\b[ \t(]*([\w\s,()[\]{}:]{1,200}?)\s(?:in|of)\b/g,
+  /(?:\(([\w\s,{}[\]:=.]*)\)|\b(\w+))\s*=>/g,
+  /\b(?:def|function|lambda)\b\s*\w*\s*\(?([^)\n:]*)/g,
+  /\bas\s+(\w+)/g,
+]
+const KEYWORD = /^(?:const|let|var|in|of|return|yield|and|or|not|if|else|await|case|typeof|is)$/
+// A comment, or a string (a regular expression is read as one).
+const TOKENS: Record<Language, RegExp> = {
+  python: /#.*|(?<kind>\b[rbuft]{1,2})?(?:("""|''')(?<long>[\s\S]*?)\2|"(?<one>(?:\\[\s\S]|[^"\\\n])*)"|'(?<two>(?:\\[\s\S]|[^'\\\n])*)')/gi,
+  node: /\/\/.*|\/\*[\s\S]*?\*\/|"(?<one>(?:\\[\s\S]|[^"\\\n])*)"|'(?<two>(?:\\[\s\S]|[^'\\\n])*)'|\x60(?<long>(?:\\[\s\S]|[^\x60\\])*)\x60|(?=\/)(?<=(?:[(,=:[!&|?{;>]|\breturn)[ \t]*)(?<regex>\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*)/g,
+}
+const MOST_STRINGS = 1000
+const MOST_FILES = 32
+/** The code with each string written as its number ('7'), and what a string fills in as code behind it, or undefined if unsure. */
+const codeOf = (text: string, language: Language, strings: string[]): string | undefined => {
+  let isUnsure = strings.length > MOST_STRINGS || /[\x85\u2028\u2029]/.test(text)
+  const code = text.replace(TOKENS[language], (found, ...rest) => {
+    const { kind = '', long, one, two, regex } = rest.at(-1) as Record<string, string | undefined>
+    const value = long ?? one ?? two
+
+    if (value === undefined && regex === undefined) return ' '
+
+    const fills = language === 'python' ? /[ft]/i.test(kind) : long !== undefined
+    const [plain, holes] = language === 'python' ? [(value ?? '').replace(/\{\{|\}\}/g, ''), /\{([^{}]*)\}/g] : [value ?? '', /\$\{([^{}]*)\}/g]
+    const filled = fills ? [...plain.matchAll(holes)].map(([, hole]) => codeOf(hole!, language, strings)) : []
+
+    isUnsure ||= filled.includes(undefined) || (fills && (language === 'python' ? /[{}]/ : /\$\{/).test(plain.replace(holes, '')))
+    strings.push(value === undefined || filled.length > 0 ? '\0' : value)
+
+    return `'${strings.length - 1}'${filled.map(one => `\u0001${one}\u0001`).join('')}`
+  })
+  const left = text.replace(TOKENS[language], ' ')
+
+  // A quote that closes nothing. A / that is no comment and no regular expression, before a string: which of the two it began is not known.
+  return isUnsure || /['"\x60\\]|[^\x00-\x7f]|<!--|-->/.test(left) || (language === 'node' && /\/[^\n']*'/.test(code)) ? undefined : code
+}
+
+// What code may hold, else it is not followed: these modules, the environment and the files by no other way than these calls, and
+// nothing that reaches a thing by a name put together (getattr, eval, this, a module handed on).
+const PURE_MODULE: Record<Language, RegExp> = {
+  python: /^(?:json|re|math|statistics|collections|itertools|datetime|time|difflib|textwrap|string|random|csv|hashlib)$/,
+  node: /^(?:(?:node:)?(?:path|url|assert|crypto|perf_hooks)|(?:\.{1,2}|[A-Za-z]:|)\/(?!.*node_modules)[\w./ -]+\.(?:[cm]?[jt]s|json))$/,
+}
+const FS = /^(?:node:)?fs$/
+const FILE_CALL = String.raw`(?:readFileSync|writeFileSync|appendFileSync|existsSync|statSync|mkdirSync|readdirSync)`
+const NODE_IMPORT = new RegExp(String.raw`(?:\bimport\s+(?:\*\s*as\s+)?|\b(?:const|let|var)\s+|(?<='\)),\s*)(?<bound>[\w$]+|\{[\w\s,]*\})\s*(?:from\s*'(?<from>\d+)'|=\s*(?:await\s+import|require)\('(?<got>\d+)'\)(?!\s*[.[(]))|\brequire\('(?<used>\d+)'\)\.(?=${FILE_CALL}\()|\b(?:await\s+import|require)\('(?<handed>\d+)'\)`, 'g')
+const PYTHON_IMPORT = /(?<=(?:^|[\n;])[ \t]*)(?:import[ \t]+(?<whole>\w+(?:[ \t]*,[ \t]*\w+)*)|from[ \t]+(?<from>\w+)[ \t]+import[ \t]+(?<names>\w+(?:[ \t]*,[ \t]*\w+)*))[ \t]*(?=[\n;]|$)/g
+const UNFOLLOWED: Record<Language, RegExp> = {
+  python:
+    /(?<!\w)_\w|_frame\b|\bf_\w|\b(?:import|eval|exec|compile|getattr|setattr|delattr|vars|globals|locals|input|breakpoint|type|modules|codecs|popen|system|format|format_map|Formatter|rename|io|fileinput|home|parents?|joinpath|with_name|with_suffix|with_stem|r?glob|iterdir|walk|symlink_to|hardlink_to)\b|\bos\b(?!\.(?:path\.(?:join|exists|basename|dirname|isfile|isdir|getsize|relpath|normpath|abspath)|sep|getcwd|makedirs|mkdir)\b)|\bsys\b(?!\.(?:argv|stdin|stdout|stderr|exit)\b)|\bpathlib\b(?!\.Path\()|\b(?:open|Path)\b(?!\()|\bopen\w/,
+  node: /\b(?:import|require)\b(?!\.meta\.(?:url|dirname|filename)\b)|__|\b(?:eval|Function|Reflect|Proxy|globalThis|global|window|self|this|arguments|with|module|Deno|Bun|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|WebAssembly|getBuiltinModule|promises|vm|runIn\w+)\b|\bprocess\b(?!\.(?:argv|exit|exitCode|stdout|stderr|cwd|platform)\b)|\bexport\b[^\n;]*\bfrom\b|[)\]]\s*(?:\?\.\s*)?\(|\[\s*'\d+'\s*\+|\+\s*'\d+'\s*\]/,
+}
+const READS: Record<Language, RegExp> = { python: /\b(?:open|Path)\(([^(),]*)([,)])?((?:\s*\/\s*'\d+'(?!\s*[+%.[]))*)/g, node: /\breadFileSync\(([^(),]*)([,)])?()/g }
+const CODE_HANDS = /(?:\b(?:open|Path|readFileSync|writeFileSync|existsSync|statSync|appendFileSync|print|log|len|str)\([^()\n]*|\u0001)$/
+// A word that the line hands it, judged there: whole, and never with another string.
+const ARGUMENT = '\0argument'
+const TAKES_ARGUMENT = /(?:(?:\b(?:const|let|var)[ \t]+[\w$]+[ \t]*=[ \t]*|\b(?:open|Path|readFileSync)\(\s*)(?:sys|process)|(?:^|[\n;])[ \t]*\w+[ \t]*=[ \t]*sys)\.argv\[\d+\](?=\s*(?:[;,\n]|$|(?<=\([^()=]*)\)))/g
+/** What a name may hold when each line that sets it sets it to a string as it stands, or undefined. */
+const textsOf = (name: string, code: string, language: Language, strings: readonly string[]): string[] | undefined => {
+  const values: string[] = []
+
+  for (const { index } of code.matchAll(new RegExp(String.raw`(?<![\w$.])${name.replaceAll('$', String.raw`\$`)}(?![\w$])`, 'g'))) {
+    const before = (index > 200 ? 'x' : '') + code.slice(Math.max(0, index - 200), index)
+    const after = code.slice(index + name.length, index + name.length + 2000)
+    const set =
+      (language === 'python' ? /(?:^|[\n;])[ \t]*$/ : /\b(?:const|let|var)[ \t]+$/).test(before)
+        ? (language === 'python' ? /^[ \t]*=[ \t]*'(\d+)'[ \t]*(?=[\n;]|$)/ : /^\s*=\s*'(\d+)'\s*(?=[;,]|$|(?<=\n\s*)[A-Za-z}])/).exec(after)?.[1]
+        : undefined
+    const isArgument = /^[ \t]*=[ \t]*\u0002/.test(after)
+    const list = (language === 'python' ? /\bfor[ \t]+$/ : /\bfor\s*\(\s*(?:const|let|var)\s+$/).test(before) ? /^\s+(?:in|of)\s*[[(]\s*('\d+'(?:\s*,\s*'\d+')*)\s*,?\s*[\])]\s*[:)]/.exec(after)?.[1] : undefined
+
+    if (isArgument) {
+      values.push(ARGUMENT)
+    } else if (set !== undefined || list !== undefined) {
+      values.push(...(set ?? list)!.split(/[^\d]+/).filter(Boolean).map(at => strings[+at]!))
+    } else if (!/^\.\w/.test(after) && !(CODE_HANDS.test(before) && /^\s*(?:[,)\u0001]|\+(?![+=]))/.test(after))) {
+      return undefined
+    }
+  }
+
+  return values
+}
+/** The files that code reads, when it can be followed whole, or undefined. */
+const readByCode = (text: string, language: Language): string[] | undefined => {
+  const strings: string[] = []
+  const whole = codeOf(text, language, strings)
+  let isKnown = whole !== undefined
+  const handles: string[] = []
+  const files: string[] = []
+  let code = (whole ?? '').replace(language === 'python' ? PYTHON_IMPORT : NODE_IMPORT, (found, ...rest) => {
+    const { bound, from = '', got, used, handed, whole: all, names = '' } = rest.at(-1) as Record<string, string | undefined>
+
+    if (language === 'python') {
+      isKnown &&= all === undefined ? PURE_MODULE.python.test(from) || (from === 'pathlib' && names === 'Path') : all.split(',').every(one => PURE_MODULE.python.test(one.trim()) || /^(?:os|sys|pathlib)$/.test(one.trim()))
+
+      return ' '
+    }
+
+    const name = strings[+(from || got || used || handed)!]!
+
+    if (FS.test(name)) {
+      const taken = bound?.startsWith('{') === true ? bound.slice(1, -1).split(',').map(one => one.trim()).filter(Boolean) : []
+
+      isKnown &&= handed === undefined && taken.every(one => new RegExp(`^${FILE_CALL}$`).test(one))
+      if (bound !== undefined && !bound.startsWith('{')) handles.push(bound)
+    } else {
+      isKnown &&= PURE_MODULE.node.test(name) && used === undefined
+      if (/[/]/.test(name)) files.push(name)
+    }
+
+    return ' '
+  })
+
+  for (const handle of handles) {
+    code = code.replace(new RegExp(String.raw`(?<![\w$.])${handle.replaceAll('$', String.raw`\$`)}\.(?=${FILE_CALL}\()`, 'g'), ' ')
+    isKnown &&= !new RegExp(String.raw`(?<![\w$])${handle.replaceAll('$', String.raw`\$`)}(?![\w$])`).test(code)
+  }
+
+  if (
+    !isKnown ||
+    UNFOLLOWED[language].test(code) ||
+    new RegExp(String.raw`\b${FILE_CALL}\b(?!\()|\b(?:def|class|function)\s+(?:open|Path|print|log|len|str|${FILE_CALL})\b`).test(code) ||
+    // Path('a') / name
+    (/\bPath\(/.test(code) && code.replace(READS.python, ' ').includes('/'))
+  ) {
+    return undefined
+  }
+
+  // One blank for many: the patterns take long over a line of blanks.
+  const bare = code.replace(/'\d+'/g, "''").replace(/[ \t]+/g, ' ').replace(/\n\s+/g, '\n')
+  const own = new Set(OWN_NAMES.flatMap(one => [...bare.matchAll(one)].flatMap(found => found.slice(1).flatMap(part => (part ?? '').split(/\W+/)))))
+
+  if ([...bare.matchAll(INDEXES)].some(({ 0: found, groups }) => !own.has(groups!.root!) && !KEYWORD.test(groups!.root!) && !/^(?:sys|process)\.argv\[$/.test(found))) {
+    return undefined
+  }
+
+  const handing = code.replace(TAKES_ARGUMENT, found => found.replace(/\w+\.argv\[\d+\]$/, '\u0002'))
+
+  // An argument set anew, or all of them.
+  code = /\bargv\b/.test(handing) ? code : handing
+
+  const known = new Map<string, string[] | undefined>()
+  const textsOnce = (name: string) => {
+    if (!known.has(name)) known.set(name, textsOf(name, code, language, strings))
+
+    return known.get(name)
+  }
+
+  for (const [, handed = '', end, below = ''] of code.matchAll(READS[language])) {
+    let paths = ['']
+
+    // Its standard input.
+    if (language === 'node' && /^\s*0\s*$/.test(handed)) continue
+    if (end === undefined) return undefined
+    for (const part of handed.split('+')) {
+      const at = /^\s*'(\d+)'\s*$/.exec(part)?.[1]
+      const name = /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(part)?.[1]
+      const values = part.trim() === '\u0002' ? [ARGUMENT] : at !== undefined ? [strings[+at]!] : name !== undefined ? textsOnce(name) : undefined
+
+      if (values === undefined || values.length === 0 || values.length * paths.length > 64) return undefined
+      paths = paths.flatMap(path => values.map(value => path + value))
+    }
+    files.push(...paths.filter(path => path !== ARGUMENT || below !== '').map(path => [path, ...[...below.matchAll(/\d+/g)].map(([at]) => strings[+at]!)].join('/')))
+  }
+
+  const named = [...new Set(files)]
+
+  return named.length <= MOST_FILES && named.every(file => /^[\w./:@+ -]+$/.test(file)) ? named : undefined
+}
+/** The files that code reads, or undefined where it may read a credential. Text that is no code (a .md, a .json) is judged by its words. */
+const cleanCode = (code: string, language: Language | undefined, world: World): string[] | undefined => {
+  const text = code.replace(/appdata[\\/]+local[\\/]+temp(?![\w-])/gi, 'temp').replace(CODE_SETTINGS, (found, ...rest) => {
+    const { member, got, item } = rest.at(-1) as Record<string, string | undefined>
+
+    return SECRET_ONLY.test(member ?? got ?? item ?? '') ? found : 'setting'
+  })
+  // The words run together, so that '.e' + 'nv' and ['.a', 'ws'] are found.
+  const joined = text.replace(/[\s'"\x60+,()[\]{}\\$]|\bf(?=['"])/g, '')
+
+  if ([CODE_NAMES, CODE_DUMPS, CODE_HOMES].some(one => one.test(text)) || CODE_NAMES.test(joined) || dumpsInText(text)) {
+    return undefined
+  }
+
+  const words = [...new Set(text.split(/[\s'"\x60()[\]{},;|&<>=+]+/))].filter(word => word.length < 300 && !/[*?^$\\]/.test(word))
+
+  return secretIn(words, world) !== undefined ? undefined : language === undefined ? [] : readByCode(text, language)
+}
+
+const CODE_PROGRAMS = String.raw`(?:python[\d.]*|py|node)(?:\.exe)?`
+// The body of a script for a shell stays in the line, and so does a package.json, whose scripts are shell commands.
+const WRITES_BODY = /^[ \t]*cat[ \t]*(?<to>>>?[ \t]*(?:"[\w./:~ -]*?(?<name>[\w.-]+)"|[\w./:~-]*?(?<bare>[\w.-]+)))[ \t]*$/
+const TEXT_KINDS = /(?<!^package)\.(?:(?<python>py)|(?<node>[cm]?[jt]s)|json|jsonl|md|txt|html|css|csv|patch|diff)$/
+// Only a python or node that reads its code there, and none planted beside the line.
+const RUNS_BODY = new RegExp(
+  String.raw`^[ \t]*(?:[A-Z_]+=[\w./:-]+[ \t]+)*(?!\.{0,2}/(?:tmp/|dev/|\w+$)|\.{1,2}/|\S*(?:[Tt]e?mp|node_modules)/)(?:[\w.:~-]*/)*${CODE_PROGRAMS}(?:[ \t]+-(?:[uBIsE]+|X[ \t]+\w+|W[ \t]+\w+|-(?:no-warnings|input-type=\w+)))*(?:[ \t]+-(?:[ \t]+[\w./:~=,@%-]+)*)?(?:[ \t]*2>&1|[ \t]*>[ \t]*[\w./:~-]+)*[ \t]*$`,
+)
+const languageOf = (call: string): Language => (/(?:^|[\s/])(python[\d.]*|py|node)(?:\.exe)?(?!\S)/.exec(call.replace(/\b[A-Z_]+=\S*/g, ''))?.[1] === 'node' ? 'node' : 'python')
+// The programs that may stand beside code and what it wrote: none runs, or takes for a list of files, what it reads.
+const KNOWN_BESIDE =
+  /^(?:(?:cd|cat|head|tail|cut|ls|wc(?![^\n]*--files)|uniq|tr|echo|printf|true|false|sleep|wait|mkdir|rm|diff|date|test|pwd|touch|(?:[\w.:~-]*\/)*(?:ruff|mypy)|actionlint|zizmor|(?:[ef]?grep(?![^\n]*\s-(?:\w*f|-file)))|sort(?![^\n]*--(?:files|compress)))(?![\w./-])|\[ |set[ \t]+[-+][euxo]|git(?:[ \t]+-C[ \t]+[\w./:-]+)?[ \t]+(?:--no-pager[ \t]+)?(?:diff|status|log|show|add|commit|push|fetch|stash|ls-files|rev-parse|branch|grep)(?![\w-])|gh[ \t]+(?:pr|issue|run|api)[ \t]|sed[ \t]+-n[ \t]+[\d,$p;]+[ \t]|export[ \t]+[A-Za-z_]\w*=|for[ \t]+\w+[ \t]+in[ \t])/
+// Not when the line wrote files: a copy, or a line changed in one, is not what was read.
+const KNOWN_WITH_NO_FILE = /^(?:cp|mv)[ \t]/
+// s and p and d, by which sed neither runs, reads nor writes a thing.
+const PLAIN_SED = /^sed(?<inPlace>[ \t]+-i)?(?:[ \t]+-[nE]+)*[ \t]+(?:'(?<one>[^']+)'|"(?<two>[^"$\\]+)")(?=[ \t]|$)/
+const PLAIN_SED_SCRIPT = /^(?:[ \t]*[\d,$]*(?:s([#|/,@%!])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gpI\d]*|[pd])[ \t]*(?:;|$))+$/
+const KNOWN_ALONE = /^(?:break|continue|cd|ls|cat|cut|wc|uniq|sort|date|pwd|wait|true|false|echo|head|tail|git[ \t]+(?:diff|status|log|show|stash|push|branch))$/
+const RUNS_SCRIPT = new RegExp(String.raw`^(?:[\w.:~-]*/)*${CODE_PROGRAMS}(?:[ \t]+-(?:[uBIsE]+|X[ \t]+\w+|W[ \t]+\w+|-(?:no-warnings|test|experimental-\S+|disable-warning=\w+)))*[ \t]+(?:-(?=[ \t]|$)|-[cep][ \t]+0(?=[ \t]|$)|-m[ \t]+[\w.]+|(?<script>"?[\w./:~$-]+"?|\u0002+))`)
+const SETS_RUNNER = /(?<![\w$])(?:NODE_OPTIONS|NODE_PATH|PYTHONSTARTUP|PYTHONHOME|PYTHONINSPECT|GIT_\w+|GH_\w+|\w*PAGER|\w*EDITOR|VISUAL|BROWSER|BASH_\w+|ENV|LD_\w+|PROMPT_COMMAND|LESS\w*)=|(?<![\w$])PATH=["']?\./
+/** Whether each program of a line is one of those. mask: as of maskOf(). hasFiles: the line wrote files, which are not to be copied to another name. */
+const isKnownBeside = (line: string, mask: string, hasFiles: boolean): boolean => {
+  const shown = mask.replace(/\u0003/g, ' ').replace(/>&/g, '>_')
+  let at = 0
+
+  return (
+    !SETS_RUNNER.test(line) &&
+    shown.split(/[\n;|&(){}]/).every(part => {
+      const from = at
+
+      at += part.length + 1
+
+      const lead = /^\s*(?:(?:do|then|else|elif|if|!|time|done|fi)(?![\w./-])[ \t]*)*(?:[A-Za-z_]\w*=[^\s\u0001\u0002]*(?:[\u0001\u0002]+)?(?:[ \t]+|$))*(?:timeout[ \t]+\d+[sm]?[ \t]+)?/.exec(part)![0].length
+      const call = part.slice(lead).trimEnd()
+      const script = RUNS_SCRIPT.exec(call)
+      const sed = PLAIN_SED.exec(line.slice(from + lead))?.groups
+
+      if (script !== null) {
+        const name = line.slice(from + lead, from + lead + script[0].length).replace(/["']/g, '')
+
+        return !/<|(?<!2)>[ \t]*\S+\.(?:py|[cm]?[jt]s)(?!\w)/.test(call) && (script.groups!.script === undefined || (languageOf(call.split(/[ \t]/)[0]!) === 'node' ? /\.[cm]?[jt]s$/ : /\.py$/).test(name))
+      }
+
+      return call === '' || /^\d?>+[ \t_]*[\w./-]*$/.test(call) || KNOWN_ALONE.test(call) || ((KNOWN_BESIDE.test(`${call} `) || (!hasFiles && KNOWN_WITH_NO_FILE.test(call)) || (sed !== undefined && !(hasFiles && sed.inPlace !== undefined) && PLAIN_SED_SCRIPT.test(sed.one ?? sed.two!) && !/[ \t]-\S/.test(call.replace(/^sed[^\u0001\u0002]*[\u0001\u0002]+/, '')))) && !(hasFiles && /^(?!echo x >)[^>]*(?<!2)>(?![ \t]*\/dev\/null|_)/.test(call)))
+    })
+  )
+}
+const PRINTS_ON = /^\|[ \t]*(?:head|tail|grep|cut|sort|uniq|wc)(?![\w./-])/
+const PIPES_ELSEWHERE = /(?<!\|)\|(?!\|)(?!&?[ \t]*(?:head|tail|grep|cut|sort|uniq|wc)(?![\w./-]))|(?<!2)>(?![ \t]*\/dev\/null|_)|[<$]\(|\([ \t]*\)|(?<![\w-])function(?![\w-])/
+const RUNS_CODE = new RegExp(String.raw`(?<![\w.-])${CODE_PROGRAMS}(?![\w-])[^\n;|&]*`, 'g')
+const UNKNOWN_WORD = /\$(?!PWD\/[\w.])|[*?[{~]/
+const INLINE_CODE = new RegExp(String.raw`(?<![^\s;&|(/])${CODE_PROGRAMS}(?:[ \t]+-(?:-[a-z][\w=-]*|[A-Zu]+|W[ \t]+\w+))*[ \t]+-[cep][ \t]+(?=[\u0001\u0002])`, 'g')
+// What is kept in .git/config is judged by the pattern that picks its lines.
+const IN_GIT_DIR = /\.git(?![\w-])/
+const GREPS = /(?<=(?:^|[\n;]|&&|(?<![\w-])(?:do|then|else))[ \t]*)(?:git[ \t]+grep|[ef]?grep)(?:[ \t]+-[abchilnoqrsvwxzEFGHILPRTU]+)*[ \t]+(?<dashes>--[ \t]+)?(?=\u0001)/g
+// x^ is x~1 to git, and a wildcard to zsh.
+const PARENT = /(?<=(?:^|[\n;&|(])[ \t]*git[ \t][^\n;&|()]*[ \t][\w./-]+)\^(?=[ \t\n;&|:]|$)/g
+const withoutCode = (line: string, world: World): string | undefined => {
+  const read = maskOf(line)
+
+  if (read === undefined) {
+    return undefined
+  }
+
+  const { heredocs } = read
+  // The & of 2>&1 ends no statement.
+  const mask = read.mask.replace(/>&/g, '>_')
+  const edits: [from: number, to: number, text: string][] = []
+  let readsSettings = false
+  let hasFiles = false
+  const files: string[] = []
+
+  for (const { at, opened, from, to, end } of heredocs) {
+    // The statement: from the operator before the << to the one after it.
+    const before = line.slice(mask.slice(0, at).search(/[^\n;|&(){}]*$/), at).replace(/^[ \t]*(?:then|do|else)[ \t]/, '')
+    const after = opened + mask.slice(opened).search(/[;|&\n]|$/)
+    const call = `${before} ${line.slice(opened, after)}`.trimEnd()
+    const written = WRITES_BODY.exec(call)?.groups
+    const kind = TEXT_KINDS.exec(written?.name ?? written?.bare ?? '')
+    const language = written === undefined ? languageOf(call) : kind?.groups?.python !== undefined ? 'python' : kind?.groups?.node !== undefined ? 'node' : undefined
+    const reads = (written === undefined ? !RUNS_BODY.test(call) : kind === null) || (/^\|(?!\|)/.test(mask.slice(after)) && !PRINTS_ON.test(mask.slice(after))) ? undefined : cleanCode(line.slice(from, to), language, world)
+
+    if (reads === undefined) {
+      return undefined
+    }
+    readsSettings ||= line.slice(from, to).search(CODE_SETTINGS) >= 0
+    files.push(...reads)
+
+    if (written === undefined) {
+      edits.push([at, opened, ''])
+    } else {
+      hasFiles = true
+      edits.push([at - before.length, after, ` echo x ${written.to}`])
+    }
+    edits.push([from, end, ''])
+  }
+
+  for (const { index, 0: found } of mask.matchAll(INLINE_CODE)) {
+    const from = index + found.length
+    const [quoted = ''] = /^[\u0001\u0002]+/.exec(mask.slice(from)) ?? []
+    const text = line.slice(from, from + quoted.length)
+    // In double quotes the shell fills in $x and reads \" and \$.
+    const code = /^'[^']*'(?:\\''[^']*')*$/.test(text)
+      ? text.slice(1, -1).replaceAll(String.raw`'\''`, "'")
+      : /^"(?:[^"\\$]|\\[\s\S]|\$(?![\w({]))*"$/.test(text)
+        ? text.slice(1, -1).replace(/\\(["\\$\x60])/g, '$1')
+        : undefined
+    const reads = code === undefined ? undefined : cleanCode(code, languageOf(found), world)
+
+    if (reads !== undefined) {
+      readsSettings ||= code!.search(CODE_SETTINGS) >= 0
+      files.push(...reads)
+      edits.push([from, from + quoted.length, '0'])
+    }
+  }
+
+  const hasCode = edits.length > 0
+
+  // The pattern of a grep that is not handed its text picks lines, and names no file, unless an -e or -f behind it makes it one.
+  for (const { index, 0: found, groups } of PIPES_ELSEWHERE.test(mask) || IN_GIT_DIR.test(line) ? [] : mask.matchAll(GREPS)) {
+    const from = index + found.length
+    const [quoted = ''] = /^\u0001+/.exec(mask.slice(from)) ?? []
+    const text = line.slice(from, from + quoted.length)
+    const rest = line.slice(from + quoted.length, from + quoted.length + mask.slice(from + quoted.length).search(/[\n;|&()]|$/))
+    const dashes = groups?.dashes ?? ''
+
+    if (/^'[^']+'$/.test(text) && (dashes !== '' || text[1] !== '-') && /^(?:\s|$)/.test(rest) && !/[$\x60{]|(?:^|\s)-(?:\w*[ef]|-(?:r|f))/.test(rest.replace(/["'\\]/g, '')) && secretIn([text.slice(1, -1)], world) === undefined) {
+      edits.push([from - dashes.length, from + quoted.length, 'x'])
+    }
+  }
+  edits.push(...[...mask.matchAll(PARENT)].map(({ index }): [number, number, string] => [index, index + 1, '~1']))
+
+  let done = ''
+  let at = 0
+
+  for (const [from, to, text] of edits.sort(([a], [b]) => a - b)) {
+    done += line.slice(at, from) + text
+    at = to
+  }
+
+  done += line.slice(at)
+  if (!hasCode) {
+    return done
+  }
+
+  const left = maskOf(done)?.mask
+
+  if (left === undefined || !isKnownBeside(done, left, hasFiles)) {
+    return undefined
+  }
+
+  // x=$(cat .env) node -p process.env.x: a setting may hold what the line filled in.
+  if (readsSettings && /\$\(|=["']?[^\s;&|]*\$/.test(done)) {
+    return undefined
+  }
+
+  // The code may open what it is handed: the name of a credential file, or a word that is not known, is not let by.
+  const shown = left.replace(/>&/g, '>_')
+  const isHandedMore = [...shown.matchAll(RUNS_CODE)].some(({ index, 0: found }) => {
+    const start = Math.max(...['\n', ';', '&'].map(one => shown.lastIndexOf(one, index))) + 1
+
+    return UNKNOWN_WORD.test(found) || /\\|\$(?!PWD\/[\w.])/.test(done.slice(index, index + found.length)) || secretIn(done.slice(start, index + found.length).split(/[\s|<>()]+/), world) !== undefined
+  })
+
+  // What the code reads is read by the line.
+  return isHandedMore ? undefined : [done, ...[...new Set(files)].map(file => `cat "${file}"`)].join('\n')
+}
+
+// S=C:/x; ls $S/y is ls C:/x/y, when S is set once, by a plain word in a statement of its own. The setting itself stays.
+const KEPT_NAME = /^(?:PATH|HOME|IFS|ENV|PWD|OLDPWD|CDPATH|USERPROFILE|TE?MP|TMPDIR|SHELL\w*|BASH\w*|GIT_\w*|LD_\w*|NODE_\w*|PYTHON\w*|POSIX\w*|_|E?UID|PPID|GROUPS|RANDOM|SRANDOM|SECONDS|LINENO|DIRSTACK|FUNCNAME|EPOCH\w*|COMP_\w*|PIPESTATUS)$/
+const SETS_PLAIN = String.raw`(?:export[ \t]+)?(?:[A-Za-z_]\w*=(?:"[\w./:@%+=, -]*"|[\w./:@%+=,-]*)(?:[ \t]+(?=[A-Za-z_]\w*=)|(?=[\s;&]|$)))+[ \t]*(?:;|\n|&&|$)`
+const LEADING = new RegExp(String.raw`^(?:\s*${SETS_PLAIN})+`)
+const SET_ALONE = new RegExp(String.raw`(?<=^|[;\n][ \t]*)${SETS_PLAIN}`, 'g')
+const NESTED = /(?<![\w$./-])(?:for|while|until|if|case|select|function)(?![\w./-])|[{(]/
+const usesOf = (name: string) => new RegExp(String.raw`\$(?:${name}(?!\w)|\{${name}\})`, 'g')
+const namesOf = (name: string) => new RegExp(String.raw`(?<![\w$]|\$\{)${name}(?!\w)|\$\{${name}:?=`, 'g')
+const withValues = (line: string): string => {
+  let done = line
+
+  for (let round = 0; round < 12; round++) {
+    const mask = maskOf(done)?.mask
+
+    if (mask === undefined) {
+      return done
+    }
+
+    // Names in the body of a quoted heredoc are not the shell's.
+    const shown = done.replace(/[\s\S]/g, (char, at: number) => (mask[at] === IN_BODY ? ' ' : char))
+    const nested = mask.search(NESTED)
+    let filled: string | undefined
+
+    for (const { index, 0: found } of [...shown.slice(0, nested < 0 ? undefined : nested).matchAll(SET_ALONE)].slice(0, 32)) {
+      const end = index + found.length
+
+      const before = mask.slice(0, index).replace(/\u0003+/g, '')
+      const last = before.trimEnd()
+
+      // Behind an && at the end of the line before, it may not be set. A \ at that end makes it a word of that line.
+      if (last !== '' && (/[&|]$/.test(last) || !(last.endsWith(';') || before.includes('\n', last.length)))) {
+        continue
+      }
+
+      for (const [, name = '', quoted, bare = ''] of found.matchAll(/([A-Za-z_]\w*)=(?:"([^"]*)"|([^\s;&]*))/g)) {
+        const value = quoted ?? bare
+
+        if (filled === undefined && !KEPT_NAME.test(name) && !SECRET_ONLY.test(name) && [...shown.matchAll(namesOf(name))].length === 1) {
+          const next = done.slice(0, end) + done.slice(end).replace(usesOf(name), (use, at: number) => (mask[end + at] === IN_DOUBLE || (mask[end + at] === '$' && /^\S+$/.test(value)) ? value : use))
+
+          filled = next === done ? undefined : next
+        }
+      }
+    }
+
+    if (filled === undefined) {
+      return done
+    }
+    done = filled
+  }
+
+  return done
+}
+
+// for d in a b; do ls $d; done is ls a and then ls b.
+const LOOP = /(^|[;\n][ \t]*)for[ \t]+([A-Za-z_]\w*)[ \t]+in((?:[ \t]+[\w./:@%+=,-]+)+)[ \t]*[;\n]\s*do[ \t\n]/
+const unrolled = (line: string): string => {
+  const mask = maskOf(line)?.mask ?? ''
+  const found = LOOP.exec(mask)
+
+  if (found === null) {
+    return line
+  }
+
+  const [opening, before = '', name = '', list = ''] = found
+  const from = found.index + opening.length
+  const length = mask.slice(from).search(/(?<![\w$./-])done(?![\w./-])/)
+  const body = line.slice(from, from + length).replace(/[\s;]+$/, '')
+  const rest = line.slice(from + length + 4)
+  const words = list.trim().split(/[ \t]+/)
+
+  if (
+    length < 0 ||
+    /(?<![\w$./-])(?:for|while|until|select|case|do|break|continue|return|exit)(?![\w./-])/.test(mask.slice(from, from + length)) ||
+    !/^[ \t]*(?:$|[;\n])/.test(rest) ||
+    namesOf(name).test(body) ||
+    KEPT_NAME.test(name) ||
+    words.length > 12 ||
+    words.length * body.length > 20_000
+  ) {
+    return line
+  }
+
+  const filled = words.map(word => body.replace(usesOf(name), (use, at: number) => (/[$\u0002]/.test(mask[from + at]!) ? word : use)))
+
+  return `${line.slice(0, found.index)}${before}${[...filled, `${name}=${words.at(-1)}`].join('\n')}${rest}`
+}
+
+// cd src && ls is ls in src, when src is there and may be entered. When it is not there the cd fails: what stands behind its && does not
+// run, and the rest runs where the line began.
+// cd a && ls & cat x: what stands before the & runs in a shell of its own, the cd with it.
+const IN_BACKGROUND = /(?<![&>])&(?![&>])/
+const OPENS_CD = /^\s*cd[ \t]+(?<dir>"[\w./: -]+"|[\w./:-]+)[ \t]*(?<next>&&|;|\n)/
+const enteredBy = async ($: EngineInterface, line: string, world: World): Promise<{ line: string; worlds: World[] } | undefined> => {
+  const [settings = ''] = LEADING.exec(line) ?? []
+  const found = OPENS_CD.exec(line.slice(settings.length))
+  const mask = maskOf(line)?.mask
+  const dir = (found?.groups?.dir ?? '').replace(/"/g, '')
+
+  if (
+    found === null ||
+    mask === undefined ||
+    dir.startsWith('-') ||
+    dir.includes('..') ||
+    IN_BACKGROUND.test(mask) ||
+    /CDPATH|OLDPWD|dirs|popd|~[-+]|(?<![\w-])cd[ \t]+["']?-/.test(line) ||
+    ((await $.env.get('CDPATH')) ?? '') !== ''
+  ) {
+    return undefined
+  }
+
+  const to = resolve(dir, { ...world, spelled: undefined, crossed: undefined })
+  const cwd = world.cased.get(to) ?? to
+  const rest = settings + line.slice(settings.length + found[0].length)
+
+  if (!isOwnPath(cwd, world)) {
+    return undefined
+  }
+
+  const inside = await $.fs.list(cwd).catch(() => undefined)
+
+  if (inside !== undefined && inside.length > 0 && (await $.fs.stat(`${cwd}/${inside[0]!.name}`).then(() => true, () => false))) {
+    // The folder left is judged too: what the line names may be there, unreadable.
+    return { line: rest, worlds: [world, { ...world, cwd, hasMoved: true }] }
+  }
+  if (inside === undefined && (await isMissing($, cwd, world))) {
+    // The files it names there are judged as if they could be read.
+    return { line: rest, worlds: [world, { ...world, cwd, mayMiss: true, hasMoved: true }] }
+  }
+
+  return undefined
+}
+
+// Whether no call of the line makes a folder (cp -r, tar, git checkout) or reads one as it was (git log -p -- src): one that is not there
+// is then not read. A script may do anything, as it may on its own.
+const makesNoFolder = (line: string) =>
+  !/\.\.|\$\(|\x60|<\(|[{}]|(?<![\w-])xargs(?![\w-])|>(?!&\d|[ \t]*\/dev\/null(?![\w/]))/.test(line) &&
+  !IN_BACKGROUND.test(maskOf(line)?.mask ?? '&') &&
+  plainCalls(line)?.every(call => {
+    const { name } = call
+    const words = call.words.map(({ values = [''] }) => values[0]!)
+    const [verb = '', next = ''] = name === 'git' && words[0] === '-C' ? words.slice(2) : words
+
+    return name === 'git'
+      ? /^(?:add|commit|push|tag|status|rev-parse|ls-files|branch)$/.test(verb) || (verb === 'worktree' && next === 'list') || (verb === 'grep' && openedBy(call)?.isPast === false)
+      : name === 'gh'
+        ? /^(?:pr|issue|run)$/.test(verb) && /^(?:create|view|list|checks|diff|status|comment|edit)$/.test(next)
+        : name === 'find' || name === 'sort'
+          ? !words.some(word => /^-(?:exec|ok|fprint|o|-o)/.test(word))
+          : (!/^(?:cd|rg|sed|awk|tee)$/.test(name) && (NAMERS.has(name) || FILE_PRINTERS.has(name))) ||
+            /^(?:[ef]?grep|jq|test|\[)$/.test(name) ||
+            (name === 'sed' && verb === '-n' && /^[\d,$]+p$/.test(next)) ||
+            // Its code was read and taken out.
+            (/^(?:python[\d.]*|py|node)$/.test(name) && /^-[ce]$/.test(verb) && next === '0')
+  }) === true
+
+const SETS_OTHERWISE = /(?<![\w./-])(?:eval|declare|typeset|local|readonly|read|mapfile|readarray|getopts|let|alias|trap|source|unset|hash|enable|BASH_\w+|wait[ \t]+-\w*|coproc|select|printf[ \t]+-v)(?![\w./-])|(?:^|[\n;&|({]|(?<![\w./-])(?:do|then|else|command|builtin)[ \t])[ \t]*\.[ \t]|\$\{!/
+// export A""B=x sets AB, by a name that is not seen.
+const EXPORTS = /(?<![\w./-])export(?![\w./-])/g
+const EXPORTS_PLAIN = /(?<![\w./-])export(?=(?:[ \t]+[A-Za-z_]\w*(?:=(?:"[^"]*"|'[^']*'|[^\s"'\\;&|]*))?)+[ \t]*(?:[;\n&|)]|$))/g
+/** The same line written plainer, with the folders it is judged in, or undefined where it cannot be. */
+const plainer = async ($: EngineInterface, written: string, world: World): Promise<{ line: string; worlds: World[] } | undefined> => {
+  // $env:X is PowerShell's: the line may be meant for it.
+  if (written.length > 30_000 || /\$env:/i.test(written)) {
+    return undefined
+  }
+
+  const filled = withValues(written)
+  const { line, worlds } = (await enteredBy($, filled, world)) ?? { line: filled, worlds: [world] }
+  const flat = withValues([1, 2, 3, 4].reduce(unrolled, line))
+  const outs = worlds.map(own => withoutCode(flat, own))
+
+  if (outs[0] === undefined || outs.includes(undefined)) {
+    return undefined
+  }
+
+  // The text check follows a credential's variable through the line as it was written: n=GITHUB_TOKEN; eval 'echo $'$n.
+  const bare = outs[0].replace(/["'\\]/g, '')
+
+  return SETS_OTHERWISE.test(bare) || bare.match(EXPORTS)?.length !== outs[0].match(EXPORTS_PLAIN)?.length || (bare.match(/(?<![\w-])\w+(?![\w-])/g) ?? []).some(word => SECRET_ONLY.test(word)) ? undefined : { line: outs[0], worlds }
+}
+
+/** What a command that its text does not deny is denied for, once the folders, links and git config it names are looked at. */
+const onDisk = async ($: EngineInterface, tool: string, written: string, world: World, cwd: string): Promise<ReturnType<typeof denial>> => {
+  const asked = new Map([...world.maybe, ...world.asked])
+  // The folders listed, and the links in them.
+  let files: Map<string, string[] | undefined> | undefined
+  const linked: string[] = []
+  const missing: string[] = []
+  let found: ReturnType<typeof denial>
+
+  if (world.asked.size > MAX_LISTED || asked.size > MAX_LISTED * 8) {
+    return ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
+  }
+
+  if (asked.size > 0) {
+    // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
+    // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
+    // so cd src && gc config/*.ts is when the starting folder has no config. isPlainlyClean() lets such a line run where Bash only reads.
+    // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
+    // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
+    // folder and lets a credential file through.
+    // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name). Its names are kept as
+    // spelled, for a case-sensitive filter, and judged in lower case.
+    // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
+    const list = async (dir: string, written: string) => {
+      const path = placeOf(dir, written, cwd)
+
+      if (isWild(dir)) {
+        return namesUnder($, written)
+      }
+
+      try {
+        const entries = await $.fs.list(path)
+
+        linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
+
+        return entries.map(entry => entry.name)
+      } catch {
+        // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
+        // lists as empty. A link (zip follows it) or any other failure is still unchecked.
+        const stat = await $.fs.stat(path).catch(() => undefined)
+
+        if (world.mayMiss === true && stat === undefined && (await isMissing($, written, world))) {
+          missing.push(dir)
+
+          return []
+        }
+
+        // A word with a dot that names no folder is a file, or one the command makes first.
+        return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
+      }
+    }
+    const listAll = allSpellings($, world, list)
+    const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
+
+    files = names
+
+    found = [...names.values()].some(one => one === undefined)
+      ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
+      : [...names.values()].some(one => one!.length > MAX_ENTRIES)
+        ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
+        : denial(tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
+  }
+
+  if (found === undefined) {
+    const links = new Set([...(await linksOf($, world)), ...(await linksOf($, world, linked, MAX_ENTRIES))])
+
+    found = links.size > 0 ? denial(tool, written, { ...world, files: files as Map<string, string[]> | undefined, links, globs: new Map() }) : undefined
+  }
+
+  if (found === undefined && /git/i.test(written)) {
+    const file = await inGitConfig($, gitConfigAsked(filledXargs(written)), cwd, world.home)
+
+    found = file === undefined ? undefined : ['secret-read', gitConfigDeny(file)]
+  }
+
+  // As in isPlainlyClean(): a line let run for a folder that is missing, or after a cd, is held to more.
+  if (found === undefined && (missing.length > 0 || world.hasMoved === true)) {
+    const listed = [...asked.keys()].filter(dir => !missing.includes(dir))
+    const isHeld =
+      !listed.some(isWild) &&
+      // d*/one: which folder that leads to is not among the listed.
+      ![...(world.spelled ?? [])].some(path => isWild(path.slice(0, Math.max(path.lastIndexOf('/'), 0)))) &&
+      !hasTwins(world.spelled ?? []) &&
+      (await isUnlinked($, world.spelled ?? [])) &&
+      (await isCleanBelow($, listed.filter(dir => files?.get(dir)?.length !== 0).map(dir => placeOf(dir, asked.get(dir)!, cwd)), world))
+
+    found = isHeld ? undefined : ['folder-unlisted', 'what it reads after a cd, or beside a missing folder, could not be checked all the way down.']
+  }
+
+  return found
+}
+
+/** Whether a line written plainer is denied: the whole check, from the start. */
+const isDenied = async ($: EngineInterface, line: string, given: World) => {
+  const mayMiss = given.mayMiss === true || makesNoFolder(line)
+  const world: World = { ...given, mayMiss, globs: new Map(), plain: new Map(), asked: new Map(), maybe: new Map(), spelled: new Set(), crossed: new Set() }
+
+  if (await isPlainlyClean($, line, world)) {
+    return false
+  }
+
+  const inside = SHOWN_SCRIPT.test(line) ? insideOf(line, false) : undefined
+
+  return (denial('Bash', line, world) ?? (inside === undefined ? undefined : denial('Bash', inside, world)) ?? (await onDisk($, 'Bash', line, world, world.cwd))) !== undefined
 }
 
 export const register: Register = on => {
@@ -7176,7 +7920,17 @@ export const register: Register = on => {
       return out.decision === 'deny' ? { deny: `${$.plugin.name}: ${out.reason}` } : next(e)
     }
 
+    const isPlainerClean = async () => {
+      const plain = e.tool === 'Bash' && !isHomeless ? await plainer($, written, world) : undefined
+
+      for (const own of plain?.worlds ?? []) {
+        if (await isDenied($, plain!.line, own)) return false
+      }
+
+      return plain !== undefined
+    }
     let found: ReturnType<typeof denial>
+    let isCleared = false
 
     try {
       const inside = !isHomeless && SHOWN_SCRIPT.test(written) ? insideOf(written, false) : undefined
@@ -7187,12 +7941,15 @@ export const register: Register = on => {
         throw error
       }
 
-      // Denied as a guard that failed is, past any policy, but with what the parser could not read.
-      const reason = `${error.message}, so the command is not run unread.`
+      if (!(await isPlainerClean())) {
+        // Denied as a guard that failed is, past any policy, but with what the parser could not read.
+        const reason = `${error.message}, so the command is not run unread.`
 
-      await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason, input: written })
+        await logDecision($, { tool: e.tool, rule: 'guard-failed', decision: 'deny', reason, input: written })
 
-      return { deny: `${$.plugin.name}: ${reason}` }
+        return { deny: `${$.plugin.name}: ${reason}` }
+      }
+      isCleared = true
     }
 
     // A reused tab's folder is one an earlier call chose (cd into a guarded folder): a relative name there is read as in each
@@ -7210,67 +7967,9 @@ export const register: Register = on => {
       }
     }
 
-    const asked = new Map([...world.maybe, ...world.asked])
-    // The folders listed, and the links in them.
-    let files: Map<string, string[] | undefined> | undefined
-    const linked: string[] = []
-
-    if (found === undefined && (world.asked.size > MAX_LISTED || asked.size > MAX_LISTED * 8)) {
-      found = ['too-many-folders', 'it names wildcards in more folders than are checked for a credential file. Run it as shorter commands.']
-    } else if (found === undefined && asked.size > 0) {
-      // A folder that cannot be listed is unchecked, so the call is denied. fs.exists is not asked: the host can answer false on
-      // EACCES or EIO, which would pass an unreadable folder as empty. A wildcard in a folder that is not there is denied too,
-      // so cd src && gc config/*.ts is when the starting folder has no config. isPlainlyClean() lets such a line run where Bash only reads.
-      // Accepted false positive: Git Bash's /tmp, /usr and /etc are its own mounts, which the host may not resolve, so cat /tmp/*.log
-      // and grep -r x /tmp/build can be denied on Windows. They are not mapped: a guessed mount (fstab can move /tmp) lists the wrong
-      // folder and lets a credential file through.
-      // It is listed by its path as written (a case-sensitive disk has no folder by the lower-case name). Its names are kept as
-      // spelled, for a case-sensitive filter, and judged in lower case.
-      // The call is written whole, $.fs.list(: the host lets a mod make only the calls it finds in its source.
-      const list = async (dir: string, written: string) => {
-        const path = placeOf(dir, written, cwd)
-
-        if (isWild(dir)) {
-          return namesUnder($, written)
-        }
-
-        try {
-          const entries = await $.fs.list(path)
-
-          linked.push(...entries.filter(entry => entry.isLink).map(entry => `${path}/${entry.name}`))
-
-          return entries.map(entry => entry.name)
-        } catch {
-          // A dotless word taken for a folder (tar -cf b.tar LICENSE) may be a file: one that is no link is judged by its name and
-          // lists as empty. A link (zip follows it) or any other failure is still unchecked.
-          const stat = await $.fs.stat(path).catch(() => undefined)
-
-          // A word with a dot that names no folder is a file, or one the command makes first.
-          return (world.maybe.has(dir) && !world.asked.has(dir) && stat?.kind !== 'dir') || (stat?.kind === 'file' && stat.isLink === false && secretIn([written], world) === undefined) ? [] : undefined
-        }
-      }
-      const listAll = allSpellings($, world, list)
-      const names = new Map(await Promise.all([...asked].map(async ([dir, written]) => [dir, await listAll(dir, written)] as const)))
-
-      files = names
-
-      found = [...names.values()].some(one => one === undefined)
-        ? ['folder-unlisted', 'it reads a folder (by a wildcard or a recursive search) that could not be listed to check for a credential file. Name the files instead or, after a cd, leave the cd out and search from the project root (grep -rn foo src/config).']
-        : [...names.values()].some(one => one!.length > MAX_ENTRIES)
-          ? ['folder-too-big', 'it reads a folder (by a wildcard or a recursive search) with more files than are checked for a credential file. Name the files instead.']
-          : denial(e.tool, written, { ...world, files: names as Map<string, string[]>, globs: new Map() })
-    }
-
-    if (found === undefined) {
-      const links = new Set([...(await linksOf($, world)), ...(await linksOf($, world, linked, MAX_ENTRIES))])
-
-      found = links.size > 0 ? denial(e.tool, written, { ...world, files: files as Map<string, string[]> | undefined, links, globs: new Map() }) : undefined
-    }
-
-    if (found === undefined && /git/i.test(written)) {
-      const file = await inGitConfig($, gitConfigAsked(filledXargs(written)), cwd, world.home)
-
-      found = file === undefined ? undefined : ['secret-read', gitConfigDeny(file)]
+    if (!isCleared) {
+      found ??= await onDisk($, e.tool, written, world, cwd)
+      found = found !== undefined && (await isPlainerClean()) ? undefined : found
     }
 
     const [rule, reason] = found ?? ['allow', '']
