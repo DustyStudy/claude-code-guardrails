@@ -1460,6 +1460,8 @@ let isBashTool = false
 // judges: marked, the script would read as one sed cannot run.
 const SED_CALL = /(?<![\w-])sed(?:[ \t]+(?:-[enEriz]+|'[^'\n]*'|"[^"\\$`\n]*"))+/g
 const SED_BLOCK = '\uE001'
+// f"{token[:2]}x": one value of an f-string. With only its { marked, the [ ] behind it would stand as a wildcard in a program's name.
+const INDEX_HOLE = /(?<!\$)\{\w{1,60}\[[\w:-]{0,60}\]\}/g
 const marked = (command: string) =>
   isBashTool ? markedBraces(command.replace(SED_CALL, call => call.replace(/(?<=[\d$/IM][ \t]*!?)\{/g, SED_BLOCK))).replaceAll(SED_BLOCK, '{') : markedBraces(command)
 const markedBraces = (command: string) => {
@@ -1474,7 +1476,7 @@ const markedBraces = (command: string) => {
 
   return unreadable(read.replaceAll(SED_BLOCK, '{')) === undefined
     ? read
-    : text.replace(atEnd, `${MARK}$1${MARK}`).replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
+    : text.replace(INDEX_HOLE, MARK).replace(atEnd, `${MARK}$1${MARK}`).replace(/(?<!\$)\{([^\s{}]+)\}(?=[\w./*?-])/g, `${MARK}$1${MARK}`).replace(/(?<!\$)\{(?=\S)/g, MARK)
 }
 
 // A third reading that leaves the mark where each $( ), ( ) and backtick stood, and where a variable is the program: the parser says
@@ -1486,12 +1488,24 @@ const placed = (command: string) => {
 
   // An index of a value in ( ), (...)[0].name, goes with it: left there it reads as a glob in a program's name, which no one can read.
   for (let depth = 0; depth < 9; depth++) {
-    text = text.replace(/\$?\([^()]*\)(?:(?:\.\w+)*\[\d+\](?:\.\w+|\[\d+\])*(?![\w./\\*?[-]))?|`[^`\n]*`/g, MARK)
+    text = text
+      .replace(CODE_TEST, '$1; ')
+      .replace(/\$?\([^()]*\)(?:(?:\.\w+)*\[\d+\](?:\.\w+|\[\d+\])*(?![\w./\\*?[-]))?|`[^`\n]*`/g, MARK)
+  }
+
+  // sed 's/(a/b/' x; sed "s/c)/d/" y: a ( ) that starts in one quoted text and ends in another is none. With no $ and no ` the Bash tool
+  // fills nothing in, and what this reading adds is only that. Only where every program handles text: fish reads ( ) in what it is handed.
+  if (isBashTool && !/[$`]/.test(command) && withoutQuoted(command).split(/[;&|\n]+/).every(part => TEXT_TOOL.test(part)) && unreadable(text) !== undefined) {
+    return command
   }
 
   // if (...) { git commit -m "feat(api): x" }: PowerShell's block is commands of its own, not what the mark is called with.
   return text.replace(BLOCK_TEST, '$1;')
 }
+const TEXT_TOOL = /^\s*(?:(?:sed|grep|cut|head|tail|wc|cat|echo|ls|cd|sort|uniq|diff)(?:[ \t][^'"]*)?|node(?:[ \t]+--no-warnings)?(?:[ \t]+[\w.:\/][\w.:\/-]*)+[ \t]*)?$/
+// if (!OK.test(name)) no(): the test of code's one-line if is not a program that is called with what stands behind it. Bash and PowerShell
+// refuse a word there; if $(echo npm) i x is a call, and has its $.
+const CODE_TEST = /(?<![\w$.-])((?:if|while)[ \t]{0,9})\([^()]*\)(?=[ \t]{1,9}[A-Za-z_])/g
 const BLOCK_TEST = new RegExp(String.raw`((?<![\w$.-])(?:if|elseif|while|until|for|foreach|switch)[ \t]*${MARK})(?=\s*\{)`, 'gi')
 
 // A fourth reading that puts the tool a substitution or variable names in its place: $(echo npx) pkg is npx pkg, $NPX pkg too,
@@ -1558,9 +1572,11 @@ const hidesPip = (rest: string) => {
   })
 }
 
+// $(cygpath -m $D)/x.py is a path of $D, not an -m for python.
+const CYGPATH = /\$\(cygpath[ \t]{1,9}-[muwa]{1,3}[ \t]{1,9}"?(\$\{?\w{1,60}\}?|(?!-)[\w.:/~-]{1,300})"?\)(?=\/[\w./-]{1,300}\.py(?:[\s"';&|)]|$))/g
 const pythonNamed = (command: string) =>
   command.replace(/(^|[\s;&|(\\/])((?:python|pypy)w?[\d.]*[td]?|py)(\.exe)?([ \t][^;&|\n]*)/gi, (all, lead, name, exe = '', rest) =>
-    hidesPip(rest) ? `${lead}${name}${exe} -m pip install ${MARK}` : all,
+    hidesPip(rest.replace(CYGPATH, '$1')) ? `${lead}${name}${exe} -m pip install ${MARK}` : all,
   )
 
 // npm reads npm_config_package_lock (any case, - or _) from the environment: set to anything but true, later installs skip the
@@ -3843,9 +3859,11 @@ const installsRemoteAdmin = (command: string) =>
       ),
     )
 
+// import('./x.mjs'), require('./x.json') and import a from './x.js' in code load a script, as node x.mjs does. bash starts no program that
+// way; PowerShell can (import may be an alias), and so does flock from './x.js'.
+const LOADS_SCRIPT = /(?<![\w$.-])(?:(?:import|require)\([ \t]*(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\1[ \t]*\)|(?:import|export)[ \t]{1,9}[\w$*{][\w$*{}, \t]{0,200}[ \t}]from[ \t]{1,9}(["'])\.{1,2}\/[\w./$-]{1,300}\.(?:[cm]?[jt]s|json)\2)/g
 const runsFromTemp = (command: string) =>
-  CD_TEMP.test(command) ||
-  CD_TEMP.test(spaceless(command)) ||
+  [command, spaceless(command)].some(text => CD_TEMP.test(isBashTool && !/pwsh|powershell/i.test(joined(command)) ? text.replace(LOADS_SCRIPT, 'x') : text)) ||
   (TEMP_API.test(command) && new RegExp(NATIVE, 'i').test(command)) ||
   (() => {
     const found = CHMOD_TMP.exec(command)
@@ -3935,13 +3953,41 @@ const withWrittenPrograms = (command: string) => {
         const plain = [...command.matchAll(new RegExp(String.raw`(?<=(?:^|[;\n])[ \t]{0,9}&[ \t]{1,9}|[\w.'"/-][ \t]{1,9})\$${name}(?=[ \t]*(?:[;\n|]|$)|[ \t]+(?:[\w./'"$@]|--?[a-z]+(?![\w=])))(?!\s*[-+*/%?]{0,2}=)`, 'gi'))]
         const set = [...command.matchAll(new RegExp(String.raw`(?<=(?:^|[;\n])[ \t]{0,9})\$${name}[ \t]{0,9}=[ \t]{0,9}(["'])([\w.\\/:-]{1,300})\1(?=[ \t]*(?:[;\n]))`, 'gi'))]
 
-        // Every place the name stands, but in the assignment and the text it sets.
-        const uses = [...command.replace(set[0]?.[0] ?? '', '').matchAll(new RegExp(String.raw`(?<!\w)${name}(?!\w)`, 'gi'))]
+        // Every place the name stands, but in the assignment and the text it sets, and behind a dot (x.py), where it is an ending.
+        const uses = [...command.replace(set[0]?.[0] ?? '', '').matchAll(new RegExp(String.raw`(?<!\w|\w\.)${name}(?!\w)`, 'gi'))]
         // Set another way beside a runner's name in quotes, it is that runner: a program the shell names is not read as npx.
         const runner = /["'](?:[\w.:\\/-]{0,200}[\\/])?(npx|pnpx|bunx|uvx|pipx)(?:\.\w{1,4})?["']/i.exec(command)?.[1]
 
         return set.length === 1 && uses.length === plain.length ? `&${set[0]?.[2] ?? ''}` : runner === undefined ? whole : `& ${runner}`
       })
+}
+// timeout 60 node a.mjs $DIR $OUT is node a.mjs $DIR $OUT: behind a wrapper the parser reads every word as a program, as it knows no
+// wrapper's own arguments, and $DIR would be one the shell names. Only the words written out here, in the Bash tool, at a call's start,
+// before node, python or a variable: timeout 5 strace npm i evil runs npm, and any other program may be such a wrapper too.
+const CALL_START = String.raw`(?:^|[\n;&|(]|(?<![\w./-])(?:do|then|else))[ \t]{0,20}(?:\w{1,60}=(?:[\w./:-]{0,300}|"[\w./:;-]{0,300}")[ \t]{1,9}){0,9}`
+const TIMEOUT = new RegExp(String.raw`timeout(?<=${CALL_START}timeout)[ \t]{1,9}(?:-[ks][ \t]{1,9}\w{1,9}[ \t]{1,9}){0,2}[\d.]{1,9}[smhd]?[ \t]{1,9}(?=["']?(?:(?:[\w.:/~-]{0,300}/)?(?:node|python[\d.]{0,5})(?:\.exe)?|\$\{?\w{1,60}\}?(?:/[\w./-]{1,300})?)["']?[ \t])`, 'g')
+// python $S/a.py install: the script takes the words. In python $S install evil, $S can be -m pip.
+const SCRIPT_GIVEN =
+  /^["']?[^\s"']+["']?(?:[ \t]+(?:-[WX][ \t]+[\w.:=-]+|--?(?!(?:[cemr]|-?(?:require|import|loader|eval))[ \t])[\w=-]+))*[ \t]+["']?(?:\$\{?\w+\}?\/|[\w.~\/])[\w.\/:{}$-]{0,300}\.(?:py|[cm]?[jt]s)["']?(?=[\s;|&)]|$)/
+const TESTS_GIVEN = /^["']?\S+[ \t]+-m[ \t]+(?:pytest|unittest|mypy|ruff)(?![\w.-])/
+// bash $S/run.sh $a $b is $S/run.sh $a $b, whose words are its own: only where no package tool and no verb of one stands in the command.
+const SCRIPT_RUN = new RegExp(String.raw`(?:bash|sh)(?<=${CALL_START}(?:bash|sh))[ \t]{1,9}(?=["']?(?!-)[\w.:/~{}$-]{1,300}\.(?:sh|bash)["']?[ \t])`, 'g')
+const INSTALLS = new RegExp(String.raw`(?<![a-z])(?:${TOOLS.map(([label]) => label.split(' ')[0] ?? '').filter(word => !/^(?:node|python|perl|php|gh)$/.test(word)).join('|')}|pip[\dx]|mamba|micromamba)(?![a-z])|(?<![\w./-])(?:install[\w-]*|download|wheel|sync|add|dlx|exec|x|run|create|init|get|up|update|upgrade|(?<!for[ \t]{1,9}|\$)i)(?![\w./-])`, 'i')
+const withoutWrappers = (command: string) => {
+  // A function, an alias or a hashed path makes them another program.
+  if (!isBashTool || /(?<![\w-])(?:timeout|bash|sh)(?:\s|\\\n)*\(\s*\)|(?<![\w-])(?:function|alias|hash|enable)(?![\w-])/.test(command)) return command
+
+  // X=1 timeout 5 $S install evil keeps its timeout: behind an assignment alone a program the shell names is not read as one.
+  const canInstall = views(command).some(text => INSTALLS.test(text))
+  const bare = command.replace(TIMEOUT, (all, at: number) => {
+    const rest = command.slice(at + all.length, at + all.length + 1000)
+
+    const isFilled = /^["']?\$/.test(rest)
+
+    return (isFilled && /=\S*[ \t]{1,9}$/.test(command.slice(Math.max(0, at - 320), at))) || ((isFilled || canInstall) && !SCRIPT_GIVEN.test(rest) && (canInstall || !TESTS_GIVEN.test(rest))) ? all : ''
+  })
+
+  return canInstall ? bare : bare.replace(SCRIPT_RUN, '')
 }
 let isTrSplit = false
 const notRead = (why: string, rule = 'unreadable'): [rule: string, why: string] => [rule, `${why}, so it does not run. Split it up, or give the user the exact command to run themselves with the \`!\` prefix.`]
@@ -4136,7 +4182,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 
   try {
     // The current folder by $(pwd) or git is one the shell fills in, but no package: conda env create -f "$(pwd)/environment.yml".
-    const here = withWrittenPrograms(command).replace(XARGS_PREFIX, '$1$3_$4$5').replace(
+    const here = withoutWrappers(withWrittenPrograms(command)).replace(XARGS_PREFIX, '$1$3_$4$5').replace(
       /((?<![\w-])(?:conda|mamba|micromamba)\s+env\s+(?:create|update)\s+(?:-n\s+[\w.-]+\s+)?(?:-f|--file)[\s=]+["']?)\$\((?:pwd|git\s+rev-parse\s+--show-toplevel)\)(?=\/[\w./-]*\.ya?ml["']?(?:$|[\s;&|]))/g,
       '$1.',
     )
@@ -4179,7 +4225,7 @@ const refusal = (command: string): [rule: string, why: string] | undefined => {
 // name empty ($PY npm install x is then npm install x), is judged too. undefined where the line proves none of this.
 // shortcut: a value the name already had in the environment, when the assignment is skipped, is not seen.
 const SETS_PROGRAM =
-  /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=[\w./:-]{0,300}[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
+  /(?<=^|[;\n]|&&)[ \t]{0,20}(?:export[ \t]{1,9}(?:\w{1,60}=(?:[\w./:-]{0,300}|"[\w./:;-]{0,300}")[ \t]{1,9}){0,9})?([a-zA-Z]|(?:PY|py|PYTHON|python|VENV|venv|VPY|NODE|node)\w{0,20})=(["']?)((?:[\w.:+-]{0,100}\/){0,40}(?:(?:python|pypy)[\d.]{0,9}|node|[\w.+-]{1,100}\.exe))\2(?=(?:[ \t]{1,9}\w{1,60}=[\w./:-]{0,300}){0,9}[ \t]{0,20}(?:\n|;(?!;)|&&))/g
 const SETS_ANY_NAME = /(?<![\w./-])(?:eval|source|vared|declare|typeset|local|readonly|integer|float|let|getopts|mapfile|readarray|zparseopts|select|coproc|alias|trap|enable|builtin|command|emulate|zmodload)(?![\w./-])|print(?:f|)[ \t]+["']?[-$]|IFS|\$'|\$\{[!(]|<<<|(?:^|[;\n&|(){}!]|(?<![\w./-])(?:then|else|elif|do|if|while|until|time)[ \t]|(?:=|[<>][ \t]{0,20})[^\s;&|]{0,300}[ \t])\s*\.[ \t]|(?<![\w./-])set[ \t]+[-+]A|(?<![\w./-])wait[ \t][^;\n]*-\w*p|export[^;\n]*[{*?`]|(?<![\w./-])(?:read|unset)(?![\w./-])[^;\n]*[{*?`$]/
 // $PY $X install evil: X can be -m pip, so the program stays one the shell names. So does $PY install evil, which no python takes.
 const TAKES_WORDS = /^["']?[ \t]+(?:["']?\$\{?\w+\}?["']?[ \t][^;&|\n]*\b)?(?:install|download|wheel|pip|add|run|sync|tool|upgrade|update)(?![\w./-])/
@@ -4227,7 +4273,7 @@ const usesOf = (command: string, name: string, from: number) => {
 }
 
 const withSetPrograms = (command: string): string[] | undefined => {
-  if (!isBashTool || SETS_ANY_NAME.test(command) || SETS_ANY_NAME.test(command.replace(/["'\\]/g, '')) || setsDynamicName(command)) {
+  if (!isBashTool || SETS_ANY_NAME.test(command) || SETS_ANY_NAME.test(command.replace(/="[\w./:;-]{0,300}"/g, '=x').replace(/["'\\]/g, '')) || SETS_ANY_NAME.test(withoutQuoted(command)) || setsDynamicName(command)) {
     return undefined
   }
 

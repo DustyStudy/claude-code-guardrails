@@ -35,6 +35,16 @@ const gitOf = (on: any, bad: readonly string[]) => {
   return { asked, ran }
 }
 
+// A line the parser cannot read is denied with what could not be read, not as a guard that failed.
+test('an unreadable line says why', async ($, on) => {
+  const { ran } = gitOf(on, [])
+  const answer = JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'git commit -m x; /usr/bin/gi? commit -m y' }))
+
+  expect(ran.count).toBe(0)
+  expect(answer).toContain('cannot be read')
+  expect(answer).not.toContain('guard failed')
+})
+
 const RUNS = [
   'git commit -qm x; cd "$S"; ls',
   'git commit -qm x; S=/tmp/old; mkdir -p "$S"; (cd "$S" && python -m unittest -q 2>&1 | tail -3)',
