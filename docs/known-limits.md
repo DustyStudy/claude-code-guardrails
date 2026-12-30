@@ -1,6 +1,6 @@
 # Known limits and residual risk
 
-What each mod does not catch, and what each review left open. Back to the [README](../README.md).
+What each mod does not catch, and the risk that remains. Back to the [README](../README.md).
 
 Each limit is also marked in the code with a `shortcut:` comment that says
 when it would be worth lifting.
@@ -96,7 +96,7 @@ when it would be worth lifting.
   `EGRESS_GUARD_ALLOW`, `GUARDRAILS_LOG` and `GUARDRAILS_LOG_VERBOSE` count as guard settings, and only
   a command that sets or unsets one (`X=`, `export`, `unset`, `env -u`, `$env:X =`, `Remove-Item Env:X`, `setx`,
   `SetEnvironmentVariable`) is denied; naming one (`npm test -- --filter X`, a commit or PR message) runs. A reader given an environment value that runs a program
-  (`GIT_*`, `LESSOPEN`, `PAGER`, `LD_PRELOAD`) no longer counts as a reader. A command that names a
+  (`GIT_*`, `LESSOPEN`, `PAGER`, `LD_PRELOAD`) does not count as a reader. A command that names a
   guarded file and is not made only of known readers (`cat`, `grep`, `jq`,
   `Get-Content`, `find`/`tree`/`du` without `-exec`, `-delete` or `-o`, `git status`/`log`/`diff`, ...) is denied, so a copy out
   (`cp .mcp.json /tmp`) and `bash ~/.claude/hooks/x.sh` are
@@ -491,7 +491,7 @@ when it would be worth lifting.
   transcript without it is read from the last prompt the person typed, so a
   reminder the session injects as a user message can cut the turn short.
 
-## Limits noted in the Dec 28 review
+## Further limits: clones, scripts and inline code
 
 - **config-guard, a new clone.** Paths two or more steps below a folder cloned on the same line are denied, as a link in the clone may lead
   into a guarded folder. A file directly in the clone (`cp a r/x`) runs, though it may be a link too, and so does a build in a folder below
@@ -503,9 +503,9 @@ when it would be worth lifting.
 - **secret-read-guard.** Inline Python or Node code that prints an indexed value runs only when it names no other way to a file or a program.
   Those ways are a list, so one off it is not seen.
 
-## Limits noted in the Dec 22 review
+## Further limits and harmless commands denied, by mod
 
-What the guards still do not see, by mod, and harmless commands they now deny.
+What the guards do not see, by mod, and harmless commands they deny.
 
 - **A `\` at the end of a line.** PowerShell reads it as the root folder, so in the PowerShell tool, and inside `bash -c '...'`, a `cp`, `mv`,
   `rm -rf`, `tar`, `rsync --delete`, `rimraf` or `kubectl cp` continued that way is denied: write it on one line. In Bash it runs.
@@ -623,10 +623,10 @@ What the guards still do not see, by mod, and harmless commands they now deny.
   continue the state of an older client process, which only makes it stricter: pass `--session`.
 - **Console.** Each reading goes through every stored file, so a data folder of several hundred MB is slow: move old files away.
 
-## Residual risk after the Dec 19 roadmap
+## Policy, approvals, adapters and log shipping
 
-The Dec 19 work added the organization policy file, observe mode, one-time approvals, log shipping and a console, the
-engine with its adapters, cloud-guard, a parser fuzz test and a signed release workflow. What it leaves open:
+What remains open in the organization policy file, one-time approvals, log shipping and the console, the engine with its
+adapters, cloud-guard and the signed release workflow:
 
 - **Not verified live.** The agent adapters (Cursor, Codex, Gemini, Copilot) are tested on payloads recorded from each
   agent's docs and source, not on live agents. Copilot's MCP tool name format in a hook payload is undocumented (both
@@ -639,8 +639,7 @@ engine with its adapters, cloud-guard, a parser fuzz test and a signed release w
   and a recursive copy that lands `.github` itself are not seen. A git command
   other than `add` that names a `.codex`, `.cursor`, `.gemini` or `.copilot` folder is denied, as it is for `.claude`. The CI composite action and pre-commit itself were not run.
 - **The engine's tool name.** Whether Claude Code's own mod runtime lets a tool argument named `tool` override the tool name
-  a hook sees is unverified. The engine had that bug (an input field `tool` replaced the event's tool name) and it is fixed
-  there (d2e471d); the mods running inside Claude Code were not checked for it.
+  a hook sees is unverified. The standalone engine does not let it; the mods running inside Claude Code were not checked for it.
 - **Log shipping.** A live TLS POST from a Claude Code session to the console is unverified: the tests mock the fetch and
   the console was tested over plain http. The token is shared, not per host, so any holder can write lines for any host
   name. The host name on macOS without `HOSTNAME` exported is empty.
@@ -669,21 +668,21 @@ engine with its adapters, cloud-guard, a parser fuzz test and a signed release w
   matters for an asked call that saved a rule and for MCP file tools config-guard does not deny; with both config-guard
   and the deprecated secret-allow-guard enabled, each warning shows twice until secret-allow-guard is removed.
 
-## Residual risk after the Dec 18 review
+## Workflow agents, user-level files, pins and personal data
 
-The Dec 18 work ported four checks from agentsec (config-pin, the tf-lint workflow-agent rule, the decision-log hash
-chain, SSN and card detection), each with independent bypass reviews and a Codex review. What it left open:
+What remains open in config-pin, the tf-lint workflow-agent rule, the decision-log hash chain, and SSN and card
+detection, each checked by independent bypass reviews and a Codex review:
 
 - **tf-lint workflow-agent rule only warns:** a model can ignore the warning; it never denies. An agent is known by name,
   so one not on the list, one started from a script file (`run: ./triage.sh`) or a name built from shell variables is
   not seen. Workflows written from a shell (`cat > .github/workflows/x.yml`) are not linted. There is no YAML parser:
   what it cannot place (aliases, merge keys, flow-style steps) makes every agent in the file count as ungated (more
   warnings, never fewer). A reusable workflow's caller is not followed, `${{ inputs.* }}` in `run:` is not traced, and
-  a gate is judged by its shape, not proven. About 40 bypasses were found and closed over three passes, but the last
-  bypass pass still found High findings: treat the rule as a prompt to look, not a gate.
-- **User-level files (v0.15.0):** config-guard denies the agent writing `~/.claude/CLAUDE.md`, the other top-level
+  a gate is judged by its shape, not proven. The most recent
+  bypass review still found High findings: treat the rule as a prompt to look, not a gate.
+- **User-level files:** config-guard denies the agent writing `~/.claude/CLAUDE.md`, the other top-level
   markdown there, `rules`, `skills`, `agents`, `commands` and `output-styles`, and where a link in any of them leads;
-  config-pin pins them. The agent can no longer create or edit the user's own skills, agents, rules or user-level
+  config-pin pins them. The agent cannot create or edit the user's own skills, agents, rules or user-level
   CLAUDE.md: the user edits them in an editor or a terminal, with `/memory`, or with a `!` command; a skill or agent
   Claude drafts goes in the project's `.claude` folder, or Claude prints it for the user to save. What is left: a file a
   user-level CLAUDE.md imports from outside `~/.claude` (`@~/notes/x.md`) is pinned but not write-guarded; a path built
@@ -692,20 +691,18 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   first 64 folders, not in a folder that cannot be listed, and one that leads to a file not there yet is not followed.
   Over-denied: a writing command that names home in any form and a `.claude` steering name is denied even when it meant
   a project's `.claude/rules` or `.claude/CLAUDE.md`, in another statement too (the Write tool writes those), and an
-  archive listing that names home (`tar -tf ~/x.tar`) is denied. A narrower per-statement home rule was tried in
-  config-guard 0.14.1 and dropped: an independent review got 7 writes to `~/.claude` through it (`read H <<< ~` or
-  `printf -v H` with `cp --parents`, `rsync -R`, `pax` or `git --work-tree`); they are must-deny tests now.
+  archive listing that names home (`tar -tf ~/x.tar`) is denied.
 - **config-pin checks at session start and before each prompt:** a change the agent makes mid-turn takes effect before
   it is named, `claude -p` checks once, and a file switched to a hostile version and back between checks is not seen.
   `.git`, `node_modules` and `.claude/worktrees` are not walked. Scripts reached other ways (`npm run x`, `make x`,
   frontmatter `hooks:`, `!` commands, files a pinned script imports) and other agents' configurable instruction files
   are not followed. The pin store is as safe as config-guard: a script that builds its path at run time gets past a
   command-text guard. The injection and secret scans are heuristics; the pins are the control.
-- **Inline code handed its command (secret-read-guard 0.22.0 to 0.22.2):** the words inline code can reach (its
+- **Inline code handed its command (secret-read-guard):** the words inline code can reach (its
   arguments, piped stages, a here-string, and, when the code runs a command, its strings, `NAME=value` values and the
   command's other words) are read as command lines, for the common interpreters and shells given code inline or on
   stdin. Code in a loop or function body also has the values set up to the end of that body, and by each later call
-  of the function, read (0.22.1). Not followed: a program not on that list, a value the shell builds from pieces
+  of the function, read. Not followed: a program not on that list, a value the shell builds from pieces
   (`$(...)`, `$A$B`) or a call sets (`SetEnvironmentVariable`), a file of commands the code reads, a command the code
   assembles from pieces or decodes, code that builds the name of the call it makes (from its arguments or from
   pieces), and code from a script file. Over-denied: inline code handed a word that is itself a risky command (`set`,
@@ -722,11 +719,11 @@ chain, SSN and card detection), each with independent bypass reviews and a Codex
   Over-denied: a dashed `ddd-dd-dddd` ID in the valid SSN range, and four or five lone 4-digit numbers that pass Luhn
   with a network prefix. A pathological 4 MB input takes 4 to 5 seconds.
 
-## Residual risk after the Dec 17 review
+## Metadata, persistence, credential theft and remote access
 
-The Dec 17 review (agent-driven attacks: cloud metadata SSRF, write-back exfiltration, persistence, credential theft,
-remote-access installs, encoded and unicode-disguised commands) ran three passes, each with an independent bypass review and a
-Codex review. What it left open:
+What remains open in the rules against agent-driven attacks (cloud metadata SSRF, write-back exfiltration, persistence,
+credential theft, remote-access installs, encoded and unicode-disguised commands), which had three passes, each with an
+independent bypass review and a Codex review:
 
 - **Matched by name:** the remote-access rule knows a list of tools (AnyDesk, TeamViewer, RustDesk, ScreenConnect and common RMM
   agents) and download calls; the credential-dump rule knows listed tools and API spellings (`MiniDump`, `comsvcs`,
@@ -745,12 +742,12 @@ Codex review. What it left open:
   security service or autostart key named in a string assigned before an unrelated stop or registry write; `git grep` with a
   program after `-O` (it runs that program).
 - **Not live-tested:** every rule was checked through Claude Code's test engine with mocked tool calls, not against real
-  Windows, Defender, cloud metadata endpoints or remote-access installers. config-guard took 2 to 5 seconds on a 64 KB
-  adversarial line; 0.13.1 (#153) cut that about 5x.
+  Windows, Defender, cloud metadata endpoints or remote-access installers. A 64 KB
+  adversarial line can slow config-guard noticeably.
 
-## Residual risk after the Dec 16 audit
+## Summary across mods
 
-What the Dec 16 review left open across mods, each detailed in the entries
+The main limits that apply across mods, each detailed in the entries
 above:
 
 - **Not read:** URLs and commands built at run time; a secret typed into a
@@ -773,11 +770,10 @@ above:
   http.proxy` after taint.
 - **Not live-tested:** real AWS calls (the AWS tests use mocked tool calls);
   a real `cmd.exe` `preview_start`; pnpm and yarn runs; hook timeouts; Git
-  Bash path conversion; and the config-file and pipe-to-shell cases this
-  machine's own installed guards blocked from running, which were checked by
-  tests through the engine only.
+  Bash path conversion; and the config-file and pipe-to-shell cases, which are
+  checked by tests through the engine only.
 
-## Limits noted in the Dec 16 audit (cloud mods)
+## Cloud and Terraform mods
 
 - **aws-guard.** An MCP server counts as an AWS one by `aws` or `amazon` in
   its name; any other, such as a claude.ai connector named by an id, is read
@@ -833,7 +829,7 @@ above:
   file. A turned-off S3 versioning is not a finding (no rule reads
   versioning).
 
-## Limits noted in the Dec 11 audit
+## Parser, package and config-file limits
 
 - **Shared parser.** A program that runs another is followed only when the
   guard knows it (a list of common runners). A wildcard in the program word
@@ -910,7 +906,7 @@ above:
   read only for key formats; a camelCase name ending `Key` (`AzureOpenAIKey`)
   is not read as a key name.
 
-Round 2 of the same audit added these:
+More limits, by mod:
 
 - **terraform-guard.** A command that defines an alias treats every pipe in
   it as feeding a destroy, and a destroy piped into anything that names a
@@ -933,8 +929,7 @@ Round 2 of the same audit added these:
   watched config whose `old_string` is not in it.
 - **secret-read-guard.** The Grep tool lists the folder it searches: with
   a glob, the files it matches; without one, every file directly in the
-  folder (Dec 13 fix, unreleased, secret-read-guard 0.9.0: it used to be left to
-  `.gitignore`). Exclude filters
+  folder. Exclude filters
   other than PowerShell's are matched case-sensitively, as the tools do.
   `SECRET_READ_ALLOW` is read from the process environment, which a repo's
   `.claude/settings.json` `env` block also sets; over-broad globs are
@@ -947,11 +942,9 @@ Round 2 of the same audit added these:
   value is a number, a duration or a yes/no word is read as a setting and
   passes.
 
-## Still open after the Dec 8 audit
+## Limits that need run-time values
 
-0.10.0 closed every item a text guard can close, 0.10.1 and 0.10.2 closed the
-bypasses their reviews found, and the Dec 8 audit and its two review rounds
-closed more (see [../CHANGELOG.md](../CHANGELOG.md)). What remains needs the command's run-time
+These need the command's run-time
 values, which a guard that reads text does not have. Each item names the
 control that covers it; the [managed-settings baseline](admin.md#a-managed-settings-baseline)
 sets most of them up (sandbox, credential env vars denied, `permissions.deny`
