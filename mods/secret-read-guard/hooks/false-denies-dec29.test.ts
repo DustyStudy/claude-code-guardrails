@@ -240,7 +240,7 @@ denied([
     "let f = '.e'\n  .concat('nv')\nconsole.log(require('fs').readFileSync(f, 'utf8'))",
     "const f = process.argv[2]\nconsole.log(require('fs').readFileSync('.' + f, 'utf8'))",
     "console.log((() => 1)['con' + 'structor']('return 1')())",
-    `if (1) /'/.test('x'); ${JOINED_JS.replace('\n', '; ')}; /'/.test('x')`,
+    `if (1) /'/.test('x'); ${JOINED_JS.replaceAll('\n', '; ')}; /'/.test('x')`,
     "const d = 'a.b'\nconsole.log(`${require('fs').readFileSync(d[1] + 'en' + 'v', 'utf8')}`)",
   ].map(body => heredoc('node -', `const x = [1]\nconsole.log(x[0])\n${body}`, '\nls')),
   heredoc('cat > a.py', `x = [1]\nprint(x[0])\n${JOINED}`, '\npython a.py'),
