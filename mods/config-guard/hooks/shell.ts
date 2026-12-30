@@ -4930,30 +4930,32 @@ const isOwnCode = (own: string, name: string): boolean => {
 }
 
 // The line with only letters left of each quoted sed script that runs nothing and names no file, for a line whose readings that take
-// bash's quotes another way cut such a script short ('s/(x/`y/', "s/\\"/x/"). What the script writes is lost with it, so only where it
-// edits a file in place or nothing on the line may run what it prints; and only for the Bash tool, whose quotes sedArguments reads.
-const SED_BEFORE = /(?:^|[\s/])g?sed((?:[ \t]{1,9}-(?:[nErsuz]{0,6}i|[nErsuz]{1,6}|e)){0,4})[ \t]{1,9}$/
+// bash's quotes another way cut such a script short ('s/(x/`y/', "s/\\"/x/"). Only for the Bash tool, whose quotes sedArguments reads, and
+// only where every program on the line runs nothing: a guard also reads forms of the line it makes itself (a cd filled in, the string of a
+// bash -c), which are none of the Bash tool's, and passes over one it cannot read.
+const SED_BEFORE = /(?:^|[\s/])g?sed(?:[ \t]{1,9}-(?:[nErsuz]{0,6}i|[nErsuz]{1,6}|e)){0,4}[ \t]{1,9}$/
 // Not on a line whose $(echo x) egress-guard fills in first: the line that makes is none of the Bash tool's, so it would be unread there.
 const PRINTS_WORD = /(?:\$\(|\x60)[ \t]*(?:echo|printf|which|whence|where|command|type|realpath|readlink)\b|\b(?:get-command|gcm)\b/i
+// Nor beside python or node: the script's text may be code they are fed (sed "..." f | python), and a guard looks for it there.
+const FED_CODE = /(?<![\w.-])(?:python[\d.]*|py|node)(?:\.exe)?(?![\w.-])/i
 const calmSeds = (source: string): string => {
-  if (PRINTS_WORD.test(source)) {
+  if (PRINTS_WORD.test(source) || FED_CODE.test(source)) {
     return source
   }
 
-  const isQuiet = runsNothing(source)
   let out = ''
   let last = 0
 
   for (const [open, close] of sedArguments(source)) {
     const word = source.slice(open, close + 1)
-    const options = SED_BEFORE.exec(source.slice(Math.max(0, open - 128), open))?.[1]
+    const isPlain = SED_BEFORE.test(source.slice(Math.max(0, open - 128), open))
     const isWritten = word.startsWith("'") || !/[$\x60]/.test(word.replace(/\\[\s\S]/g, ''))
     const script = word.startsWith("'") ? word.slice(1, -1) : cookedWord(word)
     let hasFile = false
     const isExec = (text: string, isLenient = false) => isSedExec(text, isLenient, () => (hasFile = true))
 
     // A / in [ ] ends the pattern in some seds, which then refuse the script, and is text in others: it may run nothing in either.
-    if (options === undefined || !(isQuiet || options.includes('i')) || !isWritten || (isExec(script) && (isExec(script, true) || isExec(script.replace(/\[\^?\]?[^\]\n]*\]/g, 'b')))) || hasFile) {
+    if (!isPlain || !isWritten || (isExec(script) && (isExec(script, true) || isExec(script.replace(/\[\^?\]?[^\]\n]*\]/g, 'b')))) || hasFile) {
       continue
     }
 
@@ -4961,7 +4963,7 @@ const calmSeds = (source: string): string => {
     last = close + 1
   }
 
-  return out + source.slice(last)
+  return last > 0 && runsNothing(out + source.slice(last)) ? out + source.slice(last) : source
 }
 
 // Every command in `source`, nested ones included, each as its words from the program on, redirections gone.
