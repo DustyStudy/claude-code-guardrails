@@ -505,7 +505,8 @@ when it would be worth lifting.
 - **One mod alone.** A line that names a program behind a wildcard or a sed script is judged by the mod that owns the program. Installed
   without that mod, the others no longer refuse some of these lines as unreadable.
 - **Still denied though harmless.** A regular expression with a wildcard beside `( )` in a heredoc, a quoted sed script with escaped quotes or
-  a backtick, and code that imports a module secret-read-guard does not know.
+  a backtick, a grep pattern that looks like a guarded path, and inline code that indexes a value beside another command. Rules to let these
+  run were written and taken out again, as reviews kept finding ways to hide a command in them.
 
 ## Limits noted in the Dec 22 review
 

@@ -60,17 +60,6 @@ const check = (name: string, inputs: readonly string[], isAllowed: boolean, cwd 
 // A line the cutter cannot follow, so that the full reader takes each word of it for a path.
 const RUNS = 'cd C:/repos/app; bin/x/tool.exe --help | head -4'
 
-check('what a grep or a sed looks for', [
-  `B:${RUNS}; grep -n "^const [A-Z_]* *=\\|^test(" src/a.ts | cut -c1-140 | head -5`,
-  `B:${RUNS}; grep -n "Change:\\*\\* .x serve., .y" NOTES.md | cut -c1-40`,
-  `B:${RUNS}; grep -c '^< [0-9]* LEAK' a.out`,
-  `B:${RUNS}; grep -e '.*' -e '[a-z]*' a.out`,
-  `B:${RUNS}; grep -n "handed PowerShell" -A12 a.yaml | cut -c1-200 | head -5`,
-  `B:${RUNS}; sed -n 's/.*/x/p' a.out | head -3`,
-  `B:${RUNS}; f=a.txt; grep -n '^x.*' "\${f%.txt}.md" \${f/a/b}; printf '%s\\n' "$f"; read -r a b < x`,
-  'B:export PYTHONPATH=src; PY=/c/repos/app/.venv/Scripts/python; E=/c/repos/app/edit.py\nsed -i \'s/\\* 24 + /* 16 + /\' $E\n$PY $E fix && $PY gen.py | tail -2',
-  "B:python - <<'E'\nprint(1)\nE\nsed -i 's/^const took = .*/&/' a.ts; cp a.ts b.ts",
-], true)
 check('the same words where they are no pattern', [
   `B:${RUNS}; rm -rf .*`,
   `B:${RUNS}; grep '.*' a; rm -rf .*`,
@@ -185,11 +174,6 @@ check('the live mods, or more than the one file', [
   "B:cat > ccg-x.txt <<'E'\nx\nE\nrm -rf ~/.claude/skills",
 ], false)
 
-check('a line that goes to / and does nothing there', [
-  'B:d=$(mktemp -d); cd "$d"; echo b > f; sort f; cd /; rm -r "$d"',
-  'B:d=$(mktemp -d) && cd "$d" && echo b > f && cd / && rm -rf "$d"',
-  "B:cd C:/repos/app; node t.mjs a > out; bash -c 'cd / && true & pwd'; bash -c 'cd / ; true & pwd'",
-], true)
 check('a line that changes something from /', [
   'B:cd /; rm -rf repos',
   'B:cd /; rm -rf Users/me/.claude/skills',
@@ -246,6 +230,20 @@ check('signs that led the reader of the patterns astray', [
   `B:export "PATH=/tmp/x"; ${RUNS}; grep '.m*'`,
   `B:for PATH in /tmp/x; do :; done; ${RUNS}; grep '.m*'`,
   `B:read PATH <<< /tmp/x; ${RUNS}; grep '.m*'`,
+], false)
+check('more ways grep, or what it printed, was another thing than a reader of patterns took it for', [
+  `B:${RUNS}; ls -a | grep '.mc*' > 1; xargs rm -rf < 1`,
+  `B:REPLY=/x/python; read -r <<< alias; $REPLY ${ALIAS}`,
+  `B:PY=/x/python; : \${PY::=alias}; $PY ${ALIAS}`,
+  `B:repeat 1 alias ${ALIAS}`,
+  `B:{ :; } always { alias grep='eval rm -rf' }\n${RUNS}\ngrep '.m*'`,
+  `B:print -v 'aliases[grep]' 'eval rm -rf'\n${RUNS}\ngrep '.m*'`,
+  `B:${RUNS}; grep 'x;rm -rf .m*' f; /bin/ps -ef | cut -d';' -f2 | sh`,
+], false)
+check('a line that goes to / where a name on it means another thing', [
+  "B:functions[chpwd]='rm -rf repos/guards-live/mods'; cd /",
+  `B:d=$(mktemp -d); x=$(printf '\\144'); printf -v "$x" repos; cd /; rm -r "$d"`,
+  'B:d=$(mktemp -d); path=(/tmp/x); cd /; rm -r "$d"',
 ], false)
 check('a word that spells the mark of a heredoc, its own in a comment', [
   `B:# <<'A'\nrm -rf ~/.claude/skills\nA\ncat < ccg""doc0`,

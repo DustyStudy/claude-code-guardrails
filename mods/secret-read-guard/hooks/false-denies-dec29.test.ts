@@ -71,14 +71,6 @@ const heredoc = (call: string, body: string, rest = '') => {
   return [`${call} <<'E'${behind}`, body, 'E', ...after].join('\n')
 }
 
-// Code beside another command that indexes a value it set itself.
-runs([
-  heredoc('python3 -', "import json\nrows = json.load(open('data.json'))\nprint(rows[0])", '\nls'),
-  `ls; ${heredoc('python3 -', 'rows = [1, 2]\nprint(rows[0])')}`,
-  heredoc('node -', 'const rows = [1, 2]\nconsole.log(rows[0])', ' | head -5\nls'),
-  heredoc('cat > a.mjs', 'const rows = [1, 2]\nconsole.log(rows[0])', '\nnode a.mjs | head -5'),
-  heredoc('python3 -', "p = 'src/main.ts'\ns = open(p).read()\nfor k, v in [('a[0]', 'b')]:\n    s = s.replace(k, v)\nopen(p, 'w').write(s)\nprint(s[0])", '\ngit diff --stat'),
-])
 const READS = [
   "print(open('.env').read())",
   "n = '.e'\nprint(open(n + 'nv').read())",
@@ -104,13 +96,6 @@ denied([
   heredoc('python3 - .env', 'import sys\nx = [1]\nprint(x[0], open(sys.argv[1]).read())', '\nls'),
 ])
 
-// A file written by a quoted heredoc is text, whatever it says of folders and programs.
-runs([
-  heredoc('cat > a.mjs', "import { readFileSync } from 'node:fs'\nconst s = readFileSync('src/main.ts', 'utf8')\nfor (const m of s.matchAll(/a[0-9]*/g)) console.log(m[0], 'nosuch/*')", '\nnode a.mjs'),
-  heredoc('python3 -', "s = open('src/main.ts').read()\ns = s.replace('process.env.X ?? 1', '1')\nopen('src/main.ts', 'w').write(s)", '\nls'),
-  heredoc('cat > S/x.json', '["cd C:/Users/me && node x.mjs ."]', '\nnode judge.mjs . x.json'),
-  heredoc('cat > lines.json', '["cd C:/Users/me && node x.mjs ."]', '\nls'),
-])
 denied([
   heredoc('cat > go.sh', 'cat .env', '\nbash go.sh'),
   heredoc('cat > go.md', 'cat .env', '\nsource go.md'),
@@ -142,12 +127,6 @@ denied([
 check(`n=GITHUB_TOKEN; eval 'echo $'$n`, false)
 check('declare -n r=HOME; for r in GITHUB_TOKEN; do echo "$r"; done', false)
 
-// node -e that edits a source file.
-runs([
-  `node -e "const fs=require('fs');let s=fs.readFileSync('src/main.ts','utf8');s=s.replace('it reads nosuch/*','b');fs.writeFileSync('mods/x.test.ts',s)"`,
-  `node -e "const fs=require('fs');const f='src/main.ts';let s=fs.readFileSync(f,'utf8');s=s.split('a[0]').join('b');fs.writeFileSync(f,s);console.log('mods/x.test.ts')"`,
-  `node -e 'const fs=require("fs");const s=fs.readFileSync("src/main.ts","utf8");fs.writeFileSync("mods/x.test.ts",s.split("x")[0]);console.log(s.length)'`,
-])
 denied([
   `node -e "const fs=require('fs');const f='.env';let s=fs.readFileSync(f,'utf8');console.log(s.split('a[0]'),'mods/x.test.ts')"`,
   `node -e "const fs=require('fs');const [a]=['.env'];console.log(fs.readFileSync(a,'utf8'))"`,
@@ -206,12 +185,9 @@ denied([
   'cd C:/work/other & cat vault/*; echo "$(date)"',
 ])
 
-// git's x^, which zsh reads as a wildcard, is x~1.
-runs(['git show HEAD^ --stat; git diff HEAD^ -- src/main.ts'])
 denied(['git show HEAD^:.env', 'git diff HEAD^ -- .env', '# look\ncat .env', '# look \\\ncat .env'])
 
 // grep's own pattern names no file, but what it prints may be run.
-runs(["grep -n '; env' src/config/a.ts; node x.mjs", "node x.mjs; grep -n 'export -p' README.md", "grep -c '$(env)' README.md; node x.mjs"])
 denied([
   "grep -n '; env' src/config/a.ts; env",
   "grep -n '; env' README.md | sh; node x.mjs",
@@ -289,11 +265,6 @@ denied([
   heredoc('NODE -', 'const x = [1]\nconsole.log(x[0])\nconsole.log(process)'),
   heredoc('python3 -', 'x = [1]\nprint(x[0])', "\nsed 'p' -s -f x README.md"),
   heredoc('node -', "const x = [1]\nconsole.log(x[0])\nlet f\n;[\nf = process.argv[2]\n] = ['.' + 'en' + 'v']\nconsole.log(require('fs').readFileSync(f, 'utf8'))", '\nls'),
-])
-runs([
-  heredoc('cat > a.py', 'import sys\nf = sys.argv[1]\nprint(f, open(f).read())', '\npython a.py src/main.ts'),
-  heredoc('python3 -', "from pathlib import Path\np = Path('src/main.ts')\ns = p.read_text()\np.write_text(s.replace('a[0]', 'b'))\nprint(f'{len(s)} {s[0]}')", "\nsed -n '1,5p' src/main.ts; git add src"),
-  heredoc('node -', "import { readFileSync, writeFileSync } from 'node:fs'\nfor (const f of ['a.ts', 'src/main.ts']) {\n  const s = readFileSync(f, 'utf8')\n  writeFileSync(f, s.split('\\n')[0])\n  console.log(`${f} ${s.length}`)\n}", '\nls'),
 ])
 
 // A name set by a statement that does not run, or by a name put together.
