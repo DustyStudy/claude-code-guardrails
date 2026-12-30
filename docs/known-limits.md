@@ -743,7 +743,7 @@ independent bypass review and a Codex review:
   program after `-O` (it runs that program).
 - **Not live-tested:** every rule was checked through Claude Code's test engine with mocked tool calls, not against real
   Windows, Defender, cloud metadata endpoints or remote-access installers. A 64 KB
-  adversarial line can take config-guard about a second to judge.
+  adversarial line can slow config-guard noticeably.
 
 ## Summary across mods
 
