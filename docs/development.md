@@ -41,7 +41,7 @@ releases may lack mod APIs the mods use.
 3. Start a new Claude Code session. The mods load at startup.
 
 ```sh
-npm ci      # installs the pinned Claude Code release (2.1.352)
+npm ci      # installs the Claude Code release pinned in package.json
 npm test    # runs every mod's tests, and checks the shared parser copies match
 ```
 
